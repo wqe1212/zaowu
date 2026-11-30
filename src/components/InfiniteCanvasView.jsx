@@ -1,0 +1,1534 @@
+import React, { useState, useEffect, useCallback, useRef, useMemo } from 'react';
+import { ReactFlow, Background, addEdge } from '@xyflow/react';
+import { Stage3DModal } from './Stage3DViewport.jsx';
+import ContextualHint from './ContextualHint.jsx';
+import { useI18n } from '../hooks/useI18n.js';
+import { ZwIcon } from './Icons.jsx';
+import { toMediaUrl } from '../utils/output-format.js';
+import CanvasCardNode, {
+  CARD_TYPE_META,
+  normalizeNodeKind,
+  getCardDimensions,
+  getResultImage,
+  resolveNodeDownloadable,
+  getDefaultSlotModel,
+  buildNodeModelOptions,
+  resolveEffectiveVideoRoute,
+} from './infinite/CardNode.jsx';
+import PromptToolbar from './infinite/PromptToolbar.jsx';
+import { executeInfiniteCanvasNode } from './infinite/node-runner.js';
+import {
+  AssetsAndBoardsDrawer,
+  FullscreenNodeViewer,
+  BoardFloatingMenus,
+  BoardHeader,
+} from './infinite/AssetsAndBoardsDrawer.jsx';
+
+const infNodeTypes = {
+  text: CanvasCardNode,
+  image: CanvasCardNode,
+  video: CanvasCardNode,
+  audio: CanvasCardNode,
+  character: CanvasCardNode,
+  stage3d: CanvasCardNode,
+  compose: CanvasCardNode,
+  note: CanvasCardNode,
+};
+
+export default function InfiniteCanvasView({
+  appState,
+  uiPrefs,
+  drillContext,
+  syncImagesBatch = null,
+  agentFocus = null,
+  agentAssisting = false,
+  followAgent = true,
+  onToggleFollowAgent,
+  maximized,
+  isTriMode,
+  onToggleMax,
+  onClosePanel,
+  onClearDrill,
+  onCommitToExpertNode,
+  onOpenSettings,
+  onRequestConfirm,
+  onDismissHint,
+  onMuteHints,
+}) {
+  const hasElectron = typeof window !== 'undefined' && Boolean(window.zaowuAPI?.loadInfiniteBoard);
+  const [boardsList, setBoardsList] = useState([]);
+  const [boardMeta, setBoardMeta] = useState({ id: 'default-board', title: '主视觉创作无限画布' });
+  const [nodes, setNodes] = useState([]);
+  const [edges, setEdges] = useState([]);
+  const [selectedId, setSelectedId] = useState('');
+  const [editing3dNodeId, setEditing3dNodeId] = useState('');
+  const [rfInstance, setRfInstance] = useState(null);
+  const [zoomPct, setZoomPct] = useState(100);
+  const [ctxMenu, setCtxMenu] = useState(null);
+  const [addMenuPos, setAddMenuPos] = useState(null);
+  const [drawerKind, setDrawerKind] = useState(''); // '' | 'assets' | 'history'
+  const [drawerTab, setDrawerTab] = useState('boards'); // 'boards' | 'nodes'
+  const [renamingBoardId, setRenamingBoardId] = useState('');
+  const [renameDraft, setRenameDraft] = useState('');
+  const [viewerNodeId, setViewerNodeId] = useState('');
+  const [customModelMode, setCustomModelMode] = useState(false);
+  const [customModelDraft, setCustomModelDraft] = useState('');
+  const [saveFailed, setSaveFailed] = useState(false);
+  const [downloadToast, setDownloadToast] = useState(null);
+  const downloadToastTimerRef = useRef(null);
+  const [characterBank, setCharacterBank] = useState(() => {
+    try { return JSON.parse(localStorage.getItem('zaowu_char_bank') || '[]'); } catch { return []; }
+  });
+
+  const nodesRef = useRef([]);
+  const edgesRef = useRef([]);
+  const boardMetaRef = useRef(boardMeta);
+  const saveTimerRef = useRef(null);
+  const pendingSaveRef = useRef(null);
+  const cancelledIdsRef = useRef(new Set());
+  const runTokenByNodeRef = useRef(new Map());
+  const runTokenSeqRef = useRef(0);
+  const followAgentRef = useRef(followAgent);
+  followAgentRef.current = followAgent;
+  const rfInstanceRef = useRef(rfInstance);
+  rfInstanceRef.current = rfInstance;
+  const agentFocusNodeIdRef = useRef('');
+  agentFocusNodeIdRef.current = agentFocus?.nodeId || '';
+  const agentFocusActionRef = useRef('');
+  agentFocusActionRef.current = agentFocus?.actionLabel || '';
+  const agentFocusSeqRef = useRef(0);
+  agentFocusSeqRef.current = Number(agentFocus?.seq || 0);
+  const agentAssistingRef = useRef(false);
+  agentAssistingRef.current = Boolean(agentAssisting);
+
+  boardMetaRef.current = boardMeta;
+
+  const scheduleSave = useCallback((nextNodes, nextEdges) => {
+    if (!hasElectron) return;
+    if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
+    const boardAtSchedule = boardMetaRef.current;
+    const run = () => {
+      const cleanNodes = nextNodes.map((n) => {
+        const {
+          onPatchData,
+          onRenameNode,
+          onPickLocalImage,
+          onOpenStage3D,
+          onRunNode,
+          onRunLocalPreview,
+          onCancelNode,
+          onOpenVideoConfig,
+          onSwitchToLlmRender,
+          onSwitchToAutoVideo,
+          onSwitchModel,
+          onDeriveNextStep,
+          nodeType,
+          hasUpstreamVisual,
+          upstreamImages,
+          upstreamVideoCount,
+          upstreamAudioCount,
+          effectiveVideoRoute,
+          isAgentFocus,
+          agentActionLabel,
+          ...rest
+        } = n.data || {};
+        const serializableData = {};
+        for (const [key, val] of Object.entries(rest)) {
+          if (typeof val !== 'function') serializableData[key] = val;
+        }
+        return { id: n.id, type: n.type, position: n.position, data: serializableData };
+      });
+      const live = boardMetaRef.current;
+      const meta = live?.id === boardAtSchedule?.id ? live : boardAtSchedule;
+      Promise.resolve(window.zaowuAPI.saveInfiniteBoard({
+        ...(meta || { id: 'default-board', title: '主视觉创作无限画布' }),
+        nodes: cleanNodes,
+        edges: nextEdges.map((e) => ({ id: e.id, source: e.source, target: e.target, label: e.label || '' })),
+      })).then(() => setSaveFailed(false), () => setSaveFailed(true));
+    };
+    pendingSaveRef.current = run;
+    saveTimerRef.current = setTimeout(() => {
+      pendingSaveRef.current = null;
+      run();
+    }, 300);
+  }, [hasElectron]);
+
+  const flushSave = useCallback(() => {
+    if (saveTimerRef.current) {
+      clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
+    const run = pendingSaveRef.current;
+    pendingSaveRef.current = null;
+    if (run) run();
+  }, []);
+
+  const dropSave = useCallback(() => {
+    if (saveTimerRef.current) {
+      clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
+    pendingSaveRef.current = null;
+  }, []);
+
+  const patchNodeData = useCallback((nodeId, patch) => {
+    setNodes((prev) => {
+      const next = prev.map((n) => (n.id === nodeId ? { ...n, data: { ...n.data, ...patch } } : n));
+      nodesRef.current = next;
+      scheduleSave(next, edgesRef.current);
+      return next;
+    });
+  }, [scheduleSave]);
+
+  const collectUpstream = useCallback((targetId) => {
+    const srcIds = edgesRef.current.filter((e) => e.target === targetId).map((e) => e.source);
+    const up = nodesRef.current
+      .filter((n) => srcIds.includes(n.id))
+      .slice()
+      .sort((a, b) => ((a.position?.y || 0) - (b.position?.y || 0)) || ((a.position?.x || 0) - (b.position?.x || 0)));
+    const notes = up
+      .filter((n) => ['note', 'text'].includes(normalizeNodeKind(n.type)))
+      .map((n) => n.data?.textResult || n.data?.content || n.data?.prompt || '')
+      .filter(Boolean);
+    const imagePaths = up.map((n) => getResultImage(n.data)).filter(Boolean);
+    const videoPaths = up
+      .map((n) => {
+        const k = normalizeNodeKind(n.type);
+        if (k === 'video' && n.data?.videoPath) return n.data.videoPath;
+        if (k === 'stage3d' && n.data?.previsMp4Path) return n.data.previsMp4Path;
+        return '';
+      })
+      .filter(Boolean);
+    const audioPaths = up.filter((n) => normalizeNodeKind(n.type) === 'audio' && n.data?.audioPath).map((n) => n.data.audioPath);
+    const s3d = up.find((n) => normalizeNodeKind(n.type) === 'stage3d');
+    return {
+      notes,
+      imagePaths,
+      videoPaths,
+      audioPaths,
+      stage3d: s3d ? {
+        shotType: s3d.data?.shotType,
+        focalMm: s3d.data?.focalMm,
+        cameraMove: s3d.data?.cameraMove,
+        subjectPose: s3d.data?.subjectPose,
+        snapshotPath: s3d.data?.snapshotPath,
+        previsMp4Path: s3d.data?.previsMp4Path,
+      } : null,
+    };
+  }, []);
+
+  const onOpenSettingsRef = useRef(onOpenSettings);
+  onOpenSettingsRef.current = onOpenSettings;
+  const initBoardDoneRef = useRef(false);
+
+  const nextRunToken = useCallback((bid, nid) => {
+    const key = `${bid || 'default-board'}::${nid}`;
+    runTokenSeqRef.current += 1;
+    const token = `tok_${Date.now().toString(36)}_${runTokenSeqRef.current}`;
+    runTokenByNodeRef.current.set(key, token);
+    cancelledIdsRef.current.delete(nid);
+    return token;
+  }, []);
+
+  const invalidateRunToken = useCallback((bid, nid) => {
+    const key = `${bid || 'default-board'}::${nid}`;
+    runTokenSeqRef.current += 1;
+    runTokenByNodeRef.current.set(key, `cancelled_${runTokenSeqRef.current}`);
+  }, []);
+
+  const isRunActive = useCallback((expectedBoardId, targetNodeId, expectedToken) => {
+    if (!expectedBoardId || boardMetaRef.current?.id !== expectedBoardId) return false;
+    if (!nodesRef.current.some((n) => n.id === targetNodeId)) return false;
+    const key = `${expectedBoardId}::${targetNodeId}`;
+    if (runTokenByNodeRef.current.get(key) !== expectedToken) return false;
+    if (cancelledIdsRef.current.has(targetNodeId)) return false;
+    return true;
+  }, []);
+
+  const handleCancelNode = useCallback((nid) => {
+    const bid = boardMetaRef.current?.id || 'default-board';
+    invalidateRunToken(bid, nid);
+    cancelledIdsRef.current.add(nid);
+    try {
+      const cancelFn = window.zaowuAPI?.cancelInfiniteNode || window.zaowu?.cancelInfiniteNode;
+      Promise.resolve(cancelFn?.({ boardId: bid, nodeId: nid })).catch(() => {});
+    } catch {}
+    patchNodeData(nid, { isBusy: false, status: 'idle', busyText: '' });
+  }, [invalidateRunToken, patchNodeData]);
+
+  const decorateNodeHandlers = useCallback((n) => {
+    const k = normalizeNodeKind(n.type);
+    return {
+      ...n,
+      type: k,
+      data: {
+        ...(n.data || {}),
+        nodeType: k,
+        isAgentFocus: Boolean(agentFocusNodeIdRef.current && n.id === agentFocusNodeIdRef.current),
+        agentActionLabel: n.id === agentFocusNodeIdRef.current ? agentFocusActionRef.current : '',
+        onPatchData: patchNodeData,
+        onRenameNode: (nid, title) => patchNodeData(nid, { title }),
+        onOpenStage3D: (nid) => setEditing3dNodeId(nid),
+        onCancelNode: handleCancelNode,
+        onOpenVideoConfig: () => onOpenSettingsRef.current?.('model'),
+        onSwitchModel: (nid) => {
+          setSelectedId(nid);
+          onOpenSettingsRef.current?.('model');
+        },
+        onSwitchToLlmRender: (nid) => {
+          patchNodeData(nid, { route: 'llm', userExplicitRoute: false, status: 'prompted', errorText: '' });
+        },
+        onSwitchToAutoVideo: (nid) => {
+          patchNodeData(nid, { route: 'auto', userExplicitRoute: false, errorText: '' });
+          setTimeout(() => runNodeRef.current?.(nid), 20);
+        },
+        onPickLocalImage: async (nid) => {
+          const picked = await window.zaowuAPI?.pickInfiniteImage?.();
+          if (!picked?.canceled && picked?.path) {
+            patchNodeData(nid, { imagePath: picked.path, status: 'done', errorText: '', _placeholder: false });
+          }
+        },
+        onRunNode: (nid, opts) => runNodeRef.current?.(nid, opts),
+        onRunLocalPreview: (nid) => runNodeRef.current?.(nid, { forceLocal: true }),
+        onDeriveNextStep: (nid, actionKind) => deriveNextStepRef.current?.(nid, actionKind),
+      },
+    };
+  }, [patchNodeData, handleCancelNode]);
+
+  const hydrateBoard = useCallback((board, focusNodeId = '') => {
+    if (!board) return [];
+    setBoardMeta({ id: board.id, title: board.title || board.id });
+    const hydrated = (board.nodes || []).map((node) => {
+      const decorated = decorateNodeHandlers(node);
+      if (!focusNodeId) return decorated;
+      return {
+        ...decorated,
+        data: {
+          ...decorated.data,
+          isAgentFocus: node.id === focusNodeId,
+        },
+      };
+    });
+    const loadedEdges = (board.edges || []).map((e) => ({
+      ...e,
+      style: { stroke: 'var(--rf-edge)', strokeWidth: 1.7 },
+    }));
+    nodesRef.current = hydrated;
+    edgesRef.current = loadedEdges;
+    setNodes(hydrated);
+    setEdges(loadedEdges);
+    return hydrated;
+  }, [decorateNodeHandlers]);
+
+  const focusTimerRefs = useRef([]);
+
+  const focusCanvasNode = useCallback((targetNodeId, listNodes) => {
+    if (!targetNodeId) return;
+    const pool = Array.isArray(listNodes) ? listNodes : nodesRef.current;
+    const hit = pool.find((n) => n.id === targetNodeId);
+    if (!hit) return;
+    setSelectedId(hit.id);
+    focusTimerRefs.current.forEach((t) => clearTimeout(t));
+    focusTimerRefs.current = [];
+    const applyCenter = (dur = 200) => {
+      const inst = rfInstanceRef.current;
+      if (!inst?.setCenter) return;
+      const curZoom = Number(inst.getZoom?.() || 0);
+      const targetZoom = curZoom >= 0.92 ? curZoom : 0.92;
+      inst.setCenter(
+        (hit.position?.x || 0) + 150,
+        (hit.position?.y || 0) + 95,
+        { zoom: targetZoom, duration: dur },
+      );
+      setZoomPct(Math.round(targetZoom * 100));
+    };
+    focusTimerRefs.current.push(setTimeout(() => applyCenter(180), 80));
+    // 兼容右侧无限画布从收起状态滑出（约 260ms CSS 过渡）完成后再次精准居中放大到 92%
+    focusTimerRefs.current.push(setTimeout(() => applyCenter(200), 320));
+  }, []);
+
+  const loadBoardById = useCallback(async (boardId, targetFocusNodeId = '') => {
+    if (!hasElectron) return;
+    flushSave();
+    const [list, loaded] = await Promise.all([
+      window.zaowuAPI.listInfiniteBoards(),
+      window.zaowuAPI.loadInfiniteBoard({ boardId }),
+    ]);
+    setBoardsList(Array.isArray(list) ? list : []);
+    if (loaded) {
+      const hydrated = hydrateBoard(loaded);
+      if (targetFocusNodeId) focusCanvasNode(targetFocusNodeId, hydrated);
+    }
+  }, [hasElectron, flushSave, hydrateBoard, focusCanvasNode]);
+
+  useEffect(() => {
+    if (initBoardDoneRef.current) return;
+    initBoardDoneRef.current = true;
+    loadBoardById('default-board');
+  }, [loadBoardById]);
+
+  // 响应 Agent 画布跟随事件：跨画板自动切换 + 镜头聚焦目标节点 + 高亮脉冲框；回合结束或切出时立即清理焦点且不触发保存
+  useEffect(() => {
+    agentFocusSeqRef.current = Number(agentFocus?.seq || 0);
+    if (!agentFocus || agentFocus.targetCanvas !== 'infinite' || !agentFocus.nodeId) {
+      agentFocusNodeIdRef.current = '';
+      agentFocusActionRef.current = '';
+      setNodes((prev) => {
+        if (!prev.some((n) => n.data?.isAgentFocus || n.data?.agentActionLabel)) return prev;
+        const next = prev.map((n) => (
+          (n.data?.isAgentFocus || n.data?.agentActionLabel)
+            ? { ...n, data: { ...n.data, isAgentFocus: false, agentActionLabel: '' } }
+            : n
+        ));
+        nodesRef.current = next;
+        return next;
+      });
+      return;
+    }
+    if (!agentFocus.seq) return;
+    const shouldPan = Boolean(followAgentRef.current || agentFocus.forceFocus);
+    const targetBid = agentFocus.boardId || '';
+    const targetNid = agentFocus.nodeId || '';
+    if (shouldPan && targetBid && targetBid !== boardMetaRef.current?.id) {
+      loadBoardById(targetBid, targetNid);
+      return;
+    }
+    setNodes((prev) => {
+      const next = prev.map((n) => ({
+        ...n,
+        data: {
+          ...n.data,
+          isAgentFocus: Boolean(targetNid && n.id === targetNid),
+          agentActionLabel: n.id === targetNid ? (agentFocus.actionLabel || '') : '',
+        },
+      }));
+      nodesRef.current = next;
+      return next;
+    });
+    if (shouldPan && targetNid) {
+      focusCanvasNode(targetNid);
+    }
+  }, [agentFocus, loadBoardById, focusCanvasNode]);
+
+  // 监听来自命令总线的无限画布同步更新 (P-01 / I-32 / M6.4 跨板切换 + 通用 infinite.* 实时刷新)
+  useEffect(() => {
+    if (!hasElectron || !window.zaowuAPI?.onCommandExecuted) return undefined;
+    return window.zaowuAPI.onCommandExecuted(async (env) => {
+      if (String(env.commandId || '').startsWith('infinite.')) {
+        const isAgent = env.source === 'agent';
+        const focusSeqBefore = agentFocusSeqRef.current;
+        if (window.zaowuAPI?.listInfiniteBoards) {
+          const freshList = await window.zaowuAPI.listInfiniteBoards().catch(() => null);
+          if (Array.isArray(freshList)) setBoardsList(freshList);
+        }
+        const b = env.data?.board;
+        const isSameBoard = Boolean(b && b.id === boardMetaRef.current?.id);
+        if (b && (isSameBoard || (isAgent && followAgentRef.current))) {
+          if (isSameBoard) dropSave();
+          else flushSave();
+          const clearedDuringAwait = (agentFocusSeqRef.current !== focusSeqBefore && !agentFocusNodeIdRef.current)
+            || !agentAssistingRef.current;
+          const focusNid = (isAgent && !clearedDuringAwait)
+            ? (env.data?.node?.id || env.args?.nodeId || env.args?.targetNodeId || '')
+            : '';
+          if (isAgent && !clearedDuringAwait) agentFocusNodeIdRef.current = focusNid;
+          const hydrated = hydrateBoard(b, focusNid);
+          if (isAgent && !clearedDuringAwait && followAgentRef.current && focusNid) {
+            focusCanvasNode(focusNid, hydrated);
+          }
+        }
+      }
+    });
+  }, [hasElectron, dropSave, flushSave, hydrateBoard, focusCanvasNode]);
+
+  // 订阅无限画布后台节点实时进度流（只更新对应运行中卡片 busyText，禁止触发 scheduleSave 防重度 I/O）
+  useEffect(() => {
+    if (!hasElectron || !window.zaowuAPI?.onInfiniteNodeProgress) return undefined;
+    return window.zaowuAPI.onInfiniteNodeProgress((ev) => {
+      if (!ev || !ev.nodeId) return;
+      const expectedBoardId = String(ev.boardId || '');
+      const curBoardId = String(boardMetaRef.current?.id || '');
+      if (expectedBoardId && curBoardId && expectedBoardId !== curBoardId) return;
+      const key = `${curBoardId || expectedBoardId || 'default-board'}::${ev.nodeId}`;
+      if (ev.runToken && runTokenByNodeRef.current.get(key) !== ev.runToken) return;
+      const msg = String(ev.message || '').trim();
+      if (!msg) return;
+      setNodes((prev) => {
+        let changed = false;
+        const next = prev.map((n) => {
+          if (n.id !== ev.nodeId) return n;
+          if (!n.data?.isBusy && n.data?.status !== 'running' && n.data?.status !== 'queued') return n;
+          if (n.data?.busyText === msg) return n;
+          changed = true;
+          return { ...n, data: { ...n.data, busyText: msg } };
+        });
+        if (changed) nodesRef.current = next;
+        return changed ? next : prev;
+      });
+    });
+  }, [hasElectron]);
+
+  const handleRenameBoardConfirm = async (targetBoardId, newName) => {
+    const clean = String(newName || '').trim();
+    setRenamingBoardId('');
+    if (!clean || !hasElectron || !window.zaowuAPI?.renameInfiniteBoard) return;
+    const res = await window.zaowuAPI.renameInfiniteBoard({ boardId: targetBoardId, title: clean });
+    if (Array.isArray(res?.boards)) setBoardsList(res.boards);
+    if (res?.board && res.board.id === boardMetaRef.current?.id) {
+      setBoardMeta({ id: res.board.id, title: res.board.title || clean });
+    }
+  };
+
+  const handleDeleteBoardById = async (targetBoardId) => {
+    if (!targetBoardId || !hasElectron || !window.zaowuAPI?.deleteInfiniteBoard) return;
+    const targetTitle = boardsList.find((b) => b.id === targetBoardId)?.title || targetBoardId;
+    if (onRequestConfirm) {
+      const ok = await onRequestConfirm({
+        title: '删除无限画板？',
+        message: `确定彻底删除无限画板「${targetTitle}」及其内部分镜卡片吗？`,
+        detail: '该画板内全部参考图、生成卡与连线将被清空，操作不可撤销。',
+        confirmLabel: '彻底删除',
+        cancelLabel: '保留画板',
+        tone: 'danger',
+      });
+      if (!ok) return;
+    }
+    if (targetBoardId === boardMetaRef.current?.id) dropSave();
+    const res = await window.zaowuAPI.deleteInfiniteBoard({ boardId: targetBoardId });
+    if (Array.isArray(res?.boards)) setBoardsList(res.boards);
+    if (targetBoardId === boardMetaRef.current?.id && res?.nextBoard) {
+      hydrateBoard(res.nextBoard);
+    }
+  };
+
+  // 并排建卡辅助函数（I-14 / I-15 / D-20 / CV04 防悬空连线）
+  const appendSideCards = useCallback((sourceNode, specs = []) => {
+    if (!specs.length) return [];
+    const liveSource = sourceNode ? nodesRef.current.find((n) => n.id === sourceNode.id) : null;
+    if (sourceNode && !liveSource) return [];
+    const basePos = liveSource?.position || sourceNode?.position || { x: 200, y: 120 };
+    const dims = getCardDimensions(normalizeNodeKind(liveSource?.type || sourceNode?.type), liveSource?.data?.ratio || sourceNode?.data?.ratio);
+    const createdNodes = [];
+    const createdEdges = [];
+    const existingIds = new Set(nodesRef.current.map((n) => n.id));
+
+    const occupiedNodes = [...nodesRef.current];
+    specs.forEach((sp, i) => {
+      let nid = `${sp.type || 'image'}_${Date.now().toString(36)}_${i + 1}`;
+      while (existingIds.has(nid)) nid += 'x';
+      existingIds.add(nid);
+      const spKind = normalizeNodeKind(sp.type || 'image');
+      const spDims = getCardDimensions(spKind, sp.data?.ratio || '16:9');
+      let pos = sp.position || {
+        x: Math.round(basePos.x + dims.w + 80),
+        y: Math.round(basePos.y + i * (spDims.h + 48)),
+      };
+      if (!sp.position) {
+        const collides = (x, y) => occupiedNodes.some((n) => {
+          const nx = Number(n?.position?.x);
+          const ny = Number(n?.position?.y);
+          if (!Number.isFinite(nx) || !Number.isFinite(ny)) return false;
+          const nd = getCardDimensions(normalizeNodeKind(n.type), n.data?.ratio || '16:9');
+          return x < nx + nd.w + 24 && x + spDims.w + 24 > nx && y < ny + nd.h + 36 && y + spDims.h + 36 > ny;
+        });
+        for (let guard = 0; guard < 24 && collides(pos.x, pos.y); guard++) {
+          pos = { x: pos.x, y: pos.y + spDims.h + 48 };
+        }
+      }
+      const node = decorateNodeHandlers({
+        id: nid,
+        type: sp.type || 'image',
+        position: pos,
+        data: sp.data || {},
+      });
+      createdNodes.push(node);
+      occupiedNodes.push(node);
+      if (liveSource) {
+        createdEdges.push({
+          id: `ie_${liveSource.id}_${nid}`,
+          source: liveSource.id,
+          target: nid,
+          label: sp.edgeLabel || '',
+          style: { stroke: 'var(--rf-edge)', strokeWidth: 1.7 },
+        });
+      }
+    });
+
+    setNodes((prev) => {
+      const next = [...prev, ...createdNodes];
+      nodesRef.current = next;
+      setEdges((eprev) => {
+        const enext = [...eprev, ...createdEdges];
+        edgesRef.current = enext;
+        scheduleSave(next, enext);
+        return enext;
+      });
+      return next;
+    });
+
+    return createdNodes;
+  }, [decorateNodeHandlers, scheduleSave]);
+
+  const deriveNextStepRef = useRef(null);
+  deriveNextStepRef.current = (sourceNodeId, actionKind) => {
+    const srcNode = nodesRef.current.find((n) => n.id === sourceNodeId);
+    if (!srcNode) return;
+    const baseTitle = srcNode.data?.title || '卡片';
+    if (actionKind === 'text_to_image') {
+      const promptText = srcNode.data?.textResult || srcNode.data?.prompt || srcNode.data?.content || '';
+      const created = appendSideCards(srcNode, [{
+        type: 'image',
+        edgeLabel: '衍生画面',
+        data: {
+          title: `${baseTitle} · 画面分镜`,
+          ratio: '16:9',
+          count: 1,
+          prompt: promptText,
+        },
+      }]);
+      if (created[0]) focusCanvasNode(created[0].id);
+      return;
+    }
+    if (actionKind === 'image_to_video') {
+      const created = appendSideCards(srcNode, [{
+        type: 'video',
+        edgeLabel: '转动态片',
+        data: {
+          title: `${baseTitle} · 视频分镜`,
+          ratio: srcNode.data?.ratio || '16:9',
+          route: 'auto',
+          prompt: srcNode.data?.prompt || srcNode.data?.cameraMove || '',
+        },
+      }]);
+      if (created[0]) focusCanvasNode(created[0].id);
+      return;
+    }
+    if (actionKind === 'video_to_compose') {
+      const curNodes = nodesRef.current;
+      const curEdges = edgesRef.current;
+      const doneVideoNodes = curNodes.filter((n) => (
+        n.id === sourceNodeId
+        || (normalizeNodeKind(n.type) === 'video' && Boolean(n.data?.videoPath))
+      ));
+      let composeNode = curNodes.find((n) => normalizeNodeKind(n.type) === 'compose');
+      let nextNodes = curNodes;
+      let nextEdges = curEdges;
+      if (!composeNode) {
+        const maxVideoX = doneVideoNodes.reduce((mx, n) => Math.max(mx, Number(n.position?.x) || 1200), 1200);
+        const avgY = doneVideoNodes.reduce((sum, n) => sum + (Number(n.position?.y) || 80), 0) / Math.max(1, doneVideoNodes.length);
+        let cid = `compose_${Date.now().toString(36)}`;
+        while (curNodes.some((n) => n.id === cid)) cid += 'x';
+        composeNode = decorateNodeHandlers({
+          id: cid,
+          type: 'compose',
+          position: { x: Math.max(1580, Math.round(maxVideoX + 380)), y: Math.round(avgY) },
+          data: {
+            title: '成片合成输出',
+            ratio: srcNode.data?.ratio || '16:9',
+          },
+        });
+        nextNodes = [...curNodes, composeNode];
+      }
+      const existingEdgePairs = new Set(curEdges.map((e) => `${e.source}::${e.target}`));
+      const addedEdges = [];
+      doneVideoNodes.forEach((vn) => {
+        const pairKey = `${vn.id}::${composeNode.id}`;
+        if (existingEdgePairs.has(pairKey)) return;
+        existingEdgePairs.add(pairKey);
+        addedEdges.push({
+          id: `ie_${vn.id}_${composeNode.id}`,
+          source: vn.id,
+          target: composeNode.id,
+          label: '合入成片',
+          style: { stroke: 'var(--rf-edge)', strokeWidth: 1.7 },
+        });
+      });
+      nextEdges = [...curEdges, ...addedEdges];
+      nodesRef.current = nextNodes;
+      edgesRef.current = nextEdges;
+      setNodes(nextNodes);
+      setEdges(nextEdges);
+      scheduleSave(nextNodes, nextEdges);
+      focusCanvasNode(composeNode.id, nextNodes);
+    }
+  };
+
+  // 真实节点执行引擎（7 类卡片全接真实主进程引擎，CV04 严格校验 boardId/nodeId/runToken）
+  const runNodeRef = useRef(null);
+  runNodeRef.current = (nodeId, opts = {}) => executeInfiniteCanvasNode({
+    nodeId,
+    nodes: nodesRef.current,
+    boardId: boardMetaRef.current.id,
+    appState,
+    characterBank,
+    cancelledIdsRef,
+    nextRunToken,
+    isRunActive,
+    collectUpstream,
+    patchNodeData,
+    appendSideCards,
+    forceLocal: Boolean(opts?.forceLocal),
+  });
+
+  // CV18：从分镜生图环节钻取时，逐张把已产出分镜图建为对应画布卡（不建单张空卡，不填 systemPrompt）
+  useEffect(() => {
+    if (!drillContext?.nodeId) return;
+    const rawFrames = Array.isArray(drillContext.visualFrames) && drillContext.visualFrames.length > 0
+      ? drillContext.visualFrames
+      : (Array.isArray(drillContext.shotAssets) ? drillContext.shotAssets : []);
+
+    const normalizedFrames = rawFrames
+      .map((item, idx) => {
+        if (!item) return null;
+        const filePath = item.path || item.filePath || '';
+        const isVid = item.mediaKind === 'video' || /\.(mp4|mov|webm|mkv)$/i.test(filePath);
+        const shotIdx = typeof item.shotIndex === 'number' ? item.shotIndex : idx;
+        const shotNo = item.shotNo || shotIdx + 1;
+        return {
+          shotIndex: shotIdx,
+          shotNo,
+          filePath,
+          isVid,
+          prompt: item.visualPrompt || item.prompt || '',
+          note: item.note || '',
+          isPlaceholder: Boolean(item._placeholder === true || item.isPlaceholder === true),
+        };
+      })
+      .filter((f) => f && f.filePath);
+
+    if (normalizedFrames.length > 0) {
+      const startY = nodesRef.current.reduce((mx, n) => Math.max(mx, (n.position?.y || 0) + 230), 100);
+      const toCreate = [];
+      let firstMatchedId = '';
+      normalizedFrames.forEach((f, i) => {
+        const hit = nodesRef.current.find(
+          (n) => (n.data?.drillNodeId === drillContext.nodeId && n.data?.drillShotIndex === f.shotIndex)
+            || (f.filePath && (n.data?.imagePath === f.filePath || n.data?.videoPath === f.filePath)),
+        );
+        if (hit) {
+          if (!firstMatchedId) firstMatchedId = hit.id;
+          return;
+        }
+        const col = i % 3;
+        const row = Math.floor(i / 3);
+        toCreate.push(decorateNodeHandlers({
+          id: `drill_${Date.now().toString(36)}_${f.shotIndex}_${i}`,
+          type: f.isVid ? 'video' : 'image',
+          position: { x: 100 + col * 340, y: startY + row * 230 },
+          data: {
+            title: `${drillContext.nodeTitle || '分镜'} · 镜 ${f.shotNo}`,
+            drillNodeId: drillContext.nodeId,
+            drillShotIndex: f.shotIndex,
+            drillShotNo: f.shotNo,
+            prompt: f.prompt,
+            ratio: '16:9',
+            status: 'done',
+            ...(f.isVid ? { videoPath: f.filePath } : { imagePath: f.filePath }),
+            _placeholder: f.isPlaceholder,
+            badgeText: f.note || '',
+          },
+        }));
+      });
+
+      if (toCreate.length > 0) {
+        setNodes((prev) => {
+          const next = [...prev, ...toCreate];
+          nodesRef.current = next;
+          scheduleSave(next, edgesRef.current);
+          return next;
+        });
+        setSelectedId(toCreate[0].id);
+        setTimeout(() => rfInstanceRef.current?.fitView?.({ padding: 0.18, duration: 260 }), 80);
+      } else if (firstMatchedId) {
+        focusCanvasNode(firstMatchedId);
+      }
+      return;
+    }
+
+    const title = `精调 · ${drillContext.nodeTitle || '分镜画面'}`;
+    const exists = nodesRef.current.find((n) => n.data?.drillNodeId === drillContext.nodeId);
+    if (!exists) {
+      const created = decorateNodeHandlers({
+        id: `drill_${Date.now().toString(36)}`,
+        type: 'image',
+        position: { x: 180, y: 120 },
+        data: {
+          title,
+          drillNodeId: drillContext.nodeId,
+          drillShotIndex: 0,
+          drillShotNo: 1,
+          prompt: '',
+          ratio: '16:9',
+        },
+      });
+      setNodes((prev) => {
+        const next = [...prev, created];
+        nodesRef.current = next;
+        scheduleSave(next, edgesRef.current);
+        return next;
+      });
+      setSelectedId(created.id);
+    } else {
+      focusCanvasNode(exists.id);
+    }
+  }, [drillContext, decorateNodeHandlers, scheduleSave, focusCanvasNode]);
+
+  // 对话区多套风格样张一键平铺到无限画布并适应画面
+  const lastSyncSeqRef = useRef(0);
+  useEffect(() => {
+    if (!syncImagesBatch?.seq || syncImagesBatch.seq === lastSyncSeqRef.current) return;
+    lastSyncSeqRef.current = syncImagesBatch.seq;
+    const list = Array.isArray(syncImagesBatch.images) ? syncImagesBatch.images : [];
+    if (list.length === 0) return;
+
+    const existingPaths = new Set(nodesRef.current.map((n) => n.data?.imagePath).filter(Boolean));
+    const toCreate = list.filter((im) => im?.path && !existingPaths.has(im.path));
+    if (toCreate.length > 0) {
+      const startY = nodesRef.current.reduce((mx, n) => Math.max(mx, (n.position?.y || 0) + 240), 100);
+      const created = toCreate.map((im, idx) => decorateNodeHandlers({
+        id: `style_card_${Date.now().toString(36)}_${idx}`,
+        type: 'image',
+        position: { x: 100 + idx * 340, y: startY },
+        data: {
+          title: im.label || im.fileName || `风格样张 ${idx + 1}`,
+          ratio: '16:9',
+          imagePath: im.path,
+          status: 'done',
+          prompt: `来自造物 Agent 渲染预览样张：${im.label || im.fileName}`,
+        },
+      }));
+      setNodes((prev) => {
+        const next = [...prev, ...created];
+        nodesRef.current = next;
+        scheduleSave(next, edgesRef.current);
+        return next;
+      });
+      setSelectedId(created[0].id);
+    }
+    setTimeout(() => rfInstance?.fitView?.({ padding: 0.18, duration: 280 }), 80);
+  }, [syncImagesBatch, decorateNodeHandlers, scheduleSave, rfInstance]);
+
+  const handleAddNodeByType = (type, pos) => {
+    const meta = CARD_TYPE_META[type] || CARD_TYPE_META.image;
+    const sameTypeCount = nodesRef.current.filter((n) => normalizeNodeKind(n.type) === type).length + 1;
+    const fallbackPos = pos || { x: 140 + (nodesRef.current.length % 4) * 320, y: 110 + Math.floor(nodesRef.current.length / 4) * 230 };
+    const created = decorateNodeHandlers({
+      id: `${type}_${Date.now().toString(36)}`,
+      type,
+      position: { x: Math.round(fallbackPos.x), y: Math.round(fallbackPos.y) },
+      data: {
+        title: `${meta.label} ${sameTypeCount}`,
+        ratio: '16:9',
+        count: 1,
+        route: type === 'video' ? 'auto' : undefined,
+      },
+    });
+    setNodes((prev) => {
+      const next = [...prev, created];
+      nodesRef.current = next;
+      scheduleSave(next, edgesRef.current);
+      return next;
+    });
+    setSelectedId(created.id);
+    setAddMenuPos(null);
+  };
+
+  const handleArrangeByType = () => {
+    const buckets = {};
+    nodesRef.current.forEach((n) => {
+      const k = normalizeNodeKind(n.type);
+      buckets[k] = buckets[k] || [];
+      buckets[k].push(n);
+    });
+    const order = ['note', 'text', 'character', 'stage3d', 'image', 'video', 'audio', 'compose'];
+    const arranged = [];
+    let colIdx = 0;
+    for (const k of order) {
+      const list = buckets[k] || [];
+      if (list.length === 0) continue;
+      list.forEach((n, rowIdx) => {
+        arranged.push({ ...n, position: { x: 80 + colIdx * 350, y: 80 + rowIdx * 240 } });
+      });
+      colIdx++;
+    }
+    nodesRef.current = arranged;
+    setNodes(arranged);
+    scheduleSave(arranged, edgesRef.current);
+    setTimeout(() => rfInstance?.fitView?.({ padding: 0.2, duration: 280 }), 40);
+  };
+
+  const handleDeleteNode = (nodeId) => {
+    const bid = boardMetaRef.current?.id || 'default-board';
+    invalidateRunToken(bid, nodeId);
+    cancelledIdsRef.current.add(nodeId);
+    const deleting = nodesRef.current.find((n) => n.id === nodeId);
+    if (deleting?.data?.isBusy || deleting?.data?.status === 'running') {
+      try {
+        const cancelFn = window.zaowuAPI?.cancelInfiniteNode || window.zaowu?.cancelInfiniteNode;
+        Promise.resolve(cancelFn?.({ boardId: bid, nodeId })).catch(() => {});
+      } catch {}
+    }
+    setNodes((prev) => {
+      const next = prev.filter((n) => n.id !== nodeId);
+      nodesRef.current = next;
+      setEdges((eprev) => {
+        const enext = eprev.filter((e) => e.source !== nodeId && e.target !== nodeId);
+        edgesRef.current = enext;
+        scheduleSave(next, enext);
+        return enext;
+      });
+      return next;
+    });
+    if (selectedId === nodeId) setSelectedId('');
+  };
+
+  const handleStage3DCapture = async (startDataUrl, d3Meta) => {
+    if (!editing3dNodeId) return;
+    const s3dNode = nodesRef.current.find((n) => n.id === editing3dNodeId);
+    let savedStartPath = d3Meta?.startPngPath || '';
+    let savedEndPath = d3Meta?.endSnapshotPath || '';
+
+    if (!savedStartPath && startDataUrl && window.zaowuAPI?.saveInfiniteSnapshot) {
+      try {
+        const snapRes = await window.zaowuAPI.saveInfiniteSnapshot({
+          boardId: boardMetaRef.current.id,
+          nodeId: `${editing3dNodeId}_start`,
+          dataUrl: startDataUrl,
+        });
+        savedStartPath = snapRes?.path || '';
+      } catch {}
+    }
+
+    if (!savedEndPath && d3Meta?.endDataUrl && window.zaowuAPI?.saveInfiniteSnapshot) {
+      try {
+        const snapEndRes = await window.zaowuAPI.saveInfiniteSnapshot({
+          boardId: boardMetaRef.current.id,
+          nodeId: `${editing3dNodeId}_end`,
+          dataUrl: d3Meta.endDataUrl,
+        });
+        savedEndPath = snapEndRes?.path || '';
+      } catch {}
+    }
+
+    // 剥离大体积 DataURL 避免写入画板 JSON 造成膨胀
+    const {
+      startDataUrl: _sUrl,
+      endDataUrl: _eUrl,
+      exportError: _expErr,
+      ...cleanMeta
+    } = d3Meta || {};
+
+    patchNodeData(editing3dNodeId, {
+      ...cleanMeta,
+      startPngPath: savedStartPath,
+      endSnapshotPath: savedEndPath,
+      snapshotPath: savedStartPath || s3dNode?.data?.snapshotPath || '',
+      status: 'done',
+    });
+
+    // D-20：回传在无限画布并排新增首帧、尾帧、运镜预演视频卡并连线
+    if (s3dNode && !d3Meta?.webglFallbackOnly) {
+      const durStr = `${d3Meta?.durationSec || 4}.0s`;
+      const baseTitle = s3dNode.data?.title || '3D 机位';
+      const specs = [];
+      if (savedStartPath) {
+        specs.push({
+          type: 'image',
+          edgeLabel: '首帧',
+          data: {
+            title: `${baseTitle} · 首帧 0.0s`,
+            ratio: '16:9',
+            imagePath: savedStartPath,
+            badgeText: '3D 导演台首帧',
+            status: 'done',
+          },
+        });
+      }
+      if (savedEndPath) {
+        specs.push({
+          type: 'image',
+          edgeLabel: '尾帧',
+          data: {
+            title: `${baseTitle} · 尾帧 ${durStr}`,
+            ratio: '16:9',
+            imagePath: savedEndPath,
+            badgeText: '3D 导演台尾帧',
+            status: 'done',
+          },
+        });
+      }
+      if (d3Meta?.previsMp4Path) {
+        specs.push({
+          type: 'video',
+          edgeLabel: '运镜预演',
+          data: {
+            title: `${baseTitle} · 运镜预演`,
+            ratio: '16:9',
+            videoPath: d3Meta.previsMp4Path,
+            durationSec: d3Meta.durationSec || 4,
+            route: 'motion',
+            badgeText: '3D 导演台运镜 MP4',
+            status: 'done',
+          },
+        });
+      }
+      const created = appendSideCards(s3dNode, specs);
+      if (created.length > 0) {
+        setTimeout(() => {
+          rfInstanceRef.current?.fitView?.({ padding: 0.22, duration: 280 });
+        }, 90);
+      }
+    }
+  };
+
+  const renderedNodes = useMemo(() => {
+    const incomingMap = new Map();
+    edges.forEach((e) => {
+      if (!incomingMap.has(e.target)) incomingMap.set(e.target, []);
+      incomingMap.get(e.target).push(e.source);
+    });
+    const nodeById = new Map(nodes.map((n) => [n.id, n]));
+
+    return nodes.map((n) => {
+      const k = normalizeNodeKind(n.type);
+      const srcIds = incomingMap.get(n.id) || [];
+      const upNodes = srcIds
+        .map((sid) => nodeById.get(sid))
+        .filter(Boolean)
+        .slice()
+        .sort((a, b) => ((a.position?.y || 0) - (b.position?.y || 0)) || ((a.position?.x || 0) - (b.position?.x || 0)));
+      const upstreamImages = upNodes
+        .map((un) => {
+          const pathVal = getResultImage(un.data);
+          if (!pathVal) return null;
+          return {
+            nodeId: un.id,
+            title: un.data?.title || '上游画面',
+            path: pathVal,
+            kind: normalizeNodeKind(un.type),
+          };
+        })
+        .filter(Boolean);
+      const hasUpstreamVisual = upstreamImages.length > 0;
+      const upstreamVideoCount = upNodes.filter((un) => {
+        const uk = normalizeNodeKind(un.type);
+        return (uk === 'video' && Boolean(un.data?.videoPath))
+          || (uk === 'stage3d' && Boolean(un.data?.previsMp4Path));
+      }).length;
+      const upstreamAudioCount = upNodes.filter(
+        (un) => normalizeNodeKind(un.type) === 'audio' && Boolean(un.data?.audioPath),
+      ).length;
+      const effectiveVideoRoute = k === 'video'
+        ? resolveEffectiveVideoRoute({ nodeData: n.data, hasUpstreamVisual, appState })
+        : null;
+
+      return {
+        ...n,
+        data: {
+          ...n.data,
+          hasUpstreamVisual,
+          upstreamImages,
+          upstreamVideoCount,
+          upstreamAudioCount,
+          uiLanguage: uiPrefs?.language === 'en-US' ? 'en-US' : 'zh-CN',
+          ...(effectiveVideoRoute ? { effectiveVideoRoute } : {}),
+        },
+      };
+    });
+  }, [nodes, edges, appState, uiPrefs?.language]);
+
+  const selectedNode = useMemo(() => renderedNodes.find((n) => n.id === selectedId) || null, [renderedNodes, selectedId]);
+  const selectedKind = selectedNode ? normalizeNodeKind(selectedNode.type) : '';
+  const selectedNodeModelOptions = useMemo(
+    () => buildNodeModelOptions(selectedKind, appState, selectedNode?.data?.model || '', selectedNode?.data?.modelProviderId || ''),
+    [selectedKind, appState, selectedNode?.data?.model, selectedNode?.data?.modelProviderId],
+  );
+  const selectedEffectiveModel = selectedNode?.data?.model || getDefaultSlotModel(selectedKind, appState) || '';
+
+  useEffect(() => {
+    setCustomModelMode(false);
+    setCustomModelDraft('');
+  }, [selectedId]);
+
+  const viewerNode = useMemo(() => nodes.find((n) => n.id === viewerNodeId) || null, [nodes, viewerNodeId]);
+  const completedNodes = useMemo(
+    () => nodes.filter((n) => getResultImage(n.data) || n.data?.videoPath || n.data?.audioPath || n.data?.textResult),
+    [nodes],
+  );
+  const active3dNode = useMemo(() => nodes.find((n) => n.id === editing3dNodeId) || null, [nodes, editing3dNodeId]);
+  const renderedEdges = useMemo(() => {
+    const busyIds = new Set(
+      nodes
+        .filter((n) => n.data?.isBusy || n.data?.status === 'running' || n.data?.status === 'queued')
+        .map((n) => n.id),
+    );
+    return edges.map((e) => {
+      const isTargetBusy = busyIds.has(e.target);
+      return {
+        ...e,
+        className: isTargetBusy ? 'zw-edge-flow' : e.className,
+        animated: isTargetBusy,
+        style: isTargetBusy
+          ? { ...(e.style || {}), stroke: 'var(--accent)', strokeWidth: 2.5 }
+          : { ...(e.style || {}), stroke: 'var(--rf-edge)', strokeWidth: 1.7 },
+      };
+    });
+  }, [nodes, edges]);
+
+  const showDownloadToast = useCallback((toast) => {
+    if (downloadToastTimerRef.current) clearTimeout(downloadToastTimerRef.current);
+    setDownloadToast(toast);
+    if (toast) {
+      downloadToastTimerRef.current = setTimeout(() => {
+        setDownloadToast(null);
+      }, 4800);
+    }
+  }, []);
+
+  useEffect(() => () => {
+    if (downloadToastTimerRef.current) clearTimeout(downloadToastTimerRef.current);
+  }, []);
+
+  const triggerBrowserDownloadFallback = useCallback((href, filename) => {
+    try {
+      const a = document.createElement('a');
+      a.href = href;
+      a.download = filename || 'zaowu-export';
+      a.style.display = 'none';
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      return true;
+    } catch {
+      return false;
+    }
+  }, []);
+
+  const handleDownloadDirectFile = useCallback(async (filePath, suggestedName = '') => {
+    const isEnLang = uiPrefs?.language === 'en-US';
+    const cleanPath = String(filePath || '').trim();
+    if (!cleanPath) return;
+    if (window.zaowuAPI?.saveFileAs) {
+      const res = await window.zaowuAPI.saveFileAs({
+        filePath: cleanPath,
+        suggestedName,
+        language: isEnLang ? 'en-US' : 'zh-CN',
+      });
+      if (res?.canceled) return;
+      if (res?.ok) {
+        const displayName = res.fileName || suggestedName || 'file';
+        showDownloadToast({
+          kind: 'ok',
+          message: isEnLang ? `Saved to "${displayName}"` : `已保存到「${displayName}」`,
+          filePath: res.filePath || '',
+        });
+      } else {
+        showDownloadToast({
+          kind: 'err',
+          message: isEnLang
+            ? `Download failed: ${res?.error || 'unknown error'}`
+            : `下载失败：${res?.error || '未知错误'}`,
+          filePath: '',
+        });
+      }
+      return;
+    }
+    const ok = triggerBrowserDownloadFallback(toMediaUrl(cleanPath), suggestedName || 'zaowu-file');
+    if (ok) {
+      showDownloadToast({
+        kind: 'ok',
+        message: isEnLang ? 'Download started' : '已开始下载文件',
+        filePath: '',
+      });
+    }
+  }, [uiPrefs?.language, showDownloadToast, triggerBrowserDownloadFallback]);
+
+  const handleDownloadNode = useCallback(async (nodeOrId) => {
+    const isEnLang = uiPrefs?.language === 'en-US';
+    const node = typeof nodeOrId === 'string'
+      ? nodesRef.current.find((n) => n.id === nodeOrId)
+      : nodeOrId;
+    const dl = resolveNodeDownloadable(node);
+    if (!dl.canDownload) {
+      showDownloadToast({
+        kind: 'err',
+        message: isEnLang ? 'Nothing to download on this card yet' : '该卡片暂无可下载的文件',
+        filePath: '',
+      });
+      return;
+    }
+    if (window.zaowuAPI?.saveFileAs) {
+      const sourcePayload = dl.dataUrl
+        ? { dataUrl: dl.dataUrl }
+        : dl.remoteUrl
+          ? { remoteUrl: dl.remoteUrl }
+          : dl.filePath
+            ? { filePath: dl.filePath }
+            : { content: dl.textContent, defaultExt: '.md' };
+      const res = await window.zaowuAPI.saveFileAs({
+        ...sourcePayload,
+        suggestedName: dl.suggestedName,
+        language: isEnLang ? 'en-US' : 'zh-CN',
+      });
+      if (res?.canceled) {
+        showDownloadToast({
+          kind: 'info',
+          message: isEnLang ? 'Save canceled' : '已取消保存',
+          filePath: '',
+        });
+        return;
+      }
+      if (res?.ok) {
+        const displayName = res.fileName || dl.suggestedName || 'file';
+        showDownloadToast({
+          kind: 'ok',
+          message: isEnLang ? `Saved to "${displayName}"` : `已保存到「${displayName}」`,
+          filePath: res.filePath || '',
+        });
+      } else {
+        showDownloadToast({
+          kind: 'err',
+          message: isEnLang
+            ? `Download failed: ${res?.error || 'unknown error'}`
+            : `下载失败：${res?.error || '未知错误'}`,
+          filePath: '',
+        });
+      }
+      return;
+    }
+    if (dl.dataUrl) {
+      const extMatch = /^data:image\/([a-z0-9+.-]+);/i.exec(dl.dataUrl);
+      const ext = extMatch ? extMatch[1].replace('jpeg', 'jpg') : 'png';
+      const ok = triggerBrowserDownloadFallback(dl.dataUrl, `${dl.suggestedName || 'zaowu-image'}.${ext}`);
+      if (ok) {
+        showDownloadToast({
+          kind: 'ok',
+          message: isEnLang ? 'Image download started' : '已触发图片下载',
+          filePath: '',
+        });
+      }
+      return;
+    }
+    if (dl.remoteUrl) {
+      const ok = triggerBrowserDownloadFallback(dl.remoteUrl, dl.suggestedName || 'zaowu-download');
+      showDownloadToast({
+        kind: ok ? 'ok' : 'err',
+        message: ok
+          ? (isEnLang ? 'Download started' : '已开始下载文件')
+          : (isEnLang ? 'Download failed' : '下载失败'),
+        filePath: '',
+      });
+      return;
+    }
+    if (dl.filePath) {
+      triggerBrowserDownloadFallback(toMediaUrl(dl.filePath), dl.suggestedName || 'zaowu-file');
+    } else if (dl.textContent) {
+      const blob = new Blob([dl.textContent], { type: 'text/markdown;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      triggerBrowserDownloadFallback(url, `${dl.suggestedName || 'zaowu-note'}.md`);
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    }
+  }, [uiPrefs?.language, showDownloadToast, triggerBrowserDownloadFallback]);
+
+  const handleRevealNodeFile = useCallback((nodeOrId) => {
+    const node = typeof nodeOrId === 'string'
+      ? nodesRef.current.find((n) => n.id === nodeOrId)
+      : nodeOrId;
+    const dl = resolveNodeDownloadable(node);
+    if (dl.filePath && window.zaowuAPI?.showInFolder) {
+      window.zaowuAPI.showInFolder(dl.filePath);
+    }
+  }, []);
+
+  const clearSelection = () => {
+    try { window.getSelection?.()?.removeAllRanges?.(); } catch {}
+  };
+
+  return (
+    <div className="zw-pcard" onClick={() => { setCtxMenu(null); setAddMenuPos(null); }} onPointerDown={clearSelection}>
+      <BoardHeader
+        boardsList={boardsList}
+        boardMeta={boardMeta}
+        agentFocus={agentFocus}
+        renamingBoardId={renamingBoardId}
+        renameDraft={renameDraft}
+        setRenameDraft={setRenameDraft}
+        setRenamingBoardId={setRenamingBoardId}
+        onConfirmRename={handleRenameBoardConfirm}
+        onCreateNewBoard={() => {
+          flushSave();
+          const bid = `board_${Date.now().toString(36)}`;
+          const isEnLang = uiPrefs?.language === 'en-US';
+          const newMeta = { id: bid, title: `${isEnLang ? 'Canvas Board' : '新创作画板'} ${boardsList.length + 1}` };
+          setBoardMeta(newMeta);
+          boardMetaRef.current = newMeta;
+          nodesRef.current = [];
+          edgesRef.current = [];
+          setNodes([]);
+          setEdges([]);
+          scheduleSave([], []);
+          setBoardsList((prev) => [{ id: bid, title: newMeta.title, nodeCount: 0, updatedAt: new Date().toISOString() }, ...prev]);
+        }}
+        onLoadBoard={loadBoardById}
+        onDeleteBoard={handleDeleteBoardById}
+        followAgent={followAgent}
+        onToggleFollowAgent={onToggleFollowAgent}
+        drawerKind={drawerKind}
+        setDrawerKind={setDrawerKind}
+        completedCount={completedNodes.length}
+        maximized={maximized}
+        onToggleMax={onToggleMax}
+        isTriMode={isTriMode}
+        onClosePanel={onClosePanel}
+        drillContext={drillContext}
+        selectedNode={selectedNode}
+        onCommitToExpertNode={onCommitToExpertNode}
+        onClearDrill={onClearDrill}
+        language={uiPrefs?.language === 'en-US' ? 'en-US' : 'zh-CN'}
+      />
+
+      <div className="zw-pbody" onMouseDown={clearSelection} style={{ backgroundImage: 'radial-gradient(var(--line-strong) 1px, transparent 1px)', backgroundSize: '20px 20px' }}>
+        <ContextualHint
+          hintKey="m6-infinite-intro"
+          text="双击空白处新增节点 · 双击卡片标题重命名 · 连线后可共享上游参考与风格"
+          uiPrefs={uiPrefs}
+          onDismiss={onDismissHint}
+          onMuteAll={onMuteHints}
+        />
+
+        <ReactFlow
+          nodes={renderedNodes}
+          edges={renderedEdges}
+          nodeTypes={infNodeTypes}
+          onInit={(inst) => {
+            setRfInstance(inst);
+            setTimeout(() => inst.fitView?.({ padding: 0.2 }), 60);
+          }}
+          onMoveEnd={(_e, vp) => { if (vp?.zoom) setZoomPct(Math.round(vp.zoom * 100)); }}
+          onNodesChange={(changes) => {
+            const list = typeof changes?.toArray === 'function'
+              ? changes.toArray()
+              : (Array.isArray(changes) ? changes : []);
+            const removedIds = list
+              .filter((c) => c?.type === 'remove' && c?.id)
+              .map((c) => c.id);
+            if (removedIds.length > 0) {
+              removedIds.forEach((rid) => {
+                const target = nodesRef.current.find((n) => n.id === rid);
+                if (target?.data?.isBusy || target?.data?.status === 'running' || target?.data?.status === 'queued') {
+                  handleCancelNode(rid);
+                } else {
+                  const bid = boardMetaRef.current?.id || 'default-board';
+                  invalidateRunToken(bid, rid);
+                  cancelledIdsRef.current.add(rid);
+                }
+              });
+              if (removedIds.includes(selectedId)) {
+                setSelectedId('');
+              }
+            }
+            setNodes((prev) => {
+              const next = typeof changes?.applyTo === 'function' ? changes.applyTo(prev) : prev;
+              nodesRef.current = next;
+              scheduleSave(next, edgesRef.current);
+              return next;
+            });
+          }}
+          onEdgesChange={(changes) => {
+            setEdges((prev) => {
+              const next = typeof changes?.applyTo === 'function' ? changes.applyTo(prev) : prev;
+              edgesRef.current = next;
+              scheduleSave(nodesRef.current, next);
+              return next;
+            });
+          }}
+          onConnect={(params) => {
+            setEdges((prev) => {
+              const next = addEdge({ ...params, style: { stroke: 'var(--rf-edge)', strokeWidth: 1.7 } }, prev);
+              edgesRef.current = next;
+              scheduleSave(nodesRef.current, next);
+              return next;
+            });
+          }}
+          onNodeClick={(_e, node) => setSelectedId(node.id)}
+          onNodeDoubleClick={(_e, node) => {
+            if (normalizeNodeKind(node.type) === 'stage3d') setEditing3dNodeId(node.id);
+          }}
+          onDoubleClick={(e) => {
+            if (e.target.closest('.react-flow__node')) return;
+            const flowPos = rfInstance?.screenToFlowPosition ? rfInstance.screenToFlowPosition({ x: e.clientX, y: e.clientY }) : { x: 200, y: 160 };
+            setAddMenuPos({ x: Math.min(e.clientX, window.innerWidth - 260), y: Math.min(e.clientY, window.innerHeight - 360), flowPos });
+          }}
+          onNodeContextMenu={(e, node) => {
+            e.preventDefault();
+            setSelectedId(node.id);
+            setCtxMenu({ kind: 'node', nodeId: node.id, x: Math.min(e.clientX, Math.max(16, window.innerWidth - 240)), y: Math.min(e.clientY, Math.max(16, window.innerHeight - 310)) });
+          }}
+          onPaneContextMenu={(e) => {
+            e.preventDefault();
+            const flowPos = rfInstance?.screenToFlowPosition ? rfInstance.screenToFlowPosition({ x: e.clientX, y: e.clientY }) : { x: 200, y: 160 };
+            setCtxMenu({ kind: 'pane', flowPos, x: Math.min(e.clientX, window.innerWidth - 220), y: Math.min(e.clientY, window.innerHeight - 220) });
+          }}
+          onPaneClick={() => { setSelectedId(''); setCtxMenu(null); setAddMenuPos(null); }}
+          fitView
+          minZoom={0.25}
+          maxZoom={2}
+        >
+          <Background gap={22} size={1} color="var(--rf-grid)" />
+        </ReactFlow>
+
+        <PromptToolbar
+          selectedNode={selectedNode}
+          selectedKind={selectedKind}
+          appState={appState}
+          characterBank={characterBank}
+          setCharacterBank={setCharacterBank}
+          customModelMode={customModelMode}
+          setCustomModelMode={setCustomModelMode}
+          customModelDraft={customModelDraft}
+          setCustomModelDraft={setCustomModelDraft}
+          selectedEffectiveModel={selectedEffectiveModel}
+          selectedNodeModelOptions={selectedNodeModelOptions}
+          onEditStage3D={setEditing3dNodeId}
+          onAppendSideCards={appendSideCards}
+          onDeriveNextStep={(nid, actionKind) => deriveNextStepRef.current?.(nid, actionKind)}
+          onOpenViewer={setViewerNodeId}
+          onDownloadNode={handleDownloadNode}
+          onRevealNodeFile={handleRevealNodeFile}
+          onOpenSettings={onOpenSettings}
+          onPatchNodeData={patchNodeData}
+          onDeleteNode={handleDeleteNode}
+          onRunNode={(nid) => runNodeRef.current?.(nid)}
+          onCancelNode={handleCancelNode}
+          language={uiPrefs?.language === 'en-US' ? 'en-US' : 'zh-CN'}
+        />
+
+        <div className="zw-inf-tools-dock" onClick={(e) => e.stopPropagation()}>
+          <button
+            type="button"
+            title={uiPrefs?.language === 'en-US' ? 'Add Node' : '新增节点'}
+            onClick={(e) => {
+              const r = e.currentTarget.getBoundingClientRect();
+              setAddMenuPos({ x: r.left, y: Math.max(60, r.top - 320), flowPos: { x: 180, y: 140 } });
+            }}
+          >
+            <ZwIcon name="plus" size={13} />
+            <span>{uiPrefs?.language === 'en-US' ? 'Add Node' : '新增节点'}</span>
+          </button>
+          <button type="button" title={uiPrefs?.language === 'en-US' ? 'Arrange by Type' : '按类型整理'} onClick={handleArrangeByType}>
+            <ZwIcon name="layout-grid" size={13} />
+            <span>{uiPrefs?.language === 'en-US' ? 'Arrange' : '按类型整理'}</span>
+          </button>
+          <button type="button" title={uiPrefs?.language === 'en-US' ? 'Fit View' : '适应屏幕'} onClick={() => rfInstance?.fitView?.({ padding: 0.2, duration: 280 })}>
+            <ZwIcon name="crosshair" size={13} />
+            <span>{uiPrefs?.language === 'en-US' ? 'Fit' : '适应屏幕'}</span>
+          </button>
+          <button type="button" title={uiPrefs?.language === 'en-US' ? 'Zoom Out' : '缩小视图'} onClick={() => rfInstance?.zoomOut?.({ duration: 150 })}>
+            <ZwIcon name="zoom-out" size={13} />
+          </button>
+          <span className="zw-mono zw-num u-p0-4 u-fs11 u-c3">{zoomPct}%</span>
+          <button type="button" title={uiPrefs?.language === 'en-US' ? 'Zoom In' : '放大视图'} onClick={() => rfInstance?.zoomIn?.({ duration: 150 })}>
+            <ZwIcon name="zoom-in" size={13} />
+          </button>
+        </div>
+
+        <BoardFloatingMenus
+          addMenuPos={addMenuPos}
+          ctxMenu={ctxMenu}
+          nodes={nodes}
+          onAddNodeByType={handleAddNodeByType}
+          onArrangeByType={handleArrangeByType}
+          onEditStage3D={setEditing3dNodeId}
+          onOpenViewer={setViewerNodeId}
+          onDownloadNode={handleDownloadNode}
+          onRevealNodeFile={handleRevealNodeFile}
+          onRunNode={(nid) => runNodeRef.current?.(nid)}
+          onDeleteNode={handleDeleteNode}
+          onCloseCtx={() => setCtxMenu(null)}
+          language={uiPrefs?.language === 'en-US' ? 'en-US' : 'zh-CN'}
+        />
+
+        <AssetsAndBoardsDrawer
+          drawerKind={drawerKind}
+          drawerTab={drawerTab}
+          setDrawerKind={setDrawerKind}
+          setDrawerTab={setDrawerTab}
+          boardsList={boardsList}
+          boardMeta={boardMeta}
+          agentFocus={agentFocus}
+          characterBank={characterBank}
+          completedNodes={completedNodes}
+          onAppendSideCards={appendSideCards}
+          onLoadBoard={loadBoardById}
+          onStartRenameBoard={(b) => {
+            setRenameDraft(b.title || '');
+            setRenamingBoardId(b.id);
+            loadBoardById(b.id);
+          }}
+          onDeleteBoard={handleDeleteBoardById}
+          onFocusCompletedNode={(n) => {
+            setSelectedId(n.id);
+            rfInstance?.setCenter?.(n.position.x + 140, n.position.y + 80, { zoom: 1, duration: 250 });
+          }}
+          onDownloadNode={handleDownloadNode}
+          onDownloadFile={handleDownloadDirectFile}
+          language={uiPrefs?.language === 'en-US' ? 'en-US' : 'zh-CN'}
+        />
+
+        {downloadToast && (
+          <div
+            className={`zw-inf-toast ${downloadToast.kind === 'err' ? 'is-err' : (downloadToast.kind === 'info' ? 'is-info' : 'is-ok')}`}
+            role="status"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <ZwIcon name={downloadToast.kind === 'err' ? 'circle-x' : (downloadToast.kind === 'info' ? 'info' : 'circle-check')} size={14} />
+            <span className="zw-inf-toast-msg">{downloadToast.message}</span>
+            {downloadToast.filePath && window.zaowuAPI?.showInFolder && (
+              <button
+                type="button"
+                className="zw-btn sm ghost"
+                onClick={() => window.zaowuAPI.showInFolder(downloadToast.filePath)}
+              >
+                {uiPrefs?.language === 'en-US' ? 'Reveal' : '打开位置'}
+              </button>
+            )}
+            <button
+              type="button"
+              className="zw-ib"
+              aria-label={uiPrefs?.language === 'en-US' ? 'Close' : '关闭提示'}
+              onClick={() => showDownloadToast(null)}
+            >
+              <ZwIcon name="x" size={13} />
+            </button>
+          </div>
+        )}
+      </div>
+
+      <div className="zw-pfoot">
+        {uiPrefs?.language === 'en-US' ? (
+          <span><span className="zw-num">{nodes.length}</span> cards · <span className="zw-num">{edges.length}</span> edges</span>
+        ) : (
+          <span>共 <span className="zw-num">{nodes.length}</span> 张创作卡 · <span className="zw-num">{edges.length}</span> 条引用连线</span>
+        )}
+        {saveFailed && <span className="u-cerr u-ml10">{uiPrefs?.language === 'en-US' ? 'Failed to save board' : '画板保存失败，请检查磁盘空间或权限'}</span>}
+        <span className="sp" />
+        <span className="opt">{uiPrefs?.language === 'en-US' ? '7 card types for side-by-side generation' : '支持 7 类卡片独立生成并排对比'}</span>
+      </div>
+
+      <FullscreenNodeViewer
+        viewerNode={viewerNode}
+        onDownloadNode={handleDownloadNode}
+        onRevealNodeFile={handleRevealNodeFile}
+        language={uiPrefs?.language === 'en-US' ? 'en-US' : 'zh-CN'}
+        onClose={() => setViewerNodeId('')}
+      />
+
+      <Stage3DModal
+        open={Boolean(editing3dNodeId)}
+        data={active3dNode?.data}
+        onCaptureSnapshot={handleStage3DCapture}
+        onClose={() => setEditing3dNodeId('')}
+      />
+    </div>
+  );
+}

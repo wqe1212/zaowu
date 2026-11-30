@@ -1,0 +1,16 @@
+/* 离线内置字体（OFL 开源许可 · 零外网依赖） */
+@font-face {
+  font-family: 'Inter';
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+  src: local('Inter'), url('../assets/fonts/inter-var.woff') format('woff');
+}
+
+@font-face {
+  font-family: 'Geist Mono';
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+  src: local('Geist Mono'), url('../assets/fonts/geist-mono-var.woff') format('woff');
+}

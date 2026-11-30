@@ -1,0 +1,217 @@
+{
+  "schemaVersion": "1.0",
+  "meta": {
+    "id": "psa-short-classic",
+    "name": "公益短片 · 馆藏经典叙事 30 秒",
+    "category": "公益",
+    "version": "1.1.0",
+    "author": "公益影像档案馆",
+    "description": "对标《妈妈，洗脚》《筷子篇》等馆藏经典的克制叙事结构：日常细节开场 -> 无声情感转折 -> 留白收尾配温情字幕；脚本定稿后设审核与打回闭环。",
+    "tier": "free"
+  },
+  "inputs": [
+    {
+      "key": "topic",
+      "label": "公益主题",
+      "type": "text",
+      "placeholder": "例如：春运返乡路上给独居老人留一盏灯",
+      "required": true,
+      "defaultValue": "给独居父母多打一通三分钟的电话"
+    },
+    {
+      "key": "audience",
+      "label": "目标受众",
+      "type": "text",
+      "placeholder": "例如：在外工作的年轻人、高校师生",
+      "required": true,
+      "defaultValue": "在外打拼的上班族与青年子女"
+    },
+    {
+      "key": "durationSec",
+      "label": "目标时长",
+      "type": "select",
+      "options": [
+        "30 秒（6 镜头）",
+        "60 秒（10 镜头）",
+        "15 秒（4 镜头）"
+      ],
+      "required": true,
+      "defaultValue": "30 秒（6 镜头）"
+    },
+    {
+      "key": "referenceFilm",
+      "label": "对标馆藏经典",
+      "type": "select",
+      "options": [
+        "妈妈，洗脚（1999）",
+        "筷子篇（2014）",
+        "我不认识你，但我谢谢你"
+      ],
+      "required": false,
+      "defaultValue": "妈妈，洗脚（1999）"
+    },
+    {
+      "key": "extraNote",
+      "label": "画面忌讳或补充要求",
+      "type": "textarea",
+      "placeholder": "例如：不要说教口号、不要苦情煽泪、保留真实生活质感",
+      "required": false,
+      "defaultValue": "避免喊口号与说教旁白，用生活小物推进情绪"
+    }
+  ],
+  "nodes": [
+    {
+      "id": "n1_brief",
+      "title": "01 对话需求解析",
+      "kind": "input",
+      "slot": "llm",
+      "position": { "x": 40, "y": 60 },
+      "systemPrompt": "汇总用户输入的公益主题、受众、时长与禁忌要求，提炼为结构化创作简报。",
+      "inputMapping": [
+        { "key": "topic", "source": "{{inputs.topic}}" },
+        { "key": "audience", "source": "{{inputs.audience}}" },
+        { "key": "durationSec", "source": "{{inputs.durationSec}}" },
+        { "key": "extraNote", "source": "{{inputs.extraNote}}" }
+      ],
+      "outputSchema": [
+        { "key": "coreMessage", "label": "核心传递一句话", "type": "string" },
+        { "key": "tone", "label": "影像情绪基调", "type": "string" }
+      ],
+      "requiresReview": false
+    },
+    {
+      "id": "n2_benchmark",
+      "title": "02 馆藏母题对标",
+      "kind": "data",
+      "slot": "none",
+      "position": { "x": 360, "y": 60 },
+      "systemPrompt": "检索公益影像档案馆经典参考作品的幕次划分、核心道具与情绪转折点，生成叙事节奏骨架。",
+      "inputMapping": [
+        { "key": "referenceFilm", "source": "{{inputs.referenceFilm}}" },
+        { "key": "coreMessage", "source": "{{n1_brief.coreMessage}}" }
+      ],
+      "outputSchema": [
+        { "key": "propAnchor", "label": "核心情感道具", "type": "string" },
+        { "key": "beatSheet", "label": "节奏拍点列表", "type": "array" }
+      ],
+      "requiresReview": false
+    },
+    {
+      "id": "n3_director",
+      "title": "03 导演三幕拆戏",
+      "kind": "llm",
+      "slot": "llm",
+      "position": { "x": 680, "y": 60 },
+      "systemPrompt": "你是一位克制而细腻的中国公益广告导演。请基于创作简报与馆藏节奏骨架，写出一支符合目标时长的三幕式短片大纲：第一幕建立平凡日常，第二幕通过无声行动制造微妙错位，第三幕用一个克制的动作完成情感闭环，最后一句留白文案收束。严禁出现高音喊口号、说教字幕或虚假煽情。",
+      "inputMapping": [
+        { "key": "brief", "source": "{{n1_brief}}" },
+        { "key": "benchmark", "source": "{{n2_benchmark}}" }
+      ],
+      "outputSchema": [
+        { "key": "title", "label": "片名", "type": "string" },
+        { "key": "acts", "label": "三幕故事梗概", "type": "array" },
+        { "key": "endingLine", "label": "结尾留白文案", "type": "string" }
+      ],
+      "requiresReview": false
+    },
+    {
+      "id": "n3b_script_review",
+      "title": "04 三幕脚本审校卡点",
+      "roleLabel": "总编导审核",
+      "kind": "review",
+      "slot": "none",
+      "position": { "x": 1000, "y": 60 },
+      "systemPrompt": "在生图与配音前审核三幕脚本大纲与结尾留白文案，不满意可带修改意见退回「03 导演三幕拆戏」重做。",
+      "inputMapping": [
+        { "key": "title", "source": "{{n3_director.title}}" },
+        { "key": "acts", "source": "{{n3_director.acts}}" },
+        { "key": "endingLine", "source": "{{n3_director.endingLine}}" }
+      ],
+      "outputSchema": [
+        { "key": "title", "label": "审定片名", "type": "string" },
+        { "key": "acts", "label": "审定三幕梗概", "type": "array" },
+        { "key": "endingLine", "label": "审定留白文案", "type": "string" }
+      ],
+      "requiresReview": true
+    },
+    {
+      "id": "n4_character",
+      "title": "05 角色与道具设定",
+      "kind": "image",
+      "slot": "image",
+      "position": { "x": 160, "y": 330 },
+      "systemPrompt": "根据导演大纲，为片中核心人物生成统一外观设定与三视图提示词（包含年龄、衣着纹理、光线质感与核心生活道具特写描述），保证后续所有分镜画风与人物面孔一致。",
+      "inputMapping": [
+        { "key": "acts", "source": "{{n3_director.acts}}" },
+        { "key": "propAnchor", "source": "{{n2_benchmark.propAnchor}}" }
+      ],
+      "outputSchema": [
+        { "key": "characterBible", "label": "角色一致设定描述", "type": "string" },
+        { "key": "turnaroundPrompt", "label": "三视图生图提示词", "type": "string" }
+      ],
+      "requiresReview": false
+    },
+    {
+      "id": "n5_storyboard",
+      "title": "06 分镜故事板矩阵",
+      "kind": "llm",
+      "slot": "llm",
+      "position": { "x": 500, "y": 330 },
+      "systemPrompt": "把导演大纲拆解为逐镜分镜表：每镜输出景别（特写/中景/全景）、时长（秒）、运镜方式、画面提示词（严格继承角色一致设定）、同期环境音与旁白台词。控制总时长贴合目标成片时长。",
+      "inputMapping": [
+        { "key": "acts", "source": "{{n3_director.acts}}" },
+        { "key": "characterBible", "source": "{{n4_character.characterBible}}" }
+      ],
+      "outputSchema": [
+        { "key": "shots", "label": "分镜卡片数组", "type": "array" }
+      ],
+      "requiresReview": true
+    },
+    {
+      "id": "n6_voice",
+      "title": "07 温情配音与字幕",
+      "kind": "tts",
+      "slot": "tts",
+      "position": { "x": 840, "y": 330 },
+      "systemPrompt": "将分镜旁白整理为自然的口语断句与时间轴，默认采用温和不煽情的中文语音节奏，并生成标准 WebVTT 中文字幕轨。",
+      "inputMapping": [
+        { "key": "shots", "source": "{{n5_storyboard.shots}}" },
+        { "key": "endingLine", "source": "{{n3_director.endingLine}}" }
+      ],
+      "outputSchema": [
+        { "key": "voiceTracks", "label": "音频切片列表", "type": "array" },
+        { "key": "vttText", "label": "WebVTT 字幕正文", "type": "string" }
+      ],
+      "requiresReview": false
+    },
+    {
+      "id": "n7_compose",
+      "title": "08 本地 1080P 成片合成",
+      "kind": "compose",
+      "slot": "none",
+      "position": { "x": 1160, "y": 330 },
+      "systemPrompt": "调用本机 FFmpeg 按分镜时长拼接画面或动态视频片段，混入人声旁白与轻柔环境音，压制可切换中文字幕，输出 1080P 无水印 MP4 成片与拍摄通告单。",
+      "inputMapping": [
+        { "key": "shots", "source": "{{n5_storyboard.shots}}" },
+        { "key": "voiceTracks", "source": "{{n6_voice.voiceTracks}}" },
+        { "key": "vttText", "source": "{{n6_voice.vttText}}" }
+      ],
+      "outputSchema": [
+        { "key": "mp4Path", "label": "成片 MP4 路径", "type": "string" },
+        { "key": "callSheetPath", "label": "拍摄通告单（HTML）路径", "type": "string" }
+      ],
+      "requiresReview": false
+    }
+  ],
+  "edges": [
+    { "id": "e1", "source": "n1_brief", "target": "n2_benchmark", "label": "简报", "edgeType": "flow" },
+    { "id": "e2", "source": "n2_benchmark", "target": "n3_director", "label": "节奏骨架", "edgeType": "flow" },
+    { "id": "e3", "source": "n3_director", "target": "n3b_script_review", "label": "脚本送审", "edgeType": "flow" },
+    { "id": "e_reject_script", "source": "n3b_script_review", "target": "n3_director", "label": "退回重写三幕脚本", "edgeType": "reject", "maxRetries": 2 },
+    { "id": "e4", "source": "n3b_script_review", "target": "n4_character", "label": "人物定调", "edgeType": "flow" },
+    { "id": "e5", "source": "n4_character", "target": "n5_storyboard", "label": "锁脸设定", "edgeType": "flow" },
+    { "id": "e_reject_storyboard", "source": "n5_storyboard", "target": "n3_director", "label": "退回重定脚本与分镜", "edgeType": "reject", "maxRetries": 2 },
+    { "id": "e6", "source": "n5_storyboard", "target": "n6_voice", "label": "分镜台词", "edgeType": "flow" },
+    { "id": "e7", "source": "n6_voice", "target": "n7_compose", "label": "音轨与字幕", "edgeType": "flow" }
+  ]
+}

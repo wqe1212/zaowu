@@ -1,0 +1,1068 @@
+'use strict';
+/**
+ * Electron 主进程入口：安全协议、离屏电影分镜帧渲染、密钥加解密与全链路 IPC 调度。
+ */
+const { app, BrowserWindow, ipcMain, safeStorage, shell, dialog, protocol, net, clipboard, session } = require('electron');
+const os = require('os');
+const path = require('path');
+const fs = require('fs');
+const { pathToFileURL } = require('url');
+const { toSizedPng, renderHtmlToPngWithWindow } = require('./services/html-renderer.cjs');
+
+const gift = require('../shared/giftcode.cjs');
+const schema = require('../shared/sop-schema.cjs');
+const { topoSortNodes, sliceSubgraphFrom } = require('../shared/template-engine.cjs');
+const configStore = require('./services/config-store.cjs');
+const modelHub = require('./services/model-hub.cjs');
+const acpRegistry = require('./services/acp-registry.cjs');
+const acpClient = require('./services/acp-client.cjs');
+const modelCapabilities = require('./services/model-capabilities.cjs');
+const quotaProbe = require('./services/quota-probe.cjs');
+const usageLedger = require('./services/usage-ledger.cjs');
+const cliBridge = require('./services/cli-subscription-bridge.cjs');
+const sopRepo = require('./services/sop-repo.cjs');
+const workflowRunner = require('./services/workflow-runner.cjs');
+const ffmpegFinder = require('./services/ffmpeg-finder.cjs');
+const infiniteBoardRepo = require('./services/infinite-board-repo.cjs');
+const infiniteRunner = require('./services/infinite-runner.cjs');
+const architectDirector = require('./services/architect-director.cjs');
+const contextIngest = require('./services/context-ingest.cjs');
+const textCreativeEngine = require('./services/text-creative-engine.cjs');
+const extensionHost = require('./services/extension-host.cjs');
+const sopMarketplace = require('./services/sop-marketplace.cjs');
+const sessionStore = require('./services/session-store.cjs');
+const projectStore = require('./services/project-store.cjs');
+const { createRunHistoryStore } = require('./services/run-history-store.cjs');
+const { createCommandBus } = require('./services/command-bus.cjs');
+const { createM2CommandHandlers } = require('./services/command-handlers.cjs');
+const { createAgentOrchestrator, getAgentToolsCatalog } = require('./services/agent-orchestrator.cjs');
+const { createLanHostManager, discoverLanRooms } = require('./services/collab-host.cjs');
+const { createCollabClient } = require('./services/collab-client.cjs');
+const outputPaths = require('./services/output-paths.cjs');
+const { createLocalTranslatorEngine } = require('./services/local-translator-engine.cjs');
+const { createBatchManager } = require('./services/batch-runner.cjs');
+const { registerExtIpc } = require('./ipc/ext.cjs');
+const { registerSessionsIpc } = require('./ipc/sessions.cjs');
+const { registerConfigIpc } = require('./ipc/config.cjs');
+const { registerSopIpc } = require('./ipc/sop.cjs');
+const { registerInfiniteIpc } = require('./ipc/infinite.cjs');
+const { registerCollabIpc } = require('./ipc/collab.cjs');
+const { registerRunIpc } = require('./ipc/run.cjs');
+const { registerMediaIpc } = require('./ipc/media.cjs');
+
+// U203 便携模式：必须在任何 app.getPath('userData') 与单实例锁之前重定向用户数据目录
+if (process.env.PORTABLE_EXECUTABLE_DIR) {
+  app.setPath('userData', path.join(process.env.PORTABLE_EXECUTABLE_DIR, 'ZaoWuData'));
+}
+const customDataArg = process.argv.find((a) => a.startsWith('--user-data-dir='));
+if (customDataArg) {
+  const dir = path.resolve(customDataArg.slice('--user-data-dir='.length));
+  app.setPath('userData', dir);
+}
+
+const activeRuns = new Map();
+const batchManager = createBatchManager();
+const mediaAllowlist = outputPaths.createMediaAllowlist();
+const ALLOWED_MEDIA_EXT = /\.(mp4|webm|mov|png|jpe?g|webp|wav|mp3|vtt|srt|glb|gltf|obj|fbx)$/i;
+const ALLOWED_ARTIFACT_SAVE_EXT = new Set(['.md', '.txt', '.json', '.html', '.vtt', '.srt', '.csv']);
+const ALLOWED_MAIN_PERMISSIONS = new Set([
+  'clipboard-read',
+  'clipboard-sanitized-write',
+  'media',
+  'fullscreen',
+]);
+
+const lanHost = createLanHostManager({
+  getUserDataDir: () => app.getPath('userData'),
+});
+const collabClient = createCollabClient({
+  onEvent: (ev) => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('collab:event', ev);
+    }
+  },
+});
+
+protocol.registerSchemesAsPrivileged([
+  {
+    scheme: 'zaowu-media',
+    privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true },
+  },
+]);
+
+let mainWindow = null;
+let localTranslatorEngine = null;
+
+// 同一份用户数据目录只允许开一个实例：两个实例同时写配置与会话文件会互相覆盖。
+// 这段必须放在上面处理 --user-data-dir 之后，这样指定了不同数据目录的实例（开发调试、自动化验收）仍然可以并行。
+const hasInstanceLock = app.requestSingleInstanceLock();
+if (!hasInstanceLock) {
+  app.quit();
+} else {
+  app.on('second-instance', () => {
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    mainWindow.focus();
+  });
+}
+
+function getConfigPath() {
+  return path.join(app.getPath('userData'), 'zaowu-config.json');
+}
+
+function getUserWorkflowsDir() {
+  return path.join(app.getPath('userData'), 'workflows');
+}
+
+function getDefaultOutputBaseDir() {
+  return path.join(app.getPath('userData'), 'outputs');
+}
+
+function getOutputBaseDir() {
+  const userDataDir = app.getPath('userData');
+  const storagePrefs = outputPaths.loadStoragePrefs(userDataDir);
+  return outputPaths.getOutputBaseDir({
+    config: storagePrefs,
+    defaultBaseDir: getDefaultOutputBaseDir(),
+  });
+}
+
+function allowMediaRoot(dirOrFile) {
+  return mediaAllowlist.allowMediaRoot(dirOrFile);
+}
+
+function allowMediaPathsFromObject(obj) {
+  return mediaAllowlist.allowMediaPathsFromObject(obj);
+}
+
+function syncBaseMediaRoots() {
+  try {
+    const userDataDir = app.getPath('userData');
+    mediaAllowlist.allowMediaRoot(userDataDir);
+    mediaAllowlist.allowMediaRoot(getDefaultOutputBaseDir());
+    mediaAllowlist.allowMediaRoot(getOutputBaseDir());
+    mediaAllowlist.allowMediaRoot(getInfiniteBoardsDir());
+    mediaAllowlist.allowMediaRoot(getSeedWorkflowsDir());
+    const storagePrefs = outputPaths.loadStoragePrefs(userDataDir);
+    for (const oldDir of storagePrefs.legacyOutputBaseDirs || []) {
+      mediaAllowlist.allowMediaRoot(oldDir);
+    }
+  } catch {
+    // 忽略启动早期目录同步异常
+  }
+}
+
+function getInfiniteBoardsDir() {
+  return path.join(app.getPath('userData'), 'infinite-boards');
+}
+
+function getExtensionsDir() {
+  return path.join(app.getPath('userData'), 'extensions');
+}
+
+function getSessionsDir() {
+  return path.join(app.getPath('userData'), 'sessions');
+}
+
+function getProjectsDir() {
+  return path.join(app.getPath('userData'), 'projects');
+}
+
+function getRunsDir() {
+  return path.join(app.getPath('userData'), 'runs');
+}
+
+function isPathInsideDir(baseDir, targetPath) {
+  if (!baseDir || !targetPath) return false;
+  const rel = path.relative(path.resolve(baseDir), path.resolve(targetPath));
+  return rel !== '' ? !rel.startsWith('..') && !path.isAbsolute(rel) : true;
+}
+
+function resolvePathWithExistingAncestor(targetPath) {
+  const resolved = path.resolve(targetPath);
+  const parts = [];
+  let cur = resolved;
+  while (cur && !fs.existsSync(cur)) {
+    const parent = path.dirname(cur);
+    if (parent === cur) break;
+    parts.unshift(path.basename(cur));
+    cur = parent;
+  }
+  try {
+    const realBase = fs.existsSync(cur) ? fs.realpathSync(cur) : cur;
+    return parts.length > 0 ? path.join(realBase, ...parts) : realBase;
+  } catch {
+    return resolved;
+  }
+}
+
+function resolveRealDir(dirPath) {
+  const resolved = path.resolve(dirPath);
+  try {
+    if (fs.existsSync(resolved)) return fs.realpathSync(resolved);
+  } catch {}
+  return resolvePathWithExistingAncestor(resolved);
+}
+
+function inferStyleImageLabel(fileName = '') {
+  const base = path.basename(String(fileName || ''), path.extname(String(fileName || '')));
+  if (/style_A/i.test(base)) return '方案 A · 深色科技胶片';
+  if (/style_B/i.test(base)) return '方案 B · 极简工程蓝图';
+  if (/style_C/i.test(base)) return '方案 C · 暖色手作质感';
+  return base || '视觉样张';
+}
+
+function enrichMessageArtifacts(msg, outputBaseDir) {
+  if (!msg || msg.role !== 'assistant') return msg;
+  const dirsToScan = new Set();
+  const addDirFromPath = (p) => {
+    if (!p || typeof p !== 'string') return;
+    const norm = p.replace(/\//g, path.sep);
+    const m = /(.*[\\/]agent-[^\\/]+)(?:[\\/]|$)/i.exec(norm);
+    if (m && fs.existsSync(m[1])) {
+      dirsToScan.add(path.resolve(m[1]));
+      return;
+    }
+    const dir = path.dirname(norm);
+    if (/agent-/i.test(path.basename(dir)) && fs.existsSync(dir)) {
+      dirsToScan.add(path.resolve(dir));
+    }
+  };
+
+  if (msg.mediaArtifact?.pngPath) addDirFromPath(msg.mediaArtifact.pngPath);
+  if (Array.isArray(msg.mediaArtifact?.images)) {
+    msg.mediaArtifact.images.forEach((im) => addDirFromPath(im?.path));
+  }
+  if (Array.isArray(msg.mediaArtifact?.files)) {
+    msg.mediaArtifact.files.forEach((f) => addDirFromPath(f?.filePath));
+  }
+  if (Array.isArray(msg.toolSteps)) {
+    msg.toolSteps.forEach((st) => {
+      addDirFromPath(st?.summary);
+      addDirFromPath(st?.thoughtSummary);
+    });
+  }
+
+  if (dirsToScan.size === 0) return msg;
+
+  const imagesMap = new Map();
+  const filesMap = new Map();
+
+  if (Array.isArray(msg.mediaArtifact?.images)) {
+    for (const im of msg.mediaArtifact.images) {
+      if (im?.path && fs.existsSync(im.path)) imagesMap.set(path.resolve(im.path), im);
+    }
+  }
+  if (Array.isArray(msg.mediaArtifact?.files)) {
+    for (const f of msg.mediaArtifact.files) {
+      if (f?.filePath && fs.existsSync(f.filePath)) filesMap.set(path.resolve(f.filePath), f);
+    }
+  }
+
+  for (const dir of dirsToScan) {
+    if (outputBaseDir && !isPathInsideDir(outputBaseDir, dir)) continue;
+    try {
+      const entries = fs.readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
+      for (const ent of entries) {
+        const full = path.join(dir, ent.name);
+        if (ent.isFile() && /\.(png|jpe?g|webp)$/i.test(ent.name)) {
+          if (!imagesMap.has(full)) {
+            imagesMap.set(full, {
+              path: full,
+              fileName: ent.name,
+              label: inferStyleImageLabel(ent.name),
+            });
+          }
+        } else if (ent.isFile() && /\.(md|txt|json|vtt|srt|csv)$/i.test(ent.name)) {
+          if (!filesMap.has(full)) {
+            filesMap.set(full, {
+              filePath: full,
+              fileName: ent.name,
+              relPath: ent.name,
+              ext: path.extname(ent.name).toLowerCase(),
+              sizeBytes: fs.statSync(full).size,
+            });
+          }
+        } else if (ent.isDirectory() && /^(deliverables|docs|scripts|outputs)$/i.test(ent.name)) {
+          const subEntries = fs.readdirSync(full, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
+          for (const sub of subEntries) {
+            if (!sub.isFile() || !/\.(md|txt|json|html|vtt|srt|csv)$/i.test(sub.name)) continue;
+            const subFull = path.join(full, sub.name);
+            if (!filesMap.has(subFull)) {
+              filesMap.set(subFull, {
+                filePath: subFull,
+                fileName: sub.name,
+                relPath: `${ent.name}/${sub.name}`,
+                ext: path.extname(sub.name).toLowerCase(),
+                sizeBytes: fs.statSync(subFull).size,
+              });
+            }
+          }
+        }
+      }
+    } catch {
+      // 忽略单目录扫描异常
+    }
+  }
+
+  const images = Array.from(imagesMap.values());
+  const files = Array.from(filesMap.values());
+  if (images.length === 0 && files.length === 0) return msg;
+
+  return {
+    ...msg,
+    mediaArtifact: {
+      ...(msg.mediaArtifact || {}),
+      ...(images.length > 0 ? { pngPath: msg.mediaArtifact?.pngPath || images[0].path, images } : {}),
+      ...(files.length > 0 ? { files } : {}),
+    },
+  };
+}
+
+function enrichSessionPayload(payload, outputBaseDir) {
+  if (!payload || !Array.isArray(payload.messages)) return payload;
+  return {
+    ...payload,
+    messages: payload.messages.map((m) => enrichMessageArtifacts(m, outputBaseDir)),
+  };
+}
+
+let projectsBootstrapped = false;
+function ensureProjectsBootstrapped() {
+  if (projectsBootstrapped) return;
+  projectsBootstrapped = true;
+  try {
+    projectStore.ensureMigrated({
+      projectsDir: getProjectsDir(),
+      sessionsDir: getSessionsDir(),
+      boardsDir: getInfiniteBoardsDir(),
+    });
+  } catch {
+    // 忽略初次启动前的目录检测异常
+  }
+}
+
+function applyThemeOverlay(payload = {}) {
+  const isDark = Boolean(payload?.dark || payload?.theme === 'dark');
+  try {
+    if (mainWindow && !mainWindow.isDestroyed() && typeof mainWindow.setTitleBarOverlay === 'function') {
+      mainWindow.setTitleBarOverlay({
+        color: isDark ? '#16171A' : '#F6F6F4',
+        symbolColor: isDark ? '#EDEDEF' : '#18181B',
+        height: 44,
+      });
+    }
+  } catch {}
+  return { ok: true, isDark };
+}
+
+function getFeishuConfig() {
+  const cfgPath = getConfigPath();
+  const cfg = configStore.loadRawConfig(cfgPath);
+  return {
+    appId: cfg.feishu?.appId || '',
+    appSecret: configStore.resolveFeishuSecret(cfgPath, '', cryptoCodec),
+  };
+}
+
+function getSeedWorkflowsDir() {
+  if (app.isPackaged) {
+    return path.join(process.resourcesPath, 'workflows');
+  }
+  return path.resolve(__dirname, '../workflows');
+}
+
+const cryptoCodec = {
+  isAvailable: () => {
+    try { return safeStorage.isEncryptionAvailable(); } catch { return false; }
+  },
+  encrypt: (plain) => safeStorage.encryptString(plain).toString('base64'),
+  decrypt: (cipherB64) => safeStorage.decryptString(Buffer.from(cipherB64, 'base64')),
+};
+
+function getFfmpegInfo() {
+  const cfg = configStore.loadRawConfig(getConfigPath());
+  try {
+    if (!process.env.ZAOWU_USER_DATA_DIR) {
+      process.env.ZAOWU_USER_DATA_DIR = app.getPath('userData');
+    }
+  } catch {}
+  return ffmpegFinder.detectFfmpeg(cfg.ffmpegPath || '');
+}
+
+function getRuntimeProvider() {
+  const cfgPath = getConfigPath();
+  const userDataDir = app.getPath('userData');
+  const llmRt = configStore.resolveProviderRuntimeConfig(cfgPath, { slot: 'llm', codec: cryptoCodec, userDataDir });
+  const fbRt = configStore.resolveProviderRuntimeConfig(cfgPath, { slot: 'fallbackLlm', codec: cryptoCodec, userDataDir });
+  const imgRt = configStore.resolveProviderRuntimeConfig(cfgPath, { slot: 'image', codec: cryptoCodec, userDataDir });
+  const vidRt = configStore.resolveProviderRuntimeConfig(cfgPath, { slot: 'video', codec: cryptoCodec, userDataDir });
+  return {
+    providerId: llmRt.providerId,
+    providerType: llmRt.providerType,
+    providerName: llmRt.providerName,
+    baseUrl: llmRt.baseUrl,
+    apiProtocol: llmRt.apiProtocol || 'auto',
+    customChatPath: llmRt.customChatPath || '',
+    customHeaders: llmRt.customHeaders || '',
+    apiKey: llmRt.apiKey || '',
+    acpAgentId: llmRt.acpAgentId || '',
+    binaryPath: llmRt.binaryPath || '',
+    acpArgs: Array.isArray(llmRt.acpArgs) ? llmRt.acpArgs : [],
+    thoughtLevel: llmRt.thoughtLevel || '',
+    thoughtCache: llmRt.thoughtCache || {},
+    llmModel: llmRt.modelId || '',
+    workerLlmModel: fbRt.modelId || '',
+    fallbackLlm: fbRt.modelId ? fbRt : null,
+    imageModel: imgRt.modelId || '',
+    imageProviderId: imgRt.providerId || '',
+    imageBaseUrl: imgRt.baseUrl || '',
+    imageApiKey: imgRt.apiKey || '',
+    imageCustomHeaders: imgRt.customHeaders || '',
+    imageApiProtocol: imgRt.apiProtocol || 'auto',
+    videoModel: vidRt.modelId || '',
+    videoProviderId: vidRt.providerId || '',
+    videoBaseUrl: vidRt.baseUrl || '',
+    videoApiKey: vidRt.apiKey || '',
+    videoCustomHeaders: vidRt.customHeaders || '',
+    videoApiProtocol: vidRt.apiProtocol || 'auto',
+    userDataDir,
+  };
+}
+
+function resolveNodeProviderConfig({ kind = 'image', model = '', modelProviderId = '' } = {}) {
+  const cfgPath = getConfigPath();
+  const userDataDir = app.getPath('userData');
+  return configStore.resolveProviderForMediaNode(cfgPath, {
+    kind,
+    model,
+    modelProviderId,
+    codec: cryptoCodec,
+    userDataDir,
+  });
+}
+
+function getPublicAppState() {
+  ensureProjectsBootstrapped();
+  const cfg = configStore.loadRawConfig(getConfigPath());
+  const pub = configStore.toPublicState(cfg, cryptoCodec.isAvailable());
+  const permMode = cfg.uiPrefs?.agentPrefs?.permissionMode || 'auto';
+  const defaultChatMode = cfg.uiPrefs?.agentPrefs?.chatMode || 'agent';
+  const ffInfo = getFfmpegInfo();
+  const userDataDir = app.getPath('userData');
+  const storagePrefs = outputPaths.loadStoragePrefs(userDataDir);
+  const currentOutputBaseDir = getOutputBaseDir();
+  const defaultOutputBaseDir = getDefaultOutputBaseDir();
+  const ffmpegRecommendedDir = path.join(userDataDir, 'bin');
+  const ffmpegRecommendedPath = path.join(ffmpegRecommendedDir, process.platform === 'win32' ? 'ffmpeg.exe' : 'ffmpeg');
+  const usageSummary = usageLedger.getUsageSummary(userDataDir);
+  return {
+    ...pub,
+    userDataDir,
+    userWorkflowsDir: getUserWorkflowsDir(),
+    seedWorkflowsDir: getSeedWorkflowsDir(),
+    outputBaseDir: currentOutputBaseDir,
+    defaultOutputBaseDir,
+    customOutputBaseDir: storagePrefs.outputBaseDir || '',
+    legacyOutputBaseDirs: storagePrefs.legacyOutputBaseDirs || [],
+    ffmpegRecommendedDir,
+    ffmpegRecommendedPath,
+    extensionsDir: getExtensionsDir(),
+    projectsDir: getProjectsDir(),
+    projects: projectStore.listProjects(getProjectsDir()),
+    extensions: extensionHost.listExtensions(getExtensionsDir()),
+    agentTools: getAgentToolsCatalog(permMode, {
+      providerConfig: getRuntimeProvider(),
+      outputBaseDir: currentOutputBaseDir,
+      chatMode: defaultChatMode,
+    }),
+    ffmpeg: ffInfo,
+    usageSummary,
+    appVersion: app.getVersion(),
+  };
+}
+
+/** 离屏利用 Chromium 渲染高清晰度中文电影分镜卡 PNG（临时文件 + loadFile，杜绝 data URL 长度截断乱码） */
+async function renderHtmlToPng(html, outPngPath, width = 1920, height = 1080) {
+  return renderHtmlToPngWithWindow(html, outPngPath, width, height, {
+    BrowserWindow,
+    fs,
+    os,
+    path,
+  });
+}
+
+/** 离屏浏览器抓取网页正文与实景高清截图（零额外浏览器依赖，直接复用 Electron Chromium） */
+async function captureWebPage(url, outDir = '') {
+  const win = new BrowserWindow({
+    show: false,
+    width: 1440,
+    height: 900,
+    useContentSize: true,
+    backgroundColor: '#FFFFFF',
+    webPreferences: {
+      offscreen: true,
+      nodeIntegration: false,
+      contextIsolation: true,
+    },
+  });
+  try {
+    await Promise.race([
+      win.loadURL(url, { userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36' }),
+      new Promise((_, reject) => setTimeout(() => reject(new Error(`加载网页超时（30s）：${url}`)), 30000)),
+    ]);
+    await new Promise((r) => setTimeout(r, 1400));
+    const extracted = await win.webContents.executeJavaScript(`(() => {
+      return {
+        title: document.title || '',
+        text: (document.body && document.body.innerText) ? document.body.innerText : '',
+      };
+    })()`).catch(() => ({ title: url, text: '' }));
+    const screenshots = [];
+    if (outDir) {
+      fs.mkdirSync(outDir, { recursive: true });
+      const shotPath = path.join(outDir, `web-${Date.now().toString(36)}.png`);
+      const img = await win.webContents.capturePage();
+      fs.writeFileSync(shotPath, toSizedPng(img, 1440, 900));
+      screenshots.push(shotPath);
+    }
+    return { title: extracted.title || url, text: extracted.text || '', screenshots };
+  } finally {
+    if (!win.isDestroyed()) win.destroy();
+  }
+}
+
+/** 离屏逐帧推进文本大模型编写的 HTML5/CSS/SVG 动画，导出连续 PNG 序列喂给 FFmpeg 压制 1080P MP4 */
+async function captureAnimationFrames(html, { width = 1920, height = 1080, durationSec = 6, fps = 15, outDir, onProgress = null }) {
+  fs.mkdirSync(outDir, { recursive: true });
+  const totalFrames = Math.max(2, Math.round(durationSec * fps));
+  const win = new BrowserWindow({
+    show: false,
+    width,
+    height,
+    useContentSize: true,
+    backgroundColor: '#0B0F17',
+    webPreferences: {
+      offscreen: true,
+      nodeIntegration: false,
+      contextIsolation: true,
+    },
+  });
+  try {
+    const tmpHtml = path.join(outDir, '_anim.html');
+    fs.writeFileSync(tmpHtml, html, 'utf8');
+    await win.loadFile(tmpHtml);
+    await new Promise((r) => setTimeout(r, 80));
+    await win.webContents.executeJavaScript(`(() => {
+      try {
+        if (typeof document.getAnimations === 'function') {
+          for (const anim of document.getAnimations()) {
+            try { anim.pause(); anim.currentTime = 0; } catch {}
+          }
+        }
+      } catch {}
+    })()`).catch(() => {});
+    const files = [];
+    const writeTasks = [];
+    let lastProgAt = 0;
+    for (let f = 0; f < totalFrames; f++) {
+      const sec = Number((f / fps).toFixed(4));
+      const ms = Number((sec * 1000).toFixed(2));
+      await win.webContents.executeJavaScript(`new Promise((resolve) => {
+        try {
+          if (typeof window.__setFrameTime === 'function') {
+            window.__setFrameTime(${sec}, ${durationSec});
+          }
+        } catch {}
+        try {
+          if (typeof document.getAnimations === 'function') {
+            for (const anim of document.getAnimations()) {
+              try {
+                if (anim.playState !== 'paused') anim.pause();
+                anim.currentTime = ${ms};
+              } catch {}
+            }
+          }
+        } catch {}
+        if (typeof requestAnimationFrame === 'function') {
+          requestAnimationFrame(() => resolve(true));
+        } else {
+          setTimeout(() => resolve(true), 8);
+        }
+      })`).catch(() => {});
+      const img = await win.webContents.capturePage();
+      const pngBuf = toSizedPng(img, width, height);
+      const outPath = path.join(outDir, `frame-${String(f + 1).padStart(4, '0')}.png`);
+      files.push(outPath);
+      writeTasks.push(fs.promises.writeFile(outPath, pngBuf));
+      if (typeof onProgress === 'function') {
+        const now = Date.now();
+        if (f === totalFrames - 1 || f === 0 || now - lastProgAt >= 300) {
+          lastProgAt = now;
+          const pct = Math.min(88, Math.round(((f + 1) / totalFrames) * 88));
+          try {
+            onProgress({
+              stage: 'render_frames',
+              progressText: `渲染帧 ${f + 1} / ${totalFrames} (${pct}%)`,
+              progressPercent: pct,
+            });
+          } catch {}
+        }
+      }
+      if (writeTasks.length >= 16) {
+        await Promise.all(writeTasks.splice(0, writeTasks.length));
+      }
+    }
+    if (writeTasks.length > 0) {
+      await Promise.all(writeTasks);
+    }
+    return files;
+  } finally {
+    if (!win.isDestroyed()) win.destroy();
+  }
+}
+
+/** 自动打开官网/GitHub 页平滑滚动录屏抓帧，作为产品宣传真实演示视频素材 */
+async function captureWebMotionFrames(url, { width = 1440, height = 810, durationSec = 6, fps = 12, outDir }) {
+  fs.mkdirSync(outDir, { recursive: true });
+  const totalFrames = Math.max(2, Math.round(durationSec * fps));
+  const win = new BrowserWindow({
+    show: false,
+    width,
+    height,
+    useContentSize: true,
+    backgroundColor: '#FFFFFF',
+    webPreferences: {
+      offscreen: true,
+      nodeIntegration: false,
+      contextIsolation: true,
+    },
+  });
+  try {
+    await win.loadURL(url, { userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/131.0.0.0 Safari/537.36' });
+    await new Promise((r) => setTimeout(r, 1200));
+    const maxScroll = await win.webContents.executeJavaScript(`Math.max(0, (document.documentElement.scrollHeight || 900) - window.innerHeight)`).catch(() => 800);
+    const files = [];
+    for (let f = 0; f < totalFrames; f++) {
+      const ratio = totalFrames > 1 ? f / (totalFrames - 1) : 0;
+      const y = Math.round(maxScroll * Math.min(1, ratio));
+      await win.webContents.executeJavaScript(`window.scrollTo({ top: ${y}, behavior: 'instant' })`).catch(() => {});
+      await new Promise((r) => setTimeout(r, 35));
+      const img = await win.webContents.capturePage();
+      const outPath = path.join(outDir, `frame-${String(f + 1).padStart(4, '0')}.png`);
+      fs.writeFileSync(outPath, toSizedPng(img, width, height));
+      files.push(outPath);
+    }
+    return files;
+  } finally {
+    if (!win.isDestroyed()) win.destroy();
+  }
+}
+
+/** 直接录制当前真实造物工作台主窗口交互序列帧（支持按 viewTarget 切换视图并稳定后再抓帧） */
+async function captureWorkspaceMotionFrames({
+  width = 1920,
+  height = 1080,
+  durationSec = 5,
+  fps = 16,
+  outDir,
+  viewTarget = 'current',
+} = {}) {
+  fs.mkdirSync(outDir, { recursive: true });
+  const safeFps = Math.max(6, Math.min(30, Number(fps) || 16));
+  const totalFrames = Math.max(8, Math.round((Number(durationSec) || 5) * safeFps));
+  const frameIntervalMs = Math.max(25, Math.round(1000 / safeFps));
+  const cleanView = String(viewTarget || 'current').trim();
+  const files = [];
+  const targetWin = (mainWindow && !mainWindow.isDestroyed()) ? mainWindow : null;
+  if (targetWin) {
+    if (cleanView && cleanView !== 'current') {
+      try {
+        targetWin.webContents.send('ui:switchDemoView', { viewTarget: cleanView });
+        await new Promise((r) => setTimeout(r, 520));
+      } catch {}
+    }
+    for (let f = 0; f < totalFrames; f++) {
+      const img = await targetWin.webContents.capturePage();
+      const outPath = path.join(outDir, `ws-frame-${String(f + 1).padStart(4, '0')}.png`);
+      fs.writeFileSync(outPath, toSizedPng(img, width, height));
+      files.push(outPath);
+      await new Promise((r) => setTimeout(r, frameIntervalMs));
+    }
+    return files;
+  }
+  const win = new BrowserWindow({
+    show: false,
+    width,
+    height,
+    useContentSize: true,
+    backgroundColor: '#14171A',
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.cjs'),
+      nodeIntegration: false,
+      contextIsolation: true,
+    },
+  });
+  try {
+    if (process.env.VITE_DEV_SERVER_URL) {
+      await win.loadURL(process.env.VITE_DEV_SERVER_URL);
+    } else {
+      await win.loadFile(path.resolve(__dirname, '../dist/index.html'));
+    }
+    await new Promise((r) => setTimeout(r, 900));
+    if (cleanView && cleanView !== 'current') {
+      try {
+        win.webContents.send('ui:switchDemoView', { viewTarget: cleanView });
+        await new Promise((r) => setTimeout(r, 520));
+      } catch {}
+    }
+    for (let f = 0; f < totalFrames; f++) {
+      const img = await win.webContents.capturePage();
+      const outPath = path.join(outDir, `ws-frame-${String(f + 1).padStart(4, '0')}.png`);
+      fs.writeFileSync(outPath, toSizedPng(img, width, height));
+      files.push(outPath);
+      await new Promise((r) => setTimeout(r, frameIntervalMs));
+    }
+    return files;
+  } finally {
+    if (!win.isDestroyed()) win.destroy();
+  }
+}
+
+function registerIpc() {
+  ensureProjectsBootstrapped();
+  syncBaseMediaRoots();
+  if (!localTranslatorEngine) {
+    localTranslatorEngine = createLocalTranslatorEngine({
+      userDataDir: app.getPath('userData'),
+      onProgress: (status) => {
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.webContents.send('translator:packProgress', status);
+        }
+      },
+    });
+  }
+  const runHistoryStore = createRunHistoryStore({ runsDir: getRunsDir() });
+  if (typeof runHistoryStore.cleanupStaleRuns === 'function') {
+    try { runHistoryStore.cleanupStaleRuns(); } catch {}
+  }
+  let commandBus = null;
+
+  const agentOrchestrator = createAgentOrchestrator({
+    getProviderConfig: getRuntimeProvider,
+    getFeishuConfig,
+    getFfmpegInfo,
+    getOutputBaseDir,
+    getUserWorkflowsDir,
+    getExtensionsDir,
+    getUiPrefs: () => configStore.loadRawConfig(getConfigPath()).uiPrefs,
+    getCommandBus: () => commandBus,
+    getProjectStore: () => projectStore,
+    getProjectsDir,
+    renderHtmlToPng,
+    sessionObj: session,
+    BrowserWindow,
+    captureWebPage,
+    captureAnimationFrames,
+    captureWebMotionFrames,
+    captureWorkspaceMotionFrames,
+    onThoughtUnsupported: ({ providerId, model, reason }) => {
+      if (!providerId || !model) return;
+      try {
+        configStore.saveConfigPatch(getConfigPath(), {
+          providers: {
+            [providerId]: {
+              thoughtCache: {
+                [model]: {
+                  supported: false,
+                  unsupportedReason: 'api_400',
+                  note: reason || '网关返回不支持思考强度参数',
+                  updatedAt: new Date().toISOString(),
+                },
+              },
+            },
+          },
+        }, cryptoCodec);
+      } catch {}
+    },
+    onAgentEvent: (ev) => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('agent:event', ev);
+      }
+    },
+  });
+
+  const commandHandlers = createM2CommandHandlers({
+    getProjectsDir,
+    getSessionsDir,
+    getInfiniteBoardsDir,
+    getUserWorkflowsDir,
+    getCustomWorkflowDir: () => configStore.loadRawConfig(getConfigPath()).customWorkflowDir || '',
+    getSeedWorkflowsDir,
+    getConfigPath,
+    cryptoCodec,
+    configStore,
+    getRuntimeProvider,
+    resolveNodeProviderConfig,
+    getFfmpegInfo,
+    renderHtmlToPng,
+    sessionObj: session,
+    BrowserWindow,
+    getPublicAppState,
+    onThemeOverlay: (payload) => applyThemeOverlay(payload),
+    projectStore,
+    sessionStore,
+    infiniteBoardRepo,
+    infiniteRunner,
+    sopRepo,
+    sopMarketplace,
+    runHistoryStore,
+    workflowRunner,
+    activeRuns,
+    onProjectsChanged: () => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('projects:updated', projectStore.listProjects(getProjectsDir()));
+      }
+    },
+  });
+
+  commandBus = createCommandBus({
+    handlers: commandHandlers,
+    onCommandExecuted: (envelope) => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('command:executed', envelope);
+      }
+    },
+  });
+
+
+  const ipcCtx = {
+    app, BrowserWindow, ipcMain, dialog, shell, session, clipboard, path, fs, gift, schema,
+    topoSortNodes, sliceSubgraphFrom,
+    configStore, modelHub, acpRegistry, acpClient, modelCapabilities, quotaProbe, usageLedger,
+    cliBridge, sopRepo, workflowRunner, ffmpegFinder,
+    infiniteBoardRepo, infiniteRunner, architectDirector, contextIngest, textCreativeEngine,
+    extensionHost, sopMarketplace, sessionStore, projectStore, discoverLanRooms,
+    activeRuns, batchManager, outputPaths, mediaAllowlist, ALLOWED_ARTIFACT_SAVE_EXT,
+    lanHost, collabClient, runHistoryStore, agentOrchestrator, commandBus, localTranslatorEngine,
+    getMainWindow: () => mainWindow,
+    ensureProjectsBootstrapped,
+    getConfigPath, getUserWorkflowsDir, getOutputBaseDir, getDefaultOutputBaseDir,
+    getInfiniteBoardsDir, getExtensionsDir, getSessionsDir, getProjectsDir, getRunsDir,
+    allowMediaRoot, allowMediaPathsFromObject, syncBaseMediaRoots,
+    isPathInsideDir, resolvePathWithExistingAncestor, resolveRealDir, enrichSessionPayload,
+    applyThemeOverlay, getFeishuConfig, getSeedWorkflowsDir, cryptoCodec,
+    getFfmpegInfo, getRuntimeProvider, resolveNodeProviderConfig, getPublicAppState,
+    renderHtmlToPng, captureWebPage, captureAnimationFrames, captureWebMotionFrames, captureWorkspaceMotionFrames,
+  };
+
+  registerExtIpc(ipcCtx);
+  registerSessionsIpc(ipcCtx);
+  registerConfigIpc(ipcCtx);
+  registerSopIpc(ipcCtx);
+  registerInfiniteIpc(ipcCtx);
+  registerCollabIpc(ipcCtx);
+  registerRunIpc(ipcCtx);
+  registerMediaIpc(ipcCtx);
+}
+
+function resolveWindowIconPath() {
+  const candidates = [
+    path.resolve(__dirname, '../build/icon.png'),
+    path.join(app.getAppPath(), 'build', 'icon.png'),
+  ];
+  return candidates.find((p) => fs.existsSync(p)) || undefined;
+}
+
+function createWindow() {
+  const initialPrefs = configStore.loadRawConfig(getConfigPath()).uiPrefs || {};
+  const isDarkInit = initialPrefs.themePrefs?.mode === 'dark';
+  const winIcon = resolveWindowIconPath();
+
+  mainWindow = new BrowserWindow({
+    width: 1460,
+    height: 920,
+    minWidth: 1080,
+    minHeight: 700,
+    title: '造物 ZaoWu',
+    ...(winIcon ? { icon: winIcon } : {}),
+    backgroundColor: isDarkInit ? '#0E0F11' : '#F6F6F4',
+    autoHideMenuBar: true,
+    titleBarStyle: 'hidden',
+    titleBarOverlay: {
+      color: isDarkInit ? '#16171A' : '#F6F6F4',
+      symbolColor: isDarkInit ? '#EDEDEF' : '#18181B',
+      height: 44,
+    },
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.cjs'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+    },
+  });
+
+  // U206：主窗口会话权限白名单（仅放行剪贴板、音视频媒体与全屏，会员独立 partition 单独管理不混用）
+  const mainSession = mainWindow.webContents.session;
+  mainSession.setPermissionRequestHandler((_webContents, permission, callback) => {
+    callback(ALLOWED_MAIN_PERMISSIONS.has(permission));
+  });
+  if (typeof mainSession.setPermissionCheckHandler === 'function') {
+    mainSession.setPermissionCheckHandler((_webContents, permission) => (
+      ALLOWED_MAIN_PERMISSIONS.has(permission)
+    ));
+  }
+
+  if (process.env.VITE_DEV_SERVER_URL) {
+    mainWindow.loadURL(process.env.VITE_DEV_SERVER_URL);
+  } else {
+    mainWindow.loadFile(path.resolve(__dirname, '../dist/index.html'));
+  }
+
+  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
+    if (/^https?:\/\//i.test(url)) shell.openExternal(url);
+    return { action: 'deny' };
+  });
+
+  // 主窗口永远只显示应用自己的页面：放行同源与本地入口页内跳转（含 hash / Vite HMR），跨源外链交给系统浏览器
+  mainWindow.webContents.on('will-navigate', (event, url) => {
+    const currentUrl = mainWindow.webContents.getURL();
+    if (url === currentUrl) return;
+    try {
+      const curParsed = new URL(currentUrl);
+      const nextParsed = new URL(url);
+      const sameFileEntry = curParsed.protocol === 'file:'
+        && nextParsed.protocol === 'file:'
+        && curParsed.pathname === nextParsed.pathname;
+      const sameDevOrigin = /^https?:$/i.test(curParsed.protocol)
+        && curParsed.origin === nextParsed.origin;
+      if (sameFileEntry || sameDevOrigin) return;
+    } catch {}
+    event.preventDefault();
+    if (/^https?:\/\//i.test(url)) shell.openExternal(url);
+  });
+
+  // 主窗口关掉后，把还活着的隐藏窗口（离屏渲染、会员通道工作窗口）一并关掉，否则 window-all-closed 永远不触发，进程变僵尸
+  mainWindow.on('closed', () => {
+    mainWindow = null;
+    for (const win of BrowserWindow.getAllWindows()) win.destroy();
+  });
+}
+
+app.whenReady().then(() => {
+  if (!hasInstanceLock) return;
+  // 安全媒体流协议：仅允许加载本机已存在的受支持图片/音视频资源，完整支持单区间 HTTP Range 206 字节流，确保多视频首帧秒出不卡顿
+  const MIME_BY_EXT = {
+    '.mp4': 'video/mp4',
+    '.webm': 'video/webm',
+    '.mov': 'video/quicktime',
+    '.mp3': 'audio/mpeg',
+    '.wav': 'audio/wav',
+    '.png': 'image/png',
+    '.jpg': 'image/jpeg',
+    '.jpeg': 'image/jpeg',
+    '.webp': 'image/webp',
+    '.vtt': 'text/vtt; charset=utf-8',
+    '.srt': 'text/plain; charset=utf-8',
+  };
+  const { Readable } = require('stream');
+
+  protocol.handle('zaowu-media', (request) => {
+    try {
+      syncBaseMediaRoots();
+      const url = new URL(request.url);
+      const targetPath = url.searchParams.get('path') || '';
+      if (!targetPath) {
+        return new Response('Not Found', { status: 404 });
+      }
+      const resolved = path.resolve(targetPath);
+      // 拒绝 \\服务器\共享 这类网络路径：否则一个外部地址就能让本机向任意主机发起文件共享认证
+      const isNetworkPath = outputPaths.isUncNetworkPath(targetPath) || resolved.startsWith('\\\\');
+      // U205：拒绝网络共享路径以及允许目录外的越界路径（含 .. 穿越与软链逃逸）
+      if (isNetworkPath || !mediaAllowlist.isAllowedMediaPath(resolved)) {
+        return new Response('Forbidden', { status: 403 });
+      }
+      if (!ALLOWED_MEDIA_EXT.test(resolved) || !fs.existsSync(resolved)) {
+        return new Response('Not Found', { status: 404 });
+      }
+      const stat = fs.statSync(resolved);
+      const ext = path.extname(resolved).toLowerCase();
+      const mime = MIME_BY_EXT[ext] || 'application/octet-stream';
+      const total = stat.size;
+      const rangeHeader = request.headers.get('range');
+
+      if (rangeHeader && total > 0) {
+        const m = /^bytes=(\d*)-(\d*)$/i.exec(rangeHeader.trim());
+        if (!m) {
+          return new Response(null, { status: 416, headers: { 'Content-Range': `bytes */${total}` } });
+        }
+        let start = m[1] ? Number(m[1]) : 0;
+        let end = m[2] ? Number(m[2]) : total - 1;
+        if (!m[1] && m[2]) {
+          start = Math.max(0, total - Number(m[2]));
+          end = total - 1;
+        }
+        end = Math.min(end, total - 1);
+        if (Number.isNaN(start) || Number.isNaN(end) || start > end || start >= total) {
+          return new Response(null, { status: 416, headers: { 'Content-Range': `bytes */${total}` } });
+        }
+        const chunkLen = end - start + 1;
+        const stream = Readable.toWeb(fs.createReadStream(resolved, { start, end }));
+        return new Response(stream, {
+          status: 206,
+          headers: {
+            'Content-Type': mime,
+            'Content-Length': String(chunkLen),
+            'Content-Range': `bytes ${start}-${end}/${total}`,
+            'Accept-Ranges': 'bytes',
+          },
+        });
+      }
+
+      if (ext === '.mp4' || ext === '.webm' || ext === '.mov' || ext === '.mp3' || ext === '.wav') {
+        const stream = Readable.toWeb(fs.createReadStream(resolved));
+        return new Response(stream, {
+          status: 200,
+          headers: {
+            'Content-Type': mime,
+            'Content-Length': String(total),
+            'Accept-Ranges': 'bytes',
+          },
+        });
+      }
+      return net.fetch(pathToFileURL(resolved).toString());
+    } catch {
+      return new Response('Bad Request', { status: 400 });
+    }
+  });
+
+  sopRepo.syncSeedWorkflows(getSeedWorkflowsDir(), getUserWorkflowsDir());
+  extensionHost.ensureBuiltInDirectorSkills(getExtensionsDir());
+  extensionHost.loadEnabledRuntimeAdapters(getExtensionsDir(), {
+    registerIngestAdapter: contextIngest.registerIngestAdapter,
+    registerRenderSkill: textCreativeEngine.registerRenderSkill,
+  });
+  registerIpc();
+  createWindow();
+
+  app.on('activate', () => {
+    if (BrowserWindow.getAllWindows().length === 0) createWindow();
+  });
+});
+
+app.on('before-quit', () => {
+  try { localTranslatorEngine?.dispose?.(); } catch {}
+});
+
+app.on('window-all-closed', async () => {
+  // 退出前先停掉仍在跑的工作流（否则 FFmpeg 和模型请求会在后台继续跑）；收尾最多等 2 秒，任何一步出错都不能挡住退出
+  try {
+    localTranslatorEngine?.dispose?.();
+    for (const session of activeRuns.values()) session.cancel();
+    batchManager.cancelAll();
+    acpClient.closeAllConnections();
+    collabClient.disconnect();
+    await Promise.race([lanHost.stopHost(), new Promise((resolve) => setTimeout(resolve, 2000))]);
+  } catch {}
+  if (process.platform !== 'darwin') app.quit();
+});

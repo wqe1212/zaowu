@@ -1,0 +1,250 @@
+{
+  "schemaVersion": "1.0",
+  "meta": {
+    "id": "ecommerce-ad-variants",
+    "name": "电商投流素材裂变 · 多钩子批量出片 SOP",
+    "category": "电商",
+    "version": "1.0.0",
+    "author": "造物默认模板库",
+    "description": "面向电商投流素材批量裂变：按商品名、核心卖点、目标人群、投放平台与 5 种标准前 3 秒钩子类型快速产出差异化脚本与竖屏成片，配合批量队列一键多版本出片。",
+    "tier": "free"
+  },
+  "inputs": [
+    {
+      "key": "productName",
+      "label": "商品名称",
+      "type": "text",
+      "placeholder": "填写要推广的商品名称",
+      "required": true,
+      "defaultValue": ""
+    },
+    {
+      "key": "sellingPoints",
+      "label": "核心卖点",
+      "type": "textarea",
+      "placeholder": "逐条写出 2 到 4 个可直观展示的产品核心卖点",
+      "required": true,
+      "defaultValue": ""
+    },
+    {
+      "key": "audience",
+      "label": "目标人群",
+      "type": "text",
+      "placeholder": "填写目标购买人群特征与典型使用场景",
+      "required": true,
+      "defaultValue": ""
+    },
+    {
+      "key": "platform",
+      "label": "投放平台",
+      "type": "select",
+      "options": [
+        "抖音信息流",
+        "小红书种草",
+        "视频号推荐",
+        "快手短视频",
+        "通用电商平台"
+      ],
+      "required": true,
+      "defaultValue": "抖音信息流"
+    },
+    {
+      "key": "ratio",
+      "label": "成片画幅",
+      "type": "select",
+      "options": [
+        "9:16 竖屏投流 (1080x1920)",
+        "16:9 横屏展示 (1920x1080)",
+        "1:1 方图信息流 (1080x1080)"
+      ],
+      "required": true,
+      "defaultValue": "9:16 竖屏投流 (1080x1920)"
+    },
+    {
+      "key": "durationSec",
+      "label": "目标时长",
+      "type": "select",
+      "options": [
+        "15 秒",
+        "30 秒"
+      ],
+      "required": true,
+      "defaultValue": "15 秒"
+    },
+    {
+      "key": "hookType",
+      "label": "钩子类型",
+      "type": "select",
+      "options": [
+        "痛点提问",
+        "反差对比",
+        "数据冲击",
+        "场景代入",
+        "直接演示"
+      ],
+      "required": true,
+      "defaultValue": "痛点提问"
+    },
+    {
+      "key": "productImage",
+      "label": "商品参考图（可选本地图片）",
+      "type": "file",
+      "placeholder": "选择商品白底图或实拍参考图，供生图环节保持外观一致",
+      "required": false,
+      "defaultValue": ""
+    }
+  ],
+  "nodes": [
+    {
+      "id": "n1_angle",
+      "title": "01 卖点与人群拆解",
+      "roleLabel": "投流策略师",
+      "kind": "llm",
+      "slot": "llm",
+      "position": { "x": 40, "y": 80 },
+      "systemPrompt": "结合商品名称、核心卖点、目标人群与投放平台节奏，拆解最易打动转化的核心卖点排序、人群核心顾虑以及清晰的视觉展示重点。禁止杜撰未经提供的功能参数与夸大违禁宣传语。",
+      "inputMapping": [
+        { "key": "productName", "source": "{{inputs.productName}}" },
+        { "key": "sellingPoints", "source": "{{inputs.sellingPoints}}" },
+        { "key": "audience", "source": "{{inputs.audience}}" },
+        { "key": "platform", "source": "{{inputs.platform}}" }
+      ],
+      "outputSchema": [
+        { "key": "coreAngles", "label": "核心转化卖点排序", "type": "array" },
+        { "key": "audiencePain", "label": "目标人群核心痛点", "type": "string" },
+        { "key": "visualBrief", "label": "商品视觉呈现规范", "type": "string" }
+      ],
+      "requiresReview": false
+    },
+    {
+      "id": "n2_hook",
+      "title": "02 前三秒开场钩子",
+      "roleLabel": "钩子文案专家",
+      "kind": "llm",
+      "slot": "llm",
+      "position": { "x": 360, "y": 80 },
+      "systemPrompt": "严格依据用户选定的「钩子类型」撰写前 3 秒黄金开场口播与首镜画面，让不同钩子版本的前 3 秒形成显著差异。五种标准钩子定义与通用句式如下：\n1. 痛点提问：直击目标人群最高频的尴尬或困扰，用反问句引发停顿共鸣。通用句式：「你是不是也经常遇到某个高频困扰，试过很多办法还是没解决？」「为什么同样做这件事，别人轻松省心，你却总在细节上踩坑？」\n2. 反差对比：在前 3 秒同屏或快切呈现旧方案与新方案的直观差距。通用句式：「以前处理这件事既费时间又麻烦，换个方式之后差距一眼看清。」「同样面对这个需求，老办法处处受限，新方案一步到位。」\n3. 数据冲击：用清晰可验证的时间、效率或真实体验量化结果抓住注意力（严禁虚构夸大）。通用句式：「把整个流程耗时压缩到原来的几分之一，关键就在这一处改动。」「整理了大量真实用户反馈后发现，大家最在意的核心体验其实集中在这一点。」\n4. 场景代入：把观众直接拉入具体日常时刻，用第一人称视角建立强烈代入感。通用句式：「每到这个熟悉的生活时刻，最怕碰上的麻烦终于有解法了。」「如果你每天都要面对这样的真实场景，下面这几秒一定要看完。」\n5. 直接演示：不铺垫不废话，第 1 秒直接给商品核心动作与可验证结果特写。通用句式：「直接把镜头拉近，先看核心卖点在真实场景里的直观表现。」「不用听复杂参数，三秒直接演示它最值得入手的地方。」\n请严格贴合本次选中的钩子类型输出前 3 秒开场台词与对应画面指令。",
+      "inputMapping": [
+        { "key": "hookType", "source": "{{inputs.hookType}}" },
+        { "key": "productName", "source": "{{inputs.productName}}" },
+        { "key": "audiencePain", "source": "{{n1_angle.audiencePain}}" },
+        { "key": "coreAngles", "source": "{{n1_angle.coreAngles}}" },
+        { "key": "platform", "source": "{{inputs.platform}}" }
+      ],
+      "outputSchema": [
+        { "key": "openingHook", "label": "前 3 秒开场口播", "type": "string" },
+        { "key": "hookVisual", "label": "前 3 秒首镜画面描述", "type": "string" }
+      ],
+      "requiresReview": false
+    },
+    {
+      "id": "n3_script",
+      "title": "03 投流脚本与分镜表",
+      "roleLabel": "短视频编导",
+      "kind": "llm",
+      "slot": "llm",
+      "position": { "x": 680, "y": 80 },
+      "systemPrompt": "将前 3 秒开场钩子与核心卖点串联成完整信息流短视频分镜（15 秒建议 4 到 5 镜，30 秒建议 6 到 8 镜）：第 1 镜严格使用开场钩子，中段逐一可视化验证核心卖点，尾镜给出清晰克制的行动引导（CTA）。每镜需给出景别、时长（秒）、画面提示词与口播台词。",
+      "inputMapping": [
+        { "key": "productName", "source": "{{inputs.productName}}" },
+        { "key": "durationSec", "source": "{{inputs.durationSec}}" },
+        { "key": "ratio", "source": "{{inputs.ratio}}" },
+        { "key": "openingHook", "source": "{{n2_hook.openingHook}}" },
+        { "key": "hookVisual", "source": "{{n2_hook.hookVisual}}" },
+        { "key": "coreAngles", "source": "{{n1_angle.coreAngles}}" }
+      ],
+      "outputSchema": [
+        { "key": "title", "label": "素材版本标题", "type": "string" },
+        { "key": "shots", "label": "投流逐镜分镜表", "type": "array" },
+        { "key": "ctaLine", "label": "片尾行动引导语", "type": "string" }
+      ],
+      "requiresReview": false
+    },
+    {
+      "id": "n3b_review",
+      "title": "04 脚本审核卡点",
+      "roleLabel": "投放审片主管",
+      "kind": "review",
+      "slot": "none",
+      "position": { "x": 1000, "y": 80 },
+      "systemPrompt": "在进入生图与配音前人工审校前 3 秒钩子与分镜卖点表达，确保符合平台合规规范；如需改写可附修改要求退回「03 投流脚本与分镜表」。",
+      "inputMapping": [
+        { "key": "title", "source": "{{n3_script.title}}" },
+        { "key": "openingHook", "source": "{{n2_hook.openingHook}}" },
+        { "key": "shots", "source": "{{n3_script.shots}}" }
+      ],
+      "outputSchema": [
+        { "key": "title", "label": "审核定稿标题", "type": "string" },
+        { "key": "shots", "label": "审核通过分镜表", "type": "array" }
+      ],
+      "requiresReview": true
+    },
+    {
+      "id": "n4_visuals",
+      "title": "05 商品画面生成（带参考图）",
+      "roleLabel": "视觉设计师",
+      "kind": "image",
+      "slot": "image",
+      "position": { "x": 200, "y": 330 },
+      "systemPrompt": "结合商品视觉呈现规范与用户提供的商品参考图，按设定画幅逐镜生成画面，保持商品外观与场景光线自然一致。",
+      "inputMapping": [
+        { "key": "shots", "source": "{{n3_script.shots}}" },
+        { "key": "visualBrief", "source": "{{n1_angle.visualBrief}}" },
+        { "key": "productImage", "source": "{{inputs.productImage}}" }
+      ],
+      "outputSchema": [
+        { "key": "visualFrames", "label": "逐镜商品画面列表", "type": "array" },
+        { "key": "shotAssets", "label": "逐镜画面资产记录", "type": "array" }
+      ],
+      "requiresReview": false
+    },
+    {
+      "id": "n5_voice",
+      "title": "06 口播配音与字幕对齐",
+      "roleLabel": "配音与字幕师",
+      "kind": "tts",
+      "slot": "tts",
+      "position": { "x": 540, "y": 330 },
+      "systemPrompt": "逐镜合成节奏利落、口语自然的中文信息流配音音频，并生成对齐的 WebVTT 字幕文件。",
+      "inputMapping": [
+        { "key": "shots", "source": "{{n3_script.shots}}" },
+        { "key": "ctaLine", "source": "{{n3_script.ctaLine}}" }
+      ],
+      "outputSchema": [
+        { "key": "voiceTracks", "label": "逐镜配音轨", "type": "array" },
+        { "key": "vttText", "label": "WebVTT 字幕正文", "type": "string" }
+      ],
+      "requiresReview": false
+    },
+    {
+      "id": "n6_compose",
+      "title": "07 成片合成与导出",
+      "roleLabel": "后期合成师",
+      "kind": "compose",
+      "slot": "none",
+      "position": { "x": 880, "y": 330 },
+      "systemPrompt": "调用本机 FFmpeg 按设定画幅（默认 9:16 竖屏）将逐镜画面、口播配音与中文字幕合成为可直接投放的 MP4 成片。",
+      "inputMapping": [
+        { "key": "shots", "source": "{{n3_script.shots}}" },
+        { "key": "visualFrames", "source": "{{n4_visuals.visualFrames}}" },
+        { "key": "voiceTracks", "source": "{{n5_voice.voiceTracks}}" },
+        { "key": "vttText", "source": "{{n5_voice.vttText}}" }
+      ],
+      "outputSchema": [
+        { "key": "mp4Path", "label": "投放成片 MP4 路径", "type": "string" },
+        { "key": "callSheetPath", "label": "素材分镜清单路径", "type": "string" }
+      ],
+      "requiresReview": false
+    }
+  ],
+  "edges": [
+    { "id": "e1", "source": "n1_angle", "target": "n2_hook", "label": "人群卖点", "edgeType": "flow" },
+    { "id": "e2", "source": "n2_hook", "target": "n3_script", "label": "前3秒钩子", "edgeType": "flow" },
+    { "id": "e3", "source": "n3_script", "target": "n3b_review", "label": "脚本送审", "edgeType": "flow" },
+    { "id": "e_reject_script", "source": "n3b_review", "target": "n3_script", "label": "退回重写投流脚本", "edgeType": "reject", "maxRetries": 2 },
+    { "id": "e4", "source": "n3b_review", "target": "n4_visuals", "label": "定稿画面", "edgeType": "flow" },
+    { "id": "e5", "source": "n3b_review", "target": "n5_voice", "label": "定稿口播", "edgeType": "flow" },
+    { "id": "e6", "source": "n4_visuals", "target": "n6_compose", "label": "画面素材", "edgeType": "flow" },
+    { "id": "e7", "source": "n5_voice", "target": "n6_compose", "label": "音轨字幕", "edgeType": "flow" }
+  ]
+}

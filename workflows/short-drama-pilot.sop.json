@@ -1,0 +1,161 @@
+{
+  "schemaVersion": "1.0",
+  "meta": {
+    "id": "short-drama-pilot",
+    "name": "微短剧首集高能开篇 · 基础 SOP",
+    "category": "短剧",
+    "version": "1.1.0",
+    "author": "造物默认模板库",
+    "description": "面向微短剧与竖屏剧情号：拆解黄金前 3 秒冲突钩子、首集反转剧本（附人工审核与打回闭环）、角色锁脸设定、逐镜分镜与配音成片。",
+    "tier": "free"
+  },
+  "inputs": [
+    {
+      "key": "logline",
+      "label": "一句话高概念剧情（谁在什么危机下做什么）",
+      "type": "textarea",
+      "placeholder": "填写主角身份、突发危机与核心行动",
+      "required": true,
+      "defaultValue": "社区维修站的老张修好一台三十年前的旧收音机，竟接到了跨时空求救信号"
+    },
+    {
+      "key": "genre",
+      "label": "题材与爽点类型",
+      "type": "select",
+      "options": [
+        "都市温情奇幻",
+        "悬疑强反转",
+        "职场逆袭轻喜剧",
+        "青春校园热血"
+      ],
+      "required": true,
+      "defaultValue": "都市温情奇幻"
+    },
+    {
+      "key": "ratio",
+      "label": "成片画幅比例",
+      "type": "select",
+      "options": [
+        "9:16 竖屏短剧",
+        "16:9 横屏剧集"
+      ],
+      "required": true,
+      "defaultValue": "9:16 竖屏短剧"
+    }
+  ],
+  "nodes": [
+    {
+      "id": "n1_concept",
+      "title": "01 剧情定位与钩子定调",
+      "kind": "input",
+      "slot": "llm",
+      "position": { "x": 40, "y": 70 },
+      "systemPrompt": "整理剧集题材、画幅比例与核心故事线，明确第一集末尾必须埋下的悬念钩子。",
+      "inputMapping": [
+        { "key": "logline", "source": "{{inputs.logline}}" },
+        { "key": "genre", "source": "{{inputs.genre}}" },
+        { "key": "ratio", "source": "{{inputs.ratio}}" }
+      ],
+      "outputSchema": [
+        { "key": "openingHook", "label": "前 3 秒强冲突画面", "type": "string" },
+        { "key": "cliffhanger", "label": "片尾卡点悬念", "type": "string" }
+      ],
+      "requiresReview": false
+    },
+    {
+      "id": "n2_script",
+      "title": "02 首集反转剧本大纲",
+      "kind": "llm",
+      "slot": "llm",
+      "position": { "x": 360, "y": 70 },
+      "systemPrompt": "你是一位经验丰富的微短剧总编剧。以「前 3 秒入戏、30 秒一个小反转、60 秒大卡点」的节奏写出第一集完整对白剧本。主角动机必须合情合理、台词短促抓人。",
+      "inputMapping": [
+        { "key": "logline", "source": "{{inputs.logline}}" },
+        { "key": "openingHook", "source": "{{n1_concept.openingHook}}" },
+        { "key": "cliffhanger", "source": "{{n1_concept.cliffhanger}}" }
+      ],
+      "outputSchema": [
+        { "key": "episodeTitle", "label": "首集标题", "type": "string" },
+        { "key": "beats", "label": "节奏反转桥段", "type": "array" },
+        { "key": "dialogues", "label": "核心台词表", "type": "array" }
+      ],
+      "requiresReview": false
+    },
+    {
+      "id": "n2b_script_review",
+      "title": "03 首集剧本定稿审核",
+      "roleLabel": "总编剧审核",
+      "kind": "review",
+      "slot": "none",
+      "position": { "x": 680, "y": 70 },
+      "systemPrompt": "在进入角色生图前人工审校首集反转桥段与台词；若冲突不够强，可附修改意见退回「02 首集反转剧本大纲」重写。",
+      "inputMapping": [
+        { "key": "episodeTitle", "source": "{{n2_script.episodeTitle}}" },
+        { "key": "beats", "source": "{{n2_script.beats}}" },
+        { "key": "dialogues", "source": "{{n2_script.dialogues}}" }
+      ],
+      "outputSchema": [
+        { "key": "episodeTitle", "label": "审定首集标题", "type": "string" },
+        { "key": "beats", "label": "审定反转桥段", "type": "array" },
+        { "key": "dialogues", "label": "审定核心台词", "type": "array" }
+      ],
+      "requiresReview": true
+    },
+    {
+      "id": "n3_cast",
+      "title": "04 主角三视图锁脸设定",
+      "kind": "image",
+      "slot": "image",
+      "position": { "x": 1000, "y": 70 },
+      "systemPrompt": "为片中 2 位核心人物建立固定外貌标签（年龄、五官特征、服装质感、常携配饰），输出符合目标画幅构图的角色三视图提示词。",
+      "inputMapping": [
+        { "key": "episodeTitle", "source": "{{n2_script.episodeTitle}}" },
+        { "key": "beats", "source": "{{n2_script.beats}}" }
+      ],
+      "outputSchema": [
+        { "key": "visualFrames", "label": "角色设定参考图", "type": "array" }
+      ],
+      "requiresReview": false
+    },
+    {
+      "id": "n4_storyboard",
+      "title": "05 逐镜分镜与对白拆解",
+      "kind": "llm",
+      "slot": "llm",
+      "position": { "x": 260, "y": 330 },
+      "systemPrompt": "按照设定成片画幅构图把剧本拆解为 6 个紧凑分镜，每镜给出明确景别、人物表情动作、图生视频动态提示词与角色对白。",
+      "inputMapping": [
+        { "key": "beats", "source": "{{n2_script.beats}}" },
+        { "key": "dialogues", "source": "{{n2_script.dialogues}}" }
+      ],
+      "outputSchema": [
+        { "key": "shots", "label": "首集分镜阵列", "type": "array" }
+      ],
+      "requiresReview": false
+    },
+    {
+      "id": "n5_compose",
+      "title": "06 角色对白配音与成片合成",
+      "kind": "compose",
+      "slot": "tts",
+      "position": { "x": 680, "y": 330 },
+      "systemPrompt": "分角色标注配音情绪并生成带时间码的 WebVTT 字幕文件与成片合成输出。",
+      "inputMapping": [
+        { "key": "shots", "source": "{{n4_storyboard.shots}}" }
+      ],
+      "outputSchema": [
+        { "key": "vttText", "label": "WebVTT 对白字幕", "type": "string" },
+        { "key": "mp4Path", "label": "成片 MP4 路径", "type": "string" }
+      ],
+      "requiresReview": false
+    }
+  ],
+  "edges": [
+    { "id": "e1", "source": "n1_concept", "target": "n2_script", "label": "冲突钩子", "edgeType": "flow" },
+    { "id": "e2", "source": "n2_script", "target": "n2b_script_review", "label": "剧本送审", "edgeType": "flow" },
+    { "id": "e_reject_script", "source": "n2b_script_review", "target": "n2_script", "label": "退回重写首集剧本", "edgeType": "reject", "maxRetries": 2 },
+    { "id": "e3", "source": "n2b_script_review", "target": "n3_cast", "label": "人物定型", "edgeType": "flow" },
+    { "id": "e4", "source": "n3_cast", "target": "n4_storyboard", "label": "锁脸一致性", "edgeType": "flow" },
+    { "id": "e5", "source": "n4_storyboard", "target": "n5_compose", "label": "对白配音", "edgeType": "flow" }
+  ]
+}

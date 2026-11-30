@@ -1,0 +1,860 @@
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import { TIER_PRESETS } from './constants.js';
+import { emptyRunState } from './app/flow-helpers.js';
+import { extractEnvelopeSessionId, shouldApplyRemoteCommandEnvelope } from './app/run-reducer.js';
+import { useToast } from './hooks/useToast.js';
+import { usePresence } from './hooks/usePresence.js';
+import { useAppearance } from './hooks/useAppearance.js';
+import { useI18n } from './hooks/useI18n.js';
+import { useShellLayout } from './hooks/useShellLayout.js';
+import { useSopLibrary } from './hooks/useSopLibrary.js';
+import { useWorkflowRun } from './hooks/useWorkflowRun.js';
+import { useSessions } from './hooks/useSessions.js';
+import { useAgentTurn } from './hooks/useAgentTurn.js';
+import { ZwIcon } from './components/Icons.jsx';
+import Sidebar from './components/Sidebar.jsx';
+import DirectorPanel from './components/DirectorPanel.jsx';
+import ExpertCanvasPanel from './components/ExpertCanvasPanel.jsx';
+import InfiniteCanvasView from './components/InfiniteCanvasView.jsx';
+import SopNode from './components/SopNode.jsx';
+import OnboardingModal from './components/OnboardingModal.jsx';
+import SopMarketplaceModal from './components/SopMarketplaceModal.jsx';
+import SettingsModal from './components/SettingsModal.jsx';
+import CommandPalette from './components/CommandPalette.jsx';
+import EmployeeFormView from './components/EmployeeFormView.jsx';
+import DesignSystemShowcase from './components/DesignSystemShowcase.jsx';
+import ProjectDrawerModal from './components/ProjectDrawerModal.jsx';
+import ConfirmDialog from './components/ConfirmDialog.jsx';
+import { createRendererCommandClient } from './commands/registry.js';
+
+export default function App() {
+  const hasElectron = typeof window !== 'undefined' && Boolean(window.zaowuAPI);
+  const nodeTypes = useMemo(() => ({ sopNode: SopNode }), []);
+
+  // 应用基础状态、按会话隔离的运行态、弹窗态及跨 Hook 共享 Refs
+  const [appState, setAppState] = useState(null);
+  const [projects, setProjects] = useState([]);
+  const [activeProjectId, setActiveProjectId] = useState('');
+  const [activeSession, setActiveSession] = useState({
+    id: 'chat_default',
+    title: '新建创作对话',
+    messages: [],
+    sopId: '',
+    sopName: '',
+    sopPath: '',
+    sopInputs: {},
+    sopSnapshot: null,
+    directorSkillIds: [],
+  });
+  const [runStatesBySession, setRunStatesBySession] = useState({});
+  const [collabState, setCollabState] = useState({ host: { running: false }, client: { connected: false, snapshot: null } });
+  const [agentStatesBySession, setAgentStatesBySession] = useState({});
+
+  const [settingsModal, setSettingsModal] = useState({ open: false, page: 'general', teamTab: 'connect' });
+  const [sopMarketModal, setSopMarketModal] = useState({ open: false, tab: 'local' });
+  const [formOpen, setFormOpen] = useState(false);
+  const [cmdOpen, setCmdOpen] = useState(false);
+  const [onboardingOpen, setOnboardingOpen] = useState(false);
+  const [showcaseOpen, setShowcaseOpen] = useState(false);
+  const [confirmDialog, setConfirmDialog] = useState({ open: false });
+  const confirmResolverRef = useRef(null);
+  const [projectDrawer, setProjectDrawer] = useState({ open: false, tab: 'artifacts', project: null });
+  const [drillContext, setDrillContext] = useState(null);
+  const [openInspectorSignal, setOpenInspectorSignal] = useState(0);
+  const [openFormBuilderSignal, setOpenFormBuilderSignal] = useState(0);
+  const [syncImagesBatch, setSyncImagesBatch] = useState(null);
+  const [agentCanvasFocus, setAgentCanvasFocus] = useState({ targetCanvas: '', boardId: '', boardTitle: '', nodeId: '', nodeTitle: '', actionLabel: '', seq: 0 });
+  const [followAgent, setFollowAgent] = useState(true);
+
+  const onboardingCheckedRef = useRef(false);
+  const followAgentRef = useRef(followAgent);
+  followAgentRef.current = followAgent;
+  const activeSessionRef = useRef(activeSession);
+  activeSessionRef.current = activeSession;
+  const activeSessionId = activeSession?.id || 'chat_default';
+  const runStatesBySessionRef = useRef(runStatesBySession);
+  runStatesBySessionRef.current = runStatesBySession;
+  const sessionDataCacheRef = useRef(new Map());
+  const agentStatesRef = useRef(agentStatesBySession);
+  agentStatesRef.current = agentStatesBySession;
+  const startRunRef = useRef(null);
+  const restoreRunRef = useRef(null);
+  const refreshAllRef = useRef(null);
+  const loadSessionWithPagingRef = useRef(null);
+  const persistSessionNowRef = useRef(null);
+  const appendMessagesToTargetSessionRef = useRef(null);
+  const updateChatAgentStateRef = useRef(null);
+  const directorFocusRef = useRef(null);
+
+  const runState = useMemo(
+    () => runStatesBySession[activeSessionId] || emptyRunState(),
+    [runStatesBySession, activeSessionId],
+  );
+
+  const setRunStateForSession = useCallback((targetSessionId, updater) => {
+    const sid = targetSessionId || activeSessionRef.current?.id || 'chat_default';
+    setRunStatesBySession((prev) => {
+      const cur = prev[sid] || emptyRunState();
+      const next = typeof updater === 'function' ? updater(cur) : updater;
+      if (next === cur) return prev;
+      return { ...prev, [sid]: next };
+    });
+  }, []);
+
+  const setRunState = useCallback((updater) => {
+    setRunStateForSession(activeSessionRef.current?.id || 'chat_default', updater);
+  }, [setRunStateForSession]);
+
+  // SH28: 打开 SOP 市场弹窗时校验合法 tab，防止非法值（如旧 'comm'）落入空页签
+  const openSopMarket = useCallback((rawTab = 'market') => {
+    const validTabs = new Set(['local', 'new', 'market']);
+    const tab = validTabs.has(rawTab) ? rawTab : 'market';
+    setSopMarketModal({ open: true, tab });
+  }, []);
+
+  const { toast, lastToast, showToast } = useToast();
+  const toastPresence = usePresence(Boolean(toast.text), 170);
+
+  const resolveConfirmDialog = useCallback((accepted) => {
+    const resolve = confirmResolverRef.current;
+    confirmResolverRef.current = null;
+    setConfirmDialog((prev) => (prev.open ? { ...prev, open: false } : prev));
+    if (resolve) resolve(Boolean(accepted));
+  }, []);
+
+  const requestConfirm = useCallback((options = {}) => {
+    if (confirmResolverRef.current) {
+      confirmResolverRef.current(false);
+      confirmResolverRef.current = null;
+    }
+    return new Promise((resolve) => {
+      confirmResolverRef.current = resolve;
+      setConfirmDialog({
+        open: true,
+        title: options.title || '请确认操作',
+        message: options.message || '',
+        detail: options.detail || '',
+        confirmLabel: options.confirmLabel || '确认',
+        cancelLabel: options.cancelLabel || '取消',
+        tone: options.tone || 'primary',
+      });
+    });
+  }, []);
+
+  useEffect(() => () => {
+    if (confirmResolverRef.current) {
+      confirmResolverRef.current(false);
+      confirmResolverRef.current = null;
+    }
+  }, []);
+  const { uiPrefs, slots, slotsRef, blocks, themePrefs, ideLayout, updateUiPrefs, handleToggleTheme } = useAppearance({ appState, setAppState, hasElectron, showToast });
+  const { language, t } = useI18n(uiPrefs?.language);
+  const { sidebarOpen, setSidebarOpen, openLeft, setOpenLeft, openRight, setOpenRight, maxPanel, setMaxPanel, activeCanvasTarget, setActiveCanvasTarget, panelPx, stageRef, toggleLeftCanvas, toggleRightCanvas, stageClass, expertActive, infiniteActive } = useShellLayout({ blocks, updateUiPrefs });
+
+  const {
+    workflowItems, setWorkflowItems, workflowItemsRef, activePath, setActivePath, activeSop, setActiveSop, activeSopRef,
+    sopInputs, setSopInputs, flowNodes, setFlowNodes, flowEdges, setFlowEdges, selectedNodeId, setSelectedNodeId,
+    dirty, saving, activeItem, selectedNodeIndex, selectedNode, applyPatchedSopRef,
+    handleQuickRerunNode, clearActiveSop, selectWorkflowItem, updateSopInputs, saveCurrentSopDraft, resetSopInputsToDefault,
+    onNodesChange, onEdgesChange, onConnect,
+    handleChangeNode, handleAddNode, handleDuplicateNode, handleDeleteNode, handleAutoLayout,
+    handleToggleEdgeType, handleDeleteEdge, handleSaveSop, handleCloneSop, handleImportSop,
+    handleExportSop, handleCreateBlankSop, handleImportSopUrl, handleShareSop, handleDeleteSop,
+    handleAutoFixSop, handleApplyBlueprint, handleApplyPatchedSop, handleSaveWorkflowAsSop, handleUseSharedSop,
+  } = useSopLibrary({ hasElectron, slots, ideLayout, runState, setRunState, startRunRef, refreshAllRef, toggleLeftCanvas, setActiveCanvasTarget, setFormOpen, showToast });
+
+  const {
+    runRecords, setRunRecords, refreshRunRecords, runningRunsBySopId = {}, handleStartRun, handleRestoreRunRecord, handleDeleteRunRecord,
+    handleRerunFailedNode, handleSkipFailedNode, handleFallbackLocalFailedNode, handleSyncImagesToInfinite, handleRunSingleNode, handleResumeReview,
+    handleCancelRun, handleCopyMarkdown, handleExportMarkdown, handleDrillToInfiniteCanvas, handleCommitFromInfinite,
+  } = useWorkflowRun({
+    hasElectron, activeProjectId, runState, setRunState, runStatesBySessionRef, setRunStatesBySession, setRunStateForSession,
+    activeSop, activeSopRef, sopInputs, setSopInputs,
+    setActiveSop, workflowItemsRef, slotsRef, activeSessionRef,
+    sessionDataCacheRef, appendMessagesToTargetSessionRef, loadSessionWithPagingRef, setFlowNodes, setFlowEdges, setSelectedNodeId,
+    handleQuickRerunNode, handleChangeNode, toggleLeftCanvas, toggleRightCanvas, setActiveCanvasTarget,
+    setSyncImagesBatch, drillContext, setDrillContext, startRunRef, restoreRunRef, requestConfirm, showToast,
+  });
+
+  const {
+    sessionsList, persistSessionNow,
+    appendMessagesToTargetSession, loadSessionWithPaging, handleCompressMemory, handleCreateSession,
+    handleDeleteSession, handleSelectProject,
+  } = useSessions({
+    hasElectron, appState, projects, activeProjectId, setActiveProjectId, activeSession, setActiveSession,
+    setRunRecords, runStatesBySessionRef, setRunStatesBySession, setRunStateForSession, setRunState,
+    setAgentCanvasFocus, setActiveCanvasTarget, setActivePath, setActiveSop, setSopInputs, setFlowNodes, setFlowEdges,
+    setSelectedNodeId, clearActiveSop, workflowItemsRef, handleQuickRerunNode, slotsRef, restoreRunRef, agentStatesRef,
+    updateChatAgentStateRef, directorFocusRef, activeSessionRef, loadSessionWithPagingRef,
+    persistSessionNowRef, appendMessagesToTargetSessionRef, sessionDataCacheRef, showToast,
+  });
+
+  const handleSessionChatModeChange = useCallback((targetChatId, nextMode, persistToDefault = false) => {
+    const cleanMode = ['agent', 'plan', 'ask'].includes(nextMode) ? nextMode : 'agent';
+    const targetId = targetChatId || activeSessionRef.current?.id || '';
+    if (targetId) {
+      const baseSess = activeSessionRef.current?.id === targetId
+        ? activeSessionRef.current
+        : sessionDataCacheRef.current.get(targetId);
+      if (baseSess) {
+        const updated = { ...baseSess, chatMode: cleanMode };
+        sessionDataCacheRef.current.set(targetId, updated);
+        if (activeSessionRef.current?.id === targetId) {
+          activeSessionRef.current = updated;
+          setActiveSession(updated);
+        }
+        persistSessionNow(updated, true);
+      }
+    }
+    if (persistToDefault) {
+      updateUiPrefs({ agentPrefs: { chatMode: cleanMode } });
+    }
+  }, [activeSessionRef, sessionDataCacheRef, setActiveSession, persistSessionNow, updateUiPrefs]);
+
+  const {
+    agentState, queuedMessages, runningChatIds, updateChatAgentState, handleSendAgentMessage, handleRespondInteraction,
+    handleResolvePermission, handleSteerAgent, handleQueueMessage, handleCancelQueuedMessage, handleAbortAgent,
+  } = useAgentTurn({
+    hasElectron, setAppState, activeProjectId, activeSessionRef, setActiveSession, activeSessionId,
+    defaultChatMode: uiPrefs?.agentPrefs?.chatMode || 'agent',
+    onSessionChatModeChange: (cid, mode) => handleSessionChatModeChange(cid, mode, false),
+    activeSopRef, sopInputs, setSopInputs, slots, ideLayout, agentStatesBySession, setAgentStatesBySession,
+    agentStatesRef, updateChatAgentStateRef, sessionDataCacheRef, persistSessionNow, appendMessagesToTargetSession,
+    toggleLeftCanvas, toggleRightCanvas, setActiveCanvasTarget, setSelectedNodeId, setAgentCanvasFocus,
+    followAgentRef, handleApplyPatchedSop, handleApplyBlueprint, handleStartRun, refreshAllRef, showToast,
+  });
+
+  const refreshAll = useCallback(async (keepPath = '', preserveSession = false) => {
+    if (!hasElectron) return;
+    const [st, sopRes, projList] = await Promise.all([
+      window.zaowuAPI.getState(),
+      window.zaowuAPI.listSops(),
+      window.zaowuAPI.listProjects?.().catch(() => []) || [],
+    ]);
+    const items = sopRes?.items || [];
+    workflowItemsRef.current = items;
+    setWorkflowItems(items);
+    setAppState(st);
+    const safeProjs = Array.isArray(projList) && projList.length > 0 ? projList : (st?.projects || []);
+    setProjects(safeProjs);
+    if (safeProjs.length > 0 && !activeProjectId) setActiveProjectId(safeProjs[0].id);
+
+    if (!onboardingCheckedRef.current && st?.uiPrefs) {
+      onboardingCheckedRef.current = true;
+      if (!st.uiPrefs.onboarded) setOnboardingOpen(true);
+      if (typeof st.uiPrefs.ideLayout?.sidebarOpen === 'boolean') setSidebarOpen(st.uiPrefs.ideLayout.sidebarOpen);
+    }
+
+    if (keepPath && !preserveSession) {
+      const target = items.find((i) => i.filePath === keepPath);
+      if (target) selectWorkflowItem(target, st?.slots);
+    } else if (!preserveSession && activePath && !items.some((i) => i.filePath === activePath)) {
+      clearActiveSop();
+    }
+    refreshRunRecords();
+  }, [hasElectron, activeProjectId, activePath, workflowItemsRef, setWorkflowItems, setSidebarOpen, selectWorkflowItem, clearActiveSop, refreshRunRecords]);
+  refreshAllRef.current = refreshAll;
+
+  useEffect(() => {
+    refreshAll();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    if (!hasElectron || !window.zaowuAPI.onProjectsUpdated) return undefined;
+    return window.zaowuAPI.onProjectsUpdated((nextProjects) => {
+      if (Array.isArray(nextProjects)) setProjects(nextProjects);
+    });
+  }, [hasElectron]);
+
+  const refreshCollabStatus = useCallback(async () => {
+    if (!hasElectron || !window.zaowuAPI.getCollabStatus) return;
+    try { setCollabState(await window.zaowuAPI.getCollabStatus()); } catch {}
+  }, [hasElectron]);
+
+  useEffect(() => {
+    refreshCollabStatus();
+    if (!hasElectron || !window.zaowuAPI.onCollabEvent) return undefined;
+    return window.zaowuAPI.onCollabEvent((ev) => {
+      if (!ev) return;
+      if (ev.type === 'collab:sync') {
+        setCollabState((prev) => ({ ...prev, client: { connected: true, connInfo: ev.connInfo || prev.client?.connInfo, snapshot: ev.snapshot || prev.client?.snapshot } }));
+      } else if (ev.type === 'collab:disconnected') {
+        setCollabState((prev) => ({ ...prev, client: { connected: false, snapshot: null } }));
+      }
+    });
+  }, [hasElectron, refreshCollabStatus]);
+
+  useEffect(() => {
+    if (!hasElectron || !window.zaowuAPI) return undefined;
+    const cmdClient = createRendererCommandClient({ zaowuAPI: window.zaowuAPI });
+    return cmdClient.subscribeRemoteExecutions((envelope) => {
+      // SH07: 严格校验 command-bus 广播归属会话，非前台会话绝不改写前台画布或强拽切视图
+      const envSessionId = extractEnvelopeSessionId(envelope);
+      const isForegroundEnvelope = shouldApplyRemoteCommandEnvelope(envelope, activeSessionRef.current?.id || '');
+      if (envelope.commandId === 'workflow.patchNodes' && envelope.data?.sop && applyPatchedSopRef.current) {
+        if (!isForegroundEnvelope) return;
+        applyPatchedSopRef.current(envelope.data.sop);
+      } else if (envelope.source === 'agent' && String(envelope.commandId || '').startsWith('infinite.')) {
+        const isTurnRunning = envSessionId
+          ? Boolean(agentStatesRef.current?.[envSessionId]?.assisting)
+          : Object.values(agentStatesRef.current || {}).some((s) => Boolean(s?.assisting));
+        if (!isTurnRunning) return;
+        const focusObj = {
+          targetCanvas: 'infinite',
+          boardId: envelope.data?.board?.id || envelope.args?.boardId || '',
+          nodeId: envelope.data?.node?.id || envelope.args?.nodeId || envelope.args?.targetNodeId || '',
+          nodeTitle: envelope.data?.node?.data?.title || envelope.data?.board?.title || '',
+          seq: Date.now(),
+        };
+        if (envSessionId) {
+          updateChatAgentStateRef.current?.(envSessionId, (prev) => ({ ...prev, lastCanvasFocus: focusObj }));
+        }
+        if (!isForegroundEnvelope) return;
+        setAgentCanvasFocus(focusObj);
+        if (followAgentRef.current) { setActiveCanvasTarget('infinite'); toggleRightCanvas(true); }
+      } else if (envelope.commandId === 'theme.toggle' && envelope.data?.state) {
+        setAppState(envelope.data.state);
+      } else if (envelope.commandId === 'view.switch' && envelope.args?.viewMode) {
+        if (!isForegroundEnvelope) return;
+        const vm = envelope.args.viewMode;
+        if (vm === 'canvas') toggleLeftCanvas(true);
+        else if (vm === 'infinite') toggleRightCanvas(true);
+        else if (vm === 'form') setFormOpen(true);
+        else if (vm === 'agent') { setOpenLeft(false); setOpenRight(false); setMaxPanel(''); }
+      }
+    });
+  }, [hasElectron, applyPatchedSopRef, setActiveCanvasTarget, setOpenLeft, setOpenRight, setMaxPanel, toggleLeftCanvas, toggleRightCanvas]);
+
+  const activeProject = useMemo(() => projects.find((p) => p.id === activeProjectId) || projects[0] || { id: 'proj_ungrouped', name: '未分组项目' }, [projects, activeProjectId]);
+  const sidebarTodos = useMemo(() => {
+    const items = [];
+    for (const [sid, st] of Object.entries(runStatesBySession)) {
+      if (st?.reviewPending) {
+        const sessTitle = sessionsList.find((s) => s.id === sid)?.title || (sid === activeSessionId ? activeSession?.title : '') || '创作对话';
+        items.push({
+          id: `local_rev_${sid}_${st.reviewPending.nodeId}`,
+          sessionId: sid,
+          title: `${sid === activeSessionId ? (activeSop?.meta?.name || '工作流') : sessTitle} · ${st.reviewPending.nodeTitle}`,
+          meta: 'Agent 发起人工确认卡点 · 待审批',
+          kind: 'local_review',
+        });
+      }
+    }
+    (collabState?.client?.snapshot?.tasks || []).filter((t) => t.status === 'pending').forEach((t) => {
+      items.push({ id: `collab_${t.taskId}`, title: `${t.sopName} · ${t.nodeTitle}`, meta: `${t.initiatorName} 指派给 ${t.requiredRole}`, kind: 'collab_task' });
+    });
+    return items;
+  }, [runStatesBySession, sessionsList, activeSessionId, activeSession?.title, activeSop?.meta?.name, collabState?.client?.snapshot?.tasks]);
+
+  const directorSkills = useMemo(
+    () => (Array.isArray(appState?.extensions) ? appState.extensions.filter((e) => e && e.type === 'agent_skill') : []),
+    [appState?.extensions],
+  );
+
+  const handleToggleDirectorSkill = useCallback((skillId) => {
+    if (!skillId) return;
+    const cur = activeSessionRef.current;
+    if (!cur?.id) return;
+    const prevIds = Array.isArray(cur.directorSkillIds) ? cur.directorSkillIds : [];
+    const exists = prevIds.includes(skillId);
+    const nextIds = exists ? prevIds.filter((id) => id !== skillId) : [...prevIds, skillId];
+    const nextSess = { ...cur, directorSkillIds: nextIds, updatedAt: new Date().toISOString() };
+    activeSessionRef.current = nextSess;
+    setActiveSession(nextSess);
+    persistSessionNow(nextSess, true);
+  }, [persistSessionNow]);
+
+  const handleSelectSopForSession = useCallback((item, options = {}) => {
+    if (!item) return;
+    const selected = selectWorkflowItem(item, slots, options);
+    const cur = activeSessionRef.current;
+    if (cur?.id) {
+      const nextSop = selected?.sop || item.sop || null;
+      const nextInputs = selected?.inputs || {};
+      const nextSess = {
+        ...cur,
+        sopPath: item.filePath || '',
+        sopId: nextSop?.meta?.id || '',
+        sopName: nextSop?.meta?.name || item.fileName || '',
+        sopInputs: nextInputs,
+        sopSnapshot: nextSop ? JSON.parse(JSON.stringify(nextSop)) : null,
+        updatedAt: new Date().toISOString(),
+      };
+      activeSessionRef.current = nextSess;
+      setActiveSession(nextSess);
+      persistSessionNow(nextSess, true);
+    }
+  }, [selectWorkflowItem, slots, persistSessionNow]);
+
+  const handleClearSopForSession = useCallback(() => {
+    clearActiveSop();
+    const cur = activeSessionRef.current;
+    if (cur?.id) {
+      const nextSess = {
+        ...cur,
+        sopPath: '',
+        sopId: '',
+        sopName: '',
+        sopInputs: {},
+        sopSnapshot: null,
+        updatedAt: new Date().toISOString(),
+      };
+      activeSessionRef.current = nextSess;
+      setActiveSession(nextSess);
+      persistSessionNow(nextSess, true);
+    }
+  }, [clearActiveSop, persistSessionNow]);
+
+  const handleInputsChangeForSession = useCallback((nextInputsOrUpdater) => {
+    setSopInputs((prev) => {
+      const next = typeof nextInputsOrUpdater === 'function' ? nextInputsOrUpdater(prev) : nextInputsOrUpdater;
+      const safeNext = next || {};
+      saveCurrentSopDraft(safeNext, activeSopRef.current);
+      const cur = activeSessionRef.current;
+      if (cur?.id && (cur.sopPath || cur.sopId || cur.sopSnapshot || activeSopRef.current)) {
+        const nextSess = { ...cur, sopInputs: safeNext, updatedAt: new Date().toISOString() };
+        activeSessionRef.current = nextSess;
+        setActiveSession(nextSess);
+        persistSessionNow(nextSess);
+      }
+      return safeNext;
+    });
+  }, [setSopInputs, saveCurrentSopDraft, activeSopRef, persistSessionNow]);
+
+  const handleResetSopInputsForSession = useCallback(() => {
+    const defaults = resetSopInputsToDefault(activeSopRef.current);
+    const cur = activeSessionRef.current;
+    if (cur?.id && (cur.sopPath || cur.sopId || cur.sopSnapshot || activeSopRef.current)) {
+      const nextSess = { ...cur, sopInputs: defaults || {}, updatedAt: new Date().toISOString() };
+      activeSessionRef.current = nextSess;
+      setActiveSession(nextSess);
+      persistSessionNow(nextSess, true);
+    }
+  }, [resetSopInputsToDefault, activeSopRef, persistSessionNow]);
+
+  const handleOpenSopForm = useCallback(async (item = null, runningMeta = null) => {
+    const switchedSession = Boolean(runningMeta?.sessionId && runningMeta.sessionId !== activeSessionRef.current?.id);
+    if (switchedSession) {
+      await loadSessionWithPaging(runningMeta.sessionId);
+    }
+    if (item) {
+      const curSopPath = switchedSession ? (activeSessionRef.current?.sopPath || '') : activePath;
+      const curSopId = activeSopRef.current?.meta?.id || activeSessionRef.current?.sopId || '';
+      const isSameSop = Boolean(
+        (item.filePath && curSopPath && item.filePath === curSopPath)
+        || (switchedSession && item.sop?.meta?.id && curSopId === item.sop.meta.id),
+      );
+      if (!isSameSop) {
+        if (!switchedSession && dirty) {
+          const ok = await requestConfirm({
+            title: '切换工作流？',
+            message: '当前画布有未保存改动，切换后未保存修改将丢失，确定切换吗？',
+            detail: `目标工作流：${item.sop?.meta?.name || item.fileName || '未命名 SOP'}`,
+            confirmLabel: '确定切换',
+            cancelLabel: '继续编辑',
+            tone: 'warn',
+          });
+          if (!ok) return;
+        }
+        handleSelectSopForSession(item, { preserveRunningState: true });
+      }
+    } else if (!activeSopRef.current) {
+      const firstValid = workflowItemsRef.current.find((w) => w.ok && w.sop);
+      if (firstValid) handleSelectSopForSession(firstValid, { preserveRunningState: true });
+    }
+    setFormOpen(true);
+  }, [activePath, dirty, requestConfirm, loadSessionWithPaging, handleSelectSopForSession, activeSopRef, workflowItemsRef]);
+
+  const handleOpenSopFromCardInExpert = useCallback(async (entry) => {
+    if (!entry) return;
+    let matched = workflowItemsRef.current.find((w) => (entry.filePath && w.filePath === entry.filePath) || (entry.sopId && w.sop?.meta?.id === entry.sopId));
+    if (!matched && hasElectron) {
+      await refreshAll(entry.filePath || '', true);
+      matched = workflowItemsRef.current.find((w) => (entry.filePath && w.filePath === entry.filePath) || (entry.sopId && w.sop?.meta?.id === entry.sopId));
+    }
+    if (matched) {
+      handleSelectSopForSession(matched);
+    } else if (entry.sop) {
+      if (entry.fromBlueprint) handleApplyBlueprint(entry.sop);
+      else handleApplyPatchedSop(entry.sop);
+    }
+    setActiveCanvasTarget('expert');
+    toggleLeftCanvas(true);
+  }, [hasElectron, workflowItemsRef, refreshAll, handleSelectSopForSession, handleApplyBlueprint, handleApplyPatchedSop, setActiveCanvasTarget, toggleLeftCanvas]);
+
+  const handleOpenSopFromCardInForm = useCallback(async (entry) => {
+    if (!entry) return;
+    let matched = workflowItemsRef.current.find((w) => (entry.filePath && w.filePath === entry.filePath) || (entry.sopId && w.sop?.meta?.id === entry.sopId));
+    if (!matched && hasElectron) {
+      await refreshAll(entry.filePath || '', true);
+      matched = workflowItemsRef.current.find((w) => (entry.filePath && w.filePath === entry.filePath) || (entry.sopId && w.sop?.meta?.id === entry.sopId));
+    }
+    if (matched) {
+      await handleOpenSopForm(matched);
+      return;
+    }
+    if (entry.sop) {
+      if (entry.fromBlueprint) handleApplyBlueprint(entry.sop);
+      else handleApplyPatchedSop(entry.sop);
+    }
+    setFormOpen(true);
+  }, [hasElectron, workflowItemsRef, refreshAll, handleOpenSopForm, handleApplyBlueprint, handleApplyPatchedSop]);
+
+  const globalCommands = useMemo(() => [
+    { id: 'view-expert', title: '滑出 / 聚焦「专家画布」（工作流编排与节点编辑）', group: '视图', keywords: 'expert canvas workflow 专家 画布 流程', shortcut: 'Ctrl [', run: () => toggleLeftCanvas() },
+    { id: 'view-inf', title: '滑出 / 聚焦「无限画布 · 3D 导演台」', group: '视图', keywords: 'infinite canvas 3d 无限 画布 导演', shortcut: 'Ctrl ]', run: () => toggleRightCanvas() },
+    { id: 'view-3d', title: '打开 3D 导演台（双视图 14m 场记沙盘）', group: '视图', keywords: '3d stage director 导演台 机位', run: () => { toggleRightCanvas(true); showToast('请在右侧无限画布双击 3D 卡或点击工具条「全屏摆机位」进入 3D 导演台', 'info'); } },
+    ...(blocks.employeeForm !== false ? [{ id: 'view-form', title: '打开「发起与审批」固定 SOP 员工填单模式', group: '视图', keywords: 'form employee approval 发起 审批 表单', run: () => handleOpenSopForm(null, null) }] : []),
+    { id: 'chat-new', title: '开启全新造物 Agent 对话', group: '对话', keywords: 'new chat 新建 对话', shortcut: 'Ctrl N', run: () => handleCreateSession() },
+    { id: 'sop-new', title: 'SOP · 新建空白工作流或打开社区市场', group: 'SOP', keywords: 'sop 新建 导入 市场', run: () => openSopMarket('market') },
+    { id: 'sop-clone', title: '复制当前 SOP 为自定义副本', group: 'SOP', keywords: 'clone 复制 克隆', run: handleCloneSop },
+    { id: 'sop-save', title: '保存当前 SOP 到本地工作流文件', group: 'SOP', keywords: 'save 保存', shortcut: 'Ctrl S', run: handleSaveSop },
+    { id: 'canvas-add', title: '在专家画布新建环节节点', group: '画布', keywords: 'add node 新建 节点', run: () => { toggleLeftCanvas(true); handleAddNode({}); } },
+    { id: 'canvas-layout', title: '自动整理专家画布节点排版', group: '画布', keywords: 'layout 整理 排版', run: () => { toggleLeftCanvas(true); handleAutoLayout(); } },
+    { id: 'cfg-model', title: '打开模型中心与聚合中转配置', group: '设置', keywords: 'model api 密钥 中转', run: () => setSettingsModal({ open: true, page: 'model', teamTab: 'connect' }) },
+    { id: 'cfg-blocks', title: '打开界面布局设置', group: '设置', keywords: 'layout 界面 布局 自定义', run: () => setSettingsModal({ open: true, page: 'layout', teamTab: 'connect' }) },
+    { id: 'cfg-team', title: '打开团队与企业协作中心（局域网 / 私有服务器）', group: '设置', keywords: 'team collab lan server 团队 协作 局域网', run: () => setSettingsModal({ open: true, page: 'team', teamTab: 'connect' }) },
+    { id: 'cfg-settings', title: '打开主题、创作者规则、飞书与高阶设置', group: '设置', keywords: 'settings feishu theme 飞书 主题 规则', run: () => setSettingsModal({ open: true, page: 'general', teamTab: 'connect' }) },
+    { id: 'cfg-theme', title: `切换${themePrefs.mode === 'dark' ? '清透浅色' : '沉浸暗夜'}主题`, group: '外观', keywords: 'dark light theme 暗夜 浅色', run: handleToggleTheme },
+    { id: 'cfg-showcase', title: '打开设计系统与基础组件展示页', group: '外观', keywords: 'design system tokens showcase 展示 组件', run: () => setShowcaseOpen(true) },
+    { id: 'cfg-gift', title: '打开公益共创码与开源 GitHub 支持', group: '公益', keywords: 'gift 共创码 github', run: () => setSettingsModal({ open: true, page: 'about', teamTab: 'connect' }) },
+  ], [blocks.employeeForm, themePrefs.mode, toggleLeftCanvas, toggleRightCanvas, showToast, handleOpenSopForm, handleCreateSession, handleCloneSop, handleSaveSop, handleAddNode, handleAutoLayout, handleToggleTheme, openSopMarket]);
+
+  useEffect(() => {
+    const onKeyDown = (e) => {
+      const mod = e.metaKey || e.ctrlKey;
+      const inEditable = /INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName || '');
+      if (mod && e.key.toLowerCase() === 'k') { e.preventDefault(); setCmdOpen((v) => !v); }
+      else if (mod && e.key.toLowerCase() === 's') { e.preventDefault(); handleSaveSop(); }
+      else if (mod && e.key.toLowerCase() === 'b' && !inEditable) { e.preventDefault(); setSidebarOpen((v) => !v); }
+      else if (mod && e.key.toLowerCase() === 'n' && !inEditable) { e.preventDefault(); handleCreateSession(); }
+      else if (mod && e.key === '[') { e.preventDefault(); toggleLeftCanvas(); }
+      else if (mod && e.key === ']') { e.preventDefault(); toggleRightCanvas(); }
+      else if (e.key === 'Escape') {
+        if (confirmDialog.open || document.querySelector('[role="alertdialog"]')) return;
+        if (document.querySelector('[aria-label="双视图 3D 导演舞台"]')) return;
+        if (!cmdOpen && !settingsModal.open && !sopMarketModal.open && !formOpen && !projectDrawer.open && !onboardingOpen && showcaseOpen) {
+          setShowcaseOpen(false);
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [handleSaveSop, handleCreateSession, setSidebarOpen, toggleLeftCanvas, toggleRightCanvas, confirmDialog.open, cmdOpen, settingsModal.open, sopMarketModal.open, formOpen, projectDrawer.open, onboardingOpen, showcaseOpen]);
+
+  const isTeamOnline = Boolean(collabState?.host?.running || collabState?.client?.connected);
+
+  // 组件展示页优先视图 (B-12)。必须放在所有 hook 之后：提前 return 会让后面的 hook 少执行一次，React 直接报错，整个窗口白屏
+  if (showcaseOpen) {
+    return (
+      <DesignSystemShowcase
+        themeMode={themePrefs.mode === 'dark' ? 'dark' : 'light'}
+        onToggleTheme={handleToggleTheme}
+        onBack={() => setShowcaseOpen(false)}
+      />
+    );
+  }
+
+  return (
+    <div className={`zw-app${sidebarOpen ? ' sb-open' : ''}`}>
+      <Sidebar
+        open={sidebarOpen}
+        onToggleOpen={() => setSidebarOpen((v) => !v)}
+        onNewChat={() => handleCreateSession()}
+        onOpenPalette={() => setCmdOpen(true)}
+        todos={sidebarTodos}
+        onClickTodo={async (todo) => {
+          if (todo.kind === 'collab_task') {
+            setSettingsModal({ open: true, page: 'team', teamTab: 'tickets' });
+          } else {
+            if (todo.sessionId && todo.sessionId !== activeSessionRef.current?.id) {
+              await loadSessionWithPaging(todo.sessionId);
+            }
+            setFormOpen(true);
+          }
+        }}
+        projects={projects}
+        activeProjectId={activeProjectId}
+        onSelectProject={handleSelectProject}
+        onCreateProject={async (cleanName) => {
+          const name = typeof cleanName === 'string' ? cleanName.trim() : '';
+          if (!name || !window.zaowuAPI?.createProject) return;
+          const created = await window.zaowuAPI.createProject({ name });
+          await refreshAll('', true);
+          if (created?.id) { setActiveProjectId(created.id); await handleCreateSession(created.id); showToast(`已创建项目「${created.name}」并开启独立新对话`, 'ok'); }
+        }}
+        onOpenProjectTab={(projOrId, tab) => {
+          const targetProj = typeof projOrId === 'string'
+            ? (projects.find((p) => p.id === projOrId) || activeProject)
+            : (projOrId || activeProject);
+          setProjectDrawer({ open: true, tab, project: targetProj });
+        }}
+        sops={workflowItems}
+        activeSopPath={activePath}
+        runningRunsBySopId={runningRunsBySopId}
+        onSelectSop={async (item) => {
+          if (dirty) {
+            const ok = await requestConfirm({
+              title: '切换工作流？',
+              message: '未保存改动将丢失，确定切换工作流吗？',
+              detail: `目标工作流：${item.sop?.meta?.name || item.fileName || '未命名 SOP'}`,
+              confirmLabel: '确定切换',
+              cancelLabel: '继续编辑',
+              tone: 'warn',
+            });
+            if (!ok) return;
+          }
+          handleSelectSopForSession(item); setActiveCanvasTarget('expert'); toggleLeftCanvas(true);
+          showToast(`已载入 SOP「${item.sop?.meta?.name || item.fileName}」`, 'ok');
+        }}
+        onOpenSopForm={handleOpenSopForm}
+        onDeleteSop={handleDeleteSop}
+        onOpenMarket={(tab = 'market') => openSopMarket(tab)}
+        sessions={sessionsList}
+        activeSessionId={activeSessionId}
+        runningChatIds={runningChatIds}
+        runStatesBySession={runStatesBySession}
+        onSelectSession={(id) => loadSessionWithPaging(id)}
+        onDeleteSession={handleDeleteSession}
+        runRecords={runRecords}
+        activeRunId={runState.runId}
+        onSelectRunRecord={(rec) => handleRestoreRunRecord(rec)}
+        onDeleteRunRecord={handleDeleteRunRecord}
+        userProfile={uiPrefs.userProfile}
+        teamOnline={isTeamOnline}
+        language={language}
+        onOpenSettings={(pageId = 'general', teamTab = 'connect') => setSettingsModal({ open: true, page: pageId, teamTab })}
+        onRequestConfirm={requestConfirm}
+      />
+
+      <div className="zw-main">
+        <header className="zw-top">
+          <nav className="zw-crumb" aria-label={t('nav.appBrand') || 'Navigation'}>
+            <button type="button" className="zw-crumb-proj c1" onClick={() => setProjectDrawer({ open: true, tab: 'artifacts', project: activeProject })} title={t('nav.projectTooltip')}>
+              {(!activeProject || activeProject.id === 'proj_ungrouped' || activeProject.isDefaultUngrouped || activeProject.name === '未分组项目')
+                ? t('nav.ungroupedProject')
+                : activeProject.name}
+            </button>
+            <ZwIcon name="chevron-right" size={14} className="c1" />
+            <b>{activeSession?.title || t('nav.newChatTitle')}</b>
+          </nav>
+
+          <span className="sp" />
+
+          {blocks.expertCanvas !== false && (
+            <button type="button" className={`zw-tbtn${expertActive ? ' on' : ''}`} onClick={() => toggleLeftCanvas()} title={t('nav.expertCanvasTitle')}>
+              <ZwIcon name="zw-expert" size={15} /><span className="lb">{t('nav.expertCanvas')}</span>
+            </button>
+          )}
+          {blocks.infiniteCanvas !== false && (
+            <button type="button" className={`zw-tbtn${infiniteActive ? ' on' : ''}`} onClick={() => toggleRightCanvas()} title={t('nav.infiniteCanvasTitle')}>
+              <ZwIcon name="zw-infinite" size={15} /><span className="lb">{t('nav.infiniteCanvas')}</span>
+            </button>
+          )}
+        </header>
+
+        <div ref={stageRef} className={stageClass} style={{ '--panel-px': `${panelPx}px` }}>
+          <div className="zw-slot zw-slot-l" aria-hidden={!openLeft && maxPanel !== 'L'}>
+            <div className="zw-panel">
+              <ExpertCanvasPanel
+                activeSop={activeSop} activeItem={activeItem} nodeTypes={nodeTypes} flowNodes={flowNodes} flowEdges={flowEdges}
+                onNodesChange={onNodesChange} onEdgesChange={onEdgesChange} onConnect={onConnect}
+                onSelectNode={(id) => setSelectedNodeId(id)} selectedNode={selectedNode} selectedNodeIndex={selectedNodeIndex}
+                openInspectorSignal={openInspectorSignal} openFormBuilderSignal={openFormBuilderSignal}
+                runState={runState} slots={slots} uiPrefs={uiPrefs} dirty={dirty} saving={saving}
+                maximized={maxPanel === 'L'} isTriMode={false} canDrillInfinite={blocks.infiniteCanvas !== false} runRecords={runRecords}
+                onToggleMax={() => setMaxPanel((m) => (m === 'L' ? '' : 'L'))}
+                onClosePanel={() => { setMaxPanel(''); setOpenLeft(false); }}
+                onAddNodePreset={handleAddNode} onAutoLayout={handleAutoLayout} onAutoFixSop={handleAutoFixSop}
+                onOpenWorkflowsDir={() => window.zaowuAPI?.openWorkflowsDir?.()} onSaveSop={handleSaveSop} onCloneSop={handleCloneSop}
+                onOpenMarket={(tab = 'local') => openSopMarket(tab)} onImportLocalSop={handleImportSop} onExportSop={handleExportSop}
+                onPublishToTeam={async () => {
+                  if (!activeSop || !window.zaowuAPI?.publishCollabSop) return;
+                  if (!collabState?.client?.connected) { setSettingsModal({ open: true, page: 'team', teamTab: 'runs' }); showToast('请先在设置中连接团队协作房间或服务器', 'info'); return; }
+                  await window.zaowuAPI.publishCollabSop(activeSop);
+                  showToast(`已将「${activeSop.meta?.name}」发布至团队共享 SOP 库`, 'ok');
+                }}
+                onShareToCommunity={() => activeSop && handleShareSop(activeSop)} onOpenFormRun={() => setFormOpen(true)}
+                onStartRun={() => handleStartRun('')} onCancelRun={handleCancelRun} onChangeNode={handleChangeNode}
+                onUpdateSopInputs={updateSopInputs} onDeleteNode={handleDeleteNode}
+                onRerunFromNode={(id) => handleStartRun(id)} onRetryNodeWithOptions={handleRerunFailedNode} onRunSingleNode={handleRunSingleNode}
+                onDrillToInfinite={handleDrillToInfiniteCanvas} onToggleEdgeType={handleToggleEdgeType} onDeleteEdge={handleDeleteEdge}
+                onDuplicateNode={handleDuplicateNode}
+                onOpenSettings={(pageId = 'model') => setSettingsModal({ open: true, page: pageId, teamTab: 'connect' })}
+                onShowToast={showToast}
+                onDismissHint={(hintKey) => updateUiPrefs({ dismissedHints: [...(uiPrefs.dismissedHints || []), hintKey] })}
+                onMuteHints={() => updateUiPrefs({ muteHints: true })}
+              />
+            </div>
+          </div>
+
+          <DirectorPanel
+            sop={activeSop} appState={appState} runState={runState} inputs={sopInputs} uiPrefs={uiPrefs}
+            sessionsList={sessionsList} activeSession={activeSession} agentState={agentState}
+            chatMode={activeSession?.chatMode || uiPrefs?.agentPrefs?.chatMode || 'agent'}
+            onChangeChatMode={(mode) => handleSessionChatModeChange(activeSession?.id || activeSessionId, mode, true)}
+            onNewSession={() => handleCreateSession()}
+            workflowItems={workflowItems}
+            directorSkills={directorSkills}
+            extensionsList={appState?.extensions || []}
+            activeProject={activeProject}
+            activeDirectorSkillIds={Array.isArray(activeSession?.directorSkillIds) ? activeSession.directorSkillIds : []}
+            onToggleDirectorSkill={handleToggleDirectorSkill}
+            onSelectSopForSession={handleSelectSopForSession}
+            onClearSopForSession={handleClearSopForSession}
+            onCompressMemory={handleCompressMemory} onSelectSession={(id) => loadSessionWithPaging(id)}
+            onSendMessage={handleSendAgentMessage} onSteerAgent={handleSteerAgent} queuedMessages={queuedMessages}
+            onQueueMessage={handleQueueMessage} onCancelQueuedMessage={handleCancelQueuedMessage} onAbortAgent={handleAbortAgent}
+            onRespondInteraction={handleRespondInteraction}
+            onResolvePermission={handleResolvePermission} onAttachmentsChange={(atts) => updateChatAgentState(activeSessionId, { attachments: atts })}
+            onOpenSopInExpertCanvas={handleOpenSopFromCardInExpert}
+            onOpenSopForm={handleOpenSopFromCardInForm}
+            onSaveUiPrefs={updateUiPrefs}
+            onSaveSlots={async (nextSlots) => { const nextState = await window.zaowuAPI?.saveSlots?.(nextSlots); if (nextState) setAppState(nextState); }}
+            onStateChange={(nextState) => { if (nextState) setAppState(nextState); }}
+            onShowToast={showToast} onInputsChange={handleInputsChangeForSession} onStartRun={handleStartRun} onResumeReview={handleResumeReview}
+            onCancelRun={handleCancelRun} onRerunFailedNode={handleRerunFailedNode}
+            onCopyMarkdown={handleCopyMarkdown} onExportMarkdown={handleExportMarkdown}
+            onOpenSettings={(pageId = 'model') => setSettingsModal({ open: true, page: pageId, teamTab: 'connect' })}
+            onOpenCanvasSide={(side) => ((side === 'R' || side === 'infinite') ? toggleRightCanvas(true) : toggleLeftCanvas(true))}
+            onInspectWorkflowNode={(nodeId) => { toggleLeftCanvas(true); setSelectedNodeId(nodeId); setOpenInspectorSignal((n) => n + 1); }}
+            onSyncImagesToInfinite={handleSyncImagesToInfinite} onSaveWorkflowAsSop={handleSaveWorkflowAsSop}
+            onApplyBlueprint={handleApplyBlueprint} onApplyPatchedSop={handleApplyPatchedSop}
+            registerFocusHandler={(fn) => { directorFocusRef.current = fn; }}
+          />
+
+          <div className="zw-slot zw-slot-r" aria-hidden={!openRight && maxPanel !== 'R'}>
+            <div className="zw-panel">
+              <InfiniteCanvasView
+                appState={appState} uiPrefs={uiPrefs} drillContext={drillContext} syncImagesBatch={syncImagesBatch}
+                agentFocus={agentCanvasFocus} agentAssisting={Boolean(agentState?.assisting)} followAgent={followAgent} onToggleFollowAgent={() => setFollowAgent((v) => !v)}
+                maximized={maxPanel === 'R'} isTriMode={false}
+                onToggleMax={() => setMaxPanel((m) => (m === 'R' ? '' : 'R'))}
+                onClosePanel={() => { setMaxPanel(''); setOpenRight(false); }}
+                onClearDrill={() => setDrillContext(null)} onCommitToExpertNode={handleCommitFromInfinite}
+                onOpenSettings={(pageId = 'model') => setSettingsModal({ open: true, page: pageId, teamTab: 'connect' })}
+                onRequestConfirm={requestConfirm}
+                onDismissHint={(hintKey) => updateUiPrefs({ dismissedHints: [...(uiPrefs.dismissedHints || []), hintKey] })}
+                onMuteHints={() => updateUiPrefs({ muteHints: true })}
+              />
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {toastPresence.mounted && lastToast.text && (
+        <div
+          className={`zw-toast is-${lastToast.type || 'info'}`}
+          data-state={toastPresence.state}
+          role="status"
+          aria-live="polite"
+        >
+          <ZwIcon
+            name={
+              lastToast.type === 'ok'
+                ? 'circle-check'
+                : lastToast.type === 'err'
+                  ? 'circle-x'
+                  : lastToast.type === 'warn'
+                    ? 'triangle-alert'
+                    : 'info'
+            }
+            size={15}
+          />
+          <span>{lastToast.text}</span>
+        </div>
+      )}
+
+      <EmployeeFormView
+        open={formOpen} sop={activeSop} sops={workflowItems} activeSopPath={activePath}
+        slots={slots} ffmpegInfo={appState?.ffmpeg}
+        projectId={activeProjectId}
+        collabConnected={Boolean(collabState?.client?.connected)}
+        pendingTaskCount={sidebarTodos.filter((t) => t.kind === 'collab_task').length}
+        inputs={sopInputs} runState={runState} runningRunsBySopId={runningRunsBySopId}
+        onInputsChange={handleInputsChangeForSession}
+        onSwitchSop={handleOpenSopForm}
+        onResetInputs={handleResetSopInputsForSession}
+        onConfigureSopForm={() => {
+          setFormOpen(false);
+          setActiveCanvasTarget('expert');
+          toggleLeftCanvas(true);
+          setOpenFormBuilderSignal((n) => n + 1);
+        }}
+        onStartRun={handleStartRun} onResumeReview={handleResumeReview} onCancelRun={handleCancelRun}
+        onRetryFailedNode={handleRerunFailedNode}
+        onFallbackLocalFailedNode={handleFallbackLocalFailedNode}
+        onSkipFailedNode={handleSkipFailedNode}
+        onInspectNode={(nodeId) => {
+          setActiveCanvasTarget('expert');
+          toggleLeftCanvas(true);
+          setSelectedNodeId(nodeId);
+          setOpenInspectorSignal((n) => n + 1);
+        }}
+        onOpenModelSettings={() => setSettingsModal({ open: true, page: 'model', teamTab: 'connect' })}
+        onCopyMarkdown={handleCopyMarkdown} onExportMarkdown={handleExportMarkdown}
+        onOpenCollabTasks={() => { setFormOpen(false); setSettingsModal({ open: true, page: 'team', teamTab: 'tickets' }); }}
+        onClose={() => setFormOpen(false)}
+      />
+
+      <SopMarketplaceModal
+        open={sopMarketModal.open} initialTab={sopMarketModal.tab} workflowItems={workflowItems}
+        activeSop={activeSop} activePath={activePath}
+        onSelectWorkflow={(item) => { handleSelectSopForSession(item); toggleLeftCanvas(true); }}
+        onCreateBlank={handleCreateBlankSop} onImportLocalFile={handleImportSop}
+        onImportFromUrl={handleImportSopUrl} onShareCurrent={handleShareSop}
+        onInstalledSop={async (res) => { if (res?.filePath) { await refreshAll(res.filePath); toggleLeftCanvas(true); } }}
+        onClose={() => setSopMarketModal({ open: false, tab: 'local' })}
+      />
+
+      <SettingsModal
+        open={settingsModal.open} initialPage={settingsModal.page} initialTeamTab={settingsModal.teamTab}
+        appState={appState} uiPrefs={uiPrefs} projects={projects} activeProjectId={activeProjectId}
+        collabState={collabState} activeSop={activeSop} onStateChange={setAppState} onSaveUiPrefs={updateUiPrefs}
+        onSaveTeamCollab={async (patch) => { const next = await window.zaowuAPI?.saveTeamCollab?.(patch); if (next) setAppState(next); }}
+        onRefreshCollab={refreshCollabStatus} onUseSharedSop={handleUseSharedSop}
+        onSaveFeishu={async (patch) => { const next = await window.zaowuAPI?.saveFeishuConfig?.(patch); if (next) setAppState(next); }}
+        onApplyTier={async (tierKey) => { await updateUiPrefs({ applyTier: tierKey, onboarded: true }); showToast(`已切换至「${TIER_PRESETS[tierKey]?.name || tierKey}」工作台档位`, 'ok'); }}
+        onToggleBlock={async (blockKey, enabled) => { await updateUiPrefs({ blocks: { [blockKey]: enabled }, onboarded: true }); }}
+        onOpenOnboarding={() => setOnboardingOpen(true)} onAskAgentCreateExt={(promptText) => handleSendAgentMessage(promptText)}
+        onRefreshState={() => refreshAll('', true)} onShowToast={showToast}
+        onRequestConfirm={requestConfirm}
+        onClose={() => setSettingsModal((s) => ({ ...s, open: false }))}
+      />
+
+      <CommandPalette
+        open={cmdOpen} commands={globalCommands} projects={projects} sessions={sessionsList} sops={workflowItems}
+        onSelectProject={handleSelectProject} onSelectSession={(id) => loadSessionWithPaging(id)}
+        onSelectSop={(item) => { handleSelectSopForSession(item); toggleLeftCanvas(true); }}
+        onClose={() => setCmdOpen(false)}
+      />
+
+      <OnboardingModal
+        open={onboardingOpen} currentTier={uiPrefs.tier}
+        onSelectTier={async (tierKey) => { await updateUiPrefs({ applyTier: tierKey, onboarded: true }); setOnboardingOpen(false); showToast(`已启用「${TIER_PRESETS[tierKey]?.name || tierKey}」工作台档位`, 'ok'); }}
+        onOpenBlocks={() => { setOnboardingOpen(false); setSettingsModal({ open: true, page: 'layout', teamTab: 'connect' }); }}
+        onDismiss={async () => { setOnboardingOpen(false); await updateUiPrefs({ onboarded: true }); }}
+      />
+
+      <ProjectDrawerModal
+        projectDrawer={projectDrawer} activeProject={activeProject} projects={projects} runRecords={runRecords}
+        onChangeTab={(tab) => setProjectDrawer((p) => ({ ...p, tab }))}
+        onOpenRules={(pid) => { setProjectDrawer({ open: false, tab: 'artifacts', project: null }); setSettingsModal({ open: true, page: 'rules', teamTab: 'connect' }); if (pid) setActiveProjectId(pid); }}
+        onClose={() => setProjectDrawer((p) => ({ ...p, open: false }))}
+      />
+
+      <ConfirmDialog
+        open={Boolean(confirmDialog.open)}
+        title={confirmDialog.title}
+        message={confirmDialog.message}
+        detail={confirmDialog.detail}
+        confirmLabel={confirmDialog.confirmLabel}
+        cancelLabel={confirmDialog.cancelLabel}
+        tone={confirmDialog.tone}
+        onConfirm={() => resolveConfirmDialog(true)}
+        onCancel={() => resolveConfirmDialog(false)}
+      />
+    </div>
+  );
+}

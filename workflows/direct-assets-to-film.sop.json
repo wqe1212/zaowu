@@ -1,0 +1,197 @@
+{
+  "schemaVersion": "1.0",
+  "meta": {
+    "id": "direct-assets-to-film",
+    "name": "团队资料直投 · 脚本/图片/投流数据直接成片",
+    "category": "直出成片",
+    "version": "1.1.0",
+    "author": "造物成熟团队标准流",
+    "description": "面向已有脚本、实拍图或过往投流回传数据的成熟编导与剪辑团队：导入资料直出分镜校对与人工审核卡点（支持打回重校），确认后装配画面、配音字幕与 1080P 成片。",
+    "tier": "free"
+  },
+  "inputs": [
+    {
+      "key": "projectTitle",
+      "label": "本次成片标题",
+      "type": "text",
+      "placeholder": "填写本次成片或迭代版本号标题",
+      "required": true,
+      "defaultValue": "日常好物实测短片 · 成片直出"
+    },
+    {
+      "key": "scriptText",
+      "label": "已有脚本或分镜台词（每段或每行一镜，留空则由 AI 自动补写）",
+      "type": "textarea",
+      "placeholder": "粘贴已有分镜台词，每行或每段代表一个镜头",
+      "required": false,
+      "defaultValue": "平时总觉得传统方案费时又繁琐，每次准备都要消耗大量精力。\n换用这套更轻巧顺手的新方式后，整个体验明显从容了下来。\n把省下的时间留给真正重要的生活片段。"
+    },
+    {
+      "key": "assetFolder",
+      "label": "已有实拍图 / 分镜图文件夹路径（可选，按文件名顺序自动配进每一镜）",
+      "type": "folder",
+      "placeholder": "选择放有图片或视频片段的文件夹，留空则自动生成分镜图",
+      "required": false,
+      "defaultValue": ""
+    },
+    {
+      "key": "adMetricsFile",
+      "label": "过往素材投流回传数据表（可选 CSV/JSON，用于校准前 3 秒钩子）",
+      "type": "file",
+      "placeholder": "可选：导入含完播率、3秒跳出率、转化率的数据表",
+      "required": false,
+      "defaultValue": ""
+    },
+    {
+      "key": "ratio",
+      "label": "成片输出画幅",
+      "type": "select",
+      "options": [
+        "16:9 横屏高清 (1920x1080)",
+        "9:16 竖屏短视频 (1080x1920)"
+      ],
+      "required": true,
+      "defaultValue": "16:9 横屏高清 (1920x1080)"
+    }
+  ],
+  "nodes": [
+    {
+      "id": "n1_assets",
+      "title": "01 团队资料盘点",
+      "roleLabel": "制片统筹",
+      "kind": "input",
+      "slot": "none",
+      "position": { "x": 40, "y": 70 },
+      "systemPrompt": "整理团队已提交的成片标题、现有脚本文稿、本地素材文件夹及输出画幅参数，自动拆分已有台词段落。",
+      "inputMapping": [
+        { "key": "projectTitle", "source": "{{inputs.projectTitle}}" },
+        { "key": "scriptText", "source": "{{inputs.scriptText}}" },
+        { "key": "assetFolder", "source": "{{inputs.assetFolder}}" },
+        { "key": "ratio", "source": "{{inputs.ratio}}" }
+      ],
+      "outputSchema": [
+        { "key": "parsedLines", "label": "拆解后的已有分镜台词列表", "type": "array" },
+        { "key": "assetSummary", "label": "已有本地素材盘点", "type": "string" }
+      ],
+      "requiresReview": false
+    },
+    {
+      "id": "n2_metrics",
+      "title": "02 投流数据校准诊断",
+      "roleLabel": "投流数据校准",
+      "kind": "data",
+      "slot": "none",
+      "position": { "x": 360, "y": 70 },
+      "systemPrompt": "读取上传的投流数据表中的完播率、点击率、前三秒流失数据或观众反馈；若未提供数据表，则依据行业通用转化节奏给出黄金前三秒保留建议。",
+      "inputMapping": [
+        { "key": "dataSource", "source": "{{inputs.adMetricsFile}}" },
+        { "key": "parsedLines", "source": "{{n1_assets.parsedLines}}" }
+      ],
+      "outputSchema": [
+        { "key": "calibrationNotes", "label": "投流复盘与钩子升级建议", "type": "array" },
+        { "key": "painPoints", "label": "数据暴露的高流失痛点", "type": "array" }
+      ],
+      "requiresReview": false
+    },
+    {
+      "id": "n3_polish",
+      "title": "03 编导审校与逐镜定稿",
+      "roleLabel": "编导撰写",
+      "kind": "llm",
+      "slot": "llm",
+      "position": { "x": 680, "y": 70 },
+      "systemPrompt": "基于已有脚本段落和投流校准建议，完整保留原有优质台词并优化前 3 秒钩子与分镜节奏，整理出可直接配音与合成的逐镜分镜清单。禁止擅自推翻核心卖点。",
+      "inputMapping": [
+        { "key": "parsedLines", "source": "{{n1_assets.parsedLines}}" },
+        { "key": "calibrationNotes", "source": "{{n2_metrics.calibrationNotes}}" }
+      ],
+      "outputSchema": [
+        { "key": "title", "label": "定稿片名", "type": "string" },
+        { "key": "shots", "label": "逐镜分镜定稿表", "type": "array" }
+      ],
+      "requiresReview": false
+    },
+    {
+      "id": "n3b_script_review",
+      "title": "04 分镜脚本定稿审核",
+      "roleLabel": "编导审核",
+      "kind": "review",
+      "slot": "none",
+      "position": { "x": 1000, "y": 70 },
+      "systemPrompt": "在进入补图生图与配音前人工确认逐镜定稿表；如需调整节奏或台词，可附修改要求退回「03 编导审校与逐镜定稿」重做。",
+      "inputMapping": [
+        { "key": "title", "source": "{{n3_polish.title}}" },
+        { "key": "shots", "source": "{{n3_polish.shots}}" }
+      ],
+      "outputSchema": [
+        { "key": "title", "label": "审核定稿片名", "type": "string" },
+        { "key": "shots", "label": "审核通过分镜表", "type": "array" }
+      ],
+      "requiresReview": true
+    },
+    {
+      "id": "n4_visuals",
+      "title": "05 画面素材装配与补图",
+      "roleLabel": "视觉资产装配",
+      "kind": "image",
+      "slot": "image",
+      "position": { "x": 160, "y": 330 },
+      "systemPrompt": "优先自动读取已选素材文件夹内的实拍图或视频片段一一对应装入分镜；缺少画面的镜头若绑定了生图模型则调用生图，否则生成分镜动态底图。",
+      "inputMapping": [
+        { "key": "shots", "source": "{{n3_polish.shots}}" },
+        { "key": "assetFolder", "source": "{{inputs.assetFolder}}" }
+      ],
+      "outputSchema": [
+        { "key": "visualFrames", "label": "各镜视觉画面文件路径", "type": "array" }
+      ],
+      "requiresReview": false
+    },
+    {
+      "id": "n5_voice",
+      "title": "06 中文配音与字幕对齐",
+      "roleLabel": "配音与字幕师",
+      "kind": "tts",
+      "slot": "tts",
+      "position": { "x": 500, "y": 330 },
+      "systemPrompt": "逐镜合成自然清晰的中文旁白语音音频，实测每段语音精准时长并对齐生成标准 WebVTT 中文字幕轨。",
+      "inputMapping": [
+        { "key": "shots", "source": "{{n3_polish.shots}}" }
+      ],
+      "outputSchema": [
+        { "key": "voiceTracks", "label": "逐镜音频文件列表", "type": "array" },
+        { "key": "vttText", "label": "WebVTT 字幕正文", "type": "string" }
+      ],
+      "requiresReview": false
+    },
+    {
+      "id": "n6_render",
+      "title": "07 1080P 成片渲染导出",
+      "roleLabel": "后期合成师",
+      "kind": "compose",
+      "slot": "none",
+      "position": { "x": 840, "y": 330 },
+      "systemPrompt": "调用本机 FFmpeg 将逐镜画面、配音音轨与烧录中文字幕合成为真正可播放的 1080P 高清 MP4 成片，同时生成可打印拍摄通告单。",
+      "inputMapping": [
+        { "key": "shots", "source": "{{n3_polish.shots}}" },
+        { "key": "visualFrames", "source": "{{n4_visuals.visualFrames}}" },
+        { "key": "voiceTracks", "source": "{{n5_voice.voiceTracks}}" },
+        { "key": "vttText", "source": "{{n5_voice.vttText}}" }
+      ],
+      "outputSchema": [
+        { "key": "mp4Path", "label": "成片 MP4 本地路径", "type": "string" },
+        { "key": "callSheetPath", "label": "拍摄通告单路径", "type": "string" }
+      ],
+      "requiresReview": false
+    }
+  ],
+  "edges": [
+    { "id": "e1", "source": "n1_assets", "target": "n2_metrics", "label": "已有稿件", "edgeType": "flow" },
+    { "id": "e2", "source": "n2_metrics", "target": "n3_polish", "label": "数据建议", "edgeType": "flow" },
+    { "id": "e3", "source": "n3_polish", "target": "n3b_script_review", "label": "脚本送审", "edgeType": "flow" },
+    { "id": "e_reject_script", "source": "n3b_script_review", "target": "n3_polish", "label": "退回重校脚本", "edgeType": "reject", "maxRetries": 2 },
+    { "id": "e4", "source": "n3b_script_review", "target": "n4_visuals", "label": "定稿分镜", "edgeType": "flow" },
+    { "id": "e5", "source": "n3b_script_review", "target": "n5_voice", "label": "台词定稿", "edgeType": "flow" },
+    { "id": "e6", "source": "n4_visuals", "target": "n6_render", "label": "画面流", "edgeType": "flow" },
+    { "id": "e7", "source": "n5_voice", "target": "n6_render", "label": "配音字幕", "edgeType": "flow" }
+  ]
+}

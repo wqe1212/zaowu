@@ -1,0 +1,15 @@
+services:
+  zaowu-server:
+    build:
+      context: ..
+      dockerfile: zaowu-server/Dockerfile
+    container_name: zaowu-team-server
+    restart: unless-stopped
+    ports:
+      - "19620:19620"
+    environment:
+      - PORT=19620
+      - ZAOWU_ROOM_CODE=ZW-TEAM
+      - ZAOWU_ROOM_NAME=造物企业协同工作空间
+    volumes:
+      - ./data:/app/data

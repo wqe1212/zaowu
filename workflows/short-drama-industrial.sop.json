@@ -1,0 +1,260 @@
+{
+  "schemaVersion": "1.0",
+  "meta": {
+    "id": "short-drama-industrial",
+    "name": "专业短剧工业化流水线（剧本/资产/定妆/分镜/逐镜视频/成片）",
+    "category": "影视短剧",
+    "version": "2.0.0",
+    "author": "造物官方模板",
+    "description": "完整 10 步短剧工业化流水线：剧本读入 -> 剧本概要与全局设定（审核） -> 全局角色 -> 角色定妆图（审核） -> 全局场景 -> 分镜表（审核+打回） -> 逐镜画面（带参考图） -> 逐镜视频 -> 配音字幕 -> 1080P 成片合成。",
+    "tier": "free"
+  },
+  "inputs": [
+    {
+      "key": "topic",
+      "label": "剧集名称与本场核心戏核",
+      "type": "text",
+      "required": true,
+      "defaultValue": "第一集·雨夜重逢",
+      "placeholder": "填写本场戏名或核心冲突梗概"
+    },
+    {
+      "key": "dataSource",
+      "label": "剧本文档 / 分场大纲文件路径（可选）",
+      "type": "file",
+      "required": false,
+      "defaultValue": "",
+      "placeholder": "选择 Word/MD/TXT 剧本原稿或文件夹"
+    },
+    {
+      "key": "assetFolder",
+      "label": "演员定妆/勘景参考图文件夹（可选）",
+      "type": "folder",
+      "required": false,
+      "defaultValue": "",
+      "placeholder": "支持自动匹配实拍与三视图资产"
+    },
+    {
+      "key": "ratio",
+      "label": "成片画幅比例",
+      "type": "select",
+      "required": true,
+      "defaultValue": "9:16 竖屏高清 (1080x1920)",
+      "options": [
+        "9:16 竖屏高清 (1080x1920)",
+        "16:9 横屏高清 (1920x1080)"
+      ]
+    }
+  ],
+  "nodes": [
+    {
+      "id": "n1_script_ingest",
+      "title": "01 剧本读入与原文解析",
+      "kind": "data",
+      "roleLabel": "剧本统筹",
+      "slot": "none",
+      "position": { "x": 40, "y": 80 },
+      "systemPrompt": "读取上传的剧本文档、分场大纲或参考文件夹，完整保留核心情节、人物出场与关键台词。",
+      "inputMapping": [
+        { "key": "topic", "source": "{{inputs.topic}}" },
+        { "key": "dataSource", "source": "{{inputs.dataSource}}" }
+      ],
+      "outputSchema": [
+        { "key": "rawSummary", "label": "剧本原文与分场摘要", "type": "string" }
+      ],
+      "requiresReview": false
+    },
+    {
+      "id": "n2_outline_global",
+      "title": "02 剧本概要与全局设定",
+      "kind": "llm",
+      "roleLabel": "总导演",
+      "slot": "llm",
+      "position": { "x": 340, "y": 80 },
+      "systemPrompt": "基于读入剧本输出本集概要与全局创作规范：明确题材基调、统一摄影画风、光影色调、单集目标时长以及片尾情绪收束台词，供人工确认后再展开全剧资产制作。",
+      "inputMapping": [
+        { "key": "script", "source": "{{n1_script_ingest.rawSummary}}" },
+        { "key": "topic", "source": "{{inputs.topic}}" },
+        { "key": "ratio", "source": "{{inputs.ratio}}" }
+      ],
+      "outputSchema": [
+        { "key": "synopsis", "label": "分场剧情概要", "type": "string" },
+        { "key": "globalStyle", "label": "全局画风与光影设定", "type": "string" },
+        { "key": "episodeDuration", "label": "单集目标时长", "type": "string" },
+        { "key": "endingLine", "label": "本集情绪卡点收尾台词", "type": "string" }
+      ],
+      "requiresReview": true
+    },
+    {
+      "id": "n3_global_characters",
+      "title": "03 全局角色设定",
+      "kind": "llm",
+      "roleLabel": "人物造型指导",
+      "slot": "llm",
+      "position": { "x": 640, "y": 80 },
+      "systemPrompt": "提取本集全部核心出场角色，逐位制定固定外貌、发型、服饰材质、随身道具、性格特征与配音音色倾向，并汇总为可直接复用的全局角色圣经（characterBible）。",
+      "inputMapping": [
+        { "key": "script", "source": "{{n1_script_ingest.rawSummary}}" },
+        { "key": "synopsis", "source": "{{n2_outline_global.synopsis}}" },
+        { "key": "globalStyle", "source": "{{n2_outline_global.globalStyle}}" }
+      ],
+      "outputSchema": [
+        { "key": "characters", "label": "全局角色结构化清单", "type": "array" },
+        { "key": "characterBible", "label": "角色外观与服装一致锁定词", "type": "string" }
+      ],
+      "requiresReview": false
+    },
+    {
+      "id": "n4_character_looks",
+      "title": "04 角色定妆图生成",
+      "kind": "image",
+      "roleLabel": "美术概念师",
+      "slot": "image",
+      "position": { "x": 940, "y": 80 },
+      "systemPrompt": "优先读取本地定妆参考图，或调用生图模型依据全局角色圣经生成每位核心角色的清晰定妆参考图，作为后续逐镜画面的锁脸参考图。",
+      "inputMapping": [
+        { "key": "characterBible", "source": "{{n3_global_characters.characterBible}}" },
+        { "key": "characters", "source": "{{n3_global_characters.characters}}" },
+        { "key": "assetFolder", "source": "{{inputs.assetFolder}}" }
+      ],
+      "outputSchema": [
+        { "key": "visualFrames", "label": "角色定妆参考图列表", "type": "array" },
+        { "key": "shotAssets", "label": "角色定妆逐项资产记录", "type": "array" }
+      ],
+      "requiresReview": true
+    },
+    {
+      "id": "n5_global_scenes",
+      "title": "05 全局场景设定",
+      "kind": "llm",
+      "roleLabel": "场景美术指导",
+      "slot": "llm",
+      "position": { "x": 1240, "y": 80 },
+      "systemPrompt": "梳理剧本中的主要场次空间，定义每个场景的建筑陈设、天气时段、主辅光色温、景深氛围与镜头色彩基调，输出统一场景圣经（sceneBible）。",
+      "inputMapping": [
+        { "key": "script", "source": "{{n1_script_ingest.rawSummary}}" },
+        { "key": "globalStyle", "source": "{{n2_outline_global.globalStyle}}" },
+        { "key": "characterBible", "source": "{{n3_global_characters.characterBible}}" }
+      ],
+      "outputSchema": [
+        { "key": "scenes", "label": "全局场景设定列表", "type": "array" },
+        { "key": "sceneBible", "label": "场景空间与光影一致锁定词", "type": "string" }
+      ],
+      "requiresReview": false
+    },
+    {
+      "id": "n6_shotlist",
+      "title": "06 逐场分镜表拆解",
+      "kind": "llm",
+      "roleLabel": "分镜导演",
+      "slot": "llm",
+      "position": { "x": 40, "y": 340 },
+      "systemPrompt": "结合剧本概要、角色圣经与场景圣经，将本集拆解为 6~8 个影视级分镜：每镜明确景别、机位运镜、画面描述（自然融入角色与场景设定）、出场角色、所在场景、单镜时长（秒）及简洁对白。",
+      "inputMapping": [
+        { "key": "script", "source": "{{n1_script_ingest.rawSummary}}" },
+        { "key": "synopsis", "source": "{{n2_outline_global.synopsis}}" },
+        { "key": "characterBible", "source": "{{n3_global_characters.characterBible}}" },
+        { "key": "sceneBible", "source": "{{n5_global_scenes.sceneBible}}" },
+        { "key": "ratio", "source": "{{inputs.ratio}}" }
+      ],
+      "outputSchema": [
+        { "key": "shots", "label": "工业级逐镜分镜阵列", "type": "array" }
+      ],
+      "requiresReview": true
+    },
+    {
+      "id": "n7_shot_visuals",
+      "title": "07 逐镜画面生成（带参考图）",
+      "kind": "image",
+      "roleLabel": "分镜视觉师",
+      "slot": "image",
+      "position": { "x": 340, "y": 340 },
+      "systemPrompt": "严格继承上游角色定妆图参考与角色/场景圣经设定，逐镜生成画面分镜图；支持逐镜确认与单镜重做。",
+      "inputMapping": [
+        { "key": "shots", "source": "{{n6_shotlist.shots}}" },
+        { "key": "characterBible", "source": "{{n3_global_characters.characterBible}}" },
+        { "key": "sceneBible", "source": "{{n5_global_scenes.sceneBible}}" },
+        { "key": "characterRefs", "source": "{{n4_character_looks.visualFrames}}" },
+        { "key": "assetFolder", "source": "{{inputs.assetFolder}}" }
+      ],
+      "outputSchema": [
+        { "key": "visualFrames", "label": "逐镜画面文件列表", "type": "array" },
+        { "key": "shotAssets", "label": "逐镜画面资产状态表", "type": "array" }
+      ],
+      "requiresReview": false
+    },
+    {
+      "id": "n8_shot_videos",
+      "title": "08 逐镜视频生成",
+      "kind": "video",
+      "roleLabel": "AI 摄影与动态生成",
+      "slot": "video",
+      "position": { "x": 640, "y": 340 },
+      "systemPrompt": "以上游逐镜画面作为首帧，结合每镜的运镜提示词与时长参数，调用视频模型逐镜生成动态视频片段。",
+      "inputMapping": [
+        { "key": "shots", "source": "{{n6_shotlist.shots}}" },
+        { "key": "visualFrames", "source": "{{n7_shot_visuals.visualFrames}}" },
+        { "key": "ratio", "source": "{{inputs.ratio}}" }
+      ],
+      "outputSchema": [
+        { "key": "videoClips", "label": "逐镜动态视频片段列表", "type": "array" },
+        { "key": "shotAssets", "label": "逐镜视频资产状态表", "type": "array" }
+      ],
+      "requiresReview": false
+    },
+    {
+      "id": "n9_voice",
+      "title": "09 角色对白配音与字幕",
+      "kind": "tts",
+      "roleLabel": "声音指导",
+      "slot": "tts",
+      "position": { "x": 940, "y": 340 },
+      "systemPrompt": "按角色音色倾向为全部镜次生成同步中文对白配音音轨与标准 WebVTT 时间码字幕文件。",
+      "inputMapping": [
+        { "key": "shots", "source": "{{n6_shotlist.shots}}" },
+        { "key": "characters", "source": "{{n3_global_characters.characters}}" },
+        { "key": "endingLine", "source": "{{n2_outline_global.endingLine}}" }
+      ],
+      "outputSchema": [
+        { "key": "voiceTracks", "label": "角色对白配音轨", "type": "array" },
+        { "key": "vttText", "label": "WebVTT 字幕正文", "type": "string" }
+      ],
+      "requiresReview": false
+    },
+    {
+      "id": "n10_compose",
+      "title": "10 1080P 成片合成与通告单",
+      "kind": "compose",
+      "roleLabel": "后期合成师",
+      "slot": "none",
+      "position": { "x": 1240, "y": 340 },
+      "systemPrompt": "优先使用逐镜动态视频片段（无则使用逐镜静态图），结合角色配音与时间码字幕，调用本机 FFmpeg 合成 1080P 成片并导出剧组拍摄通告单。",
+      "inputMapping": [
+        { "key": "shots", "source": "{{n6_shotlist.shots}}" },
+        { "key": "visualFrames", "source": "{{n7_shot_visuals.visualFrames}}" },
+        { "key": "videoClips", "source": "{{n8_shot_videos.videoClips}}" },
+        { "key": "voiceTracks", "source": "{{n9_voice.voiceTracks}}" },
+        { "key": "vttText", "source": "{{n9_voice.vttText}}" }
+      ],
+      "outputSchema": [
+        { "key": "mp4Path", "label": "1080P 成片路径", "type": "string" },
+        { "key": "callSheetPath", "label": "标准化剧组通告单路径", "type": "string" }
+      ],
+      "requiresReview": true
+    }
+  ],
+  "edges": [
+    { "id": "e12", "source": "n1_script_ingest", "target": "n2_outline_global", "label": "剧本原文", "edgeType": "flow" },
+    { "id": "e23", "source": "n2_outline_global", "target": "n3_global_characters", "label": "全局基调", "edgeType": "flow" },
+    { "id": "e34", "source": "n3_global_characters", "target": "n4_character_looks", "label": "角色设定", "edgeType": "flow" },
+    { "id": "e45", "source": "n4_character_looks", "target": "n5_global_scenes", "label": "定妆确认", "edgeType": "flow" },
+    { "id": "e56", "source": "n5_global_scenes", "target": "n6_shotlist", "label": "场景资产", "edgeType": "flow" },
+    { "id": "e_reject_shotlist", "source": "n6_shotlist", "target": "n2_outline_global", "label": "退回重定概要与设定", "edgeType": "reject", "maxRetries": 2 },
+    { "id": "e67", "source": "n6_shotlist", "target": "n7_shot_visuals", "label": "分镜定稿", "edgeType": "flow" },
+    { "id": "e78", "source": "n7_shot_visuals", "target": "n8_shot_videos", "label": "首帧画面", "edgeType": "flow" },
+    { "id": "e69", "source": "n6_shotlist", "target": "n9_voice", "label": "分镜台词", "edgeType": "flow" },
+    { "id": "e810", "source": "n8_shot_videos", "target": "n10_compose", "label": "视频片段", "edgeType": "flow" },
+    { "id": "e910", "source": "n9_voice", "target": "n10_compose", "label": "配音字幕", "edgeType": "flow" },
+    { "id": "e_reject_compose", "source": "n10_compose", "target": "n6_shotlist", "label": "成片返工重拆分镜", "edgeType": "reject", "maxRetries": 2 }
+  ]
+}

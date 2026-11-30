@@ -1,0 +1,221 @@
+<div align="center">
+
+# ZaoWu (造物)
+
+**Hand the workflow to ZaoWu. Keep the time for ideas.**  
+*Workflow to ZaoWu. Creativity to you.*
+
+Finish complex creative production in minutes, with pro-grade controls that stay out of your way until you need them.  
+An open-source, local-first desktop studio for multi-agent content creation and white-box SOP automation (Windows · Apache-2.0).
+
+**Current release: v0.0.01** (package SemVer `0.0.1`, first public MVP · Windows x64)
+
+[简体中文](./README.md) · **English** · [Brand Philosophy Charter](./docs/BRAND-PHILOSOPHY.md) · [User Manual (ZH)](./docs/user-manual.md) · [Commands & Storage Spec (ZH)](./docs/commands-reference.md)
+
+[![License](https://img.shields.io/badge/License-Apache_2.0-2C6E69.svg)](./LICENSE)
+[![Electron](https://img.shields.io/badge/Electron-41-18181B.svg)](./package.json)
+[![React](https://img.shields.io/badge/React-19-2C6E69.svg)](./package.json)
+[![Platform](https://img.shields.io/badge/Platform-Windows-52525B.svg)](./package.json)
+[![Workflows](https://img.shields.io/badge/Built--in_SOPs-8_Whitebox_JSON-D9774F.svg)](./workflows)
+
+</div>
+
+---
+
+## 1. First-Principle Product Philosophy
+
+Most AI creative tools today compete for screen time by piling up cockpit-style UIs and locked-in, hard-to-migrate node graphs.
+
+**ZaoWu takes the opposite stance.** Built around one non-negotiable design charter ([Brand Positioning & Product Philosophy](./docs/BRAND-PHILOSOPHY.md)):
+
+> **Great creative software should never try to trap your attention—it should compress repetitive execution into minutes so you can leave the tool sooner and return to ideas, taste, and craft.**
+
+1. **Anti-Attention Hijacking**: Launch straight into a calm, conversation-first **ZaoWu Agent** workspace. Power-user surfaces (Expert Canvas, Infinite Canvas & 3D Stage, 12-page Settings) stay tucked away until needed.
+2. **Anti-Workflow Lock-in**: Every pipeline is stored as readable, portable plain-text `.sop.json` in `workflows/`. Create, patch, version, export, and share workflows across teams without vendor lock-in.
+3. **Empower Pros, Absorb the Toil**: We never strip away pro-grade control—you keep node-level prompt editing, human review gates with rejection loops, shot-level redo, visual card comparison, a dual-view 3D camera stage, batch queues, and private team sync. Yet ZaoWu's Agent absorbs the mechanical setup, context digestion, and wiring so creators focus on creative judgment.
+
+### How ZaoWu Compares
+
+| Dimension | Conventional Heavy AI / Node Tools | ZaoWu |
+| :--- | :--- | :--- |
+| **Default Flow** | Dense parameter cockpits that demand upfront setup | Conversation-first workspace; ship deliverables in minutes, unfold pro views on demand |
+| **Power-User Workload** | Manual ingestion, manual wiring, repetitive parameter entry | Full pro-level precision retained, while the Agent handles 80% of scaffolding and incremental patching |
+| **Workflow Portability** | Proprietary or opaque graphs that are painful to migrate | Transparent `.sop.json` workflows; editable in UI or via chat, with human review & `reject` loops |
+| **Model & Render Cost** | Locked into costly video APIs or single hosted vendors | Bring your own multi-protocol gateway or local Ollama; built-in HTML5/SVG code-motion + local FFmpeg 1080p renderer |
+| **Privacy & Keys** | Cloud-hosted credentials and project files by default | Local-first desktop app with OS-level Electron `safeStorage` encryption and optional self-hosted sync server |
+
+---
+
+## 2. Three Integrated Workspaces
+
+Switch seamlessly across three workspaces from the frameless top bar while sharing projects, sharded conversation history, and generated artifacts:
+
+### 1. ZaoWu Agent (Default Home · Three-Column AI Creative IDE)
+- **AI IDE Task Board & Zero-Spinner Convergence**: Pinned expandable Task checklist, unified transparent tool-call timeline with live command output tails, `Ask / Plan / Agent` mode switching, separated `/` commands and `@` mentions, and deterministic state convergence on abort or failure with zero stuck spinners.
+- **Strict Multi-Session Isolation & Sharded History**: Each `chatSessionId` runs with isolated streaming state, its own workspace folder (`outputs/session-<id>/`), and 50-message sharded storage without arbitrary truncation.
+- **Native Function Calling & ACP Bridge**: ~30 built-in tools plus ACP external coding-agent integration, covering structured planning, full-source context ingestion (drag-and-drop documents, folders, `Ctrl+V` images, FFmpeg video keyframe extraction, web/GitHub/Feishu links), SOP generation/patching, infinite canvas orchestration, and 1080p rendering.
+- **Bilingual UI & Free Local Offline Thought Translation**: Full Simplified Chinese / English UI switching plus built-in **Mozilla Firefox Bergamot Translator (WASM)** for translating English model reasoning into Chinese completely offline—on-demand ~36 MB SHA-256 verified pack, **zero extra installer size, zero API token cost, never rate-limited**.
+
+### 2. Expert Canvas (White-Box SOP Orchestration & Closed-Loop Review)
+- **Glass Box Film Cards**: Built on `@xyflow/react`, each node exposes its role, live status, visual/text preview, inline system-prompt editing, localized node re-run, shot-level redo, and locked-node protection during incremental patches (`sop-patch.cjs`).
+- **Closed-Loop Rejection Routing**: Attach human review gates (`requiresReview`) and `edgeType: "reject"` return edges so rejected stages loop cleanly back to specific upstream nodes for revision.
+- **Dual Views & Batch Output**: Directors design and tune pipelines on the Expert Canvas; teammates switch to **Employee SOP Form Mode** (`EmployeeFormView`) to trigger standardized production with minimal inputs, backed by a **Batch Queue** and GitHub-backed SOP Marketplace.
+
+### 3. Infinite Canvas & 3D Stage (Visual Exploration & Camera Previz)
+- **Unbounded Visual Board & One-Click Downloads**: Connect reference imagery, notes, visual draws, video shots, and audio freely—drill in from the Expert Canvas and sync approved assets back. **Right-click any card (or use the floating toolbar, fullscreen viewer, or assets drawer) to Download File or Show in Folder** across image, video, audio, and text cards. Exports accept local artifacts, embedded `data:` URIs, and controlled `http/https` sources, guarded by workspace allowlists, magic-byte validation, size caps, and atomic `.part` writes, with bilingual success / cancel / failure feedback.
+- **Generic Async Media Polling & Slow-Network Resilience**: Native RFC 7240 `Prefer: respond-async` / `202` polling with upstream `poll_url` / `status_url`, split header/stall streaming timeouts with live download progress, and zero-retry fast failure on hard errors (`401/402/403/413` and content-policy rejections).
+- **Dual-View 3D Director Stage (Three.js)**: Sketch camera tracks and keyframes on a 2D top-down stage on the left while adjusting live 3D cameras, actors/props, and lighting on the right, then export start/end keyframes and 3D camera previz videos.
+
+---
+
+## 3. Architecture Overview
+
+```mermaid
+flowchart TB
+  subgraph Renderer["Renderer Layer (src/ · React 19 + Vite 8 + Offline Design Tokens)"]
+    A1["ZaoWu Agent Three-Column IDE"]
+    A2["Expert Canvas (@xyflow/react) & Employee Form"]
+    A3["Infinite Canvas & Dual-View 3D Stage (Three.js)"]
+    A4["12-Page Settings, Layout Cube & Batch Queue"]
+  end
+
+  subgraph Bridge["Security Boundary (electron/preload.cjs + electron/ipc/)"]
+    B1["Whitelisted IPC & Unified Command Bus (shared/command-registry.cjs)"]
+  end
+
+  subgraph Main["Electron Main Process Services (electron/services/)"]
+    C1["Agent Orchestrator & Tooling<br/>(agent-orchestrator / agent-tools)"]
+    C2["Closed-Loop Workflow & Batch Engine<br/>(workflow-runner / batch-runner / sop-patch)"]
+    C3["Multi-Protocol Model Hub<br/>(model-hub / llm-client / cli & web bridge)"]
+    C4["Media Rendering & Context Ingestion<br/>(text-creative-engine / media-gen / ffmpeg-composer / context-ingest)"]
+    C5["Sharded Persistence & OS Key Vault<br/>(project-store / session-store / config-store safeStorage)"]
+  end
+
+  subgraph Assets["Portable Workflows & Private Sync"]
+    D1["workflows/*.sop.json<br/>(8 Built-in Open Workflows)"]
+    D2["zaowu-server/<br/>(Node.js / Docker Self-Hosted Collab Server)"]
+  end
+
+  Renderer <--> Bridge <--> Main
+  Main <--> D1
+  Main <--> D2
+```
+
+---
+
+## 4. Built-in Open Workflows (`workflows/`)
+
+All 8 production workflows ship as readable `.sop.json` templates—free, uncrippled, and ready to customize or redistribute:
+
+| Workflow File | Category | Nodes | Description |
+| :--- | :---: | :---: | :--- |
+| [brand-story-launch.sop.json](./workflows/brand-story-launch.sop.json) | Brand | 7 | Brand story & product launch film: value extraction, 3-act script, human review/reject loop, visual direction, and 1080p assembly |
+| [campaign-review.sop.json](./workflows/campaign-review.sop.json) | Analytics | 4 | Text-only campaign post-mortem: ingests performance CSVs & asset lists to output attribution insights and next-round test matrices |
+| [direct-assets-to-film.sop.json](./workflows/direct-assets-to-film.sop.json) | Direct-to-Film | 7 | For experienced editors/directors: bring existing scripts, footage/stills, and performance data straight to storyboard review and 1080p cut |
+| [ecommerce-ad-variants.sop.json](./workflows/ecommerce-ad-variants.sop.json) | E-Commerce | 7 | Multi-hook ad creative variation pipeline across 5 opening-hook archetypes, ready for vertical batch rendering |
+| [ecommerce-data-script.sop.json](./workflows/ecommerce-data-script.sop.json) | E-Commerce | 5 | Data-driven product film fueled by real review or ad-table pain points with review/reject checkpoint |
+| [psa-short-classic.sop.json](./workflows/psa-short-classic.sop.json) | Public Service | 8 | 30-second restrained narrative PSA short with subtle everyday openings, emotional turn, and review loop |
+| [short-drama-industrial.sop.json](./workflows/short-drama-industrial.sop.json) | Short Drama | 10 | Full 10-stage short-drama pipeline: script -> bible (review) -> characters & lookbook (review) -> scenes -> storyboard (review/reject) -> shot stills -> shot videos -> voice/subtitles -> 1080p cut |
+| [short-drama-pilot.sop.json](./workflows/short-drama-pilot.sop.json) | Short Drama | 6 | High-retention vertical pilot episode: 3-second conflict hook, twist review gate, character-consistent frames, and narrated cut |
+
+---
+
+## 5. Key Engineering Capabilities & Security Guardrails
+
+- **Multi-Protocol Model Hub**: Supports `OpenAI Chat`, `OpenAI Responses`, `Anthropic Messages`, `Google Gemini`, local `Ollama`, and major gateways (OneAPI/NewAPI, Volcengine Ark, SiliconFlow, DeepSeek) with custom paths and JSON headers. Split workloads across a primary planner (`llm`), a lightweight summary worker (`workerLlm`), and optional image/video/audio slots to keep token spend lean.
+- **Zero-Video-API 1080p Rendering**: Even without external video generation APIs, `text-creative-engine` pairs LLM-authored frame-stepped HTML5/SVG motion with headless Chromium and auto-detected local FFmpeg (`ffmpeg-finder` / `ffmpeg-composer`) to render crisp 1080p MP4s, high-res PNG posters, and automated scrolling website demo captures (`record_web_video`).
+- **12-Page Settings Center & Hot Extensions**: Configure general prefs, offline light/dark themes, Layout Cube widgets, Model Hub, Agent behavior, global Creator Rules, local hot-loadable extensions (`magic_widget` / `agent_skill` / `ingest_adapter` / `render_skill`), Feishu/web integrations, shortcuts, team collaboration, and advanced flags.
+- **Self-Hosted Team Collaboration (`zaowu-server`)**: Shares a 100% isomorphic real-time protocol with desktop LAN host mode for custom team roles, shared SOP publishing, review task dispatch, and media/CSV asset sync.
+- **Local-First Security & Risk Guardrails**:
+  - API keys and integration secrets are encrypted via Electron `safeStorage` (plaintext persistence is rejected when OS encryption is unavailable; error traces are automatically redacted);
+  - Read-only shell command allowlist blocks chaining/redirection injection; workspace writes enforce sandbox boundary checks;
+  - Three authorization policies: `auto` (default—safe reads auto-run, writes/shell/paid generation ask first), `ask`, and `allow_all` (critical commands always require approval).
+- **Strict Automated Design Gates**: Ships offline `Inter` and `Geist Mono` fonts with zero external font requests; `test/m1-security-design.test.cjs` enforces tokenized colors (zero hardcoded Hex/RGB in UI source) and zero decorative emojis across `src/`, `electron/`, `shared/`, and `workflows/`.
+
+---
+
+## 6. Getting Started
+
+### Prerequisites
+- **OS**: Windows (current packaging targets Windows NSIS & portable builds)
+- **Runtime**: Node.js `20+` (`22` or `24` recommended)
+- **Optional**: Local `FFmpeg` (auto-discovered on PATH / common locations for video keyframe extraction and 1080p composition)
+
+### 1. Local Development & Tests
+
+```bash
+git clone https://github.com/wqe1212/zaowu.git
+cd zaowu
+
+npm install
+npm test        # Run all 37 native Node test suites (219 automated tests, including security & design gates)
+npm run dev     # Launch Vite renderer + Electron desktop window
+```
+
+> Note: Core capabilities (OS key encryption, local file ingestion, FFmpeg composition, headless frame rendering) depend on the Electron main process. Always run ZaoWu via `npm run dev` or a packaged desktop build rather than opening the Vite URL directly in a browser.
+
+### 2. Packaging for Windows
+
+```bash
+# Build renderer bundle
+npm run build
+
+# Build unpacked desktop directory (release/win-unpacked/造物 ZaoWu.exe)
+npm run pack:dir
+
+# Fast local preview build (skips executable signature editing)
+npm run pack:preview
+
+# Build Windows NSIS installer and portable executable
+npm run pack:win
+```
+
+> **Windows SmartScreen Note**: This early open-source MVP is not yet signed with a commercial EV certificate. If Windows Defender SmartScreen displays an unrecognized publisher prompt on first launch, click **More info → Run anyway**. You can verify file integrity against the accompanying `SHA256SUMS.txt`.
+
+### 3. Self-Hosted Team Sync Server (Optional)
+
+See [zaowu-server/README.md](./zaowu-server/README.md):
+
+```bash
+cd zaowu-server
+npm install --omit=dev
+ZAOWU_ROOM_CODE=YOUR-SECRET PORT=19620 npm start
+```
+
+Or deploy via Docker Compose:
+
+```bash
+cd zaowu-server
+docker compose up -d
+```
+
+---
+
+## 7. Repository Layout & Documentation
+
+```text
+zaowu/
+├─ docs/
+│  ├─ BRAND-PHILOSOPHY.md     # First-principle brand positioning & product philosophy charter
+│  ├─ user-manual.md          # Complete user guide (Chinese)
+│  ├─ commands-reference.md   # Command bus, Agent tool risk tiers & sharded storage spec
+│  └─ upgrade-roadmap.md      # Architecture & optimization roadmap
+├─ electron/                  # Electron main process, IPC channels & core backend services
+├─ shared/                    # Shared schemas, SOP patcher, command registry & presets
+├─ src/                       # React 19 desktop studio, dual canvases, 3D stage & 12-page settings
+├─ workflows/                 # 8 built-in plain-text .sop.json workflows
+├─ zaowu-server/              # Optional self-hosted team sync server (Node.js / Docker)
+├─ test/                      # 37 native node:test suites (219 automated tests) covering security, design gates & runtime
+├─ scripts/                   # Dev launcher, post-pack hooks & desktop smoke tests
+├─ AGENTS.md                  # Global product philosophy & engineering standards for AI agents
+├─ GEMINI.md                  # Primary workspace rules auto-loaded by Antigravity / Gemini
+├─ README.md                  # Simplified Chinese README
+├─ README.en.md               # English README
+└─ LICENSE                    # Apache License 2.0
+```
+
+---
+
+## 8. License
+
+Licensed under the [Apache License 2.0](./LICENSE). Free for personal, open-source, and commercial use, modification, and redistribution.

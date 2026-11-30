@@ -1,0 +1,795 @@
+'use strict';
+/**
+ * 导演面板纯同构判定与 AI IDE 三段式错误引导工具（切片卡 4 · 模块 D）：
+ * - 统一 classifyDirectorError，彻底拆清 OpenCode provider.free-limit、429 临时限流、402 余额不足、401/403 鉴权与断网；
+ * - 严格判定 shouldShowInfiniteSyncHint，消除只读查询或报错时的假画布同步提示；
+ * - 提供 switchBackupAndRetryTurn 一键切备用模型并自动续跑纯逻辑。
+ */
+
+const INFINITE_WRITE_TOOLS = new Set([
+  'infinite_add_node',
+  'infinite_update_node',
+  'infinite_connect_nodes',
+  'infinite_generate_node',
+]);
+
+function cleanErrorStackText(raw = '') {
+  return String(raw || '')
+    .replace(/^(?:Error invoking remote method '[^']+':\s*)+/i, '')
+    .replace(/^(?:Error:\s*)+/i, '')
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line && !/^at\s+\S+/i.test(line))
+    .join(' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function shouldShowInfiniteSyncHint(message) {
+  if (!message || message.isError) return false;
+  if (message.suggestView === 'infinite') return true;
+  const steps = Array.isArray(message.toolSteps) ? message.toolSteps : [];
+  return steps.some((st) => {
+    if (!st || st.isError || st.status === 'error' || st.status === 'denied') return false;
+    const toolName = String(st.tool || st.toolName || '').trim();
+    return INFINITE_WRITE_TOOLS.has(toolName);
+  });
+}
+
+function classifyDirectorError(rawText = '', errorInfo = null) {
+  const info = errorInfo && typeof errorInfo === 'object' ? errorInfo : {};
+  const code = String(info.errorCode || info.code || '').toUpperCase();
+  const cat = String(info.errorCategory || '').toLowerCase();
+  const detailSource = info.errorDetail || info.userMessage || info.message || info.detail || info.rawError || rawText || '';
+  const cleaned = cleanErrorStackText(detailSource);
+  const rawErrSnippet = info.rawError ? cleanErrorStackText(info.rawError).slice(0, 180) : '';
+  const combined = `${code} ${cat} ${cleaned} ${rawErrSnippet}`;
+
+  // 1. OpenCode 免费额度耗尽（优先于通用 429 与配额）
+  if (
+    code === 'FREE_LIMIT'
+    || /provider\.free-limit|free[-_ ]?limit|free\s+usage\s+limit|opencode\s*go/i.test(combined)
+  ) {
+    return {
+      category: 'free_limit',
+      code: 'FREE_LIMIT',
+      title: 'OpenCode 免费额度已用尽',
+      reason: '当前 OpenCode 免费或体验模型用量已达上限（provider.free-limit），系统已立即止损停止无意义重试。',
+      solutionSteps: [
+        '点击下方主按钮一键切换至备用模型并自动续跑本轮',
+        '或前往「模型中心」绑定你自己的服务商 API Key / 订阅 OpenCode Go',
+      ],
+      detail: rawErrSnippet,
+      canSwitchModel: true,
+      canOpenModelHub: true,
+    };
+  }
+
+  // 2. 密钥鉴权失败（401 / 403）
+  if (
+    code === 'AUTH_401'
+    || code === 'AUTH_403'
+    || code === 'UNAUTHORIZED'
+    || code === 'FORBIDDEN'
+    || cat === 'auth'
+    || /\b401\b|\b403\b|unauthorized|forbidden|invalid[_ ]?api[_ ]?key|authentication|鉴权失败|密钥无效|权限不足|无权访问/i.test(combined)
+  ) {
+    const is403 = code === 'AUTH_403' || /\b403\b|forbidden|权限/i.test(combined);
+    return {
+      category: 'auth',
+      code: code || (is403 ? 'AUTH_403' : 'AUTH_401'),
+      title: is403 ? '模型接口拒绝访问（403）' : '模型 API 密钥鉴权失败（401）',
+      reason: '当前填入的 API Key 无效、已过期或无权限访问目标模型及渠道分组。',
+      solutionSteps: [
+        '点击下方「去模型中心」核对并更新 API Key 或渠道权限分组',
+        '或点击一键切换至其他可用的备用模型并自动续跑本轮',
+      ],
+      detail: rawErrSnippet,
+      canSwitchModel: true,
+      canOpenModelHub: true,
+    };
+  }
+
+  // 3. 账户余额不足 / 欠费（402）
+  if (
+    code === 'INSUFFICIENT_BALANCE'
+    || /\b402\b|insufficient[\s_-]*balance|余额不足|欠费|payment required|billing.*(?:limit|disabled|exceeded)|credit.*exhaust/i.test(combined)
+  ) {
+    return {
+      category: 'balance',
+      code: 'INSUFFICIENT_BALANCE',
+      title: '模型账户余额不足或已欠费（402）',
+      reason: '当前模型服务商账户余额不足或计费受限，接口已拒绝执行，系统已立即止损。',
+      solutionSteps: [
+        '前往对应服务商控制台充值或检查账户账单后点击「重试本轮」',
+        '或点击下方按钮一键切换至其他已配置渠道的备用模型继续',
+      ],
+      detail: rawErrSnippet,
+      canSwitchModel: true,
+      canOpenModelHub: true,
+    };
+  }
+
+  // 4. 接口高频限流（429，排除已命中的 free-limit 与明确余额/配额耗尽）
+  if (
+    (code === 'RATE_LIMIT' || code === 'RATE_LIMIT_429' || /\b429\b|rate[\s_-]*limit|too many requests|限流|请求过于频繁/i.test(combined))
+    && !/insufficient[\s_-]*quota|quota[\s_-]*exceeded|配额耗尽/i.test(combined)
+  ) {
+    return {
+      category: 'rate_limit',
+      code: 'RATE_LIMIT_429',
+      title: '接口触发高频限流（429）',
+      reason: '短时间内并发或请求频率过高触发了服务商临时限流（并非账户余额耗尽）。',
+      solutionSteps: [
+        '建议等待 10–30 秒后点击「重试本轮」即可恢复',
+        '或直接一键切换至下方备用模型并自动续跑本轮',
+      ],
+      detail: rawErrSnippet,
+      canSwitchModel: true,
+      canOpenModelHub: true,
+    };
+  }
+
+  // 5. 通用配额耗尽
+  if (
+    code === 'QUOTA_EXCEEDED'
+    || code === 'INSUFFICIENT_QUOTA'
+    || cat === 'quota'
+    || /quota|insufficient|配额|额度|次数已用完|用量上限/i.test(combined)
+  ) {
+    return {
+      category: 'quota',
+      code: code || 'QUOTA_EXCEEDED',
+      title: '当前模型配额已用尽',
+      reason: '所选模型的账户配额或周期调用上限已满，已立即止损停止重试。',
+      solutionSteps: [
+        '点击下方按钮一键切换至备用模型并自动续跑本轮',
+        '或前往模型中心检查配额并绑定其他可用渠道',
+      ],
+      detail: rawErrSnippet,
+      canSwitchModel: true,
+      canOpenModelHub: true,
+    };
+  }
+
+  // 6. 网络连接异常 / 断网 / 超时
+  if (
+    code === 'NETWORK_ERROR'
+    || code === 'OFFLINE'
+    || code === 'TIMEOUT'
+    || cat === 'network'
+    || /fetch failed|econnrefused|econnreset|enotfound|etimedout|err_internet_disconnected|network|socket hang up|网络|断网|离线|无法连接|连接超时|超时/i.test(combined)
+  ) {
+    return {
+      category: 'network',
+      code: code || 'NETWORK_ERROR',
+      title: '网络连接异常或请求超时',
+      reason: '本机当前无法连通目标模型服务（可能存在断网、代理配置失效或远端响应超时）。',
+      solutionSteps: [
+        '检查本机网络与系统代理节点状态后点击「重试本轮」',
+        '也可切换本地模型，或点击「离线基础模式响应」继续体验',
+      ],
+      detail: rawErrSnippet,
+      canSwitchModel: true,
+      canOpenModelHub: true,
+    };
+  }
+
+  // 7. 未配置可用模型
+  if (
+    code === 'NO_LLM_MODEL'
+    || code === 'NO_LLM_CONFIGURED'
+    || code === 'NO_PROVIDER'
+    || /未配置.*模型|没有可用.*模型|尚未连接可用模型|no[_ ]?llm/i.test(combined)
+  ) {
+    return {
+      category: 'no_model',
+      code: code || 'NO_LLM_CONFIGURED',
+      title: '尚未配置可用创作模型',
+      reason: '当前未绑定可用的对话大模型，无法发起云端推理。',
+      solutionSteps: [
+        '前往「模型中心」选择服务商并绑定任意创作大脑模型',
+        '或点击「离线基础模式响应」使用本机离线引擎继续',
+      ],
+      detail: '',
+      canSwitchModel: true,
+      canOpenModelHub: true,
+    };
+  }
+
+  return {
+    category: 'generic',
+    code: code || 'LLM_ERROR',
+    title: info.errorTitle || info.title || '本轮模型调用未完成',
+    reason: info.errorDetail
+      || info.userMessage
+      || (cleaned ? cleaned.slice(0, 220) : '模型调用未能完成，已中断当前轮次。'),
+    solutionSteps: [
+      '可点击下方「切换备用模型」自动切到其他模型续跑本轮',
+      '或点击「重试本轮」再次请求，必要时前往模型中心排查',
+    ],
+    detail: rawErrSnippet && rawErrSnippet !== info.errorDetail ? rawErrSnippet : '',
+    canSwitchModel: true,
+    canOpenModelHub: true,
+  };
+}
+
+async function switchBackupAndRetryTurn({
+  modelItem,
+  failedPrompt = '',
+  selectLlmModelAndThought,
+  getThoughtInfo,
+  submitMessage,
+  onOpenSettings,
+  onShowToast,
+} = {}) {
+  if (!modelItem?.id) {
+    onShowToast?.('当前暂无其他备用模型，正在前往模型中心配置', 'info');
+    onOpenSettings?.('model');
+    return { switched: false, autoRetried: false };
+  }
+  const tInfo = typeof getThoughtInfo === 'function' ? getThoughtInfo(modelItem.providerId, modelItem.id) : null;
+  const defaultThought = tInfo?.supported && Array.isArray(tInfo.options) && tInfo.options.length > 0
+    ? (tInfo.currentValue || tInfo.options[0]?.value || '')
+    : '';
+  if (typeof selectLlmModelAndThought === 'function') {
+    await selectLlmModelAndThought(modelItem.providerId, modelItem.id, defaultThought);
+  }
+  const cleanPrompt = String(failedPrompt || '').trim();
+  if (cleanPrompt && typeof submitMessage === 'function') {
+    onShowToast?.(`已切换至备用模型「${modelItem.id}」，正在自动续跑本轮…`, 'ok');
+    await submitMessage(cleanPrompt, false);
+    return { switched: true, autoRetried: true, modelId: modelItem.id };
+  }
+  onShowToast?.(`已切换至备用模型「${modelItem.id}」，可点击「重试本轮」继续`, 'ok');
+  return { switched: true, autoRetried: false, modelId: modelItem.id };
+}
+
+const VALID_CHAT_MODES = ['agent', 'plan', 'ask'];
+
+const CHAT_MODE_META = {
+  agent: {
+    id: 'agent',
+    label: 'Agent',
+    title: 'Agent 执行',
+    icon: 'sparkles',
+    desc: '完整创作、画布编辑、调用媒体模型与成片合成',
+    placeholder: '描述你想做的视频，输入 / 呼出指令、@ 引用素材与角色，或直接拖入文件…',
+  },
+  plan: {
+    id: 'plan',
+    label: 'Plan',
+    title: 'Plan 计划',
+    icon: 'list-checks',
+    desc: '只读探查并输出可执行计划卡，批准后再切入执行',
+    placeholder: 'Plan 计划模式：先分析并输出可执行拍摄/制作计划，批准后再切入执行（Shift+Tab 切换）…',
+  },
+  ask: {
+    id: 'ask',
+    label: 'Ask',
+    title: 'Ask 问答',
+    icon: 'message-square',
+    desc: '纯讨论、写脚本与答疑，不改动画布或外部生成',
+    placeholder: 'Ask 问答模式：只聊创意、写脚本、答疑，不修改画布或执行外部生成（Shift+Tab 切换）…',
+  },
+};
+
+function normalizeChatMode(mode) {
+  const clean = String(mode || '').trim().toLowerCase();
+  return VALID_CHAT_MODES.includes(clean) ? clean : 'agent';
+}
+
+function cycleChatMode(currentMode) {
+  const cur = normalizeChatMode(currentMode);
+  const idx = VALID_CHAT_MODES.indexOf(cur);
+  return VALID_CHAT_MODES[(idx + 1) % VALID_CHAT_MODES.length];
+}
+
+const SLASH_COMMANDS = [
+  {
+    id: 'agent',
+    command: '/agent',
+    title: '切换到 Agent 执行模式',
+    desc: '完整创作、画布编辑、媒体模型调用与成片合成',
+    icon: 'sparkles',
+    badge: '模式',
+    keywords: 'agent 执行 创作 制作 写',
+  },
+  {
+    id: 'plan',
+    command: '/plan',
+    title: '切换到 Plan 计划模式',
+    desc: '只读探查并先输出拍摄/制作计划卡，批准后再开拍',
+    icon: 'list-checks',
+    badge: '模式',
+    keywords: 'plan 计划 规划 分镜 方案',
+  },
+  {
+    id: 'ask',
+    command: '/ask',
+    title: '切换到 Ask 问答模式',
+    desc: '纯讨论、创意脑暴、写脚本与答疑，不动手改画布',
+    icon: 'message-square',
+    badge: '模式',
+    keywords: 'ask 问答 讨论 聊天 只读',
+  },
+  {
+    id: 'compact',
+    command: '/compact',
+    title: '压缩上下文记忆',
+    desc: '归纳早期历史对话释放上下文窗口',
+    icon: 'layers',
+    badge: '记忆',
+    keywords: 'compact compress 压缩 记忆 上下文',
+  },
+  {
+    id: 'new',
+    command: '/new',
+    title: '新建创作对话',
+    desc: '开启一个干净的全新对话与上下文',
+    icon: 'square-pen',
+    badge: '会话',
+    keywords: 'new 新建 对话 清空',
+  },
+  {
+    id: 'canvas',
+    command: '/canvas',
+    title: '打开或聚焦无限画布',
+    desc: '展开右侧无限画布与 3D 导演台',
+    icon: 'zw-infinite',
+    badge: '视图',
+    keywords: 'canvas 无限画布 分镜',
+  },
+  {
+    id: 'expert',
+    command: '/expert',
+    title: '打开或聚焦专家画布',
+    desc: '展开左侧 SOP 工作流节点编排画布',
+    icon: 'zw-expert',
+    badge: '视图',
+    keywords: 'expert 专家画布 sop 节点',
+  },
+];
+
+function detectSlashTrigger(text, cursorPos) {
+  const safeText = String(text || '');
+  const pos = typeof cursorPos === 'number' ? cursorPos : safeText.length;
+  const before = safeText.slice(0, pos);
+  const m = /^\s*\/([a-zA-Z0-9_-]{0,24})$/.exec(before);
+  if (!m) return null;
+  const slashStart = before.indexOf('/');
+  return {
+    start: slashStart,
+    end: pos,
+    query: m[1] || '',
+  };
+}
+
+function filterSlashCommands(query = '') {
+  const q = String(query || '').trim().toLowerCase().replace(/^\//, '');
+  if (!q) return SLASH_COMMANDS.slice();
+  return SLASH_COMMANDS.filter((item) => (
+    item.id.toLowerCase().includes(q)
+    || item.command.toLowerCase().includes(q)
+    || item.title.toLowerCase().includes(q)
+    || item.desc.toLowerCase().includes(q)
+    || item.keywords.toLowerCase().includes(q)
+  ));
+}
+
+function parseSlashCommand(rawText = '') {
+  const trimmed = String(rawText || '').trim();
+  if (!trimmed.startsWith('/')) return null;
+  const m = /^\/([a-zA-Z0-9_-]+)(?:\s+([\s\S]*))?$/.exec(trimmed);
+  if (!m) return null;
+  const cmdId = m[1].toLowerCase();
+  const rest = String(m[2] || '').trim();
+  const matched = SLASH_COMMANDS.find((c) => c.id === cmdId);
+  if (!matched) return null;
+  return { command: matched, id: matched.id, argsText: rest };
+}
+
+function formatAskResolvedSummary(card, response) {
+  if (!response) return '';
+  if (typeof response === 'string') return response;
+  if (response.summaryText) return String(response.summaryText);
+  const parts = [];
+  const questions = Array.isArray(card?.questions) ? card.questions : [];
+  const answers = response.answers && typeof response.answers === 'object' ? response.answers : null;
+  if (answers) {
+    for (const [qId, val] of Object.entries(answers)) {
+      const qObj = questions.find((q) => q && (q.id === qId || q.key === qId));
+      const qTitle = qObj?.question || qObj?.title || qId;
+      const valText = Array.isArray(val) ? val.filter(Boolean).join('、') : String(val || '').trim();
+      if (valText) parts.push(`${qTitle}：${valText}`);
+    }
+  }
+  const free = String(response.freeText || response.customText || '').trim();
+  if (free) {
+    parts.push(parts.length > 0 ? `补充：${free}` : free);
+  }
+  return parts.join('；');
+}
+
+function formatProductionPlanCompactSummary(card = {}) {
+  const title = String(card.title || card.filmTitle || '拍摄制作计划').trim();
+  const status = card.status || 'pending';
+  const shotsCount = Array.isArray(card.shots) ? card.shots.length : 0;
+  const durSec = Number(card.durationSec || card.shotsEstimatedDurationSec) || 0;
+  const durText = durSec > 0 ? `${durSec}s` : (card.duration || card.durationText || '');
+  const metaParts = [
+    shotsCount > 0 ? `共 ${shotsCount} 镜` : '',
+    durText,
+  ].filter(Boolean);
+  const metaTail = metaParts.length > 0 ? ` · ${metaParts.join(' · ')}` : '';
+  if (status === 'approved') {
+    return `已批准拍摄计划《${title}》${metaTail}`;
+  }
+  if (status === 'aborted') {
+    return `已中止拍摄计划《${title}》`;
+  }
+  const fb = String(card.feedback || card.response?.feedback || card.submittedText || '').trim();
+  return `已提修改意见《${title}》${fb ? `：${fb.slice(0, 48)}` : ''}`;
+}
+
+function appendTimelineThinking(timeline = [], delta = '') {
+  const chunk = String(delta || '');
+  if (!chunk) return timeline;
+  const next = Array.isArray(timeline) ? timeline.slice() : [];
+  const last = next[next.length - 1];
+  if (last && last.kind === 'thinking') {
+    next[next.length - 1] = { ...last, text: (last.text || '') + chunk };
+  } else {
+    next.push({ id: `tl_thk_${next.length + 1}`, kind: 'thinking', text: chunk });
+  }
+  return next;
+}
+
+function appendTimelineText(timeline = [], delta = '', newSegment = false) {
+  const chunk = String(delta || '');
+  if (!chunk) return timeline;
+  const next = Array.isArray(timeline) ? timeline.slice() : [];
+  const last = next[next.length - 1];
+  if (!newSegment && last && last.kind === 'text') {
+    next[next.length - 1] = { ...last, text: (last.text || '') + chunk };
+    return next;
+  }
+  const cleanStart = chunk.replace(/^\n+/, '');
+  if (!cleanStart) return timeline;
+  next.push({ id: `tl_txt_${next.length + 1}`, kind: 'text', text: cleanStart });
+  return next;
+}
+
+function upsertTimelineToolStep(timeline = [], step) {
+  if (!step || !step.id) return timeline;
+  const next = Array.isArray(timeline) ? timeline.slice() : [];
+  for (let i = next.length - 1; i >= 0; i--) {
+    const item = next[i];
+    if (item.kind !== 'tool_group') continue;
+    const steps = Array.isArray(item.steps) ? item.steps : [];
+    const hitIdx = steps.findIndex((s) => s.id === step.id);
+    if (hitIdx >= 0) {
+      const updatedSteps = steps.slice();
+      updatedSteps[hitIdx] = step;
+      next[i] = { ...item, steps: updatedSteps };
+      return next;
+    }
+  }
+  const last = next[next.length - 1];
+  if (last && last.kind === 'tool_group') {
+    next[next.length - 1] = { ...last, steps: [...(last.steps || []), step] };
+  } else {
+    next.push({ id: `tl_grp_${next.length + 1}`, kind: 'tool_group', steps: [step] });
+  }
+  return next;
+}
+
+function resolveCardStateUpdate(existing = {}, { kind, source = 'card', response = null } = {}) {
+  const cardKind = kind || existing.kind || (Array.isArray(existing.questions) ? 'ask_user_choices' : 'present_production_plan');
+  if (cardKind === 'present_production_plan') {
+    const approved = Boolean(response?.approved);
+    const feedback = String(response?.feedback || response?.freeText || response?.text || '').trim();
+    return {
+      ...existing,
+      kind: cardKind,
+      status: approved ? 'approved' : (source === 'free_text' ? 'free_text' : 'revised'),
+      source,
+      response,
+      feedback,
+      submittedText: feedback,
+    };
+  }
+  const summary = formatAskResolvedSummary(existing, response)
+    || String(response?.freeText || response?.customText || response?.text || '').trim();
+  return {
+    ...existing,
+    kind: cardKind,
+    status: source === 'free_text' ? 'free_text' : 'submitted',
+    source,
+    response,
+    submittedSummary: summary,
+    submittedText: String(response?.freeText || response?.customText || '').trim(),
+  };
+}
+
+function upsertTimelineGuidedCard(timeline = [], nextCard) {
+  if (!nextCard || !nextCard.interactionId) return Array.isArray(timeline) ? timeline : [];
+  const next = Array.isArray(timeline) ? timeline.slice() : [];
+  const idx = next.findIndex((it) => it && it.kind === 'guided_card' && it.interactionId === nextCard.interactionId);
+  if (idx >= 0) {
+    next[idx] = {
+      ...next[idx],
+      card: { ...(next[idx].card || {}), ...nextCard },
+    };
+    return next;
+  }
+  next.push({
+    id: `tl_card_${next.length + 1}`,
+    kind: 'guided_card',
+    interactionId: nextCard.interactionId,
+    card: { ...nextCard },
+  });
+  return next;
+}
+
+function resolveTimelineGuidedCard(timeline = [], { interactionId, kind, source = 'card', response = null } = {}) {
+  if (!interactionId) return Array.isArray(timeline) ? timeline : [];
+  const next = Array.isArray(timeline) ? timeline.slice() : [];
+  const idx = next.findIndex((it) => it && it.kind === 'guided_card' && it.interactionId === interactionId);
+  if (idx < 0) return next;
+  const updatedCard = resolveCardStateUpdate(next[idx].card || {}, { kind, source, response });
+  next[idx] = { ...next[idx], card: updatedCard };
+  return next;
+}
+
+function cancelTimelineGuidedCards(timeline = [], interactionId = '') {
+  const next = Array.isArray(timeline) ? timeline.slice() : [];
+  return next.map((it) => {
+    if (!it || it.kind !== 'guided_card') return it;
+    if (interactionId && it.interactionId !== interactionId) return it;
+    const card = it.card || {};
+    if (card.status && card.status !== 'pending') return it;
+    return { ...it, card: { ...card, status: 'aborted' } };
+  });
+}
+
+function upsertTimelineSopEntry(timeline = [], sopEntry) {
+  if (!sopEntry) return Array.isArray(timeline) ? timeline : [];
+  const next = Array.isArray(timeline) ? timeline.slice() : [];
+  const entryKey = String(sopEntry.filePath || sopEntry.sopId || sopEntry.sopName || '').trim();
+  if (entryKey) {
+    const idx = next.findIndex((it) => (
+      it && it.kind === 'sop_entry'
+      && String(it.sopEntry?.filePath || it.sopEntry?.sopId || it.sopEntry?.sopName || '').trim() === entryKey
+    ));
+    if (idx >= 0) {
+      next[idx] = { ...next[idx], sopEntry: { ...sopEntry } };
+      return next;
+    }
+  }
+  next.push({
+    id: `tl_sop_${next.length + 1}`,
+    kind: 'sop_entry',
+    sopEntry: { ...sopEntry },
+  });
+  return next;
+}
+
+function buildFallbackTimeline({ liveTimeline = [], reasoning = '', toolSteps = [], reply = '', planSteps = null } = {}) {
+  if (Array.isArray(liveTimeline) && liveTimeline.length > 0) {
+    const out = liveTimeline
+      .map((item) => {
+        if (!item) return null;
+        if (item.kind === 'tool_group') {
+          return Array.isArray(item.steps) && item.steps.length > 0
+            ? { id: item.id, kind: 'tool_group', steps: item.steps }
+            : null;
+        }
+        if (item.kind === 'plan_board' && (item.planSteps || item.plan)) {
+          const p = item.planSteps || item.plan;
+          return {
+            id: item.id,
+            kind: 'plan_board',
+            planSteps: {
+              ...p,
+              steps: Array.isArray(p.steps) ? p.steps.map((s) => ({ ...s })) : [],
+            },
+          };
+        }
+        if (item.kind === 'guided_card' && item.card) {
+          return {
+            id: item.id,
+            kind: 'guided_card',
+            interactionId: item.interactionId || item.card.interactionId || '',
+            card: { ...item.card },
+          };
+        }
+        if (item.kind === 'sop_entry' && item.sopEntry) {
+          return {
+            id: item.id,
+            kind: 'sop_entry',
+            sopEntry: { ...item.sopEntry },
+          };
+        }
+        const txt = String(item.text || '').trim();
+        return txt ? { id: item.id, kind: item.kind, text: txt } : null;
+      })
+      .filter(Boolean);
+    if (out.length > 0) return out;
+  }
+  const out = [];
+  if (String(reasoning || '').trim()) {
+    out.push({ id: 'tl_thk_1', kind: 'thinking', text: String(reasoning).trim() });
+  }
+  if (planSteps && Array.isArray(planSteps.steps) && planSteps.steps.length > 0) {
+    out.push({
+      id: 'tl_plan_1',
+      kind: 'plan_board',
+      planSteps: {
+        title: planSteps.title || '任务执行计划',
+        steps: planSteps.steps.map((s) => ({ ...s })),
+      },
+    });
+  }
+  if (Array.isArray(toolSteps) && toolSteps.length > 0) {
+    out.push({ id: 'tl_grp_1', kind: 'tool_group', steps: toolSteps });
+  }
+  if (String(reply || '').trim()) {
+    out.push({ id: 'tl_txt_1', kind: 'text', text: String(reply).trim() });
+  }
+  return out;
+}
+
+function upsertTimelinePlanBoard(timeline = [], planObj = null) {
+  const safeTimeline = Array.isArray(timeline) ? timeline.slice() : [];
+  if (!planObj || !Array.isArray(planObj.steps) || planObj.steps.length === 0) {
+    return safeTimeline;
+  }
+  const normalizedPlan = {
+    title: String(planObj.title || '任务执行计划').trim() || '任务执行计划',
+    steps: planObj.steps.map((s, idx) => ({
+      id: s?.id || `plan_${idx + 1}`,
+      title: String(s?.title || `阶段 ${idx + 1}`),
+      status: String(s?.status || 'pending'),
+    })),
+  };
+  const existingIdx = safeTimeline.findIndex((it) => it && it.kind === 'plan_board');
+  if (existingIdx >= 0) {
+    safeTimeline[existingIdx] = {
+      ...safeTimeline[existingIdx],
+      planSteps: normalizedPlan,
+    };
+    return safeTimeline;
+  }
+  const newBoardItem = {
+    id: `tl_plan_${safeTimeline.length + 1}`,
+    kind: 'plan_board',
+    planSteps: normalizedPlan,
+  };
+  // 将一级 Task 看板始终置顶在所有工具执行组之前（仅保留思考条在其上方）
+  const firstToolIdx = safeTimeline.findIndex((it) => it && it.kind === 'tool_group');
+  if (firstToolIdx >= 0) {
+    safeTimeline.splice(firstToolIdx, 0, newBoardItem);
+  } else {
+    safeTimeline.push(newBoardItem);
+  }
+  return safeTimeline;
+}
+
+function finalizeStaleToolSteps(steps = [], reason = 'aborted') {
+  if (!Array.isArray(steps)) return [];
+  const now = Date.now();
+  return steps.map((st) => {
+    if (!st || typeof st !== 'object') return st;
+    if (st.status !== 'running' && st.status !== 'waiting_approval') {
+      return st;
+    }
+    const endedAt = Number(st.endedAt) > 0 ? Number(st.endedAt) : now;
+    const startedAt = Number(st.startedAt) || 0;
+    const durationMs = st.durationMs !== undefined && st.durationMs !== null
+      ? Number(st.durationMs)
+      : (startedAt > 0 ? Math.max(0, endedAt - startedAt) : undefined);
+    const nextStatus = reason === 'error' ? 'error' : 'cancelled';
+    const defaultSummary = reason === 'aborted'
+      ? '已手工中止'
+      : reason === 'error'
+        ? '执行已中断'
+        : '该步骤未正常结束';
+    return {
+      ...st,
+      status: nextStatus,
+      summary: st.summary || defaultSummary,
+      endedAt,
+      ...(durationMs !== undefined ? { durationMs } : {}),
+    };
+  });
+}
+
+function finalizeStalePlan(planSteps = null, reason = 'aborted') {
+  if (!planSteps || typeof planSteps !== 'object') return planSteps;
+  const rawSteps = Array.isArray(planSteps.steps) ? planSteps.steps : [];
+  const nextStatus = reason === 'error' ? 'cancelled' : 'cancelled';
+  return {
+    ...planSteps,
+    steps: rawSteps.map((s) => {
+      if (!s || typeof s !== 'object') return s;
+      if (s.status === 'running') {
+        return { ...s, status: nextStatus };
+      }
+      return { ...s };
+    }),
+  };
+}
+
+function finalizeStaleTimeline(timeline = [], reason = 'aborted') {
+  if (!Array.isArray(timeline)) return [];
+  return timeline.map((item) => {
+    if (!item || typeof item !== 'object') return item;
+    if (item.kind === 'tool_group') {
+      return {
+        ...item,
+        steps: finalizeStaleToolSteps(item.steps || [], reason),
+      };
+    }
+    if (item.kind === 'plan_board' && item.planSteps) {
+      return {
+        ...item,
+        planSteps: finalizeStalePlan(item.planSteps, reason),
+      };
+    }
+    if (item.kind === 'guided_card' && item.card && reason !== 'done') {
+      const cardStatus = item.card.status || 'pending';
+      if (cardStatus === 'pending') {
+        return {
+          ...item,
+          card: { ...item.card, status: 'aborted' },
+        };
+      }
+    }
+    return item;
+  });
+}
+
+function shouldTranslateThinkingText(text = '') {
+  const str = String(text || '').trim();
+  if (str.length < 20) return false;
+  const nonWs = str.replace(/\s+/g, '');
+  if (!nonWs) return false;
+  const zhMatches = nonWs.match(/[\u4e00-\u9fff]/g) || [];
+  const latinMatches = nonWs.match(/[A-Za-z]/g) || [];
+  const zhRatio = zhMatches.length / nonWs.length;
+  const latinRatio = latinMatches.length / nonWs.length;
+  return zhRatio < 0.15 && latinRatio > 0.40 && latinMatches.length >= 12;
+}
+
+module.exports = {
+  INFINITE_WRITE_TOOLS,
+  cleanErrorStackText,
+  shouldShowInfiniteSyncHint,
+  classifyDirectorError,
+  switchBackupAndRetryTurn,
+  VALID_CHAT_MODES,
+  CHAT_MODE_META,
+  normalizeChatMode,
+  cycleChatMode,
+  SLASH_COMMANDS,
+  detectSlashTrigger,
+  filterSlashCommands,
+  parseSlashCommand,
+  formatAskResolvedSummary,
+  formatProductionPlanCompactSummary,
+  appendTimelineThinking,
+  appendTimelineText,
+  upsertTimelineToolStep,
+  upsertTimelinePlanBoard,
+  resolveCardStateUpdate,
+  upsertTimelineGuidedCard,
+  resolveTimelineGuidedCard,
+  cancelTimelineGuidedCards,
+  upsertTimelineSopEntry,
+  buildFallbackTimeline,
+  finalizeStaleToolSteps,
+  finalizeStaleTimeline,
+  finalizeStalePlan,
+  shouldTranslateThinkingText,
+};

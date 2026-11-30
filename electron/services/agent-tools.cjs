@@ -1,0 +1,2855 @@
+'use strict';
+/**
+ * 造物 Agent 工具定义、风险分类安全阀与全部工具执行器。
+ */
+const fs = require('fs');
+const path = require('path');
+const { exec, spawn } = require('child_process');
+
+const { patchSopIncrementally } = require('../../shared/sop-patch.cjs');
+const sopSchema = require('../../shared/sop-schema.cjs');
+const sopRepo = require('./sop-repo.cjs');
+const workflowRunner = require('./workflow-runner.cjs');
+const architectDirector = require('./architect-director.cjs');
+const contextIngest = require('./context-ingest.cjs');
+const textCreativeEngine = require('./text-creative-engine.cjs');
+const extensionHost = require('./extension-host.cjs');
+const sopMarketplace = require('./sop-marketplace.cjs');
+const cliBridge = require('./cli-subscription-bridge.cjs');
+const ffmpegFinder = require('./ffmpeg-finder.cjs');
+const mediaGen = require('./media-gen.cjs');
+const ttsEngine = require('./tts-engine.cjs');
+const ffmpegComposer = require('./ffmpeg-composer.cjs');
+const bgmSynth = require('./bgm-synth.cjs');
+const mediaCapabilities = require('../../shared/media-capabilities.cjs');
+
+const VALID_IMAGE_PURPOSES = new Set(['style_option', 'storyboard', 'poster', 'probe']);
+
+function resolveArtifactImagePurpose(fileName = '', explicitPurpose = '') {
+  const fn = path.basename(String(fileName || ''));
+  const raw = String(explicitPurpose || '').trim();
+  if (raw === 'probe' || /^(probe|test|_anim|debug)/i.test(fn)) {
+    return 'probe';
+  }
+  if (raw === 'style_option' || /style_[A-Z]/.test(fn)) {
+    return 'style_option';
+  }
+  if (VALID_IMAGE_PURPOSES.has(raw)) {
+    return raw;
+  }
+  return /shot|frame|scene|storyboard|镜/i.test(fn) ? 'storyboard' : 'poster';
+}
+
+function inferArtifactImageLabel(fileName = '', html = '') {
+  const base = path.basename(String(fileName || ''), path.extname(String(fileName || '')));
+  const titleMatch = /<title>([^<]{1,40})<\/title>/i.exec(String(html || ''))
+    || /<h[12][^>]*>([^<]{1,36})<\/h[12]>/i.exec(String(html || ''));
+  if (/style_A/i.test(base)) return titleMatch ? `方案 A · ${titleMatch[1].trim()}` : '方案 A · 深色科技胶片';
+  if (/style_B/i.test(base)) return titleMatch ? `方案 B · ${titleMatch[1].trim()}` : '方案 B · 极简工程蓝图';
+  if (/style_C/i.test(base)) return titleMatch ? `方案 C · ${titleMatch[1].trim()}` : '方案 C · 暖色手作质感';
+  if (titleMatch && titleMatch[1].trim()) return titleMatch[1].trim();
+  return base || '渲染视觉稿';
+}
+
+/** 判断目标路径是否安全位于指定基准目录内部（防止前缀同名目录绕过） */
+function isPathInside(baseDir, targetPath) {
+  if (!baseDir || !targetPath) return false;
+  const rel = path.relative(path.resolve(baseDir), path.resolve(targetPath));
+  return rel !== '' ? !rel.startsWith('..') && !path.isAbsolute(rel) : true;
+}
+
+/** 严格只读 Shell 白名单：整条命令禁止包含连接符、管道、重定向、命令替换及换行 */
+const SHELL_META_CHAR_RE = /(&&|\|\||[;|&`<>$\r\n])/;
+const READONLY_SHELL_PATTERNS = [
+  /^dir(?:\s+(?:\/[a-zA-Z0-9:-]+|[a-zA-Z0-9_.:/\\ -]+))*$/i,
+  /^ls(?:\s+(?:-[a-zA-Z0-9]+|[a-zA-Z0-9_.:/\\ -]+))*$/,
+  /^lsblk(?:\s+(?:-[a-zA-Z0-9]+|[a-zA-Z0-9_.:/-]+))*$/,
+  /^git\s+status(?:\s+(?:-s|-b|-u[a-z]*|--short|--branch|--porcelain))*$/,
+  /^git\s+log(?:\s+(?:--oneline|--stat|--decorate|--graph|-n\s*\d+|-\d+|[a-zA-Z0-9_./:-]+))*$/,
+  /^node\s+(?:-v|--version)$/,
+  /^python\s+(?:-V|--version)$/,
+  /^ffprobe(?:\s+(?:-[a-zA-Z0-9_]+|[a-zA-Z0-9_.:/\\ =-]+))*$/i,
+];
+
+function isSafeReadOnlyCommand(rawCommand) {
+  const cmd = String(rawCommand || '').trim();
+  if (!cmd || cmd.length > 300) return false;
+  if (SHELL_META_CHAR_RE.test(cmd)) return false;
+  if (/\b(?:git\s+log\b.*--(?:output|exec|upload-pack)|--delete\b)/i.test(cmd)) return false;
+  return READONLY_SHELL_PATTERNS.some((re) => re.test(cmd));
+}
+
+const PRIVATE_URL_RE = /^https?:\/\/(localhost|127\.|10\.|192\.168\.|169\.254\.|172\.(1[6-9]|2\d|3[01])\.|\[::1\]|0\.0\.0\.0)/i;
+
+/** 危险命令黑名单与安全分类器 */
+function classifyToolRisk(toolName, args = {}, context = {}) {
+  if ([
+    'inspect_workspace',
+    'design_or_patch_sop',
+    'save_sop',
+    'ask_user_choices',
+    'present_production_plan',
+    'publish_plan_steps',
+    'navigate_ui_hint',
+    'switch_theme',
+    'infinite_list_boards_and_nodes',
+    'infinite_read_node_result',
+    'get_workflow_run_status',
+    'read_workflow_run_outputs',
+  ].includes(toolName)) {
+    return { level: 'safe', reason: '纯只读读取、运行状态监控、规划拆解、交互确认或受管 SOP 表单保存，无高危磁盘风险' };
+  }
+  if (toolName === 'read_external_context') {
+    const t = String(args.target || '').trim();
+    const isUrl = /^https?:\/\//i.test(t);
+    const allowedDirs = [context.outputBaseDir, ...(Array.isArray(context.safeReadDirs) ? context.safeReadDirs : [])].filter(Boolean);
+    const inSandbox = !isUrl && t && allowedDirs.some((dir) => isPathInside(dir, path.resolve(t)));
+    if ((isUrl && !PRIVATE_URL_RE.test(t)) || inSandbox) {
+      return { level: 'safe', reason: '读取公网资料或造物受管工作区/项目目录内的文件' };
+    }
+    return { level: 'elevated', reason: `将读取受管目录之外的本机文件或内网地址：${t.slice(0, 120)}` };
+  }
+  if (toolName === 'infinite_add_node' || toolName === 'infinite_update_node' || toolName === 'infinite_connect_nodes') {
+    return { level: 'safe', reason: '在受管无限画布工程中局域增改节点与连线，可随时编辑恢复' };
+  }
+  if (toolName === 'infinite_delete_node') {
+    return { level: 'elevated', reason: '将从无限画布中移除指定节点及其全部连线，建议人工确认防误删' };
+  }
+  if (toolName === 'infinite_generate_node') {
+    const mode = String(args.mode || 'image');
+    const usesPaidApi = mode === 'image' && Boolean(context.providerConfig?.imageModel);
+    return {
+      level: usesPaidApi ? 'elevated' : 'safe',
+      reason: usesPaidApi
+        ? '无限画布节点将调用外接收费生图模型接口生成画稿'
+        : '通过本机渲染或 FFmpeg 合成无限画布节点资产，不消耗外部生图生视频付费额度',
+    };
+  }
+  if (toolName === 'patch_workflow_nodes') {
+    const ops = Array.isArray(args.operations) ? args.operations : [];
+    const hasForceOnLocked = ops.some((op) => Boolean(op?.force));
+    return {
+      level: hasForceOnLocked ? 'elevated' : 'safe',
+      reason: hasForceOnLocked
+        ? '包含 force 强行修改已锁定工作流节点的操作，需人工确认'
+        : '增量局域修改 SOP 节点或连线，保留未改动与锁定节点的坐标和 Prompt',
+    };
+  }
+  if ((toolName === 'record_web_video' || toolName === 'capture_app_screen_recording') && PRIVATE_URL_RE.test(String(args.url || ''))) {
+    return { level: 'elevated', reason: '将访问本机或内网地址进行页面录制，需人工确认' };
+  }
+  if (
+    toolName === 'render_text_creative_video'
+    || toolName === 'render_poster_png'
+    || toolName === 'record_web_video'
+    || toolName === 'capture_app_screen_recording'
+    || toolName === 'synthesize_procedural_bgm'
+    || toolName === 'compose_final_video_from_assets'
+  ) {
+    return { level: 'safe', reason: '纯本机 Chromium + FFmpeg + 音频合成引擎本地渲染封装，不消耗外部付费额度' };
+  }
+  if (toolName === 'generate_media' || toolName === 'generate_media_with_member') {
+    const kind = args.kind === 'video' ? 'video' : 'image';
+    const configuredModel = String(
+      args.model || (kind === 'video' ? context.providerConfig?.videoModel : context.providerConfig?.imageModel) || '',
+    ).trim();
+    if (!configuredModel) {
+      return {
+        level: 'safe',
+        reason: `当前未绑定外部${kind === 'video' ? '视频' : '生图'}模型槽位，将自动引导改用本机零成本渲染引擎交付`,
+      };
+    }
+    return {
+      level: 'elevated',
+      reason: '调用已配置服务商的生图/视频模型接口生成媒体素材',
+    };
+  }
+  if (toolName === 'install_or_create_extension' || toolName === 'create_blank_sop') {
+    return {
+      level: args.scriptCode ? 'elevated' : 'safe',
+      reason: args.scriptCode ? '写入可执行插件脚本到本机扩展沙盒，请确认代码来源安全' : '新增本机可视化卡片或空白流程模板',
+    };
+  }
+  if (toolName === 'execute_workflow_run') {
+    const usesPaidSlots = Boolean(context.providerConfig?.imageModel || context.providerConfig?.videoModel);
+    return {
+      level: usesPaidSlots ? 'elevated' : 'safe',
+      reason: usesPaidSlots ? '启动工作流将调用外接生图/视频收费模型接口' : '启动仅使用本机渲染与已有文本模型的流程',
+    };
+  }
+  if (toolName === 'workspace_file_write') {
+    const targetPath = path.resolve(String(args.filePath || ''));
+    const inSandbox = isPathInside(context.outputBaseDir, targetPath);
+    if (inSandbox) return { level: 'safe', reason: '写入造物本次项目输出沙盒目录，不影响系统核心文件' };
+    return { level: 'dangerous', reason: `将在本地磁盘写入/覆写文件：${targetPath}` };
+  }
+  if (toolName === 'run_shell_command') {
+    const cmd = String(args.command || '');
+    if (/(rm\s+-rf|del\s+\/s|format\s+[a-z]:|rmdir\s+\/s|shutdown|reg\s+delete|remove-item.*-recurse|mkfs|dd\s+if=)/i.test(cmd)) {
+      return { level: 'critical', reason: `检测到潜在高危破坏性系统命令：${cmd.slice(0, 120)}` };
+    }
+    if (isSafeReadOnlyCommand(cmd)) {
+      return { level: 'safe', reason: '只读查询类命令行操作（已校验无命令拼接或重定向）' };
+    }
+    return { level: 'dangerous', reason: `将在本机执行终端命令：${cmd.slice(0, 140)}` };
+  }
+  return { level: 'elevated', reason: `将触发系统级操作：${toolName}` };
+}
+
+function shouldRequireApproval(permissionMode, risk) {
+  if (permissionMode === 'allow_all') {
+    return risk.level === 'critical';
+  }
+  if (permissionMode === 'ask') {
+    return risk.level !== 'safe';
+  }
+  return risk.level !== 'safe';
+}
+
+function killProcessTreeSync(child) {
+  if (!child || !child.pid) return;
+  try {
+    if (process.platform === 'win32') {
+      spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], {
+        windowsHide: true,
+        stdio: 'ignore',
+      });
+    } else {
+      child.kill('SIGKILL');
+    }
+  } catch {}
+}
+
+function extractTailLines(rawText = '', maxLines = 4) {
+  const lines = String(rawText || '')
+    .replace(/\r\n/g, '\n')
+    .replace(/\r/g, '\n')
+    .split('\n')
+    .map((l) => l.trimEnd())
+    .filter((l) => l.trim().length > 0);
+  if (lines.length <= maxLines) return lines;
+  return lines.slice(-maxLines);
+}
+
+function buildToolArgsPreview(toolName, args = {}) {
+  const safe = args && typeof args === 'object' ? args : {};
+  if (toolName === 'run_shell_command') {
+    const cmd = String(safe.command || '').replace(/\s+/g, ' ').trim();
+    return cmd ? `$ ${cmd.slice(0, 140)}` : '$ (empty)';
+  }
+  if (toolName === 'render_text_creative_video') {
+    const fn = path.basename(String(safe.fileName || 'motion.mp4'));
+    const w = Number(safe.width) || 1920;
+    const h = Number(safe.height) || 1080;
+    const fps = Number(safe.fps) || 15;
+    const dur = Number(safe.durationSec) || 8;
+    return `${fn} · ${w}×${h} @ ${fps}fps · ${dur}s`;
+  }
+  if (toolName === 'compose_final_video_from_assets') {
+    const fn = path.basename(String(safe.fileName || 'final_1080p.mp4'));
+    const cnt = Array.isArray(safe.shots) ? safe.shots.length : 0;
+    return `${fn} · ${cnt} 镜 · ${safe.aspectRatio || '16:9'}`;
+  }
+  if (toolName === 'generate_media' || toolName === 'generate_media_with_member') {
+    const parts = [
+      `kind=${safe.kind === 'video' ? 'video' : 'image'}`,
+      safe.model ? `model=${safe.model}` : '',
+      safe.mode ? `mode=${safe.mode}` : '',
+      safe.aspectRatio ? safe.aspectRatio : '',
+      safe.resolution ? safe.resolution : '',
+      safe.fileName ? path.basename(String(safe.fileName)) : '',
+    ].filter(Boolean);
+    return parts.join(' · ').slice(0, 140);
+  }
+  if (toolName === 'infinite_generate_node') {
+    const parts = [
+      safe.nodeId ? `node=${safe.nodeId}` : '',
+      safe.mode ? `mode=${safe.mode}` : '',
+      safe.model ? `model=${safe.model}` : '',
+      safe.ratio ? safe.ratio : '',
+      safe.resolution ? safe.resolution : '',
+    ].filter(Boolean);
+    return parts.join(' · ').slice(0, 140);
+  }
+  if (toolName === 'infinite_add_node') {
+    const n = safe.node || {};
+    return `type=${n.type || 'image'}${n.data?.title ? ` · ${String(n.data.title).slice(0, 48)}` : ''}`;
+  }
+  if (toolName === 'infinite_connect_nodes') {
+    return `${safe.sourceNodeId || ''} -> ${safe.targetNodeId || ''}`;
+  }
+  if (toolName === 'read_external_context') {
+    const target = String(safe.target || '').trim();
+    const displayTarget = /^https?:\/\//i.test(target) ? target.slice(0, 80) : path.basename(target || '');
+    return `${displayTarget}${safe.offset !== undefined ? ` · offset=${safe.offset}` : ''}`.slice(0, 140);
+  }
+  if (toolName === 'workspace_file_write') {
+    return path.basename(String(safe.filePath || 'output.txt'));
+  }
+  if (toolName === 'publish_plan_steps') {
+    const steps = Array.isArray(safe.steps) ? safe.steps : [];
+    return `${safe.title || '任务执行计划'} (${steps.length} 步)`;
+  }
+  const compactPairs = [];
+  for (const [k, v] of Object.entries(safe)) {
+    if (v === undefined || v === null || v === '') continue;
+    if (typeof v === 'string') {
+      if (v.length > 160 || k === 'html' || k === 'content' || k === 'scriptCode') {
+        compactPairs.push(`${k}=(${v.length} chars)`);
+      } else {
+        compactPairs.push(`${k}=${v}`);
+      }
+    } else if (typeof v === 'number' || typeof v === 'boolean') {
+      compactPairs.push(`${k}=${v}`);
+    } else if (Array.isArray(v)) {
+      compactPairs.push(`${k}=[${v.length}]`);
+    }
+    if (compactPairs.length >= 4) break;
+  }
+  return compactPairs.join(' · ').slice(0, 140);
+}
+
+function runShell(command, cwd, optionsOrTimeout = {}) {
+  const opts = typeof optionsOrTimeout === 'number'
+    ? { timeoutMs: optionsOrTimeout }
+    : (optionsOrTimeout || {});
+  const timeoutMs = Number(opts.timeoutMs) || 45000;
+  const ffmpegInfo = opts.ffmpegInfo || null;
+  const abortSignal = opts.abortSignal || null;
+  const onProgress = typeof opts.onProgress === 'function' ? opts.onProgress : null;
+
+  if (abortSignal?.aborted) {
+    return Promise.resolve({
+      ok: false,
+      code: 130,
+      aborted: true,
+      stdout: '',
+      stderr: '已由用户立即停止',
+      outputTail: ['已由用户立即停止'],
+    });
+  }
+
+  return new Promise((resolve) => {
+    let settled = false;
+    const childEnv = ffmpegFinder.injectFfmpegIntoEnv(ffmpegInfo, process.env);
+    let child = null;
+    let timeoutTimer = null;
+    let timedOut = false;
+    let stdoutBuf = '';
+    let stderrBuf = '';
+    let lastEmitAt = 0;
+
+    const emitStreamTail = (force = false) => {
+      if (!onProgress) return;
+      const now = Date.now();
+      if (!force && now - lastEmitAt < 250) return;
+      lastEmitAt = now;
+      const tail = extractTailLines(`${stdoutBuf}\n${stderrBuf}`, 4);
+      const lastLine = tail[tail.length - 1] || '命令执行中…';
+      try {
+        onProgress({
+          stage: 'shell_output',
+          progressText: lastLine.slice(0, 120),
+          outputTail: tail,
+        });
+      } catch {}
+    };
+
+    const finish = (payload) => {
+      if (settled) return;
+      settled = true;
+      if (timeoutTimer) {
+        clearTimeout(timeoutTimer);
+        timeoutTimer = null;
+      }
+      if (abortSignal) {
+        try { abortSignal.removeEventListener('abort', onAbort); } catch {}
+      }
+      resolve(payload);
+    };
+
+    const onAbort = () => {
+      killProcessTreeSync(child);
+      finish({
+        ok: false,
+        code: 130,
+        aborted: true,
+        stdout: stdoutBuf.slice(0, 12000),
+        stderr: stderrBuf || '已由用户立即停止',
+        outputTail: extractTailLines(`${stdoutBuf}\n${stderrBuf || '已由用户立即停止'}`, 4),
+      });
+    };
+
+    if (abortSignal) {
+      abortSignal.addEventListener('abort', onAbort, { once: true });
+    }
+
+    try {
+      child = spawn(String(command || ''), {
+        cwd: cwd || process.cwd(),
+        env: childEnv,
+        shell: true,
+        windowsHide: true,
+      });
+    } catch (spawnErr) {
+      finish({
+        ok: false,
+        code: 1,
+        aborted: false,
+        stdout: '',
+        stderr: String(spawnErr?.message || '命令启动失败'),
+        outputTail: [String(spawnErr?.message || '命令启动失败')],
+      });
+      return;
+    }
+
+    if (timeoutMs > 0) {
+      timeoutTimer = setTimeout(() => {
+        timedOut = true;
+        killProcessTreeSync(child);
+      }, timeoutMs);
+      timeoutTimer.unref?.();
+    }
+
+    child.stdout?.on('data', (chunk) => {
+      const txt = Buffer.isBuffer(chunk) ? chunk.toString('utf8') : String(chunk || '');
+      if (stdoutBuf.length < 16000) stdoutBuf += txt;
+      emitStreamTail(false);
+    });
+    child.stderr?.on('data', (chunk) => {
+      const txt = Buffer.isBuffer(chunk) ? chunk.toString('utf8') : String(chunk || '');
+      if (stderrBuf.length < 8000) stderrBuf += txt;
+      emitStreamTail(false);
+    });
+    child.on('error', (err) => {
+      const msg = String(err?.message || '命令执行异常');
+      if (!stderrBuf) stderrBuf = msg;
+      emitStreamTail(true);
+      finish({
+        ok: false,
+        code: 1,
+        aborted: Boolean(abortSignal?.aborted),
+        stdout: stdoutBuf.slice(0, 12000),
+        stderr: stderrBuf.slice(0, 4000),
+        outputTail: extractTailLines(`${stdoutBuf}\n${stderrBuf}`, 4),
+      });
+    });
+    child.on('close', (code) => {
+      if (timedOut && !stderrBuf.includes('超时')) {
+        stderrBuf = `${stderrBuf ? `${stderrBuf}\n` : ''}命令执行超时（>${Math.round(timeoutMs / 1000)}s）`;
+      }
+      emitStreamTail(true);
+      const exitCode = typeof code === 'number' ? code : (timedOut ? 124 : 1);
+      const finalTail = extractTailLines(`${stdoutBuf}\n${stderrBuf}`, 4);
+      finish({
+        ok: !abortSignal?.aborted && !timedOut && exitCode === 0,
+        code: exitCode,
+        aborted: Boolean(abortSignal?.aborted),
+        stdout: stdoutBuf.slice(0, 12000),
+        stderr: stderrBuf.slice(0, 4000),
+        outputTail: finalTail,
+      });
+    });
+  });
+}
+
+/** 标准原生 Function Calling 工具清单（同时供不原生支持 tools 的文本兜底参考） */
+const AGENT_TOOLS_SCHEMA = [
+  {
+    name: 'ask_user_choices',
+    description: '当创意缺少关键决策（画幅/时长/风格/平台/受众/配音等）时，弹出结构化动态选择题卡片并暂停等待创作者点选或打字答复',
+    parameters: {
+      type: 'object',
+      properties: {
+        title: { type: 'string', description: '问答卡标题' },
+        summary: { type: 'string', description: '简短说明为何需要这些决策' },
+        allowCustomText: { type: 'boolean', description: '是否允许创作者在卡片底部补充自由文本，默认 true' },
+        questions: {
+          type: 'array',
+          description: '动态问题列表（建议 1~4 题）',
+          items: {
+            type: 'object',
+            properties: {
+              id: { type: 'string' },
+              question: { type: 'string' },
+              multiSelect: { type: 'boolean' },
+              allowCustomText: { type: 'boolean' },
+              options: {
+                type: 'array',
+                items: {
+                  type: 'object',
+                  properties: {
+                    id: { type: 'string' },
+                    label: { type: 'string' },
+                    description: { type: 'string' },
+                    recommended: { type: 'boolean' },
+                  },
+                  required: ['label'],
+                },
+              },
+            },
+            required: ['question', 'options'],
+          },
+        },
+      },
+      required: ['questions'],
+    },
+  },
+  {
+    name: 'present_production_plan',
+    description: '开拍前向创作者展示结构化「拍摄制作计划卡」（片名/定位/风格/时长/分镜梗概/将动用引擎/是否零成本），暂停等待批准开拍或修改意见',
+    parameters: {
+      type: 'object',
+      properties: {
+        title: { type: 'string', description: '短片片名' },
+        positioning: { type: 'string', description: '目标定位、投放平台与核心受众' },
+        style: { type: 'string', description: '视觉风格、影调与节奏基调' },
+        aspectRatio: { type: 'string', description: '成片画幅，如 16:9 横屏 或 9:16 竖屏' },
+        durationSec: { type: 'number', description: '预计总时长（秒）；未手动指定时按各分镜时长智能累加估算，若创作者已手动指定则优先使用指定秒数' },
+        shots: {
+          type: 'array',
+          description: '分镜梗概清单',
+          items: {
+            type: 'object',
+            properties: {
+              shotNo: { type: 'number' },
+              title: { type: 'string' },
+              visual: { type: 'string' },
+              narration: { type: 'string' },
+              durationSec: { type: 'number' },
+            },
+          },
+        },
+        engines: {
+          type: 'array',
+          description: '将动用的制作引擎列表',
+          items: { type: 'string' },
+        },
+        enginesSummary: { type: 'string', description: '引擎使用与零成本策略说明' },
+        zeroCost: { type: 'boolean', description: '是否纯本机零外部生图/视频成本渲染' },
+        notes: { type: 'string', description: '补充说明' },
+      },
+      required: ['title', 'shots'],
+    },
+  },
+  {
+    name: 'save_sop',
+    description: '创建或更新含完整 inputs 表单项的团队 SOP 工作流并落盘为 .sop.json，支持将刚才创作流程沉淀为团队 SOP 表单并返回直达入口信息',
+    parameters: {
+      type: 'object',
+      properties: {
+        id: { type: 'string', description: '英文短横线标识（可选，未填自动生成）' },
+        name: { type: 'string', description: 'SOP 工作流名称' },
+        category: { type: 'string', description: '分类，如 商业营销 / 公益广告 / 知识宣推' },
+        description: { type: 'string', description: '工作流用途与产出说明' },
+        inputs: {
+          type: 'array',
+          description: '员工填单表单字段列表（text/textarea/select/file/folder）',
+          items: {
+            type: 'object',
+            properties: {
+              key: { type: 'string' },
+              label: { type: 'string' },
+              type: { type: 'string', enum: ['text', 'textarea', 'select', 'file', 'folder'] },
+              required: { type: 'boolean' },
+              defaultValue: { type: 'string' },
+              placeholder: { type: 'string' },
+              options: { type: 'array', items: { type: 'string' } },
+            },
+            required: ['key', 'label'],
+          },
+        },
+        nodes: {
+          type: 'array',
+          description: '工作流节点列表（可在 systemPrompt 中引用 {{inputs.xxx}}）',
+          items: { type: 'object' },
+        },
+        edges: {
+          type: 'array',
+          description: '工作流节点连线列表',
+          items: { type: 'object' },
+        },
+        sopObject: { type: 'object', description: '完整 SOP 对象（与上方字段二选一或合并）' },
+      },
+    },
+  },
+  {
+    name: 'publish_plan_steps',
+    description: '发布或更新多步任务执行清单',
+    parameters: {
+      type: 'object',
+      properties: {
+        title: { type: 'string' },
+        steps: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              id: { type: 'string' },
+              title: { type: 'string' },
+              status: { type: 'string', enum: ['pending', 'running', 'done'] },
+            },
+            required: ['title', 'status'],
+          },
+        },
+      },
+      required: ['steps'],
+    },
+  },
+  {
+    name: 'inspect_workspace',
+    description: '盘点当前SOP、模型槽位与扩展',
+    parameters: { type: 'object', properties: {} },
+  },
+  {
+    name: 'read_external_context',
+    description: '读取网页、GitHub、云文档或本地文件(支持offset/limit分页)',
+    parameters: {
+      type: 'object',
+      properties: {
+        target: { type: 'string' },
+        focus: { type: 'string' },
+        offset: { type: 'number' },
+        limit: { type: 'number' },
+      },
+      required: ['target'],
+    },
+  },
+  {
+    name: 'design_or_patch_sop',
+    description: '新建或重构专家画布SOP工作流（支持写入 inputs 表单项与可选落盘）',
+    parameters: {
+      type: 'object',
+      properties: {
+        description: { type: 'string' },
+        sopObject: { type: 'object' },
+        inputs: { type: 'array', items: { type: 'object' } },
+        persist: { type: 'boolean' },
+      },
+      required: ['description'],
+    },
+  },
+  {
+    name: 'create_blank_sop',
+    description: '新建空白SOP模板',
+    parameters: {
+      type: 'object',
+      properties: {
+        name: { type: 'string' },
+        category: { type: 'string' },
+      },
+      required: ['name'],
+    },
+  },
+  {
+    name: 'render_text_creative_video',
+    description: 'HTML/SVG逐帧动画+FFmpeg本机渲染1080P MP4(推荐3-6段高效组合，fps默认15)',
+    parameters: {
+      type: 'object',
+      properties: {
+        title: { type: 'string' },
+        subtitle: { type: 'string' },
+        cards: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              tag: { type: 'string' },
+              heading: { type: 'string' },
+              body: { type: 'string' },
+            },
+          },
+        },
+        html: { type: 'string' },
+        fileName: { type: 'string' },
+        durationSec: { type: 'number', description: '单段时长(秒)，建议4-12秒' },
+        fps: { type: 'number', description: '帧率，默认15(上限20，自动保护单次渲染不超时)' },
+        width: { type: 'number' },
+        height: { type: 'number' },
+        dark: { type: 'boolean' },
+      },
+      required: ['title'],
+    },
+  },
+  {
+    name: 'record_web_video',
+    description: '离屏滚动录制网页1080P MP4',
+    parameters: {
+      type: 'object',
+      properties: {
+        url: { type: 'string' },
+        durationSec: { type: 'number' },
+      },
+      required: ['url'],
+    },
+  },
+  {
+    name: 'render_poster_png',
+    description: 'HTML/SVG离线渲染高清PNG',
+    parameters: {
+      type: 'object',
+      properties: {
+        html: { type: 'string' },
+        fileName: { type: 'string' },
+        width: { type: 'number' },
+        height: { type: 'number' },
+        purpose: {
+          type: 'string',
+          enum: ['style_option', 'storyboard', 'poster', 'probe'],
+          description: '图片用途：style_option=风格候选方案，storyboard=分镜参考图，poster=独立海报/视觉图，probe=调试探针图',
+        },
+      },
+      required: ['html'],
+    },
+  },
+  {
+    name: 'execute_workflow_run',
+    description: '启动执行当前专家画布SOP',
+    parameters: {
+      type: 'object',
+      properties: {
+        topic: { type: 'string' },
+        dataSource: { type: 'string' },
+        assetFolder: { type: 'string' },
+        ratio: { type: 'string' },
+      },
+    },
+  },
+  {
+    name: 'install_or_create_extension',
+    description: '创建或安装本机热扩展',
+    parameters: {
+      type: 'object',
+      properties: {
+        id: { type: 'string' },
+        name: { type: 'string' },
+        type: { type: 'string', enum: ['magic_widget', 'agent_skill', 'ingest_adapter', 'render_skill'] },
+        description: { type: 'string' },
+        widgetHtml: { type: 'string' },
+        scriptCode: { type: 'string' },
+        promptAddon: { type: 'string' },
+      },
+      required: ['name', 'type'],
+    },
+  },
+  {
+    name: 'workspace_file_write',
+    description: '写入文件到项目沙盒目录',
+    parameters: {
+      type: 'object',
+      properties: {
+        filePath: { type: 'string' },
+        content: { type: 'string' },
+      },
+      required: ['filePath', 'content'],
+    },
+  },
+  {
+    name: 'run_shell_command',
+    description: '运行本机命令/FFmpeg/Python',
+    parameters: {
+      type: 'object',
+      properties: {
+        command: { type: 'string' },
+        cwd: { type: 'string' },
+      },
+      required: ['command'],
+    },
+  },
+  {
+    name: 'patch_workflow_nodes',
+    description: '局部增量修改已有SOP节点与连线',
+    parameters: {
+      type: 'object',
+      properties: {
+        operations: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              op: {
+                type: 'string',
+                enum: ['add_node', 'update_node', 'delete_node', 'add_edge', 'update_edge', 'delete_edge', 'update_meta'],
+              },
+              nodeId: { type: 'string' },
+              afterNodeId: { type: 'string' },
+              beforeNodeId: { type: 'string' },
+              insertInChain: { type: 'boolean' },
+              node: { type: 'object' },
+              patch: { type: 'object' },
+              edge: { type: 'object' },
+              edgeId: { type: 'string' },
+              source: { type: 'string' },
+              target: { type: 'string' },
+              edgeType: { type: 'string', enum: ['flow', 'reject'] },
+              reconnect: { type: 'boolean' },
+              force: { type: 'boolean' },
+            },
+            required: ['op'],
+          },
+        },
+        persist: { type: 'boolean' },
+      },
+      required: ['operations'],
+    },
+  },
+  {
+    name: 'infinite_list_boards_and_nodes',
+    description: '列出无限画布及节点连线',
+    parameters: {
+      type: 'object',
+      properties: {
+        boardId: { type: 'string' },
+      },
+    },
+  },
+  {
+    name: 'infinite_add_node',
+    description: '向无限画布新增卡片节点。做参考图生图、图片编辑或证件照时，可用 image/character 节点传 imagePath 挂载原图，再用 infinite_connect_nodes 连线并调 infinite_generate_node。',
+    parameters: {
+      type: 'object',
+      properties: {
+        boardId: { type: 'string' },
+        node: {
+          type: 'object',
+          properties: {
+            id: { type: 'string' },
+            type: {
+              type: 'string',
+              enum: ['image', 'video', 'text', 'audio', 'character', 'stage3d', 'compose', 'note'],
+              description: '卡片类型：image=图片/参考图，video=视频，text=文本设定，audio=音频，character=人物，stage3d=3D机位，compose=合成，note=便签',
+            },
+            position: { type: 'object', properties: { x: { type: 'number' }, y: { type: 'number' } } },
+            data: {
+              type: 'object',
+              description: '卡片配置数据，支持 title/prompt/content/imagePath/mode/ratio/resolution/duration/generateAudio/route/model/modelProviderId',
+              properties: {
+                title: { type: 'string' },
+                prompt: { type: 'string' },
+                content: { type: 'string' },
+                imagePath: { type: 'string' },
+                mode: { type: 'string' },
+                ratio: { type: 'string' },
+                resolution: { type: 'string' },
+                duration: { type: 'number' },
+                generateAudio: { type: 'boolean' },
+                route: { type: 'string', enum: ['model', 'motion'] },
+                model: { type: 'string' },
+                modelProviderId: { type: 'string' },
+              },
+            },
+          },
+          required: ['type'],
+        },
+      },
+      required: ['node'],
+    },
+  },
+  {
+    name: 'infinite_update_node',
+    description: '更新无限画布节点坐标或属性',
+    parameters: {
+      type: 'object',
+      properties: {
+        boardId: { type: 'string' },
+        nodeId: { type: 'string' },
+        patch: { type: 'object' },
+      },
+      required: ['nodeId', 'patch'],
+    },
+  },
+  {
+    name: 'infinite_delete_node',
+    description: '删除无限画布节点及连线',
+    parameters: {
+      type: 'object',
+      properties: {
+        boardId: { type: 'string' },
+        nodeId: { type: 'string' },
+      },
+      required: ['nodeId'],
+    },
+  },
+  {
+    name: 'infinite_connect_nodes',
+    description: '连接无限画布两个节点',
+    parameters: {
+      type: 'object',
+      properties: {
+        boardId: { type: 'string' },
+        sourceNodeId: { type: 'string' },
+        targetNodeId: { type: 'string' },
+        label: { type: 'string' },
+      },
+      required: ['sourceNodeId', 'targetNodeId'],
+    },
+  },
+  {
+    name: 'infinite_generate_node',
+    description: '触发无限画布节点真实生图或生视频，支持下发生成模式、画幅、清晰度、视频时长、伴音开关及跨服务商模型',
+    parameters: {
+      type: 'object',
+      properties: {
+        boardId: { type: 'string' },
+        nodeId: { type: 'string' },
+        mode: { type: 'string', enum: ['image', 'video'] },
+        generationMode: {
+          type: 'string',
+          description: '生图子模式(t2i/i2i_ref/image_edit/multi_ref)或生视频子模式(t2v/i2v_first/i2v_first_last/r2v)',
+        },
+        ratio: {
+          type: 'string',
+          enum: ['16:9', '9:16', '1:1', '3:4', '4:3', '2:3', '3:2', 'match_input'],
+        },
+        resolution: { type: 'string', description: '清晰度档位：1k/2k/4k/480p/720p/1080p' },
+        duration: { type: 'number', description: '视频时长（秒），或 -1 自动' },
+        generateAudio: { type: 'boolean', description: '是否输出视频原生伴音' },
+        route: { type: 'string', enum: ['model', 'motion'], description: '视频执行路由：model=视频模型直出，motion=本地运镜' },
+        model: { type: 'string' },
+        modelProviderId: { type: 'string' },
+        prompt: { type: 'string' },
+        cameraMove: { type: 'string' },
+      },
+      required: ['nodeId'],
+    },
+  },
+  {
+    name: 'infinite_read_node_result',
+    description: '读取无限画布节点产物路径',
+    parameters: {
+      type: 'object',
+      properties: {
+        boardId: { type: 'string' },
+        nodeId: { type: 'string' },
+      },
+    },
+  },
+  {
+    name: 'get_workflow_run_status',
+    description: '查询工作流运行进度与审核状态',
+    parameters: {
+      type: 'object',
+      properties: {
+        runId: { type: 'string' },
+      },
+      required: ['runId'],
+    },
+  },
+  {
+    name: 'read_workflow_run_outputs',
+    description: '读取工作流运行节点产出',
+    parameters: {
+      type: 'object',
+      properties: {
+        runId: { type: 'string' },
+        nodeId: { type: 'string' },
+      },
+      required: ['runId'],
+    },
+  },
+  {
+    name: 'generate_media',
+    description: '调用已配置的生图或生视频服务商槽位生成媒体素材，支持参考图生图/图片编辑/首尾帧生视频及分辨率、伴音参数透传',
+    parameters: {
+      type: 'object',
+      properties: {
+        kind: { type: 'string', enum: ['image', 'video'] },
+        prompt: { type: 'string' },
+        model: { type: 'string' },
+        modelProviderId: { type: 'string', description: '可选目标模型所属服务商 ID' },
+        fileName: { type: 'string' },
+        refImagePaths: {
+          type: 'array',
+          items: { type: 'string' },
+          description: '参考图本地文件路径列表（用于参考图生图、图片编辑/证件照或视频首帧/首尾帧）',
+        },
+        mode: {
+          type: 'string',
+          description: '生成模式：生图支持 t2i/i2i_ref/image_edit/multi_ref；生视频支持 t2v/i2v_first/i2v_first_last/r2v',
+        },
+        aspectRatio: {
+          type: 'string',
+          enum: ['16:9', '9:16', '1:1', '3:4', '4:3', '2:3', '3:2', 'match_input'],
+        },
+        resolution: {
+          type: 'string',
+          description: '清晰度档位：生图 1k/2k/4k，生视频 480p/720p/1080p',
+        },
+        durationSec: { type: 'number' },
+        generateAudio: {
+          type: 'boolean',
+          description: '生视频时是否输出原生伴音',
+        },
+        purpose: {
+          type: 'string',
+          enum: ['style_option', 'storyboard', 'poster', 'probe'],
+          description: '媒体用途：style_option=风格候选方案，storyboard=分镜参考图，poster=独立海报/视觉图，probe=调试探针图',
+        },
+      },
+      required: ['kind', 'prompt'],
+    },
+  },
+  {
+    name: 'synthesize_procedural_bgm',
+    description: '纯Node程序化合成多轨卡点BGM立体声WAV文件(含鼓组/贝斯/琶音与转场重音)',
+    parameters: {
+      type: 'object',
+      properties: {
+        bpm: { type: 'number' },
+        durationSec: { type: 'number' },
+        style: { type: 'string', enum: ['cyber_pop', 'tech_pulse', 'cinematic_beat'] },
+        beatDrops: {
+          type: 'array',
+          items: { type: 'number' },
+        },
+        fileName: { type: 'string' },
+      },
+      required: ['durationSec'],
+    },
+  },
+  {
+    name: 'capture_app_screen_recording',
+    description: '切换指定工作区或网页并录屏，支持zoomKeyframes平滑缩放聚焦与高亮框选导出1080P MP4',
+    parameters: {
+      type: 'object',
+      properties: {
+        target: { type: 'string', enum: ['zaowu_workspace', 'url'] },
+        viewTarget: { type: 'string', enum: ['current', 'agent', 'expert_canvas', 'infinite_canvas', 'model_hub'] },
+        url: { type: 'string' },
+        durationSec: { type: 'number' },
+        fps: { type: 'number' },
+        width: { type: 'number' },
+        height: { type: 'number' },
+        zoomStyle: { type: 'string', enum: ['cinematic_push', 'pan_showcase'] },
+        zoomKeyframes: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              atSec: { type: 'number' },
+              scale: { type: 'number' },
+              focusX: { type: 'number' },
+              focusY: { type: 'number' },
+              highlightBox: {
+                type: 'object',
+                properties: {
+                  x: { type: 'number' },
+                  y: { type: 'number' },
+                  w: { type: 'number' },
+                  h: { type: 'number' },
+                  label: { type: 'string' },
+                },
+              },
+            },
+          },
+        },
+        fileName: { type: 'string' },
+      },
+      required: ['target'],
+    },
+  },
+  {
+    name: 'compose_final_video_from_assets',
+    description: '将多段视频/图片素材与BGM或按需语音合成为1080P MP4成片',
+    parameters: {
+      type: 'object',
+      properties: {
+        projectTitle: { type: 'string' },
+        fileName: { type: 'string' },
+        audioMode: { type: 'string', enum: ['bgm_only', 'video_native', 'narration'] },
+        bgmPath: { type: 'string' },
+        bgmVolume: { type: 'number' },
+        width: { type: 'number' },
+        height: { type: 'number' },
+        aspectRatio: { type: 'string' },
+        voice: { type: 'string' },
+        addTechBgm: { type: 'boolean' },
+        burnSubtitles: { type: 'boolean' },
+        shots: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              shotNo: { type: 'number' },
+              visualFile: { type: 'string' },
+              narration: { type: 'string' },
+              subtitle: { type: 'string' },
+              durationSec: { type: 'number' },
+              startOffsetSec: { type: 'number' },
+            },
+          },
+        },
+      },
+      required: ['shots'],
+    },
+  },
+];
+
+const REGISTERED_TOOL_NAMES = new Set(AGENT_TOOLS_SCHEMA.map((t) => t.name));
+
+const VALID_CHAT_MODES = new Set(['agent', 'plan', 'ask']);
+
+const ASK_ALLOWED_TOOLS = new Set([
+  'inspect_workspace',
+  'read_external_context',
+  'infinite_list_boards_and_nodes',
+  'infinite_read_node_result',
+  'get_workflow_run_status',
+  'read_workflow_run_outputs',
+]);
+
+const PLAN_ALLOWED_TOOLS = new Set([
+  ...ASK_ALLOWED_TOOLS,
+  'ask_user_choices',
+  'present_production_plan',
+  'publish_plan_steps',
+]);
+
+function normalizeChatMode(mode) {
+  const clean = String(mode || '').trim().toLowerCase();
+  return VALID_CHAT_MODES.has(clean) ? clean : 'agent';
+}
+
+function isToolAllowedInChatMode(toolName, chatMode = 'agent') {
+  const mode = normalizeChatMode(chatMode);
+  const name = String(toolName || '').trim();
+  if (!name) return false;
+  if (mode === 'ask') return ASK_ALLOWED_TOOLS.has(name);
+  if (mode === 'plan') return PLAN_ALLOWED_TOOLS.has(name);
+  return REGISTERED_TOOL_NAMES.has(name);
+}
+
+function getToolsSchemaForChatMode(chatMode = 'agent') {
+  const mode = normalizeChatMode(chatMode);
+  if (mode === 'agent') return AGENT_TOOLS_SCHEMA;
+  return AGENT_TOOLS_SCHEMA.filter((t) => isToolAllowedInChatMode(t.name, mode));
+}
+
+/** 当某些不支持原生 tools 的小模型或兼容站走文本 JSON 回复时的兜底提取（严格白名单校验） */
+function extractLegacyJsonToolCalls(rawText, allowedToolNames = REGISTERED_TOOL_NAMES) {
+  const obj = workflowRunner.extractJsonObject(rawText);
+  if (!obj || typeof obj !== 'object') return { toolCalls: [], payload: null };
+  const whitelist = allowedToolNames instanceof Set
+    ? allowedToolNames
+    : new Set(Array.isArray(allowedToolNames) ? allowedToolNames : REGISTERED_TOOL_NAMES);
+
+  if (Array.isArray(obj.toolCalls)) {
+    return {
+      toolCalls: obj.toolCalls
+        .map((tc, idx) => ({
+          id: `json_${idx + 1}`,
+          name: typeof (tc?.tool || tc?.name) === 'string' ? String(tc.tool || tc.name).trim() : '',
+          args: (tc?.args && typeof tc.args === 'object') ? tc.args : ((tc?.arguments && typeof tc.arguments === 'object') ? tc.arguments : {}),
+          thoughtSummary: tc?.thoughtSummary || '',
+        }))
+        .filter((x) => x.name && whitelist.has(x.name)),
+      payload: obj,
+    };
+  }
+  const rawName = obj.tool || obj.action;
+  const tName = typeof rawName === 'string' ? rawName.trim() : '';
+  if (tName && whitelist.has(tName)) {
+    return {
+      toolCalls: [{
+        id: `json_1_${Date.now().toString(36)}`,
+        name: tName,
+        args: (obj.args && typeof obj.args === 'object') ? obj.args : ((obj.arguments && typeof obj.arguments === 'object') ? obj.arguments : {}),
+        thoughtSummary: obj.thoughtSummary || '',
+      }],
+      payload: obj,
+    };
+  }
+  return { toolCalls: [], payload: obj };
+}
+
+function normalizeAskChoicesCard(args = {}) {
+  const rawQuestions = Array.isArray(args.questions) ? args.questions : [];
+  const allowGlobalCustomText = args.allowCustomText !== false;
+  const questions = [];
+
+  rawQuestions.forEach((item, qIdx) => {
+    if (!item || typeof item !== 'object') return;
+    const qText = String(item.question || item.title || item.prompt || item.label || '').trim();
+    if (!qText) return;
+    const qId = String(item.id || `q_${qIdx + 1}`).trim() || `q_${qIdx + 1}`;
+    const rawOpts = Array.isArray(item.options) ? item.options : (Array.isArray(item.choices) ? item.choices : []);
+    const options = [];
+    rawOpts.forEach((opt, oIdx) => {
+      if (typeof opt === 'string') {
+        const lbl = opt.trim();
+        if (lbl) {
+          options.push({
+            id: `${qId}_opt_${oIdx + 1}`,
+            label: lbl,
+            description: '',
+            recommended: oIdx === 0,
+          });
+        }
+        return;
+      }
+      if (!opt || typeof opt !== 'object') return;
+      const lbl = String(opt.label || opt.title || opt.value || '').trim();
+      if (!lbl) return;
+      options.push({
+        id: String(opt.id || `${qId}_opt_${oIdx + 1}`).trim(),
+        label: lbl,
+        description: String(opt.description || opt.desc || '').trim(),
+        recommended: Boolean(opt.recommended),
+      });
+    });
+    if (options.length === 0) return;
+    questions.push({
+      id: qId,
+      question: qText,
+      multiSelect: Boolean(item.multiSelect || item.multiple),
+      allowCustomText: item.allowCustomText !== false && allowGlobalCustomText,
+      options,
+    });
+  });
+
+  if (questions.length === 0) {
+    throw new Error('ask_user_choices 至少需要 1 道包含有效选项的澄清问题。');
+  }
+
+  return {
+    title: String(args.title || '开拍前先确认几个关键方向').trim() || '开拍前先确认几个关键方向',
+    summary: String(args.summary || '').trim(),
+    allowCustomText: allowGlobalCustomText,
+    questions,
+  };
+}
+
+function normalizeProductionPlanCard(args = {}, providerConfig = {}) {
+  const rawShots = Array.isArray(args.shots)
+    ? args.shots
+    : (Array.isArray(args.storyboard) ? args.storyboard : (Array.isArray(args.scenes) ? args.scenes : []));
+
+  const shots = rawShots
+    .map((item, idx) => {
+      if (typeof item === 'string') {
+        const text = item.trim();
+        if (!text) return null;
+        return {
+          shotNo: idx + 1,
+          title: `镜头 ${idx + 1}`,
+          visual: text,
+          narration: '',
+          durationSec: 4,
+        };
+      }
+      if (!item || typeof item !== 'object') return null;
+      const title = String(item.title || item.heading || `镜头 ${idx + 1}`).trim();
+      const visual = String(item.visual || item.scene || item.description || item.summary || '').trim();
+      const narration = String(item.narration || item.subtitle || item.copy || '').trim();
+      if (!title && !visual && !narration) return null;
+      const dur = Number(item.durationSec);
+      return {
+        shotNo: Number(item.shotNo || item.index) || (idx + 1),
+        title: title || `镜头 ${idx + 1}`,
+        visual: visual || narration || title,
+        narration,
+        durationSec: Number.isFinite(dur) && dur > 0 ? Math.round(dur) : 4,
+      };
+    })
+    .filter(Boolean);
+
+  if (shots.length === 0) {
+    throw new Error('present_production_plan 至少需要 1 条分镜梗概（shots）。');
+  }
+
+  const shotsTotalSec = shots.reduce((acc, s) => acc + (Number(s.durationSec) || 4), 0);
+  const rawDur = Number(args.durationSec);
+  const hasManualDuration = Number.isFinite(rawDur) && rawDur > 0;
+  const durationSec = hasManualDuration ? Math.round(rawDur) : shotsTotalSec;
+  const durationSource = hasManualDuration ? 'manual' : 'auto_estimated';
+
+  const hasImageSlot = Boolean(String(providerConfig?.imageModel || '').trim());
+  const hasVideoSlot = Boolean(String(providerConfig?.videoModel || '').trim());
+  const inferredZeroCost = !hasImageSlot && !hasVideoSlot;
+  const zeroCost = args.zeroCost !== undefined ? Boolean(args.zeroCost) : inferredZeroCost;
+
+  let engines = [];
+  if (Array.isArray(args.engines)) {
+    engines = args.engines.map((e) => String(e || '').trim()).filter(Boolean);
+  } else if (typeof args.engines === 'string' && args.engines.trim()) {
+    engines = args.engines.split(/[、,，;；\n]+/).map((s) => s.trim()).filter(Boolean);
+  }
+  if (engines.length === 0) {
+    if (zeroCost) {
+      engines = [
+        '本机 HTML/SVG 动态视觉引擎',
+        '程序化卡点 BGM / 中文语音引擎',
+        '本机 FFmpeg 1080P 成片合成',
+      ];
+    } else {
+      if (hasImageSlot) engines.push(`外接生图模型（${providerConfig.imageModel}）`);
+      if (hasVideoSlot) engines.push(`外接视频模型（${providerConfig.videoModel}）`);
+      engines.push('本机 FFmpeg 1080P 成片合成');
+    }
+  }
+
+  const enginesSummary = String(args.enginesSummary || '').trim() || (
+    zeroCost
+      ? '纯本机零成本动效与音视频引擎直出 1080P 有声 MP4（不消耗外部生图/视频付费额度）'
+      : '使用已配置外接媒体模型并经本机 FFmpeg 封装 1080P 有声 MP4'
+  );
+
+  return {
+    title: String(args.title || '短片拍摄制作计划').trim() || '短片拍摄制作计划',
+    positioning: String(args.positioning || args.audience || args.platform || '').trim(),
+    style: String(args.style || args.visualStyle || args.tone || '').trim(),
+    aspectRatio: String(args.aspectRatio || args.ratio || '16:9 横屏').trim(),
+    durationSec,
+    durationSource,
+    shotsEstimatedDurationSec: shotsTotalSec,
+    shots,
+    engines,
+    enginesSummary,
+    zeroCost,
+    notes: String(args.notes || '').trim(),
+  };
+}
+
+function normalizeSopInputs(rawInputs = []) {
+  const list = Array.isArray(rawInputs) ? rawInputs : [];
+  const seenKeys = new Set();
+  const out = [];
+  list.forEach((f, idx) => {
+    if (!f) return;
+    const obj = typeof f === 'string' ? { key: `param_${idx + 1}`, label: f, type: 'text' } : f;
+    let key = String(obj.key || `param_${idx + 1}`).trim().replace(/[^a-zA-Z0-9_\u4e00-\u9fa5-]/g, '_');
+    if (!key) key = `param_${idx + 1}`;
+    if (seenKeys.has(key)) key = `${key}_${idx + 1}`;
+    seenKeys.add(key);
+
+    const label = String(obj.label || obj.title || key).trim();
+    let fieldType = ['text', 'textarea', 'select', 'file', 'folder'].includes(obj.type) ? obj.type : 'text';
+    const rawOpts = obj.options || obj.choices || obj.enum || obj.values;
+    const options = Array.isArray(rawOpts) ? rawOpts.map((v) => String(v || '').trim()).filter(Boolean) : [];
+    if (fieldType === 'select' && options.length === 0) {
+      fieldType = 'text';
+    }
+    const defaultValue = obj.defaultValue !== undefined && obj.defaultValue !== null
+      ? String(obj.defaultValue)
+      : (fieldType === 'select' && options.length > 0 ? options[0] : '');
+    const placeholder = obj.placeholder !== undefined && obj.placeholder !== null ? String(obj.placeholder) : '';
+    out.push({
+      key,
+      label,
+      type: fieldType,
+      required: Boolean(obj.required),
+      defaultValue,
+      ...(placeholder ? { placeholder } : {}),
+      ...(options.length > 0 ? { options } : {}),
+    });
+  });
+  return out;
+}
+
+function buildSopEntryInfo(sopObj, { filePath = '' } = {}) {
+  if (!sopObj || typeof sopObj !== 'object') return null;
+  const inputs = Array.isArray(sopObj.inputs) ? sopObj.inputs : [];
+  const nodes = Array.isArray(sopObj.nodes) ? sopObj.nodes : [];
+  const cleanFilePath = String(filePath || '').trim();
+  return {
+    sopId: String(sopObj.meta?.id || ''),
+    sopName: String(sopObj.meta?.name || '未命名工作流'),
+    category: String(sopObj.meta?.category || '通用'),
+    description: String(sopObj.meta?.description || ''),
+    filePath: cleanFilePath,
+    fileName: cleanFilePath ? path.basename(cleanFilePath) : '',
+    inputCount: inputs.length,
+    nodeCount: nodes.length,
+    inputs,
+    sop: sopObj,
+  };
+}
+
+function persistSopToUserDir(sopObj, userWorkflowsDir) {
+  if (!userWorkflowsDir || !sopObj) {
+    return { ok: false, errors: ['缺少用户工作流目录或 SOP 对象。'], filePath: '', fileName: '', sop: null };
+  }
+  const normalized = sopSchema.normalizeSop(sopObj);
+  const chk = sopSchema.validateSop(normalized);
+  if (!chk.ok) {
+    return { ok: false, errors: chk.errors, filePath: '', fileName: '', sop: null };
+  }
+  const rawSlug = String(normalized.meta?.id || normalized.meta?.name || `sop-${Date.now().toString(36)}`)
+    .trim()
+    .replace(/[^a-zA-Z0-9\u4e00-\u9fa5_-]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 64) || `sop-${Date.now().toString(36)}`;
+  const fileName = rawSlug.endsWith('.sop.json') ? rawSlug : `${rawSlug}.sop.json`;
+  const destPath = path.resolve(userWorkflowsDir, fileName);
+  if (!isPathInside(userWorkflowsDir, destPath)) {
+    return { ok: false, errors: ['目标工作流文件路径超出允许目录。'], filePath: '', fileName: '', sop: null };
+  }
+  const saved = sopRepo.saveWorkflow(destPath, normalized);
+  if (!saved.ok) {
+    return { ok: false, errors: saved.errors, filePath: '', fileName: '', sop: null };
+  }
+  return {
+    ok: true,
+    errors: [],
+    filePath: destPath,
+    fileName: path.basename(destPath),
+    sop: saved.sop,
+  };
+}
+
+function summarizeToolIntent(toolName, args = {}) {
+  const map = {
+    ask_user_choices: `发起需求澄清问答（${Array.isArray(args?.questions) ? args.questions.length : 1} 题）`,
+    present_production_plan: `提交拍摄制作计划卡《${args?.title || '短片计划'}》待创作者拍板`,
+    save_sop: `保存团队 SOP 表单工作流「${args?.name || args?.sopObject?.meta?.name || '自定义 SOP'}」`,
+    publish_plan_steps: `规划长任务阶段清单（${args?.steps?.length || 0} 步）`,
+    inspect_workspace: '盘点当前画布 SOP 结构、可用模型与扩展状态',
+    read_external_context: `读取外部资料：${String(args.target || '').slice(0, 60)}`,
+    design_or_patch_sop: `编排或升级工作流：${String(args.description || '').slice(0, 48)}`,
+    patch_workflow_nodes: `增量局域修改 SOP（${Array.isArray(args.operations) ? args.operations.length : 1} 项操作）`,
+    create_blank_sop: `新建空白自定义 SOP：${args.name || '新工作流'}`,
+    render_text_creative_video: `通过代码动效与 FFmpeg 合成 1080P 视频《${args.title || '宣传短片'}》`,
+    record_web_video: `自动打开并录制网页演播画面：${String(args.url || '').slice(0, 50)}`,
+    render_poster_png: `导出高清视觉稿 PNG：${args.fileName || 'poster.png'}`,
+    execute_workflow_run: '立即装配参数并启动当前专家画布工作流运行',
+    install_or_create_extension: `安装本机热扩展：${args.name || args.id || '插件'}`,
+    workspace_file_write: `写入项目文件：${path.basename(String(args.filePath || 'output.txt'))}`,
+    run_shell_command: `运行命令：${String(args.command || '').slice(0, 48)}`,
+    infinite_list_boards_and_nodes: `查看无限画布${args.boardId ? `「${args.boardId}」` : '列表与节点'}`,
+    infinite_add_node: `向无限画布新增卡片：${args.node?.data?.title || args.node?.type || '节点'}`,
+    infinite_update_node: `更新无限画布节点「${args.nodeId || ''}」配置`,
+    infinite_delete_node: `删除无限画布节点「${args.nodeId || ''}」`,
+    infinite_connect_nodes: `连线无限画布节点：${args.sourceNodeId || ''} -> ${args.targetNodeId || ''}`,
+    infinite_generate_node: `驱动无限画布节点「${args.nodeId || ''}」真实${args.mode === 'video' ? '视频渲染' : '出图'}`,
+    infinite_read_node_result: `读取无限画布节点「${args.nodeId || '全部'}」产物路径`,
+    get_workflow_run_status: `查询运行实例「${args.runId || ''}」执行进度与卡点`,
+    read_workflow_run_outputs: `读取运行实例「${args.runId || ''}」全量节点产出`,
+    generate_media: `调用模型槽位生成${args.kind === 'video' ? '视频' : '图片'}：${args.fileName || String(args.prompt || '').slice(0, 32)}`,
+    generate_media_with_member: `调用模型槽位生成${args.kind === 'video' ? '视频' : '图片'}：${args.fileName || String(args.prompt || '').slice(0, 32)}`,
+    synthesize_procedural_bgm: `合成程序化多轨卡点 BGM（${args.style || 'cyber_pop'} · ${args.durationSec || 15}s）`,
+    capture_app_screen_recording: `录制${args.target === 'url' ? args.url : `造物界面(${args.viewTarget || 'current'})`}并合成 1080P 镜头 (${args.durationSec || 5}s)`,
+    compose_final_video_from_assets: `合成 1080P 成片：${args.fileName || args.projectTitle || 'final_1080p.mp4'}`,
+  };
+  return map[toolName] || `执行工具 ${toolName}`;
+}
+
+const M2_NEW_TOOL_NAMES = new Set([
+  'patch_workflow_nodes',
+  'infinite_list_boards_and_nodes',
+  'infinite_add_node',
+  'infinite_update_node',
+  'infinite_delete_node',
+  'infinite_connect_nodes',
+  'infinite_generate_node',
+  'infinite_read_node_result',
+  'get_workflow_run_status',
+  'read_workflow_run_outputs',
+]);
+
+const TOOL_CATEGORY_LABELS = {
+  ask_user_choices: '动态澄清问答卡',
+  present_production_plan: '拍摄制作计划确认卡',
+  save_sop: '保存团队 SOP 表单',
+  publish_plan_steps: '任务规划',
+  inspect_workspace: '工作区盘点',
+  read_external_context: '外部资料抓取',
+  design_or_patch_sop: 'SOP 蓝图设计',
+  patch_workflow_nodes: '专家画布增量修改',
+  create_blank_sop: '新建 SOP',
+  render_text_creative_video: '大模型代码动效渲染',
+  record_web_video: '网页自动化录屏',
+  render_poster_png: '海报渲染导出',
+  execute_workflow_run: '工作流执行调度',
+  install_or_create_extension: '热扩展管理',
+  workspace_file_write: '沙盒与源码写入',
+  run_shell_command: '命令行工具',
+  infinite_list_boards_and_nodes: '无限画布盘点',
+  infinite_add_node: '无限画布建卡',
+  infinite_update_node: '无限画布改卡',
+  infinite_delete_node: '无限画布删卡',
+  infinite_connect_nodes: '无限画布连线',
+  infinite_generate_node: '无限画布生成',
+  infinite_read_node_result: '无限画布读产物',
+  get_workflow_run_status: '运行进度监控',
+  read_workflow_run_outputs: '节点产出全量读取',
+  generate_media: '模型生图/生视频直出',
+  synthesize_procedural_bgm: '程序化卡点 BGM 合成',
+  capture_app_screen_recording: '真实界面自动录屏与缩放聚焦',
+  compose_final_video_from_assets: '多轨音频与 FFmpeg 1080P 成片合成',
+};
+
+function getAgentToolsCatalog(permissionMode = 'auto', context = {}) {
+  const ctxObj = typeof context === 'string' ? { chatMode: context } : (context || {});
+  const chatMode = normalizeChatMode(ctxObj.chatMode || 'agent');
+  const safeContext = {
+    outputBaseDir: ctxObj.outputBaseDir || 'sandbox',
+    providerConfig: ctxObj.providerConfig || {},
+  };
+  return AGENT_TOOLS_SCHEMA.map((tool) => {
+    const risk = classifyToolRisk(tool.name, {}, safeContext);
+    const requiresApproval = shouldRequireApproval(permissionMode, risk);
+    return {
+      name: tool.name,
+      title: TOOL_CATEGORY_LABELS[tool.name] || tool.name,
+      description: tool.description,
+      isM2New: M2_NEW_TOOL_NAMES.has(tool.name),
+      riskLevel: risk.level,
+      riskReason: risk.reason,
+      requiresApproval,
+      autoApprovedInAuto: !shouldRequireApproval('auto', risk),
+      allowedInMode: isToolAllowedInChatMode(tool.name, chatMode),
+    };
+  });
+}
+
+function createAgentToolExecutor({
+  getProviderConfig = () => ({}),
+  commandBus = null,
+  getCommandBus = () => null,
+  renderHtmlToPng = null,
+  sessionObj = null,
+  BrowserWindow = null,
+  captureWebPage = null,
+  captureAnimationFrames = null,
+  captureWebMotionFrames = null,
+  captureWorkspaceMotionFrames = null,
+  requestInteraction = null,
+  onAgentEvent = () => {},
+} = {}) {
+  async function runWorkerDigestIfNeeded({ rawText, focus, title, providerConfig, uiPrefs, abortSignal, fetchImpl }) {
+    const txt = String(rawText || '');
+    const useWorker = uiPrefs?.agentPrefs?.useRouterWorker !== false;
+    const workerModel = providerConfig.workerLlmModel || providerConfig.llmModel;
+    const isAcpWorker = providerConfig.providerType === 'acp' || providerConfig.apiProtocol === 'acp' || /^acp:\/\//i.test(String(providerConfig.baseUrl || ''));
+    const hasWorkerEndpoint = Boolean(
+      isAcpWorker || providerConfig.baseUrl || cliBridge.parseCliTarget(providerConfig.baseUrl, workerModel, providerConfig.apiProtocol)
+    );
+    if (!useWorker || txt.length < 3600 || !hasWorkerEndpoint || !workerModel) {
+      return { text: txt.slice(0, 14000), digestedBy: '' };
+    }
+    try {
+      const workerRes = await workflowRunner.callChatCompletion({
+        baseUrl: providerConfig.baseUrl,
+        apiKey: providerConfig.apiKey || '',
+        model: workerModel,
+        apiProtocol: providerConfig.apiProtocol || 'auto',
+        providerType: providerConfig.providerType || '',
+        providerId: providerConfig.providerId || '',
+        acpAgentId: providerConfig.acpAgentId || '',
+        binaryPath: providerConfig.binaryPath || '',
+        acpArgs: providerConfig.acpArgs || [],
+        userDataDir: providerConfig.userDataDir || '',
+        customChatPath: providerConfig.customChatPath || '',
+        customHeaders: providerConfig.customHeaders || '',
+        sessionKey: `worker_${Date.now().toString(36)}`,
+        systemPrompt: '你是造物后台资料提纯工兵（Worker Subagent）。请严格依据原文提取核心事实、版本号、功能卖点、链接或分场结构，严禁臆测未在原文出现的数字或名称。输出干净精炼中文摘要（控制在 1200 字以内）。',
+        userPrompt: `资料名称：${title}\n关注重点：${focus || '完整结构、关键事实、可用路径与核心亮点'}\n\n【原始资料内容】\n${txt.slice(0, 32000)}`,
+        expectJson: false,
+        preferStream: false,
+        abortSignal,
+        fetchImpl: typeof workflowRunner.wrapFastStopFetch === 'function'
+          ? workflowRunner.wrapFastStopFetch(fetchImpl)
+          : fetchImpl,
+      });
+      const digest = workflowRunner.stripProtocolMarkers(workerRes.content || '').trim();
+      if (digest) {
+        return {
+          text: `【经由 Worker Subagent（${workerModel}）隔离提纯摘要】\n${digest}\n\n【原文首段节选参考】\n${txt.slice(0, 1200)}`,
+          digestedBy: workerModel,
+        };
+      }
+    } catch {
+      // Worker 调用波动时安全回退原文截断，不中断主流程
+    }
+    return { text: txt.slice(0, 14000), digestedBy: '' };
+  }
+
+  async function runSingleTool({
+    toolName,
+    args = {},
+    sessionId = '',
+    chatId = '',
+    sop,
+    inputs = {},
+    outDir,
+    providerConfig,
+    feishuConfig,
+    ffmpegInfo,
+    extensionsDir,
+    userWorkflowsDir,
+    uiPrefs,
+    abortSignal,
+    onProgress = null,
+    requestInteraction: overrideRequestInteraction = null,
+    fetchImpl = globalThis.fetch,
+  }) {
+    const activeRequestInteraction = typeof overrideRequestInteraction === 'function'
+      ? overrideRequestInteraction
+      : requestInteraction;
+    const effectiveChatId = String(chatId || sessionId || '').trim();
+
+    if (toolName === 'ask_user_choices') {
+      if (typeof activeRequestInteraction !== 'function') {
+        throw new Error('当前执行上下文未启用导演交互挂起通道，无法弹出澄清问答卡。');
+      }
+      const card = normalizeAskChoicesCard(args);
+      const response = await activeRequestInteraction({
+        sessionId,
+        chatId: effectiveChatId,
+        kind: 'ask_user_choices',
+        card,
+        abortSignal,
+      });
+      const answerCount = response?.answers && typeof response.answers === 'object'
+        ? Object.keys(response.answers).length
+        : 0;
+      const summaryLine = response?.submittedBy === 'free_text'
+        ? `创作者已直接文字答复：${String(response.freeText || '').slice(0, 48)}`
+        : `创作者已提交澄清选择（${answerCount} 题${response?.customText ? ' + 补充说明' : ''}）`;
+      return {
+        summary: summaryLine,
+        interactionRecord: {
+          interactionId: response?.interactionId || '',
+          kind: 'ask_user_choices',
+          card,
+          response,
+          resolvedAt: new Date().toISOString(),
+        },
+        data: {
+          ok: true,
+          interactionId: response?.interactionId || '',
+          kind: 'ask_user_choices',
+          submittedBy: response?.submittedBy || 'card',
+          answers: response?.answers || {},
+          selectedLabels: Array.isArray(response?.selectedLabels) ? response.selectedLabels : [],
+          customText: String(response?.customText || ''),
+          freeText: String(response?.freeText || ''),
+          summaryText: String(response?.summaryText || ''),
+          instruction: '创作者已完成澄清答复。请基于这些决策立即整合完整制作方案，并调用 present_production_plan 展示拍摄制作计划卡供创作者拍板确认。',
+        },
+      };
+    }
+
+    if (toolName === 'present_production_plan') {
+      if (typeof activeRequestInteraction !== 'function') {
+        throw new Error('当前执行上下文未启用导演交互挂起通道，无法弹出拍摄制作计划卡。');
+      }
+      const liveCfg = getProviderConfig() || providerConfig || {};
+      const card = normalizeProductionPlanCard(args, liveCfg);
+      const response = await activeRequestInteraction({
+        sessionId,
+        chatId: effectiveChatId,
+        kind: 'present_production_plan',
+        card,
+        abortSignal,
+      });
+      const approved = Boolean(response?.approved);
+      const feedback = String(response?.feedback || response?.freeText || '').trim();
+      const summaryLine = approved
+        ? `创作者已批准《${card.title}》拍摄计划，准备正式开拍`
+        : `创作者对《${card.title}》提出修改意见：${feedback.slice(0, 48) || '需要调整方案'}`;
+      return {
+        summary: summaryLine,
+        interactionRecord: {
+          interactionId: response?.interactionId || '',
+          kind: 'present_production_plan',
+          card,
+          response,
+          resolvedAt: new Date().toISOString(),
+        },
+        data: {
+          ok: true,
+          interactionId: response?.interactionId || '',
+          kind: 'present_production_plan',
+          approved,
+          submittedBy: response?.submittedBy || 'card',
+          feedback,
+          planTitle: card.title,
+          zeroCost: card.zeroCost,
+          instruction: approved
+            ? '创作者已批准开拍！请立即严格按照批准的拍摄计划执行素材渲染、音频合成与 1080P 成片封装，直至交付真实 MP4。'
+            : '创作者暂未批准开拍并提出了修改意见（feedback）。请结合 feedback 修订拍摄计划并再次调用 present_production_plan 重新确认；仅当创作者文字明确表示无需改动直接开拍时才可直接执行。',
+        },
+      };
+    }
+
+    if (toolName === 'save_sop') {
+      const baseObj = (args.sopObject && typeof args.sopObject === 'object') ? args.sopObject : {};
+      const mergedMeta = {
+        ...(baseObj.meta && typeof baseObj.meta === 'object' ? baseObj.meta : {}),
+        ...(args.id ? { id: String(args.id).trim() } : {}),
+        ...(args.name ? { name: String(args.name).trim() } : {}),
+        ...(args.category ? { category: String(args.category).trim() } : {}),
+        ...(args.description ? { description: String(args.description).trim() } : {}),
+      };
+      if (!mergedMeta.name) {
+        mergedMeta.name = sop?.meta?.name ? `${sop.meta.name} · 团队表单版` : '团队视频创作 SOP';
+      }
+      if (!mergedMeta.id) {
+        mergedMeta.id = `sop-${Date.now().toString(36)}`;
+      }
+      const explicitInputs = Array.isArray(args.inputs)
+        ? normalizeSopInputs(args.inputs)
+        : (Array.isArray(baseObj.inputs) ? normalizeSopInputs(baseObj.inputs) : []);
+      const rawNodes = Array.isArray(args.nodes) && args.nodes.length > 0
+        ? args.nodes
+        : (Array.isArray(baseObj.nodes) && baseObj.nodes.length > 0
+          ? baseObj.nodes
+          : (Array.isArray(sop?.nodes) && sop.nodes.length > 0
+            ? sop.nodes
+            : [
+                {
+                  id: 'n1_brief',
+                  title: '01 需求参数整理',
+                  kind: 'input',
+                  roleLabel: '发起人',
+                  slot: 'none',
+                  systemPrompt: `收集表单参数并整理创作简报：${explicitInputs.map((f) => `${f.label}={{inputs.${f.key}}}`).join('；') || '{{inputs.topic}}'}`,
+                },
+                {
+                  id: 'n2_script',
+                  title: '02 分镜脚本与口播策划',
+                  kind: 'llm',
+                  roleLabel: '导演编导',
+                  slot: 'llm',
+                  requiresReview: true,
+                  systemPrompt: `结合表单输入撰写完整分镜与口播台词：${explicitInputs.map((f) => `${f.label}={{inputs.${f.key}}}`).join('；') || '{{inputs.topic}}'}`,
+                },
+                {
+                  id: 'n3_tts',
+                  title: '03 中文配音与字幕',
+                  kind: 'tts',
+                  roleLabel: '配音字幕师',
+                  slot: 'tts',
+                  systemPrompt: '依据定稿分镜生成自然中文配音与同步字幕。',
+                },
+                {
+                  id: 'n4_compose',
+                  title: '04 1080P 成片合成交付',
+                  kind: 'compose',
+                  roleLabel: '合成师',
+                  slot: 'none',
+                  systemPrompt: '结合画面、配音、字幕与 BGM 合成 1080P 有声 MP4 成片。',
+                },
+              ]));
+      const rawEdges = Array.isArray(args.edges) && args.edges.length > 0
+        ? args.edges
+        : (Array.isArray(baseObj.edges) && baseObj.edges.length > 0 ? baseObj.edges : []);
+
+      const assembledInput = {
+        meta: mergedMeta,
+        inputs: explicitInputs,
+        nodes: rawNodes,
+        edges: rawEdges,
+      };
+      const coerced = architectDirector.coerceBlueprintFromLlm({ blueprint: assembledInput }, sop, mergedMeta.name);
+      if (!coerced) {
+        throw new Error('SOP 工作流结构无效，至少需要包含 1 个合法节点（nodes）。');
+      }
+      // 保留完整的表单字段（含 placeholder 等），避免 coerceBlueprintFromLlm 丢失细节
+      if (explicitInputs.length > 0) {
+        coerced.inputs = explicitInputs;
+      }
+      const saved = persistSopToUserDir(coerced, userWorkflowsDir);
+      if (!saved.ok) {
+        throw new Error(`保存 SOP 失败：${(saved.errors || []).join('；')}`);
+      }
+      const sopEntry = buildSopEntryInfo(saved.sop, { filePath: saved.filePath });
+      onAgentEvent({
+        sessionId,
+        chatId: effectiveChatId,
+        type: 'agent:sop_entry',
+        sopEntry,
+      });
+      onAgentEvent({
+        sessionId,
+        chatId: effectiveChatId,
+        type: 'agent:canvas_focus',
+        targetCanvas: 'expert',
+        boardId: '',
+        nodeId: saved.sop.nodes?.[0]?.id || '',
+        nodeTitle: saved.sop.meta?.name || '团队 SOP',
+        toolName,
+      });
+      return {
+        summary: `已保存团队 SOP「${sopEntry.sopName}」（${sopEntry.inputCount} 个表单项 · ${sopEntry.nodeCount} 个节点）`,
+        blueprint: saved.sop,
+        sopEntry,
+        data: {
+          ok: true,
+          sopId: sopEntry.sopId,
+          sopName: sopEntry.sopName,
+          filePath: sopEntry.filePath,
+          fileName: sopEntry.fileName,
+          inputCount: sopEntry.inputCount,
+          nodeCount: sopEntry.nodeCount,
+          inputs: sopEntry.inputs,
+          sop: saved.sop,
+        },
+      };
+    }
+
+    if (toolName === 'publish_plan_steps') {
+      const steps = Array.isArray(args.steps) ? args.steps : [];
+      return {
+        summary: `已立项执行计划（${steps.length} 个阶段）`,
+        planSteps: steps.map((s, idx) => ({
+          id: s.id || `plan_${idx + 1}`,
+          title: s.title || `阶段 ${idx + 1}`,
+          status: ['pending', 'running', 'done'].includes(s.status) ? s.status : 'pending',
+        })),
+        planTitle: args.title || '造物 Agent 执行规划',
+        data: { ok: true, count: steps.length },
+      };
+    }
+
+    if (toolName === 'read_external_context') {
+      const hasPagingArgs = args.offset !== undefined || args.limit !== undefined;
+      const res = await contextIngest.ingestContextSource({
+        target: args.target,
+        outDir: path.join(outDir, 'ingested'),
+        feishu: feishuConfig,
+        ffmpegInfo,
+        captureWebPage,
+        fetchImpl,
+        ...(hasPagingArgs ? { offset: args.offset, limit: args.limit } : {}),
+      });
+      const digested = hasPagingArgs
+        ? { text: res.content ?? res.text ?? '', digestedBy: '' }
+        : await runWorkerDigestIfNeeded({
+            rawText: res.text || '',
+            focus: args.focus || '',
+            title: res.title || args.target,
+            providerConfig,
+            uiPrefs,
+            abortSignal,
+            fetchImpl,
+          });
+      const pagingHint = hasPagingArgs
+        ? `，分页 ${res.offset}-${res.nextOffset}/${res.totalChars} 字${res.hasMore ? '（还有后续）' : '（已到底）'}`
+        : '';
+      return {
+        summary: `已读取 ${res.title || args.target}（${res.kind}${pagingHint}，截图 ${(res.screenshots || []).length} 张${digested.digestedBy ? ` · 工兵 ${digested.digestedBy} 已提纯` : ''}）`,
+        attachedImages: res.imageDataUrl ? [res.imageDataUrl] : [],
+        data: {
+          kind: res.kind,
+          title: res.title,
+          url: res.url || res.filePath,
+          text: digested.text,
+          content: res.content !== undefined ? res.content : digested.text,
+          offset: res.offset ?? 0,
+          limit: res.limit ?? 8000,
+          totalChars: res.totalChars ?? String(res.text || '').length,
+          hasMore: Boolean(res.hasMore),
+          nextOffset: res.nextOffset ?? Math.min(res.totalChars ?? String(res.text || '').length, (res.offset ?? 0) + String(res.content ?? digested.text ?? '').length),
+          ...(res.summary ? { summary: res.summary } : {}),
+          ...(res.isScannedPdf ? { isScannedPdf: true } : {}),
+          ...(res.warning ? { warning: res.warning } : {}),
+          files: Array.isArray(res.files) ? res.files.slice(0, 40) : undefined,
+          images: Array.isArray(res.images) ? res.images.slice(0, 20) : undefined,
+          videos: Array.isArray(res.videos) ? res.videos.slice(0, 10) : undefined,
+          screenshots: res.screenshots || [],
+        },
+      };
+    }
+
+    if (toolName === 'inspect_workspace') {
+      const exts = extensionHost.listExtensions(extensionsDir);
+      const liveCfg = getProviderConfig() || providerConfig;
+      let sessionWorkspaceFiles = [];
+      try {
+        if (outDir && fs.existsSync(outDir)) {
+          sessionWorkspaceFiles = fs.readdirSync(outDir).slice(0, 40).map((name) => {
+            try {
+              const st = fs.statSync(path.join(outDir, name));
+              return { name, isDir: st.isDirectory(), sizeBytes: st.isFile() ? st.size : 0 };
+            } catch {
+              return { name, isDir: false, sizeBytes: 0 };
+            }
+          });
+        }
+      } catch {}
+      return {
+        summary: `当前工作流「${sop?.meta?.name || '未选'}」（${sop?.nodes?.length || 0} 节点），已装扩展 ${exts.length} 项${ffmpegInfo?.ok ? ' · FFmpeg 已就绪' : ''}`,
+        data: {
+          activeSop: {
+            id: sop?.meta?.id,
+            name: sop?.meta?.name,
+            nodes: (sop?.nodes || []).map((n) => ({ id: n.id, title: n.title, kind: n.kind, roleLabel: n.roleLabel })),
+            edgesCount: sop?.edges?.length || 0,
+          },
+          installedExtensions: exts.map((e) => ({ id: e.id, name: e.name, type: e.type, enabled: e.enabled })),
+          mediaEnvironment: {
+            ffmpegOk: Boolean(ffmpegInfo?.ok),
+            ffmpegPath: ffmpegInfo?.ffmpegPath || '',
+            ffprobePath: ffmpegInfo?.ffprobePath || '',
+            note: ffmpegInfo?.ok ? 'FFmpeg 目录已注入子进程 PATH 与 FFMPEG_PATH，直接调用 ffmpeg / ffprobe 即可。' : (ffmpegInfo?.error || '未找到 FFmpeg'),
+          },
+          sessionWorkspace: {
+            dir: outDir,
+            files: sessionWorkspaceFiles,
+          },
+          modelSlots: {
+            brainLlm: liveCfg.llmModel || '',
+            fallbackLlm: liveCfg.fallbackLlmModel || '',
+            workerLlm: liveCfg.workerLlmModel || liveCfg.llmModel || '',
+            image: liveCfg.imageModel || '',
+            video: liveCfg.videoModel || '',
+          },
+          inputs,
+        },
+      };
+    }
+
+    if (toolName === 'generate_media' || toolName === 'generate_media_with_member') {
+      const liveCfg = getProviderConfig() || providerConfig;
+      const kind = args.kind === 'video' ? 'video' : 'image';
+      const targetModel = String(args.model || (kind === 'video' ? liveCfg.videoModel : liveCfg.imageModel) || '').trim();
+      const baseUrl = kind === 'video'
+        ? (liveCfg.videoBaseUrl || liveCfg.baseUrl || '')
+        : (liveCfg.imageBaseUrl || liveCfg.baseUrl || '');
+
+      const rawRefs = Array.isArray(args.refImagePaths) ? args.refImagePaths : [];
+      const validRefPaths = [];
+      const missingRefPaths = [];
+      for (const p of rawRefs) {
+        const trimmed = String(p || '').trim();
+        if (!trimmed) continue;
+        const resolved = path.isAbsolute(trimmed) ? trimmed : path.resolve(outDir, trimmed);
+        if (fs.existsSync(resolved)) validRefPaths.push(resolved);
+        else missingRefPaths.push(trimmed);
+      }
+      if (rawRefs.length > 0 && validRefPaths.length === 0) {
+        throw new Error(`参考图路径不存在，无法执行基于参考图的生成：${missingRefPaths.join('、')}`);
+      }
+
+      if (!targetModel || !baseUrl) {
+        const fallbackGuide = validRefPaths.length > 0
+          ? `当前未配置外部${kind === 'video' ? '视频' : '生图'}模型槽位，无法执行基于原图的参考编辑/证件照换底/首尾帧生成。严禁使用 run_shell_command 手写 Python/PIL/NumPy 像素抠图脚本替代模型；请诚实说明并引导创作者在【设置 -> 模型】中配置支持参考图的模型（如 qwen-image-2.1-turbo / gpt-image-1 / seedream / seedance）。`
+          : (kind === 'video'
+            ? '当前未配置外部视频模型槽位，请勿继续调用 generate_media(kind="video")。请立即改用 render_text_creative_video（HTML/SVG 代码动效渲染 MP4）或先用 render_poster_png 生成高分视觉帧，再搭配 synthesize_procedural_bgm 与 compose_final_video_from_assets 直接在本机合成 1080P 有声成片完成交付。'
+            : '当前未配置外部生图模型槽位，请勿继续调用 generate_media(kind="image")。请立即改用 render_poster_png（HTML/SVG 离线渲染高清 PNG）生成视觉画面或分镜帧继续推进交付。');
+        return {
+          summary: `当前未配置外部${kind === 'video' ? '视频' : '生图'}模型槽位${validRefPaths.length > 0 ? '，无法使用参考图编辑' : '，已引导改用本机渲染工具'}`,
+          data: {
+            ok: false,
+            slotUnconfigured: true,
+            requiresRefImageSupport: validRefPaths.length > 0,
+            kind,
+            recommendedFallbackTools: validRefPaths.length > 0
+              ? []
+              : (kind === 'video'
+                ? ['render_text_creative_video', 'synthesize_procedural_bgm', 'compose_final_video_from_assets']
+                : ['render_poster_png']),
+            message: fallbackGuide,
+          },
+        };
+      }
+      const apiKey = kind === 'video'
+        ? (liveCfg.videoApiKey !== undefined ? liveCfg.videoApiKey : (liveCfg.apiKey || ''))
+        : (liveCfg.imageApiKey !== undefined ? liveCfg.imageApiKey : (liveCfg.apiKey || ''));
+      const customHeaders = kind === 'video'
+        ? (liveCfg.videoCustomHeaders !== undefined ? liveCfg.videoCustomHeaders : (liveCfg.customHeaders || ''))
+        : (liveCfg.imageCustomHeaders !== undefined ? liveCfg.imageCustomHeaders : (liveCfg.customHeaders || ''));
+      const apiProtocol = kind === 'video'
+        ? (liveCfg.videoApiProtocol || liveCfg.apiProtocol || 'auto')
+        : (liveCfg.imageApiProtocol || liveCfg.apiProtocol || 'auto');
+      const slotProviderId = String(args.modelProviderId || '').trim()
+        || (kind === 'video'
+          ? (liveCfg.videoProviderId || liveCfg.providerId || '')
+          : (liveCfg.imageProviderId || liveCfg.providerId || ''));
+
+      const ext = kind === 'video' ? 'mp4' : 'png';
+      const safeName = path.basename(String(args.fileName || `media-${kind}-${Date.now().toString(36)}.${ext}`));
+      const outPath = path.join(outDir, safeName);
+      if (kind === 'video') {
+        const effectiveVideoMode = String(
+          args.mode || (validRefPaths.length >= 2 ? 'i2v_first_last' : validRefPaths.length === 1 ? 'i2v_first' : 't2v'),
+        ).trim();
+        const firstFramePath = validRefPaths[0] || '';
+        const lastFramePath = (effectiveVideoMode === 'i2v_first_last' && validRefPaths.length >= 2) ? validRefPaths[1] : '';
+        const resolvedRatio = mediaCapabilities.normalizeAspectRatioKey(args.aspectRatio || '16:9') || '16:9';
+        const vRes = await mediaGen.callVideoGeneration({
+          baseUrl,
+          apiKey,
+          customHeaders,
+          apiProtocol,
+          model: targetModel,
+          prompt: args.prompt,
+          mode: effectiveVideoMode,
+          videoMode: effectiveVideoMode,
+          firstFramePath,
+          lastFramePath,
+          refImagePaths: validRefPaths,
+          resolution: String(args.resolution || '720p').trim(),
+          durationSec: args.durationSec !== undefined ? Number(args.durationSec) : 4,
+          generateAudio: Boolean(args.generateAudio),
+          aspectRatio: resolvedRatio,
+          outMp4Path: outPath,
+          userDataDir: liveCfg.userDataDir || '',
+          providerId: slotProviderId,
+          onProgress: (prog) => onProgress?.({
+            stage: prog?.stage || 'video_gen',
+            progressText: prog?.message || '正在生成视频…',
+            progressPercent: prog?.progress ?? null,
+          }),
+          abortSignal,
+          fetchImpl,
+        });
+        return {
+          summary: `已通过 ${targetModel} 生成视频：${safeName}`,
+          mediaArtifact: { mp4Path: vRes.videoPath || outPath },
+          data: vRes,
+        };
+      }
+      const effectiveImageMode = String(
+        args.mode || (validRefPaths.length > 1 ? 'multi_ref' : validRefPaths.length === 1 ? 'i2i_ref' : 't2i'),
+      ).trim();
+      const resolvedRatio = mediaCapabilities.normalizeAspectRatioKey(
+        args.aspectRatio || '16:9',
+        { allowMatchInput: validRefPaths.length > 0 },
+      ) || '16:9';
+      const imgOut = await mediaGen.callImageGeneration({
+        baseUrl,
+        apiKey,
+        customHeaders,
+        apiProtocol,
+        model: targetModel,
+        prompt: args.prompt,
+        mode: effectiveImageMode,
+        refImagePaths: validRefPaths,
+        resolution: String(args.resolution || '').trim(),
+        outPngPath: outPath,
+        isVertical: resolvedRatio === '9:16',
+        aspectRatio: resolvedRatio,
+        userDataDir: liveCfg.userDataDir || '',
+        providerId: slotProviderId,
+        onProgress: (prog) => onProgress?.({
+          stage: prog?.stage || 'image_gen',
+          progressText: prog?.message || '正在生成图像…',
+          progressPercent: prog?.progress ?? null,
+        }),
+        abortSignal,
+        fetchImpl,
+      });
+      const imgPath = typeof imgOut === 'string' ? imgOut : (imgOut?.filePath || outPath);
+      const label = inferArtifactImageLabel(safeName);
+      const purpose = resolveArtifactImagePurpose(safeName, args.purpose);
+      return {
+        summary: `已通过 ${targetModel} 生成高清图片：${safeName}`,
+        mediaArtifact: {
+          pngPath: imgPath,
+          imageItem: { path: imgPath, fileName: safeName, label, purpose },
+        },
+        data: {
+          ok: true,
+          filePath: imgPath,
+          fileName: safeName,
+          modelUsed: targetModel,
+          mode: effectiveImageMode,
+          aspectRatio: resolvedRatio,
+          resolution: String(args.resolution || '').trim(),
+          refCount: validRefPaths.length,
+          purpose,
+        },
+      };
+    }
+
+    if (toolName === 'synthesize_procedural_bgm') {
+      const res = await bgmSynth.synthesizeProceduralBgm({
+        outDir,
+        fileName: args.fileName || '',
+        bpm: args.bpm,
+        durationSec: Number(args.durationSec) || 15,
+        style: args.style || 'cyber_pop',
+        beatDrops: Array.isArray(args.beatDrops) ? args.beatDrops : [],
+      });
+      return {
+        summary: `已程序化合成 ${res.style} (${res.bpm} BPM · ${res.durationSec}s) 立体声卡点 BGM：${res.fileName}`,
+        fileArtifact: {
+          filePath: res.wavPath,
+          fileName: res.fileName,
+          relPath: res.fileName,
+          ext: '.wav',
+          sizeBytes: res.fileSizeBytes,
+        },
+        data: res,
+      };
+    }
+
+    if (toolName === 'create_blank_sop') {
+      const created = sopMarketplace.createBlankSop({
+        userDir: userWorkflowsDir,
+        name: args.name || '自定义工作流',
+        category: args.category || '自定义',
+      });
+      const sopEntry = buildSopEntryInfo(created.sop, { filePath: created.filePath });
+      onAgentEvent({
+        sessionId,
+        chatId: effectiveChatId,
+        type: 'agent:sop_entry',
+        sopEntry,
+      });
+      onAgentEvent({
+        sessionId,
+        chatId: effectiveChatId,
+        type: 'agent:canvas_focus',
+        targetCanvas: 'expert',
+        boardId: '',
+        nodeId: created.sop?.nodes?.[0]?.id || '',
+        nodeTitle: created.sop?.meta?.name || '',
+        toolName,
+      });
+      return {
+        summary: `已创建新工作流「${created.sop.meta.name}」（${sopEntry.inputCount} 个表单项 · ${sopEntry.nodeCount} 个节点）`,
+        blueprint: created.sop,
+        sopEntry,
+        data: {
+          ok: true,
+          sopId: sopEntry.sopId,
+          sopName: sopEntry.sopName,
+          inputCount: sopEntry.inputCount,
+          nodeCount: sopEntry.nodeCount,
+          filePath: created.filePath,
+          fileName: sopEntry.fileName,
+          sop: created.sop,
+        },
+      };
+    }
+
+    if (toolName === 'design_or_patch_sop') {
+      const explicitInputs = Array.isArray(args.inputs) && args.inputs.length > 0
+        ? normalizeSopInputs(args.inputs)
+        : null;
+      if (args.sopObject && typeof args.sopObject === 'object') {
+        const mergedRaw = explicitInputs
+          ? { ...args.sopObject, inputs: explicitInputs }
+          : args.sopObject;
+        const bp = architectDirector.coerceBlueprintFromLlm({ blueprint: mergedRaw }, sop, args.description || '定制流程');
+        if (bp) {
+          if (explicitInputs) bp.inputs = explicitInputs;
+          let savedFilePath = '';
+          let finalBp = bp;
+          if (args.persist && userWorkflowsDir) {
+            const persisted = persistSopToUserDir(bp, userWorkflowsDir);
+            if (persisted.ok) {
+              savedFilePath = persisted.filePath;
+              finalBp = persisted.sop;
+            }
+          }
+          const sopEntry = buildSopEntryInfo(finalBp, { filePath: savedFilePath });
+          onAgentEvent({
+            sessionId,
+            chatId: effectiveChatId,
+            type: 'agent:sop_entry',
+            sopEntry,
+          });
+          onAgentEvent({
+            sessionId,
+            chatId: effectiveChatId,
+            type: 'agent:canvas_focus',
+            targetCanvas: 'expert',
+            boardId: '',
+            nodeId: finalBp.nodes?.[0]?.id || '',
+            nodeTitle: finalBp.meta?.name || '专家画布工作流',
+            toolName,
+          });
+          return {
+            summary: `已编排 ${finalBp.nodes.length} 步工作流蓝图（${sopEntry.inputCount} 个表单项，含 ${finalBp.edges.filter((e) => e.edgeType === 'reject').length} 条驳回闭环线）`,
+            blueprint: finalBp,
+            sopEntry,
+            data: {
+              ok: true,
+              sopId: sopEntry.sopId,
+              sopName: sopEntry.sopName,
+              inputCount: sopEntry.inputCount,
+              nodeCount: sopEntry.nodeCount,
+              filePath: sopEntry.filePath,
+              fileName: sopEntry.fileName,
+              inputs: sopEntry.inputs,
+            },
+          };
+        }
+      }
+      const arch = await architectDirector.assistArchitectWorkflow({
+        currentSop: sop,
+        userMessage: args.description || '请按需求设计工作流',
+        providerConfig,
+      });
+      let finalBp = arch.blueprint || null;
+      let savedFilePath = '';
+      if (finalBp) {
+        if (explicitInputs) finalBp.inputs = explicitInputs;
+        if (args.persist && userWorkflowsDir) {
+          const persisted = persistSopToUserDir(finalBp, userWorkflowsDir);
+          if (persisted.ok) {
+            savedFilePath = persisted.filePath;
+            finalBp = persisted.sop;
+          }
+        }
+      }
+      const sopEntry = finalBp ? buildSopEntryInfo(finalBp, { filePath: savedFilePath }) : null;
+      if (sopEntry) {
+        onAgentEvent({
+          sessionId,
+          chatId: effectiveChatId,
+          type: 'agent:sop_entry',
+          sopEntry,
+        });
+      }
+      if (finalBp) {
+        onAgentEvent({
+          sessionId,
+          chatId: effectiveChatId,
+          type: 'agent:canvas_focus',
+          targetCanvas: 'expert',
+          boardId: '',
+          nodeId: finalBp.nodes?.[0]?.id || '',
+          nodeTitle: finalBp.meta?.name || '专家画布工作流',
+          toolName,
+        });
+      }
+      return {
+        summary: `已编排 ${finalBp?.nodes?.length || 0} 步工作流`,
+        blueprint: finalBp,
+        sopEntry,
+        data: {
+          ok: true,
+          reply: arch.reply,
+          ...(sopEntry ? {
+            sopId: sopEntry.sopId,
+            sopName: sopEntry.sopName,
+            inputCount: sopEntry.inputCount,
+            nodeCount: sopEntry.nodeCount,
+            filePath: sopEntry.filePath,
+            fileName: sopEntry.fileName,
+          } : {}),
+        },
+      };
+    }
+
+    if (toolName === 'render_text_creative_video') {
+      if (!ffmpegInfo?.ok) throw new Error('本机未就绪 FFmpeg，无法合成动效 MP4。');
+      const rawName = String(args.fileName || '').trim();
+      const safeFileName = rawName
+        ? (/\.(mp4)$/i.test(path.basename(rawName)) ? path.basename(rawName) : `${path.basename(rawName)}.mp4`)
+        : `motion-${Date.now().toString(36)}.mp4`;
+      const mp4Path = path.join(outDir, safeFileName);
+      const outW = Number(args.width) || 1920;
+      const outH = Number(args.height) || 1080;
+      const dur = Math.max(1, Math.min(30, Number(args.durationSec) || 8));
+      const requestedFps = Math.max(8, Math.min(20, Number(args.fps) || 15));
+      // 帧数预算上限 220 帧，防止长段高帧率触发外部 MCP 工具调用 60s 超时
+      const outFps = dur * requestedFps > 220
+        ? Math.max(8, Math.floor(220 / dur))
+        : requestedFps;
+      const html = args.html || textCreativeEngine.buildMotionShowcaseHtml({
+        title: args.title || sop?.meta?.name || '造物创意短片',
+        subtitle: args.subtitle || '',
+        cards: Array.isArray(args.cards) ? args.cards : [],
+        accentColor: uiPrefs?.themePrefs?.accent || '#007AFF',
+        dark: args.dark !== false,
+        width: outW,
+        height: outH,
+      });
+      const res = await textCreativeEngine.renderHtmlAnimationToMp4({
+        html,
+        outMp4Path: mp4Path,
+        durationSec: dur,
+        fps: outFps,
+        width: outW,
+        height: outH,
+        ffmpegPath: ffmpegInfo.ffmpegPath,
+        captureAnimationFrames,
+        onProgress,
+      });
+      const stat = fs.existsSync(res.mp4Path) ? fs.statSync(res.mp4Path) : null;
+      const enriched = {
+        ...res,
+        fileName: safeFileName,
+        width: outW,
+        height: outH,
+        fps: outFps,
+        aspectLabel: outW >= outH ? '16:9 横屏' : '9:16 竖屏',
+        fileSizeBytes: stat ? stat.size : 0,
+      };
+      return {
+        summary: `已通过代码动效渲染 ${outW}x${outH}@${outFps}fps MP4：${safeFileName}`,
+        mediaArtifact: { mp4Path: res.mp4Path, totalDurationSec: res.durationSec },
+        data: enriched,
+      };
+    }
+
+    if (toolName === 'record_web_video') {
+      if (!ffmpegInfo?.ok) throw new Error('本机未就绪 FFmpeg，无法录制网页演示视频。');
+      const mp4Path = path.join(outDir, `webrec-${Date.now().toString(36)}.mp4`);
+      const res = await textCreativeEngine.recordWebShowcaseToMp4({
+        url: args.url,
+        outMp4Path: mp4Path,
+        durationSec: Number(args.durationSec) || 6,
+        ffmpegPath: ffmpegInfo.ffmpegPath,
+        captureWebMotionFrames,
+      });
+      return {
+        summary: `已录制目标网页演播素材：${args.url} -> ${path.basename(res.mp4Path)}`,
+        mediaArtifact: { mp4Path: res.mp4Path, totalDurationSec: res.durationSec },
+        data: res,
+      };
+    }
+
+    if (toolName === 'capture_app_screen_recording') {
+      if (!ffmpegInfo?.ok) throw new Error('本机未就绪 FFmpeg，无法生成工作台真实录屏视频。');
+      const safeName = path.basename(String(args.fileName || `screenrec-${Date.now().toString(36)}.mp4`));
+      const mp4Path = path.join(outDir, safeName);
+      if (args.target === 'url' && args.url) {
+        const res = await textCreativeEngine.recordWebShowcaseToMp4({
+          url: args.url,
+          outMp4Path: mp4Path,
+          durationSec: Number(args.durationSec) || 5,
+          fps: Number(args.fps) || 12,
+          width: Number(args.width) || 1920,
+          height: Number(args.height) || 1080,
+          ffmpegPath: ffmpegInfo.ffmpegPath,
+          captureWebMotionFrames,
+        });
+        return {
+          summary: `已录制目标网页真实交互视频：${args.url} -> ${safeName}`,
+          mediaArtifact: { mp4Path: res.mp4Path, totalDurationSec: res.durationSec },
+          data: res,
+        };
+      }
+      const recDur = Math.max(1, Math.min(20, Number(args.durationSec) || 5));
+      const reqRecFps = Math.max(6, Math.min(18, Number(args.fps) || 12));
+      const recFps = recDur * reqRecFps > 180 ? Math.max(6, Math.floor(180 / recDur)) : reqRecFps;
+      const res = await textCreativeEngine.recordWorkspaceShowcaseToMp4({
+        outMp4Path: mp4Path,
+        durationSec: recDur,
+        fps: recFps,
+        width: Number(args.width) || 1920,
+        height: Number(args.height) || 1080,
+        zoomStyle: args.zoomStyle || 'cinematic_push',
+        viewTarget: args.viewTarget || 'current',
+        zoomKeyframes: Array.isArray(args.zoomKeyframes) ? args.zoomKeyframes : [],
+        ffmpegPath: ffmpegInfo.ffmpegPath,
+        captureWorkspaceMotionFrames,
+        captureAnimationFrames,
+      });
+      return {
+        summary: `已录制工作台视图(${res.viewTarget || 'current'})并合成 1080P 镜头：${safeName}`,
+        mediaArtifact: { mp4Path: res.mp4Path, totalDurationSec: res.durationSec },
+        data: res,
+      };
+    }
+
+    if (toolName === 'compose_final_video_from_assets') {
+      if (!ffmpegInfo?.ok) throw new Error('本机未就绪 FFmpeg，无法合片压制 1080P MP4。');
+      const rawShots = Array.isArray(args.shots) ? args.shots : [];
+      if (rawShots.length === 0) throw new Error('compose_final_video_from_assets 需要至少 1 条 shots 分镜描述。');
+      onProgress?.({ stage: 'prepare', progressText: '准备分镜与素材轨道…', progressPercent: 8 });
+      const voiceName = String(args.voice || 'zh-CN-YunjianNeural').trim();
+      const composeWorkDir = path.join(outDir, `_compose_${Date.now().toString(36)}`);
+      fs.mkdirSync(composeWorkDir, { recursive: true });
+
+      const rawBgm = String(args.bgmPath || '').trim();
+      let resolvedBgmPath = '';
+      if (rawBgm) {
+        const cand = path.isAbsolute(rawBgm) ? rawBgm : path.join(outDir, path.basename(rawBgm));
+        if (fs.existsSync(cand)) resolvedBgmPath = cand;
+      }
+
+      const normShots = [];
+      const visualFrames = [];
+      const voiceTracks = [];
+      const usedVideoOffsets = new Map();
+      let hasAnyNarration = false;
+      for (let i = 0; i < rawShots.length; i++) {
+        const s = rawShots[i] || {};
+        const nar = String(s.narration || '').trim();
+        if (nar) hasAnyNarration = true;
+        const shotObj = {
+          shotNo: Number(s.shotNo) || (i + 1),
+          narration: nar,
+          subtitle: String(s.subtitle || nar || '').trim(),
+          durationSec: Math.max(2, Number(s.durationSec) || 4),
+        };
+        normShots.push(shotObj);
+
+        const rawVisual = String(s.visualFile || '').trim();
+        let resolvedVisual = '';
+        if (rawVisual) {
+          const cand = path.isAbsolute(rawVisual) ? rawVisual : path.join(outDir, path.basename(rawVisual));
+          if (fs.existsSync(cand)) resolvedVisual = cand;
+        }
+        const isVid = resolvedVisual && /\.(mp4|mov|webm)$/i.test(resolvedVisual);
+        let startOffsetSec = Number(s.startOffsetSec) || 0;
+        if (isVid && !s.startOffsetSec) {
+          const prevOffset = usedVideoOffsets.get(resolvedVisual) || 0;
+          startOffsetSec = prevOffset;
+          usedVideoOffsets.set(resolvedVisual, prevOffset + 2.5);
+        }
+        visualFrames.push({
+          shotNo: shotObj.shotNo,
+          path: resolvedVisual,
+          mediaKind: isVid ? 'video' : 'image',
+          startOffsetSec,
+          noLoop: isVid ? (s.noLoop !== false) : undefined,
+          source: resolvedVisual ? 'local_asset' : 'fallback',
+        });
+      }
+
+      // 彻底去强制 TTS：仅当显式 audioMode==='narration' 时（或未指定 audioMode 但存在口播台词且未传入 bgmPath）才按需静默合成语音
+      const requestedMode = String(args.audioMode || '').trim().toLowerCase();
+      const shouldRunTts = requestedMode === 'narration'
+        || (!requestedMode && hasAnyNarration && !resolvedBgmPath && args.addTechBgm === undefined);
+
+      if (shouldRunTts) {
+        onProgress?.({ stage: 'tts', progressText: `合成旁白配音轨 (0/${normShots.length})…`, progressPercent: 18 });
+        for (let i = 0; i < normShots.length; i++) {
+          const track = await ttsEngine.synthesizeShotAudio({
+            shot: normShots[i],
+            index: i,
+            outDir: path.join(composeWorkDir, 'audio'),
+            providerConfig: { ttsModel: 'edge-tts-free', voice: voiceName },
+            ffmpegPath: ffmpegInfo.ffmpegPath,
+            ffprobePath: ffmpegInfo.ffprobePath,
+          });
+          voiceTracks.push(track);
+          const ttsPct = Math.min(34, 18 + Math.round(((i + 1) / normShots.length) * 16));
+          onProgress?.({ stage: 'tts', progressText: `合成旁白配音轨 (${i + 1}/${normShots.length})…`, progressPercent: ttsPct });
+        }
+      }
+
+      const effectiveAudioMode = requestedMode === 'bgm_only' || requestedMode === 'video_native' || requestedMode === 'narration'
+        ? requestedMode
+        : (shouldRunTts ? 'narration' : (resolvedBgmPath || args.addTechBgm !== false ? 'bgm_only' : 'video_native'));
+
+      const composed = await ffmpegComposer.composeFilm({
+        ffmpegPath: ffmpegInfo.ffmpegPath,
+        ffprobePath: ffmpegInfo.ffprobePath || '',
+        projectTitle: args.projectTitle || '造物 ZaoWu 成片',
+        shots: normShots,
+        visualFrames,
+        voiceTracks,
+        outDir: composeWorkDir,
+        width: Number(args.width) || 0,
+        height: Number(args.height) || 0,
+        aspectRatio: args.aspectRatio || '',
+        audioMode: effectiveAudioMode,
+        bgmPath: resolvedBgmPath,
+        bgmVolume: args.bgmVolume,
+        onProgress,
+        burnSubtitles: args.burnSubtitles === undefined ? (effectiveAudioMode === 'narration') : Boolean(args.burnSubtitles),
+        addTechBgm: effectiveAudioMode === 'bgm_only'
+          ? (resolvedBgmPath ? false : (args.addTechBgm !== false))
+          : Boolean(args.addTechBgm),
+      });
+
+      const finalName = path.basename(String(args.fileName || 'final_1080p.mp4'));
+      const finalDest = path.join(outDir, finalName);
+      fs.copyFileSync(composed.mp4Path, finalDest);
+      const vttDest = path.join(outDir, `${path.basename(finalName, path.extname(finalName))}.zh.vtt`);
+      if (composed.vttPath && fs.existsSync(composed.vttPath)) {
+        fs.copyFileSync(composed.vttPath, vttDest);
+      }
+      const stat = fs.statSync(finalDest);
+      return {
+        summary: `已按 ${composed.audioMode || effectiveAudioMode} 模式合成 ${composed.width}x${composed.height} 成片：${finalName}（${composed.totalDurationSec}s / ${(stat.size / 1024 / 1024).toFixed(2)}MB）`,
+        mediaArtifact: {
+          mp4Path: finalDest,
+          vttText: composed.vttText,
+          totalDurationSec: composed.totalDurationSec,
+        },
+        data: {
+          ok: true,
+          mp4Path: finalDest,
+          fileName: finalName,
+          vttPath: fs.existsSync(vttDest) ? vttDest : '',
+          totalDurationSec: composed.totalDurationSec,
+          width: composed.width,
+          height: composed.height,
+          audioMode: composed.audioMode || effectiveAudioMode,
+          fileSizeBytes: stat.size,
+        },
+      };
+    }
+
+    if (toolName === 'render_poster_png') {
+      const outPng = path.join(outDir, path.basename(args.fileName || `poster-${Date.now().toString(36)}.png`));
+      const width = Number(args.width) || 1080;
+      const height = Number(args.height) || 1440;
+      const htmlStr = String(args.html || '<html><body><h1>ZaoWu</h1></body></html>');
+      const res = await textCreativeEngine.renderPosterHtmlToPng({
+        html: htmlStr,
+        outPngPath: outPng,
+        width,
+        height,
+        renderHtmlToPng,
+      });
+      const stat = fs.existsSync(res.pngPath) ? fs.statSync(res.pngPath) : null;
+      const fileName = path.basename(res.pngPath);
+      const label = inferArtifactImageLabel(fileName, htmlStr);
+      const purpose = resolveArtifactImagePurpose(fileName, args.purpose);
+      return {
+        summary: `已生成视觉样张：${fileName}（${label}）`,
+        mediaArtifact: {
+          pngPath: res.pngPath,
+          imageItem: {
+            path: res.pngPath,
+            fileName,
+            label,
+            purpose,
+            width,
+            height,
+          },
+        },
+        data: { ...res, fileName, label, purpose, fileSizeBytes: stat ? stat.size : 0 },
+      };
+    }
+
+    if (toolName === 'install_or_create_extension') {
+      const installed = extensionHost.installExtension(extensionsDir, {
+        id: args.id,
+        name: args.name,
+        type: args.type || 'magic_widget',
+        description: args.description || '由造物 Agent 热创建的扩展组件',
+        promptAddon: args.promptAddon || '',
+        widgetHtml: args.widgetHtml || '',
+        scriptCode: args.scriptCode || '',
+      });
+      extensionHost.loadEnabledRuntimeAdapters(extensionsDir, {
+        registerIngestAdapter: contextIngest.registerIngestAdapter,
+        registerRenderSkill: textCreativeEngine.registerRenderSkill,
+      });
+      return {
+        summary: `已热创建并加载扩展「${installed.manifest.name}」（升级软件不丢失）`,
+        extensionInstalled: installed,
+        data: installed,
+      };
+    }
+
+    if (toolName === 'workspace_file_write') {
+      const rawPath = String(args.filePath || '').trim();
+      const target = path.isAbsolute(rawPath) ? path.resolve(rawPath) : path.resolve(outDir, rawPath);
+      const repoAllowed = uiPrefs?.agentPrefs?.devSourceMode && uiPrefs?.agentPrefs?.sourceRepoDir
+        && isPathInside(uiPrefs.agentPrefs.sourceRepoDir, target);
+      const outAllowed = isPathInside(outDir, target) || isPathInside(extensionsDir, target);
+      if (!outAllowed && !repoAllowed) {
+        throw new Error('写路径不在允许的沙盒输出/扩展目录内；如需修改源码请在设置开启「开发者源码直改模式」。');
+      }
+      const contentStr = String(args.content || '');
+      fs.mkdirSync(path.dirname(target), { recursive: true });
+      // Windows PowerShell 5.1 会把不带 BOM 的 .ps1 按系统 ANSI（中文系统即 GBK）解码，脚本里的中文路径会变成乱码
+      const utf8Bom = String.fromCharCode(0xFEFF);
+      const needsBom = /\.ps1$/i.test(target) && !contentStr.startsWith(utf8Bom);
+      fs.writeFileSync(target, needsBom ? utf8Bom + contentStr : contentStr, 'utf8');
+      const fileName = path.basename(target);
+      const relPath = isPathInside(outDir, target) ? path.relative(outDir, target).replace(/\\/g, '/') : fileName;
+      return {
+        summary: `已生成文档产物：${fileName}`,
+        fileArtifact: {
+          filePath: target,
+          fileName,
+          relPath,
+          ext: path.extname(fileName).toLowerCase(),
+          sizeBytes: Buffer.byteLength(contentStr, 'utf8'),
+        },
+        data: { ok: true, fileName, relPath, filePath: target },
+      };
+    }
+
+    if (toolName === 'run_shell_command') {
+      const res = await runShell(String(args.command || ''), args.cwd || outDir, {
+        ffmpegInfo,
+        abortSignal,
+        timeoutMs: Number(args.timeoutMs) || 60000,
+        onProgress,
+      });
+      return {
+        summary: res.aborted ? '命令已立即停止' : `命令退出码 ${res.code}`,
+        outputTail: Array.isArray(res.outputTail) ? res.outputTail : [],
+        data: res,
+      };
+    }
+
+    if (toolName === 'execute_workflow_run') {
+      onAgentEvent({
+        sessionId,
+        type: 'agent:canvas_focus',
+        targetCanvas: 'expert',
+        boardId: '',
+        nodeId: sop?.nodes?.[0]?.id || '',
+        nodeTitle: sop?.meta?.name || '专家画布工作流',
+        toolName,
+      });
+      return {
+        summary: '已准备好参数并将立即触发主工作流管线运行',
+        triggerWorkflowRun: true,
+        extractedInputs: { ...inputs, ...(args || {}) },
+        data: { ok: true, message: '主工作流即将后台启动执行。请用简洁中文向用户汇报已发起执行。' },
+      };
+    }
+
+    const activeBus = (typeof getCommandBus === 'function' && getCommandBus()) || commandBus;
+    const requireBus = (label) => {
+      if (!activeBus) throw new Error(`命令总线尚未就绪，无法执行 ${label}`);
+      return activeBus;
+    };
+
+    const emitInfiniteFocus = (bId, nId = '', nTitle = '', actionLabel = '', bTitle = '') => {
+      onAgentEvent({
+        sessionId,
+        type: 'agent:canvas_focus',
+        targetCanvas: 'infinite',
+        boardId: bId || 'default-board',
+        boardTitle: bTitle || '',
+        nodeId: nId || '',
+        nodeTitle: nTitle || nId || '',
+        actionLabel: actionLabel || '正在操作节点',
+        toolName,
+      });
+    };
+
+    if (toolName === 'patch_workflow_nodes') {
+      onAgentEvent({
+        sessionId,
+        type: 'agent:canvas_focus',
+        targetCanvas: 'expert',
+        boardId: '',
+        boardTitle: sop?.meta?.name || '专家画布',
+        nodeId: args.operations?.[0]?.nodeId || sop?.nodes?.[0]?.id || '',
+        nodeTitle: sop?.meta?.name || '专家画布增量调整',
+        actionLabel: '增量调整流程',
+        toolName,
+      });
+      if (activeBus) {
+        const env = await activeBus.dispatch('workflow.patchNodes', {
+          sop,
+          operations: args.operations,
+          persist: Boolean(args.persist),
+        }, { source: 'agent', sessionId });
+        const patched = env?.data?.sop || null;
+        const sopEntry = patched ? buildSopEntryInfo(patched, { filePath: env?.data?.filePath || '' }) : null;
+        if (sopEntry) {
+          onAgentEvent({ sessionId, chatId: effectiveChatId, type: 'agent:sop_entry', sopEntry });
+        }
+        return {
+          summary: `已增量局域修改工作流（${(env?.data?.changes || []).join('；') || '更新完成'}）`,
+          patchedSop: patched,
+          sopEntry,
+          data: {
+            ...(env?.data || { ok: true }),
+            ...(sopEntry ? {
+              sopId: sopEntry.sopId,
+              sopName: sopEntry.sopName,
+              inputCount: sopEntry.inputCount,
+              nodeCount: sopEntry.nodeCount,
+            } : {}),
+          },
+        };
+      }
+      const res = patchSopIncrementally(sop, args.operations);
+      if (!res.ok) throw new Error((res.errors || []).join('；'));
+      const sopEntry = buildSopEntryInfo(res.sop, { filePath: '' });
+      if (sopEntry) {
+        onAgentEvent({ sessionId, chatId: effectiveChatId, type: 'agent:sop_entry', sopEntry });
+      }
+      return {
+        summary: `已增量局域修改工作流（${res.changes.join('；')}）`,
+        patchedSop: res.sop,
+        sopEntry,
+        data: {
+          ok: true,
+          sop: res.sop,
+          changes: res.changes,
+          warnings: res.warnings,
+          ...(sopEntry ? {
+            sopId: sopEntry.sopId,
+            sopName: sopEntry.sopName,
+            inputCount: sopEntry.inputCount,
+            nodeCount: sopEntry.nodeCount,
+          } : {}),
+        },
+      };
+    }
+
+    if (toolName === 'infinite_list_boards_and_nodes') {
+      const env = await requireBus(toolName).dispatch('infinite.listBoards', {
+        boardId: args.boardId || '',
+      }, { source: 'agent', sessionId });
+      const data = env?.data || {};
+      const nodeCount = Array.isArray(data.activeBoard?.nodes) ? data.activeBoard.nodes.length : 0;
+      return {
+        summary: `已读取无限画布 ${Array.isArray(data.boards) ? data.boards.length : 0} 张（当前画布节点 ${nodeCount} 个）`,
+        data,
+      };
+    }
+
+    if (toolName === 'infinite_add_node') {
+      const targetBoardId = args.boardId || 'default-board';
+      const env = await requireBus(toolName).dispatch('infinite.addNode', {
+        boardId: targetBoardId,
+        node: args.node || {},
+      }, { source: 'agent', sessionId });
+      const added = env?.data?.node;
+      const bTitle = env?.data?.board?.title || '';
+      emitInfiniteFocus(targetBoardId, added?.id || '', added?.data?.title || added?.id || '新节点', '新增画布卡片', bTitle);
+      return {
+        summary: `已在无限画布新增卡片「${added?.data?.title || added?.id || '节点'}」`,
+        data: env?.data || { ok: true },
+      };
+    }
+
+    if (toolName === 'infinite_update_node') {
+      const targetBoardId = args.boardId || 'default-board';
+      const env = await requireBus(toolName).dispatch('infinite.updateNode', {
+        boardId: targetBoardId,
+        nodeId: args.nodeId,
+        patch: args.patch || {},
+      }, { source: 'agent', sessionId });
+      const bTitle = env?.data?.board?.title || '';
+      emitInfiniteFocus(targetBoardId, args.nodeId, args.patch?.title || env?.data?.node?.data?.title || args.nodeId, '更新卡片配置/画面', bTitle);
+      return {
+        summary: `已更新无限画布节点「${args.nodeId}」`,
+        data: env?.data || { ok: true },
+      };
+    }
+
+    if (toolName === 'infinite_delete_node') {
+      const targetBoardId = args.boardId || 'default-board';
+      emitInfiniteFocus(targetBoardId, '', '删除节点', '清理冗余卡片');
+      const env = await requireBus(toolName).dispatch('infinite.deleteNode', {
+        boardId: targetBoardId,
+        nodeId: args.nodeId,
+      }, { source: 'agent', sessionId });
+      return {
+        summary: `已删除无限画布节点「${args.nodeId}」`,
+        data: env?.data || { ok: true },
+      };
+    }
+
+    if (toolName === 'infinite_connect_nodes') {
+      const targetBoardId = args.boardId || 'default-board';
+      const env = await requireBus(toolName).dispatch('infinite.connectNodes', {
+        boardId: targetBoardId,
+        sourceNodeId: args.sourceNodeId,
+        targetNodeId: args.targetNodeId,
+        label: args.label || '',
+      }, { source: 'agent', sessionId });
+      const bTitle = env?.data?.board?.title || '';
+      emitInfiniteFocus(targetBoardId, args.targetNodeId, env?.data?.board?.nodes?.find((n) => n.id === args.targetNodeId)?.data?.title || args.targetNodeId, '串联上下游节点', bTitle);
+      return {
+        summary: `已连接无限画布节点：${args.sourceNodeId} -> ${args.targetNodeId}`,
+        data: env?.data || { ok: true },
+      };
+    }
+
+    if (toolName === 'infinite_generate_node') {
+      const targetBoardId = args.boardId || 'default-board';
+      const hintIsVideo = args.mode === 'video';
+      emitInfiniteFocus(targetBoardId, args.nodeId, args.nodeId, hintIsVideo ? '正在生成视频片段' : '正在生成高清画面');
+      const env = await requireBus(toolName).dispatch('infinite.generateNode', {
+        boardId: targetBoardId,
+        nodeId: args.nodeId,
+        mode: args.mode || '',
+        generationMode: args.generationMode || '',
+        ratio: args.ratio || '',
+        resolution: args.resolution || '',
+        duration: args.duration,
+        generateAudio: args.generateAudio,
+        route: args.route || '',
+        model: args.model || '',
+        modelProviderId: args.modelProviderId || '',
+        prompt: args.prompt || '',
+        cameraMove: args.cameraMove || '',
+        onProgress: (prog) => onProgress?.({
+          stage: prog?.stage || 'infinite_gen',
+          progressText: prog?.message || '正在生成画布节点…',
+          progressPercent: prog?.progress ?? null,
+        }),
+      }, { source: 'agent', sessionId });
+      const d = env?.data || {};
+      const outIsVideo = Boolean(d.videoPath) || hintIsVideo;
+      emitInfiniteFocus(targetBoardId, args.nodeId, d?.board?.nodes?.find((n) => n.id === args.nodeId)?.data?.title || args.nodeId, outIsVideo ? '视频片段已回传' : '画面已生成上卡', d?.board?.title || '');
+      return {
+        summary: outIsVideo
+          ? `已生成无限画布视频产物：${path.basename(String(d.videoPath || 'clip.mp4'))}`
+          : `已在无限画布生成 ${(d.variants || []).length} 版画稿`,
+        mediaArtifact: d.videoPath ? { mp4Path: d.videoPath } : (d.variants?.[0]?.path ? { pngPath: d.variants[0].path } : undefined),
+        data: d,
+      };
+    }
+
+    if (toolName === 'infinite_read_node_result') {
+      const env = await requireBus(toolName).dispatch('infinite.readNodeResult', {
+        boardId: args.boardId || 'default-board',
+        nodeId: args.nodeId || '',
+      }, { source: 'agent', sessionId });
+      return {
+        summary: `已读取无限画布节点产出（${args.nodeId || '全画布汇总'}）`,
+        data: env?.data || {},
+      };
+    }
+
+    if (toolName === 'get_workflow_run_status') {
+      const env = await requireBus(toolName).dispatch('run.getStatus', {
+        runId: args.runId,
+      }, { source: 'agent', sessionId });
+      const st = env?.data;
+      return {
+        summary: `运行 ${args.runId} 状态：${st?.status || '未知'}（${st?.completedSteps || 0}/${st?.totalSteps || 0}）`,
+        data: st || { found: false },
+      };
+    }
+
+    if (toolName === 'read_workflow_run_outputs') {
+      const env = await requireBus(toolName).dispatch('run.getOutputs', {
+        runId: args.runId,
+        nodeId: args.nodeId || '',
+      }, { source: 'agent', sessionId });
+      return {
+        summary: `已读取运行 ${args.runId} ${args.nodeId ? `节点 ${args.nodeId} ` : '全量'}产物`,
+        data: env?.data || { found: false },
+      };
+    }
+
+    throw new Error(`未知工具：${toolName}`);
+  }
+
+  return {
+    runWorkerDigestIfNeeded,
+    runSingleTool,
+  };
+}
+
+module.exports = {
+  VALID_IMAGE_PURPOSES,
+  resolveArtifactImagePurpose,
+  inferArtifactImageLabel,
+  isPathInside,
+  isSafeReadOnlyCommand,
+  classifyToolRisk,
+  shouldRequireApproval,
+  killProcessTreeSync,
+  extractTailLines,
+  buildToolArgsPreview,
+  runShell,
+  AGENT_TOOLS_SCHEMA,
+  REGISTERED_TOOL_NAMES,
+  VALID_CHAT_MODES,
+  ASK_ALLOWED_TOOLS,
+  PLAN_ALLOWED_TOOLS,
+  normalizeChatMode,
+  isToolAllowedInChatMode,
+  getToolsSchemaForChatMode,
+  extractLegacyJsonToolCalls,
+  normalizeAskChoicesCard,
+  normalizeProductionPlanCard,
+  normalizeSopInputs,
+  buildSopEntryInfo,
+  persistSopToUserDir,
+  summarizeToolIntent,
+  M2_NEW_TOOL_NAMES,
+  TOOL_CATEGORY_LABELS,
+  getAgentToolsCatalog,
+  createAgentToolExecutor,
+};

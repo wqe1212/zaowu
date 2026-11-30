@@ -1,0 +1,84 @@
+@import './fonts.css';
+@import './tokens.css';
+@import './v3.css';
+@import './stage3d.css';
+@import './showcase.css';
+
+/* 全局基础重置、ReactFlow 连线端口及组件展示页辅助类（公共控件单一真源位于 v3.css） */
+
+*, *::before, *::after {
+  box-sizing: border-box;
+}
+
+html, body, #root {
+  height: 100%;
+  margin: 0;
+  background: var(--bg-canvas);
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+  overflow: hidden;
+}
+
+.mac-handle {
+  width: 9px !important;
+  height: 9px !important;
+  background: var(--surface) !important;
+  border: 2px solid var(--rf-edge) !important;
+  transition: transform var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out);
+}
+
+[data-theme="dark"] .mac-handle {
+  background: var(--surface-2) !important;
+  border-color: var(--text-3) !important;
+}
+
+.mac-node:hover .mac-handle,
+.mac-node.is-selected .mac-handle {
+  border-color: var(--blue) !important;
+}
+
+.zw-inline-gap {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-1);
+}
+
+.zw-brand-tile {
+  display: inline-block;
+  flex-shrink: 0;
+  border-radius: 26%;
+  box-shadow: var(--shadow-sm);
+}
+
+.zw-dot {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--fs-12);
+  color: var(--text-2);
+}
+
+.zw-dot::before {
+  content: "";
+  width: 8px;
+  height: 8px;
+  border-radius: var(--r-pill);
+}
+
+.zw-dot.is-warn::before { background: var(--warn); }
+.zw-dot.is-info::before { background: var(--info); }
+.zw-dot.is-llm::before { background: var(--k-llm); }
+.zw-dot.is-ok::before { background: var(--ok); }
+.zw-dot.is-err::before { background: var(--err); }
+
+.zw-banner {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  padding: var(--sp-2) var(--sp-3);
+  border-radius: var(--r-md);
+  font-size: var(--fs-12);
+  background: var(--ok-soft);
+  color: var(--ok);
+}

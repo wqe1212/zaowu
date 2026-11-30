@@ -1,0 +1,1723 @@
+'use strict';
+/**
+ * 工作流单步节点执行器（data / llm / image / video / tts / compose）与导演引导。
+ */
+const fs = require('fs');
+const path = require('path');
+const {
+  interpolate,
+  resolveNodeInputs,
+  parseCsvRows,
+} = require('../../shared/template-engine.cjs');
+const { findMotif } = require('../../shared/archive-motifs.cjs');
+const ttsEngine = require('./tts-engine.cjs');
+const mediaGen = require('./media-gen.cjs');
+const ffmpegComposer = require('./ffmpeg-composer.cjs');
+const contextIngest = require('./context-ingest.cjs');
+const textCreativeEngine = require('./text-creative-engine.cjs');
+const cliBridge = require('./cli-subscription-bridge.cjs');
+const { normalizeShot, normalizeShotsList } = require('../../shared/shot-normalizer.cjs');
+const {
+  PROTOCOL_LABELS,
+  callChatCompletion,
+  extractJsonObject,
+  stripReasoningTags,
+} = require('./llm-client.cjs');
+const {
+  stripInternalFields,
+  parseScriptLinesToShots,
+  findArrayInContext,
+  findLatestComposeOutput,
+  resolveFromContext,
+  pickBySchema,
+  resolveUpstreamReviewPayload,
+  resolveSelectedStyleObject,
+  attachStylePreviewsIfNeeded,
+  buildStructuredTextOutput,
+  summarizeAdMetrics,
+} = require('./local-text-fallback.cjs');
+
+const IMAGE_FILE_EXT_RE = /\.(png|jpe?g|webp|bmp|gif)$/i;
+
+function throwIfAborted(abortSignal) {
+  if (abortSignal && abortSignal.aborted) {
+    const err = new Error('用户已取消本次执行。');
+    err.name = 'AbortError';
+    err.code = 'ABORT_ERR';
+    throw err;
+  }
+}
+
+function hasInternalPathSegment(expr) {
+  return String(expr || '')
+    .trim()
+    .split('.')
+    .some((seg) => seg.startsWith('_'));
+}
+
+/** U306: 安全模板插值，自动跳过以 _ 开头的内部字段与路径，防止 _placeholder 混入提示词。 */
+function safeInterpolate(template, context) {
+  const sanitizedCtx = stripInternalFields(context || {});
+  const text = String(template || '');
+  return text.replace(/\{\{\s*([a-zA-Z0-9_.-]+)\s*\}\}/g, (match, expr) => {
+    if (hasInternalPathSegment(expr)) return '';
+    return interpolate(match, sanitizedCtx);
+  });
+}
+
+/** U306: 安全上游取数映射，自动跳过以 _ 开头的内部字段，防止 _placeholder 等污染下游提示词。 */
+function safeResolveNodeInputs(node, context) {
+  const sanitizedCtx = stripInternalFields(context || {});
+  const list = Array.isArray(node && node.inputMapping) ? node.inputMapping : [];
+  const filteredNode = {
+    ...node,
+    inputMapping: list.map((item) => {
+      if (!item || !item.key) return item;
+      const rawSource = String(item.source || '').trim();
+      const wholeMatch = /^\{\{\s*([a-zA-Z0-9_.-]+)\s*\}\}$/.exec(rawSource);
+      if (wholeMatch && hasInternalPathSegment(wholeMatch[1])) {
+        return { ...item, source: '' };
+      }
+      const cleanedSource = rawSource.replace(/\{\{\s*([a-zA-Z0-9_.-]+)\s*\}\}/g, (m, expr) => (
+        hasInternalPathSegment(expr) ? '' : m
+      ));
+      return { ...item, source: cleanedSource };
+    }),
+  };
+  const resolved = resolveNodeInputs(filteredNode, sanitizedCtx);
+  return stripInternalFields(resolved);
+}
+
+/** 将角色设定、场景设定等上游值整理为干净的提示词文本（自动剔除 _ 内部字段）。 */
+function formatSettingText(val) {
+  if (val === null || val === undefined) return '';
+  if (typeof val === 'string') return val.trim();
+  const clean = stripInternalFields(val);
+  if (Array.isArray(clean)) {
+    return clean
+      .map((item) => {
+        if (typeof item === 'string') return item.trim();
+        if (item && typeof item === 'object') {
+          const name = item.name || item.role || item.title || item.sceneName || '';
+          const desc = item.appearance || item.description || item.summary || item.look || item.lighting || item.visualPrompt || '';
+          if (name && desc) return `${name}：${desc}`;
+          return name || desc || JSON.stringify(item);
+        }
+        return '';
+      })
+      .filter(Boolean)
+      .join('；');
+  }
+  if (typeof clean === 'object') {
+    const text = clean.summary || clean.description || clean.text || clean.name || '';
+    if (text) return String(text).trim();
+    const keys = Object.keys(clean);
+    if (keys.length === 0) return '';
+    return JSON.stringify(clean);
+  }
+  return String(clean).trim();
+}
+
+/** U302: 收集上游角色图/场景图本地路径作为 refImagePaths（仅保留存在且为图片的文件，自动去重）。 */
+function collectRefImagePaths(node, sop, context, mappedInputs) {
+  const seen = new Set();
+  const refs = [];
+  const pushCandidate = (item) => {
+    if (!item) return;
+    if (typeof item === 'string') {
+      const p = item.trim();
+      if (p && IMAGE_FILE_EXT_RE.test(p) && fs.existsSync(p) && !seen.has(p)) {
+        seen.add(p);
+        refs.push(p);
+      }
+      return;
+    }
+    if (Array.isArray(item)) {
+      item.forEach(pushCandidate);
+      return;
+    }
+    if (typeof item === 'object') {
+      const p = String(item.filePath || item.path || '').trim();
+      const isVideo = item.mediaKind === 'video' || /\.(mp4|mov|webm|mkv)$/i.test(p);
+      if (!isVideo && p && IMAGE_FILE_EXT_RE.test(p) && fs.existsSync(p) && !seen.has(p)) {
+        seen.add(p);
+        refs.push(p);
+      }
+    }
+  };
+
+  pushCandidate(mappedInputs.refImagePaths);
+  pushCandidate(mappedInputs.refImages);
+  pushCandidate(mappedInputs.characterRefs);
+  pushCandidate(mappedInputs.sceneRefs);
+  pushCandidate(mappedInputs.visualFrames);
+  pushCandidate(context?.inputs?.refImagePaths);
+  pushCandidate(context?.inputs?.characterRefImages);
+
+  const nodes = Array.isArray(sop?.nodes) ? sop.nodes : [];
+  for (const upstream of nodes) {
+    if (!upstream || upstream.id === node?.id) continue;
+    const out = context?.[upstream.id];
+    if (!out || typeof out !== 'object') continue;
+    if (upstream.kind === 'image' || /角色|定妆|场景|参考|look|character|scene|ref/i.test(`${upstream.id} ${upstream.title || ''}`)) {
+      pushCandidate(out.visualFrames);
+      pushCandidate(out.shotAssets);
+      pushCandidate(out.imagePaths);
+      pushCandidate(out.refImagePaths);
+    }
+  }
+  return refs;
+}
+
+/** U303: 抽取某节点已确认的镜头资产与指定重做镜头集合。 */
+function extractShotRedoState(node, context, explicitApproved = null, explicitRedo = null) {
+  const approvedMap = new Map();
+  const redoMap = new Map();
+
+  const pickListForNode = (source) => {
+    if (!source) return [];
+    if (Array.isArray(source)) return source;
+    if (typeof source === 'object') {
+      if (node?.id && Array.isArray(source[node.id])) return source[node.id];
+      if (Array.isArray(source.default)) return source.default;
+      const all = [];
+      for (const v of Object.values(source)) {
+        if (Array.isArray(v)) all.push(...v);
+      }
+      return all;
+    }
+    return [];
+  };
+
+  const addApprovedList = (list) => {
+    for (const item of list) {
+      if (!item || typeof item !== 'object') continue;
+      if (item.status !== 'approved') continue;
+      const sIdx = Number.isInteger(item.shotIndex)
+        ? item.shotIndex
+        : (Number(item.shotNo) > 0 ? Number(item.shotNo) - 1 : -1);
+      if (sIdx < 0) continue;
+      const fp = String(item.filePath || item.path || '').trim();
+      if (!fp || !fs.existsSync(fp)) continue;
+      approvedMap.set(sIdx, {
+        ...item,
+        shotIndex: sIdx,
+        filePath: fp,
+        path: fp,
+        status: 'approved',
+      });
+    }
+  };
+
+  const addRedoList = (list) => {
+    for (const item of list) {
+      if (typeof item === 'number' && Number.isInteger(item) && item >= 0) {
+        redoMap.set(item, { shotIndex: item, note: '', prompt: '' });
+      } else if (typeof item === 'string' && /^\d+$/.test(item.trim())) {
+        const idx = Number(item.trim());
+        redoMap.set(idx, { shotIndex: idx, note: '', prompt: '' });
+      } else if (item && typeof item === 'object') {
+        const sIdx = Number.isInteger(item.shotIndex)
+          ? item.shotIndex
+          : (Number(item.shotNo) > 0 ? Number(item.shotNo) - 1 : -1);
+        if (sIdx < 0) continue;
+        redoMap.set(sIdx, {
+          shotIndex: sIdx,
+          note: String(item.note || item.reason || '').trim(),
+          prompt: String(item.prompt || '').trim(),
+        });
+      }
+    }
+  };
+
+  // 先读既有节点产出里标记为 approved 的记录，再按优先级覆盖
+  if (Array.isArray(context?.[node?.id]?.shotAssets)) {
+    addApprovedList(context[node.id].shotAssets);
+  }
+  addApprovedList(pickListForNode(context?.__approvedShotAssets));
+  addApprovedList(pickListForNode(explicitApproved));
+
+  addRedoList(pickListForNode(context?.__redoShots));
+  addRedoList(pickListForNode(explicitRedo));
+
+  return { approvedMap, redoMap };
+}
+
+function normalizeVideoClipEntry(clip, idx = 0) {
+  if (!clip) return null;
+  if (typeof clip === 'string') {
+    const p = clip.trim();
+    if (!p || !fs.existsSync(p)) return null;
+    return {
+      shotIndex: idx,
+      shotNo: idx + 1,
+      path: p,
+      filePath: p,
+      mediaKind: 'video',
+      noLoop: true,
+      source: 'ai_video',
+      note: '动态视频片段',
+    };
+  }
+  if (typeof clip === 'object') {
+    const p = String(clip.filePath || clip.videoPath || clip.path || '').trim();
+    if (!p || !fs.existsSync(p)) return null;
+    const sIdx = Number.isInteger(clip.shotIndex) ? clip.shotIndex : idx;
+    return {
+      ...clip,
+      shotIndex: sIdx,
+      shotNo: clip.shotNo || sIdx + 1,
+      path: p,
+      filePath: p,
+      mediaKind: 'video',
+      noLoop: clip.noLoop !== false,
+      source: clip.source || 'ai_video',
+      note: clip.note || '动态视频片段',
+    };
+  }
+  return null;
+}
+
+async function executeDataNode(node, sop, context, mappedInputs, fetchImpl = globalThis.fetch, extraOpts = {}) {
+  const ds = String(mappedInputs.dataSource || context.inputs?.dataSource || context.inputs?.adMetricsFile || '').trim();
+  const refFilm = String(mappedInputs.referenceFilm || context.inputs?.referenceFilm || '').trim();
+  const query = refFilm || context.inputs?.topic || context.inputs?.brandName || context.inputs?.projectTitle || context.inputs?.productName || context.inputs?.logline || '';
+  const forceLocal = Boolean(extraOpts.forceLocal);
+  const reportDataProgress = (label, current = 1, total = 1) => {
+    if (typeof extraOpts.onProgress !== 'function') return;
+    try {
+      extraOpts.onProgress({
+        current,
+        total,
+        percent: Math.round((current / Math.max(1, total)) * 100),
+        stage: 'data',
+        label,
+      });
+    } catch {}
+  };
+
+  if (!forceLocal && /^https?:\/\//i.test(ds)) {
+    reportDataProgress('正在抓取外部参考资料', 1, 1);
+    const isRichDocUrl = /(github\.com|feishu\.cn|larksuite\.com|notion\.so|notion\.site|yuque\.com)/i.test(ds)
+      || Boolean(extraOpts.captureWebPage && !/\.(json|csv|tsv)(?:\?|$)/i.test(ds));
+    if (isRichDocUrl) {
+      try {
+        const ingested = await contextIngest.ingestContextSource({
+          target: ds,
+          outDir: extraOpts.projectOutDir || '',
+          feishu: extraOpts.feishu || {},
+          captureWebPage: extraOpts.captureWebPage || null,
+          fetchImpl,
+        });
+        if (ingested && ingested.text) {
+          const lines = ingested.text.split(/\r?\n+/).filter(Boolean);
+          return {
+            sourceUrl: ds,
+            kind: ingested.kind,
+            title: ingested.title || ds,
+            rawSummary: ingested.text.slice(0, 12000),
+            painPoints: lines.slice(0, 8),
+            calibrationNotes: lines.slice(0, 6),
+            screenshots: ingested.screenshots || [],
+            praiseWords: [],
+          };
+        }
+      } catch (err) {
+        if (/(github\.com|feishu\.cn|larksuite\.com)/i.test(ds)) throw err;
+      }
+    }
+
+    const res = await fetchImpl(ds, {
+      method: 'GET',
+      headers: { Accept: 'application/json, text/plain, text/csv, text/html, */*' },
+      signal: AbortSignal.timeout(12000),
+    });
+    if (!res.ok) throw new Error(`外部数据抓取失败（HTTP ${res.status}）：${ds}`);
+    const contentType = String(res.headers.get('content-type') || '').toLowerCase();
+    const text = (await res.text()).slice(0, 256 * 1024);
+    if (contentType.includes('json') || text.trim().startsWith('{') || text.trim().startsWith('[')) {
+      const parsed = JSON.parse(text);
+      const list = Array.isArray(parsed) ? parsed : (parsed.items || parsed.data || parsed.reviews || [parsed]);
+      const items = Array.isArray(list) ? list.slice(0, 20) : [list];
+      const tips = items.slice(0, 5).map((x) => (typeof x === 'string' ? x : JSON.stringify(x)));
+      return {
+        sourceUrl: ds,
+        recordCount: items.length,
+        records: items,
+        painPoints: tips,
+        calibrationNotes: tips,
+        praiseWords: [],
+        rawSummary: text.slice(0, 600),
+      };
+    }
+    if (contentType.includes('html') || /^\s*<!doctype|^\s*<html/i.test(text)) {
+      const ingested = await contextIngest.ingestContextSource({
+        target: ds,
+        outDir: extraOpts.projectOutDir || '',
+        feishu: extraOpts.feishu || {},
+        captureWebPage: extraOpts.captureWebPage || null,
+        fetchImpl: async () => new Response(text, { status: 200, headers: { 'Content-Type': 'text/html' } }),
+      });
+      return {
+        sourceUrl: ds,
+        kind: ingested.kind,
+        title: ingested.title,
+        rawSummary: ingested.text.slice(0, 10000),
+        painPoints: ingested.text.split(/\n+/).slice(0, 6),
+        calibrationNotes: ingested.text.split(/\n+/).slice(0, 5),
+        screenshots: ingested.screenshots || [],
+        praiseWords: [],
+      };
+    }
+    const csv = parseCsvRows(text, 200);
+    const notes = summarizeAdMetrics(csv.rows, csv.headers);
+    return {
+      sourceUrl: ds,
+      headers: csv.headers,
+      recordCount: csv.rows.length,
+      rows: csv.rows,
+      painPoints: notes,
+      calibrationNotes: notes,
+      praiseWords: [],
+    };
+  }
+
+  if (!forceLocal && ds) {
+    const resolvedPath = path.resolve(ds);
+    if (!fs.existsSync(resolvedPath)) {
+      throw new Error(`找不到本地数据文件：${resolvedPath}`);
+    }
+    reportDataProgress(`正在解析本地资料：${path.basename(resolvedPath)}`, 1, 1);
+    const ext = path.extname(resolvedPath).toLowerCase();
+    if (['.docx', '.pptx', '.xlsx', '.pdf', '.md'].includes(ext) || fs.statSync(resolvedPath).isDirectory()) {
+      const ingested = await contextIngest.ingestContextSource({
+        target: resolvedPath,
+        outDir: extraOpts.projectOutDir || '',
+        captureWebPage: extraOpts.captureWebPage || null,
+        fetchImpl,
+      });
+      const lines = String(ingested.text || '').split(/\r?\n+/).filter(Boolean);
+      return {
+        filePath: resolvedPath,
+        kind: ingested.kind,
+        title: ingested.title,
+        rawSummary: String(ingested.text || '').slice(0, 15000),
+        painPoints: lines.slice(0, 8),
+        calibrationNotes: lines.slice(0, 6),
+        screenshots: ingested.screenshots || [],
+        praiseWords: [],
+      };
+    }
+    const stat = fs.statSync(resolvedPath);
+    if (stat.size > 5 * 1024 * 1024) {
+      throw new Error('本地数据文件超过 5MB，请先裁剪或分批读取。');
+    }
+    const content = contextIngest.decodeTextBuffer(fs.readFileSync(resolvedPath));
+    if (resolvedPath.toLowerCase().endsWith('.json')) {
+      const parsed = JSON.parse(content);
+      const list = Array.isArray(parsed) ? parsed : (parsed.items || parsed.data || [parsed]);
+      const items = Array.isArray(list) ? list.slice(0, 25) : [list];
+      const tips = items.slice(0, 5).map((x) => (typeof x === 'string' ? x : JSON.stringify(x)));
+      return {
+        filePath: resolvedPath,
+        recordCount: items.length,
+        records: items,
+        painPoints: tips,
+        calibrationNotes: tips,
+        praiseWords: [],
+      };
+    }
+    const csv = parseCsvRows(content, 200);
+    const notes = summarizeAdMetrics(csv.rows, csv.headers);
+    return {
+      filePath: resolvedPath,
+      headers: csv.headers,
+      recordCount: csv.rows.length,
+      rows: csv.rows,
+      painPoints: notes,
+      calibrationNotes: notes,
+      praiseWords: [],
+      sceneAnchor: csv.rows[0] ? Object.values(csv.rows[0]).join(' / ') : '',
+    };
+  }
+
+  const combinedContextText = `${query} ${sop?.meta?.name || ''} ${node?.title || ''} ${context.inputs?.topic || ''}`;
+  const wantsClassicMotif = Boolean(refFilm) || /洗脚|妈妈|筷子|献血|春运|公益|养老|乡村|留守/.test(combinedContextText);
+  if (wantsClassicMotif) {
+    const motif = findMotif(query);
+    return pickBySchema(node.outputSchema, {
+      matchedMotif: motif.title,
+      propAnchor: motif.propAnchor,
+      beatSheet: motif.beatSheet,
+      quotes: motif.quotes,
+      writingRule: motif.writingRule,
+      calibrationNotes: [
+        '暂未挂载历史投流数据表：已启用黄金前 3 秒留存结构（先出痛点或关键画面反差，再切产品或叙事主体）',
+        '可在右侧表单导入投流 CSV（含完播率/点击率/转化率）做精准校准',
+      ],
+      painPoints: [
+        `围绕「${context.inputs?.productName || query}」暂无外部评价表，建议导入买家评论或投流 CSV 获取真实痛点校准`,
+      ],
+      praiseWords: ['真实细节还原', '温和直击痛点'],
+      sceneAnchor: `真实生活切入 · 对标参考《${motif.title}》（${motif.propAnchor}）`,
+      avoidCliche: '忌喊口号、忌枯燥罗列参数',
+    });
+  }
+
+  // 只看用户自己填的主题：模板名、节点标题里常带「SOP」「工具」「工作流」等字样，拿来匹配会把无关项目误判成造物自家宣传片
+  const isZaowuOrOpenSource = /造物|zaowu/i.test(String(query || ''));
+  if (isZaowuOrOpenSource) {
+    const productFactNotes = [
+      '三栏创作 IDE：左侧专家画布（可视化 DAG 工作流编排与节点提示词修改）+ 中央造物 Agent + 右侧无限画布與 3D 导演台',
+      '关键人工卡点闭环：可在口播稿、视觉风格节点自动暂停审批，支持写明修改意见打回指定上游节点重做',
+      '极低成本直连：支持 Claude Code / OpenAI Codex / Google Gemini 官方 CLI 会员订阅免 Key 额度，以及 DeepSeek 等高性价比纯文本模型',
+      '本地离线可控制作：纯文本大模型可驱动本机 Chromium 逐帧渲染 1080P 代码动效与软件实操演示录屏 + 本机语音字幕合成，素材不出本机硬盘',
+      '开源可扩展架构：工作流明文 .sop.json 保存，支持魔法积木与热扩展插件，拒绝云端黑盒锁死',
+    ];
+    return pickBySchema(node.outputSchema, {
+      kind: 'product_workspace_facts',
+      title: '造物 ZaoWu 开源产品核心能力事实清单',
+      rawSummary: productFactNotes.join('\n'),
+      painPoints: [
+        '痛点：独立创作者制作产品片时文案、分镜、配音、剪辑工具分散，来回导入导出极易中断',
+        '痛点：云端闭源生成订阅昂贵、数据隐私不可控，且成片难以局部返工调整',
+      ],
+      calibrationNotes: productFactNotes,
+      praiseWords: ['三栏同屏联动', '人工卡点可打回', '本地 1080P 代码动效出片', '开源完全可控'],
+      sceneAnchor: '真实现场软件三栏工作台录屏 + 开源工作流 JSON 与节点实时亮灯',
+      avoidCliche: '禁止杜撰未经核验的 Star 数、下载量或虚假第三方评测榜单',
+    });
+  }
+
+  return pickBySchema(node.outputSchema, {
+    kind: 'general_research_brief',
+    title: String(query || '视频创作资料').slice(0, 48),
+    rawSummary: `围绕「${query || '核心主题'}」提炼核心场景与受众痛点。暂未挂载外部资料源，已启用前 3 秒痛点切入 -> 核心演示 -> 行动号召结构。`,
+    painPoints: [`围绕「${query}」的前 3 秒痛点场景切入与解决对比`],
+    calibrationNotes: ['前 3 秒抛出具体使用瓶颈', '中段用可看可证的操作/画面建立信任', '结尾给出明确下一步行动'],
+    praiseWords: ['真实细节', '结构清晰', '直接给结果'],
+    sceneAnchor: `聚焦「${String(query || '核心主题').slice(0, 24)}」的真实交互或场景切片`,
+    avoidCliche: '忌空泛概念词与无证据夸大数值',
+  });
+}
+
+/** 多轮引导式对话导演：无资料时追问并给快捷回答胶囊；有资料直接整理开拍参数 */
+async function assistDirectorBrief({
+  sop,
+  userMessage,
+  currentInputs = {},
+  history = [],
+  providerConfig = {},
+  fetchImpl = globalThis.fetch,
+}) {
+  const msg = String(userMessage || '').trim();
+  if (!msg) throw new Error('请先输入你的创作想法或需求。');
+
+  const inputDefs = Array.isArray(sop?.inputs) ? sop.inputs : [];
+  const hasLiveLlm = Boolean(
+    providerConfig.llmModel
+    && (providerConfig.baseUrl || cliBridge.parseCliTarget(providerConfig.baseUrl, providerConfig.llmModel, providerConfig.apiProtocol))
+  );
+
+  if (hasLiveLlm) {
+    const schemaHint = inputDefs.map((f) => ({
+      key: f.key,
+      label: f.label,
+      type: f.type,
+      options: f.options || undefined,
+      currentValue: currentInputs[f.key] ?? f.defaultValue ?? '',
+    }));
+    const sys = [
+      '你是开源创作软件「造物 ZaoWu」的金牌引导导演。',
+      '若用户脑中只有模糊点子、没有资料，请在 2 句之内友善引导追问关键缺失维度（如目标受众、情绪调性或时长），同时提供 2–3 个极简快捷选项供用户直接点击回复；如果核心参数已清晰，则提示用户可直接点击「开始创作并生成成片」。',
+      '必须只输出合法 JSON 对象：',
+      '{ "reply": "中文导演引导语", "extractedInputs": { ...对应表单 key }, "quickReplies": ["选项1", "选项2"], "readyToShoot": true/false }',
+    ].join('\n');
+    const recent = (Array.isArray(history) ? history : []).slice(-4).map((m) => `${m.role === 'user' ? '用户' : '导演'}：${m.text}`).join('\n');
+    const usr = `当前工作流：${sop?.meta?.name || ''}\n参数定义：\n${JSON.stringify(schemaHint, null, 2)}\n\n近期对话：\n${recent || '（首轮对话）'}\n\n用户最新消息：${msg}`;
+
+    const res = await callChatCompletion({
+      baseUrl: providerConfig.baseUrl,
+      apiKey: providerConfig.apiKey || '',
+      model: providerConfig.llmModel,
+      apiProtocol: providerConfig.apiProtocol || 'auto',
+      customChatPath: providerConfig.customChatPath || '',
+      customHeaders: providerConfig.customHeaders || '',
+      sessionKey: `brief_${sop?.meta?.id || 'default'}`,
+      systemPrompt: sys,
+      userPrompt: usr,
+      expectJson: true,
+      fetchImpl: wrapFastStopFetch(fetchImpl),
+    });
+    const protocolLabel = `${PROTOCOL_LABELS[res.protocolUsed] || res.protocolUsed || ''}${res.streamUsed ? ' · SSE' : ''}`.trim();
+
+    const parsed = extractJsonObject(res.content);
+    if (parsed && typeof parsed === 'object') {
+      const nextInputs = { ...currentInputs };
+      const extracted = parsed.extractedInputs && typeof parsed.extractedInputs === 'object' ? parsed.extractedInputs : {};
+      inputDefs.forEach((f) => {
+        if (extracted[f.key] !== undefined && String(extracted[f.key]).trim() !== '') {
+          nextInputs[f.key] = String(extracted[f.key]).trim();
+        }
+      });
+      return {
+        modeUsed: 'live',
+        modelUsed: res.modelUsed,
+        protocolLabel,
+        reply: parsed.reply || '参数已整理完成，确认无误即可直接启动创作生成成片。',
+        extractedInputs: nextInputs,
+        quickReplies: Array.isArray(parsed.quickReplies) ? parsed.quickReplies.slice(0, 3) : [],
+        readyToShoot: parsed.readyToShoot !== false,
+      };
+    }
+    return {
+      modeUsed: 'live',
+      modelUsed: res.modelUsed,
+      protocolLabel,
+      reply: stripReasoningTags(res.content) || '已完成梳理。',
+      extractedInputs: { ...currentInputs },
+      quickReplies: [],
+      readyToShoot: true,
+    };
+  }
+
+  // 本地免模型智能多轮引导（帮助零基础创作者理清 3 个要素再开拍）
+  const nextInputs = { ...currentInputs };
+  inputDefs.forEach((f) => {
+    if (nextInputs[f.key] === undefined) nextInputs[f.key] = f.defaultValue || '';
+  });
+
+  const mainKey = inputDefs[0]?.key;
+  const isFollowUpReply = /^(风格|时长|受众|直接|确认|温暖|节奏|30秒|60秒|15秒)/.test(msg) || (history && history.length >= 2);
+
+  if (mainKey && !isFollowUpReply) {
+    nextInputs[mainKey] = msg.length > 60 ? msg.slice(0, 60) : msg;
+  }
+  if (/15\s*秒/.test(msg) && nextInputs.durationSec !== undefined) nextInputs.durationSec = '15 秒（4 镜头）';
+  else if (/60\s*秒/.test(msg) && nextInputs.durationSec !== undefined) nextInputs.durationSec = '60 秒（10 镜头）';
+  else if (/30\s*秒/.test(msg) && nextInputs.durationSec !== undefined) nextInputs.durationSec = '30 秒（6 镜头）';
+
+  if (/筷子/.test(msg) && nextInputs.referenceFilm !== undefined) nextInputs.referenceFilm = '筷子篇（2014）';
+  else if (/献血|谢谢/.test(msg) && nextInputs.referenceFilm !== undefined) nextInputs.referenceFilm = '我不认识你，但我谢谢你';
+  else if (/洗脚|妈妈/.test(msg) && nextInputs.referenceFilm !== undefined) nextInputs.referenceFilm = '妈妈，洗脚（1999）';
+
+  if (/竖屏|9:16/.test(msg) && nextInputs.ratio !== undefined) {
+    const opt = (inputDefs.find((f) => f.key === 'ratio')?.options || []).find((o) => o.includes('9:16'));
+    if (opt) nextInputs.ratio = opt;
+  }
+
+  if (nextInputs.audience !== undefined) {
+    if (/老人|父母|农村|留守/.test(msg)) nextInputs.audience = '中老年群体与异地牵挂的家人';
+    else if (/学生|校园|老师/.test(msg)) nextInputs.audience = '高校及中小学师生';
+    else if (/年轻|上班族|女性|宝妈/.test(msg)) nextInputs.audience = '年轻上班族与城市家庭用户';
+  }
+  if (nextInputs.extraNote !== undefined && /温暖|克制|反差|痛点|不要|避免/.test(msg)) {
+    nextInputs.extraNote = msg;
+  }
+
+  const turnCount = (history || []).filter((m) => m.role === 'user').length;
+  if (turnCount === 0 && !/30\s*秒|60\s*秒|15\s*秒/.test(msg)) {
+    return {
+      modeUsed: 'local_guide',
+      modelUsed: '本地引导向导',
+      reply: `明白！你想做「${nextInputs[mainKey] || msg}」。再确认一个小问题就能拍：你偏爱哪种节奏与时长？`,
+      extractedInputs: nextInputs,
+      quickReplies: [
+        '30 秒，温暖克制日常感（推荐）',
+        '60 秒，强细节故事代入感',
+        '15 秒，直接点题高节奏',
+      ],
+      readyToShoot: false,
+    };
+  }
+
+  return {
+    modeUsed: 'local_guide',
+    modelUsed: '本地引导向导',
+    reply: `方案已齐全！将围绕「${nextInputs[mainKey] || ''}」分步生成剧本、画面分镜、中文配音并合成 1080P 成片。点下方蓝色按钮即可开拍！`,
+    extractedInputs: nextInputs,
+    quickReplies: [],
+    readyToShoot: true,
+  };
+}
+
+/** 内部单节点真实执行调度（含 M3 生图 / 视频 / 配音 / FFmpeg 合成 MP4 与分镜级子进度上报） */
+async function runNodeStep({
+  node,
+  sop,
+  context,
+  projectOutDir,
+  providerConfig = {},
+  ffmpegInfo = { ok: false, ffmpegPath: '', ffprobePath: '' },
+  renderHtmlToPng,
+  captureWebPage,
+  captureAnimationFrames,
+  captureAppScreenshot,
+  feishuConfig,
+  forceLocalNodeIds = [],
+  skipVideoFallback = false,
+  nodePromptOverrides = {},
+  approvedShotAssets = null,
+  redoShots = null,
+  sessionObj = null,
+  BrowserWindow = null,
+  videoGenerator = null,
+  imageGenerator = null,
+  onProgress = null,
+  fetchImpl = globalThis.fetch,
+  abortSignal = null,
+  signal = null,
+}) {
+  const effectiveSignal = abortSignal || signal || null;
+  throwIfAborted(effectiveSignal);
+
+  const emitProgress = (current, total, label, stage = node?.kind || 'step') => {
+    if (typeof onProgress !== 'function') return;
+    const safeTotal = Math.max(1, Number(total) || 1);
+    const safeCurrent = Math.max(0, Math.min(safeTotal, Number(current) || 0));
+    const percent = Math.max(0, Math.min(100, Math.round((safeCurrent / safeTotal) * 100)));
+    try {
+      onProgress({
+        current: safeCurrent,
+        total: safeTotal,
+        percent,
+        stage,
+        label: String(label || ''),
+      });
+    } catch {}
+  };
+
+  const mappedInputs = safeResolveNodeInputs(node, context);
+  const ratioStr = String(mappedInputs.ratio || mappedInputs.aspectRatio || context.inputs?.ratio || context.inputs?.aspectRatio || '');
+  const isVertical = /9\s*[:：]\s*16|3\s*[:：]\s*4|2\s*[:：]\s*3|竖/.test(ratioStr);
+  const matchedRatioToken = /\b(16:9|9:16|1:1|3:4|4:3|2:3|3:2)\b/.exec(ratioStr)?.[1] || '';
+  const resolvedAspectRatio = matchedRatioToken || (isVertical ? '9:16' : '16:9');
+  const resolvedImageResolution = String(node.resolution || mappedInputs.resolution || context.inputs?.resolution || '').trim();
+  const projectTitle = context.inputs?.projectTitle || context.inputs?.topic || context.inputs?.brandName || sop.meta?.name || '造物成片';
+  const isForcedLocal = Array.isArray(forceLocalNodeIds) && forceLocalNodeIds.includes(node.id);
+  const extraPromptOverride = String(nodePromptOverrides?.[node.id] || '').trim();
+
+  if (node.kind === 'data') {
+    const dataOut = await executeDataNode(node, sop, context, mappedInputs, fetchImpl, {
+      projectOutDir,
+      captureWebPage,
+      feishu: feishuConfig,
+      forceLocal: isForcedLocal,
+      onProgress: (prog) => emitProgress(prog?.current || 1, prog?.total || 1, prog?.label || '正在整理参考资料', 'data'),
+      abortSignal: effectiveSignal,
+    });
+    if (isForcedLocal && dataOut && typeof dataOut === 'object') {
+      return { ...dataOut, _placeholder: true, fallbackMode: 'local_data_fallback' };
+    }
+    return dataOut;
+  }
+
+  // LLM / 思考撰写节点；输入节点与审核节点只有显式挂了 llm 槽位才调用模型，否则走本地确定性逻辑
+  const hasLiveLlm = !isForcedLocal && Boolean(
+    providerConfig.llmModel
+    && (providerConfig.baseUrl || cliBridge.parseCliTarget(providerConfig.baseUrl, providerConfig.llmModel, providerConfig.apiProtocol))
+  );
+  const usesLlm = node.kind === 'llm' || ((node.kind === 'review' || node.kind === 'input') && node.slot === 'llm');
+  if (usesLlm && hasLiveLlm) {
+    emitProgress(1, 1, `正在生成「${node.title || node.id}」内容`, 'llm');
+    const renderedSystem = safeInterpolate(node.systemPrompt || '请根据上下文完成创作任务。', context);
+    const schemaFields = (node.outputSchema || []).map((f) => `- "${f.key}" (${f.type || 'string'}): ${f.label || f.key}`).join('\n');
+    const rejInfo = context.__nodeRejectionNotes?.[node.id];
+    const prevDraft = context.__rejectedPrevOutputs?.[node.id];
+    const cleanPrevDraft = prevDraft ? stripInternalFields(prevDraft) : null;
+    const activeRejectionNote = rejInfo?.note || context.inputs?.__reviewRejectionNote || '';
+
+    const systemPrompt = [
+      renderedSystem,
+      extraPromptOverride ? `\n【用户补充修改要求】\n${extraPromptOverride}` : '',
+      '',
+      '【输出格式要求】',
+      '必须严格输出一个合法 JSON 对象，字段名与含义如下：',
+      schemaFields || '- "result" (string): 本环节输出正文',
+    ].filter(Boolean).join('\n');
+
+    const rejectionBlock = activeRejectionNote
+      ? [
+          `【人工审核驳回重做指令（第 ${rejInfo?.attempt || 1} 次返工 · 最高优先级）】`,
+          rejInfo?.fromTitle ? `审核卡点「${rejInfo.fromTitle}」退回了本环节的上一版产出，站长明确修改要求如下：` : '站长审核后退回重做，明确修改要求如下：',
+          `"${activeRejectionNote}"`,
+          cleanPrevDraft ? `上一版被退回的原稿如下（请务必在此基础上严格按上述意见修改完善，例如延长时长、增加分镜或深化产品优势）：\n${JSON.stringify(cleanPrevDraft, null, 2)}` : '',
+        ].filter(Boolean).join('\n')
+      : '';
+
+    const cleanInputsForPrompt = stripInternalFields(context.inputs || {});
+    const userPrompt = [
+      rejectionBlock,
+      extraPromptOverride ? `【本次重跑补充指令】\n${extraPromptOverride}` : '',
+      `当前环节：${node.title}`,
+      `工作流输入参数：\n${JSON.stringify(cleanInputsForPrompt, null, 2)}`,
+      `本环节直接引用参数：\n${JSON.stringify(mappedInputs, null, 2)}`,
+    ].filter(Boolean).join('\n\n');
+
+    const res = await callChatCompletion({
+      baseUrl: providerConfig.baseUrl,
+      apiKey: providerConfig.apiKey || '',
+      model: providerConfig.llmModel,
+      apiProtocol: providerConfig.apiProtocol || 'auto',
+      customChatPath: providerConfig.customChatPath || '',
+      customHeaders: providerConfig.customHeaders || '',
+      sessionKey: `node_${sop?.meta?.id || 'default'}_${projectTitle}`,
+      systemPrompt,
+      userPrompt,
+      expectJson: true,
+      abortSignal: effectiveSignal,
+      fetchImpl: wrapFastStopFetch(fetchImpl),
+    });
+    const parsed = extractJsonObject(res.content);
+    let llmOut;
+    if (parsed && typeof parsed === 'object') {
+      llmOut = parsed;
+      if (Array.isArray(llmOut.shots) && llmOut.shots.length > 0) {
+        llmOut.shots = normalizeShotsList(llmOut.shots, typeof llmOut.voScript === 'string' ? llmOut.voScript : '');
+      }
+    } else {
+      const schemaList = node.outputSchema || [];
+      const onlyTextField = schemaList.length <= 1 && !/array|object/i.test(String(schemaList[0]?.type || 'string'));
+      if (!onlyTextField) {
+        // 多字段或数组字段解析不出来时必须报错：把整段文本塞进第一个字段会让下游拿到错误类型，最后静默用模板造片
+        throw new Error(`「${node.title}」的模型回复不是合法 JSON，无法取出字段：${schemaList.map((f) => f.key).join('、')}。请从该环节重跑，或换用更稳定的文本模型。`);
+      }
+      llmOut = { [schemaList[0]?.key || 'result']: res.content };
+    }
+    return attachStylePreviewsIfNeeded(llmOut, context, sop, projectTitle, projectOutDir, renderHtmlToPng);
+  }
+
+  if (node.kind === 'input') {
+    return buildStructuredTextOutput(node, sop, context);
+  }
+
+  if (node.kind === 'review') {
+    const upstreamPayload = resolveUpstreamReviewPayload(node, sop, context);
+    if (upstreamPayload) {
+      return attachStylePreviewsIfNeeded(upstreamPayload, context, sop, projectTitle, projectOutDir, renderHtmlToPng);
+    }
+  }
+
+  if (node.kind === 'llm') {
+    const built = buildStructuredTextOutput(node, sop, context);
+    return attachStylePreviewsIfNeeded(built, context, sop, projectTitle, projectOutDir, renderHtmlToPng);
+  }
+
+  // Image 节点（U302 & X04 + U303 + AG13）：三段式拼接提示词 + 参考图收集 + 逐镜确认复用 + 透传 sessionObj/BrowserWindow
+  if (node.kind === 'image') {
+    const mappedShots = Array.isArray(mappedInputs.shots) && mappedInputs.shots.length > 0 ? mappedInputs.shots : [];
+    const upstreamShots = mappedShots.length > 0 ? mappedShots : findArrayInContext(context, 'shots', sop);
+    const mappedCharacters = Array.isArray(mappedInputs.characters) && mappedInputs.characters.length > 0 ? mappedInputs.characters : [];
+
+    const characterSetting = formatSettingText(
+      mappedInputs.characterBible
+      || resolveFromContext(context, 'characterBible', sop)
+      || (mappedCharacters.length > 0 ? mappedCharacters : '')
+      || resolveFromContext(context, 'assetBible', sop)
+      || ''
+    );
+    const sceneSetting = formatSettingText(
+      mappedInputs.sceneBible
+      || resolveFromContext(context, 'sceneBible', sop)
+      || resolveFromContext(context, 'globalStyle', sop)
+      || mappedInputs.styleBible
+      || resolveFromContext(context, 'styleBible', sop)
+      || ''
+    );
+    const refImagePaths = collectRefImagePaths(node, sop, context, mappedInputs);
+
+    let shotsForVisual;
+    if (upstreamShots.length > 0) {
+      shotsForVisual = normalizeShotsList(upstreamShots, resolveFromContext(context, 'voScript', sop));
+    } else if (mappedCharacters.length > 0) {
+      shotsForVisual = mappedCharacters.map((ch, idx) => ({
+        shotNo: idx + 1,
+        shotType: '角色定妆图',
+        durationSec: 4,
+        visualPrompt: formatSettingText(ch) || `${projectTitle} 角色 ${idx + 1} 定妆图`,
+        narration: '',
+      }));
+    } else {
+      const basePrompt = formatSettingText(mappedInputs.turnaroundPrompt || mappedInputs.keyVisualPrompt || characterSetting || sceneSetting)
+        || `${projectTitle} 视觉参考`;
+      shotsForVisual = [{
+        shotNo: 1,
+        shotType: '视觉设定图',
+        durationSec: 4,
+        visualPrompt: basePrompt,
+        narration: '',
+      }];
+    }
+
+    const framesDir = path.join(projectOutDir, 'frames');
+    fs.mkdirSync(framesDir, { recursive: true });
+    const assetFolder = context.inputs?.assetFolder || mappedInputs.assetFolder || '';
+    const localAssets = mediaGen.scanAssetFolder(assetFolder);
+    const targetImageModel = String(node.imageModel || providerConfig.imageModel || '').trim();
+    const imgBaseUrl = providerConfig.imageBaseUrl || providerConfig.baseUrl || '';
+    const imgApiKey = providerConfig.imageApiKey !== undefined ? providerConfig.imageApiKey : (providerConfig.apiKey || '');
+    const imgCustomHeaders = providerConfig.imageCustomHeaders !== undefined ? providerConfig.imageCustomHeaders : (providerConfig.customHeaders || '');
+    const useRemoteImg = !isForcedLocal && Boolean(targetImageModel && imgBaseUrl);
+    const aspectRatio = resolvedAspectRatio;
+    const { approvedMap, redoMap } = extractShotRedoState(node, context, approvedShotAssets, redoShots);
+
+    const visualFrames = [];
+    const shotAssets = [];
+    let hasAnyPlaceholder = false;
+
+    for (let i = 0; i < shotsForVisual.length; i++) {
+      throwIfAborted(effectiveSignal);
+      const shot = normalizeShot(shotsForVisual[i], i, shotsForVisual.length);
+      const no = String(shot.shotNo || i + 1).padStart(2, '0');
+      const redoInfo = redoMap.get(i);
+      const shotVisualRaw = String(redoInfo?.prompt || shot.visualPrompt || shot.action || shot.narration || '').trim();
+
+      const promptParts = [];
+      if (characterSetting) promptParts.push(`角色设定：${characterSetting}`);
+      if (sceneSetting) promptParts.push(`场景设定：${sceneSetting}`);
+      if (shotVisualRaw) promptParts.push(`本镜画面：${shotVisualRaw}`);
+      if (redoInfo?.note) promptParts.push(`修改要求：${redoInfo.note}`);
+      if (extraPromptOverride) promptParts.push(`补充指令：${extraPromptOverride}`);
+      const composedPrompt = promptParts.join('；') || `${projectTitle} 镜 ${no}`;
+
+      // U303: 已确认且不在 redoShots 中的镜头直接复用，不重复调用生图
+      if (!redoInfo && approvedMap.has(i)) {
+        emitProgress(i + 1, shotsForVisual.length, `第 ${i + 1}/${shotsForVisual.length} 镜复用已确认画面`, 'image');
+        const reused = approvedMap.get(i);
+        const fp = reused.filePath || reused.path;
+        const isPh = Boolean(reused.isPlaceholder || reused._placeholder);
+        if (isPh) hasAnyPlaceholder = true;
+        visualFrames.push({
+          shotNo: shot.shotNo || i + 1,
+          shotIndex: i,
+          path: fp,
+          filePath: fp,
+          mediaKind: 'image',
+          source: reused.source || 'approved_reuse',
+          note: reused.note || '复用已确认镜头',
+          prompt: reused.prompt || composedPrompt,
+          ...(isPh ? { isPlaceholder: true, _placeholder: true } : { isPlaceholder: false }),
+        });
+        shotAssets.push({
+          shotIndex: i,
+          shotNo: shot.shotNo || i + 1,
+          filePath: fp,
+          path: fp,
+          status: 'approved',
+          prompt: reused.prompt || composedPrompt,
+          isPlaceholder: isPh,
+          ...(isPh ? { _placeholder: true } : {}),
+        });
+        continue;
+      }
+
+      emitProgress(i + 1, shotsForVisual.length, `第 ${i + 1}/${shotsForVisual.length} 镜生成中`, 'image');
+
+      // 1. 支持外部注入 imageGenerator（测试桩或扩展生图器；若用户主动选择本机保底则跳过外部生成器）
+      if (!isForcedLocal && typeof imageGenerator === 'function') {
+        const outPng = path.join(framesDir, `shot-${no}.png`);
+        const genRes = await imageGenerator({
+          shot,
+          shotIndex: i,
+          shotNo: shot.shotNo || i + 1,
+          prompt: composedPrompt,
+          refImagePaths,
+          outPngPath: outPng,
+          outPath: outPng,
+          isVertical,
+          aspectRatio,
+          providerConfig,
+          sessionObj,
+          BrowserWindow,
+          signal: effectiveSignal,
+          abortSignal: effectiveSignal,
+        });
+        throwIfAborted(effectiveSignal);
+        const generatedPath = typeof genRes === 'string'
+          ? genRes
+          : String(genRes?.filePath || genRes?.path || genRes?.imagePath || outPng);
+        const isPh = Boolean(genRes && typeof genRes === 'object' && (genRes.isPlaceholder || genRes._placeholder));
+        if (isPh) hasAnyPlaceholder = true;
+        visualFrames.push({
+          shotNo: shot.shotNo || i + 1,
+          shotIndex: i,
+          path: generatedPath,
+          filePath: generatedPath,
+          mediaKind: 'image',
+          source: (genRes && typeof genRes === 'object' && genRes.source) || 'ai_image',
+          note: (genRes && typeof genRes === 'object' && genRes.note) || 'AI 生图',
+          prompt: composedPrompt,
+          ...(isPh ? { isPlaceholder: true, _placeholder: true } : { isPlaceholder: false }),
+        });
+        shotAssets.push({
+          shotIndex: i,
+          shotNo: shot.shotNo || i + 1,
+          filePath: generatedPath,
+          path: generatedPath,
+          status: 'generated',
+          prompt: composedPrompt,
+          isPlaceholder: isPh,
+          ...(isPh ? { _placeholder: true } : {}),
+        });
+        continue;
+      }
+
+      // 2. 优先复用本地实拍素材文件夹
+      if (localAssets[i]) {
+        const fp = localAssets[i].fullPath;
+        visualFrames.push({
+          shotNo: shot.shotNo || i + 1,
+          shotIndex: i,
+          path: fp,
+          filePath: fp,
+          mediaKind: localAssets[i].kind,
+          source: 'local_asset',
+          note: `本地素材：${localAssets[i].fileName}`,
+          prompt: composedPrompt,
+          isPlaceholder: false,
+        });
+        shotAssets.push({
+          shotIndex: i,
+          shotNo: shot.shotNo || i + 1,
+          filePath: fp,
+          path: fp,
+          status: 'generated',
+          prompt: composedPrompt,
+          isPlaceholder: false,
+        });
+        continue;
+      }
+
+      // 3. 调用远程或网页会员生图模型（透传 refImagePaths / sessionObj / BrowserWindow / signal）
+      if (useRemoteImg) {
+        const aiPng = path.join(framesDir, `shot-${no}.png`);
+        try {
+          const outFile = await mediaGen.callImageGeneration({
+            baseUrl: imgBaseUrl,
+            apiKey: imgApiKey,
+            customHeaders: imgCustomHeaders,
+            model: targetImageModel,
+            prompt: composedPrompt,
+            refImagePaths,
+            outPngPath: aiPng,
+            isVertical,
+            aspectRatio,
+            resolution: resolvedImageResolution,
+            userDataDir: providerConfig.userDataDir || '',
+            providerId: providerConfig.imageProviderId || providerConfig.providerId || '',
+            signal: effectiveSignal,
+            fetchImpl,
+          });
+          throwIfAborted(effectiveSignal);
+          const finalFile = outFile || aiPng;
+          visualFrames.push({
+            shotNo: shot.shotNo || i + 1,
+            shotIndex: i,
+            path: finalFile,
+            filePath: finalFile,
+            mediaKind: 'image',
+            source: 'ai_image',
+            note: `AI 生图：${targetImageModel}`,
+            prompt: composedPrompt,
+            isPlaceholder: false,
+          });
+          shotAssets.push({
+            shotIndex: i,
+            shotNo: shot.shotNo || i + 1,
+            filePath: finalFile,
+            path: finalFile,
+            status: 'generated',
+            prompt: composedPrompt,
+            isPlaceholder: false,
+          });
+          continue;
+        } catch (imgErr) {
+          if (effectiveSignal && effectiveSignal.aborted) throw imgErr;
+          // 远程生图超时或失败时回退至本地分镜预演帧（显式标记占位）
+        }
+      }
+
+      // 4. 本地高分辨率中文分镜预演帧占位兜底
+      const framePath = path.join(framesDir, `frame-${no}.png`);
+      if (typeof renderHtmlToPng === 'function') {
+        const html = mediaGen.buildStoryboardHtml({
+          shot: { ...shot, visualPrompt: composedPrompt },
+          index: i,
+          total: shotsForVisual.length,
+          projectTitle,
+          isVertical,
+        });
+        await renderHtmlToPng(html, framePath, isVertical ? 1080 : 1920, isVertical ? 1920 : 1080);
+      } else {
+        fs.writeFileSync(framePath, '');
+      }
+      hasAnyPlaceholder = true;
+      visualFrames.push({
+        shotNo: shot.shotNo || i + 1,
+        shotIndex: i,
+        path: framePath,
+        filePath: framePath,
+        mediaKind: 'image',
+        source: 'storyboard_frame',
+        note: '分镜动态预演帧（本地占位）',
+        prompt: composedPrompt,
+        isPlaceholder: true,
+        _placeholder: true,
+      });
+      shotAssets.push({
+        shotIndex: i,
+        shotNo: shot.shotNo || i + 1,
+        filePath: framePath,
+        path: framePath,
+        status: 'generated',
+        prompt: composedPrompt,
+        isPlaceholder: true,
+        _placeholder: true,
+      });
+    }
+
+    const firstPrompt = shotAssets[0]?.prompt || shotsForVisual[0]?.visualPrompt || '';
+    return {
+      visualFrames,
+      imagePaths: visualFrames.map((f) => f.filePath || f.path),
+      shotAssets,
+      refImagePaths,
+      characterBible: characterSetting,
+      sceneBible: sceneSetting,
+      turnaroundPrompt: firstPrompt,
+      keyVisualPrompt: firstPrompt,
+      styleBible: sceneSetting,
+      ...(hasAnyPlaceholder ? { _placeholder: true } : {}),
+    };
+  }
+
+  // Video 节点（U301 + U303）：按分镜列表真正调用视频生成，输出 videoClips 与 shotAssets
+  if (node.kind === 'video') {
+    const mappedShots = Array.isArray(mappedInputs.shots) && mappedInputs.shots.length > 0 ? mappedInputs.shots : [];
+    let shots = mappedShots.length > 0 ? mappedShots : findArrayInContext(context, 'shots', sop);
+    if (shots.length === 0) {
+      shots = parseScriptLinesToShots(context.inputs?.scriptText, projectTitle);
+    }
+    const mappedFrames = Array.isArray(mappedInputs.visualFrames) && mappedInputs.visualFrames.length > 0 ? mappedInputs.visualFrames : [];
+    const upstreamFrames = mappedFrames.length > 0 ? mappedFrames : findArrayInContext(context, 'visualFrames', sop);
+    if (shots.length === 0 && upstreamFrames.length > 0) {
+      shots = upstreamFrames.map((f, idx) => ({
+        shotNo: f?.shotNo || idx + 1,
+        shotType: '动态镜头',
+        durationSec: 4,
+        visualPrompt: f?.prompt || f?.note || `${projectTitle} 镜头 ${idx + 1}`,
+        narration: '',
+      }));
+    }
+    if (shots.length === 0) {
+      shots = buildStructuredTextOutput({ id: 'fallback', title: '分镜', kind: 'llm', outputSchema: [{ key: 'shots' }] }, sop, context).shots;
+    }
+    shots = normalizeShotsList(shots, resolveFromContext(context, 'voScript', sop));
+
+    const targetVideoModel = String(node.videoModel || providerConfig?.videoModel || '').trim();
+    const vidBaseUrl = providerConfig?.videoBaseUrl || providerConfig?.baseUrl || '';
+    const vidApiKey = providerConfig?.videoApiKey !== undefined ? providerConfig.videoApiKey : (providerConfig?.apiKey || '');
+    const vidCustomHeaders = providerConfig?.videoCustomHeaders !== undefined ? providerConfig.videoCustomHeaders : (providerConfig?.customHeaders || '');
+    const hasConfiguredVideoModel = Boolean(targetVideoModel && vidBaseUrl);
+    const hasCustomGenerator = typeof videoGenerator === 'function';
+    const shouldFallbackLocalVideo = Boolean(isForcedLocal || skipVideoFallback);
+
+    if (shouldFallbackLocalVideo) {
+      emitProgress(shots.length, shots.length, '已切换本机动态分镜预演继续', 'video');
+      const placeholderAssets = shots.map((s, idx) => {
+        const fp = String(upstreamFrames[idx]?.filePath || upstreamFrames[idx]?.path || '');
+        return {
+          shotIndex: idx,
+          shotNo: s.shotNo || idx + 1,
+          filePath: fp,
+          path: fp,
+          status: 'generated',
+          prompt: String(s.visualPrompt || s.narration || '').trim(),
+          isPlaceholder: true,
+          _placeholder: true,
+        };
+      });
+      return {
+        videoClips: [],
+        videoPaths: [],
+        shotAssets: placeholderAssets,
+        skippedVideoGen: true,
+        fallbackMode: 'local_storyboard_motion',
+        _placeholder: true,
+        placeholderReason: '已选择改用本机动态预演保底引擎继续，将沿用分镜画面合成 1080P 有声成片',
+      };
+    }
+
+    if (!hasCustomGenerator && !hasConfiguredVideoModel) {
+      const noModelErr = new Error('未配置视频模型：请前往「设置 -> 模型中心」配置视频模型，或选择降级跳过视频生成改用本机动态分镜预演合成。');
+      noModelErr.code = 'NO_VIDEO_MODEL';
+      throw noModelErr;
+    }
+
+    const videosDir = path.join(projectOutDir, 'videos');
+    fs.mkdirSync(videosDir, { recursive: true });
+    const aspectRatio = resolvedAspectRatio;
+    const characterSetting = formatSettingText(
+      mappedInputs.characterBible || resolveFromContext(context, 'characterBible', sop) || ''
+    );
+    const sceneSetting = formatSettingText(
+      mappedInputs.sceneBible || resolveFromContext(context, 'sceneBible', sop) || ''
+    );
+    const { approvedMap, redoMap } = extractShotRedoState(node, context, approvedShotAssets, redoShots);
+
+    const videoClips = [];
+    const shotAssets = [];
+    let hasAnyPlaceholder = false;
+
+    for (let i = 0; i < shots.length; i++) {
+      throwIfAborted(effectiveSignal);
+      const shot = normalizeShot(shots[i], i, shots.length);
+      const no = String(shot.shotNo || i + 1).padStart(2, '0');
+      const redoInfo = redoMap.get(i);
+      const frameCandidate = upstreamFrames[i];
+      const rawFramePath = String(frameCandidate?.filePath || frameCandidate?.path || '').trim();
+      const sourceImagePath = rawFramePath && fs.existsSync(rawFramePath) ? rawFramePath : '';
+
+      const promptParts = [];
+      if (characterSetting) promptParts.push(`角色设定：${characterSetting}`);
+      if (sceneSetting) promptParts.push(`场景设定：${sceneSetting}`);
+      const baseShotDesc = String(redoInfo?.prompt || shot.visualPrompt || shot.action || shot.narration || '').trim();
+      if (baseShotDesc) promptParts.push(`本镜画面：${baseShotDesc}`);
+      if (shot.camera) promptParts.push(`运镜：${shot.camera}`);
+      if (redoInfo?.note) promptParts.push(`修改要求：${redoInfo.note}`);
+      if (extraPromptOverride) promptParts.push(`补充指令：${extraPromptOverride}`);
+      const shotPrompt = promptParts.join('；') || `${projectTitle} 镜头 ${no}`;
+
+      // U303: 跳过已确认且未指定重做的视频镜头
+      if (!redoInfo && approvedMap.has(i)) {
+        emitProgress(i + 1, shots.length, `第 ${i + 1}/${shots.length} 镜复用已确认视频`, 'video');
+        const reused = approvedMap.get(i);
+        const fp = reused.filePath || reused.path;
+        const isPh = Boolean(reused.isPlaceholder || reused._placeholder);
+        if (isPh) hasAnyPlaceholder = true;
+        videoClips.push({
+          shotIndex: i,
+          shotNo: shot.shotNo || i + 1,
+          path: fp,
+          filePath: fp,
+          mediaKind: 'video',
+          noLoop: true,
+          durationSec: Number(reused.durationSec || shot.durationSec || 4),
+          source: reused.source || 'approved_reuse',
+          prompt: reused.prompt || shotPrompt,
+          note: reused.note || '复用已确认视频镜头',
+          ...(isPh ? { isPlaceholder: true, _placeholder: true } : { isPlaceholder: false }),
+        });
+        shotAssets.push({
+          shotIndex: i,
+          shotNo: shot.shotNo || i + 1,
+          filePath: fp,
+          path: fp,
+          status: 'approved',
+          prompt: reused.prompt || shotPrompt,
+          isPlaceholder: isPh,
+          ...(isPh ? { _placeholder: true } : {}),
+        });
+        continue;
+      }
+
+      emitProgress(i + 1, shots.length, `第 ${i + 1}/${shots.length} 镜生成中`, 'video');
+
+      const outMp4Path = path.join(videosDir, `clip-${no}.mp4`);
+      let clipPath = outMp4Path;
+      let clipDuration = Number(shot.durationSec) || 4;
+      let modelUsed = targetVideoModel;
+      let isPh = false;
+
+      if (hasCustomGenerator) {
+        const genRes = await videoGenerator({
+          shot,
+          shotIndex: i,
+          shotNo: shot.shotNo || i + 1,
+          prompt: shotPrompt,
+          imagePath: sourceImagePath,
+          durationSec: clipDuration,
+          aspectRatio,
+          outMp4Path,
+          providerConfig,
+          sessionObj,
+          BrowserWindow,
+          signal: effectiveSignal,
+          abortSignal: effectiveSignal,
+        });
+        throwIfAborted(effectiveSignal);
+        if (typeof genRes === 'string') {
+          clipPath = genRes;
+        } else if (genRes && typeof genRes === 'object') {
+          clipPath = String(genRes.videoPath || genRes.filePath || genRes.path || outMp4Path);
+          if (Number(genRes.durationSec) > 0) clipDuration = Number(genRes.durationSec);
+          if (genRes.modelUsed) modelUsed = String(genRes.modelUsed);
+          isPh = Boolean(genRes.isPlaceholder || genRes._placeholder);
+        }
+      } else {
+        const genRes = await mediaGen.callVideoGeneration({
+          baseUrl: vidBaseUrl,
+          apiKey: vidApiKey,
+          customHeaders: vidCustomHeaders,
+          model: targetVideoModel,
+          prompt: shotPrompt,
+          imagePath: sourceImagePath,
+          durationSec: clipDuration,
+          aspectRatio,
+          outMp4Path,
+          ffmpegPath: ffmpegInfo?.ffmpegPath || '',
+          ffprobePath: ffmpegInfo?.ffprobePath || '',
+          userDataDir: providerConfig.userDataDir || '',
+          providerId: providerConfig.videoProviderId || providerConfig.providerId || '',
+          signal: effectiveSignal,
+          fetchImpl,
+        });
+        throwIfAborted(effectiveSignal);
+        clipPath = String(genRes?.videoPath || genRes?.filePath || outMp4Path);
+        if (Number(genRes?.durationSec) > 0) clipDuration = Number(genRes.durationSec);
+        if (genRes?.modelUsed) modelUsed = String(genRes.modelUsed);
+        isPh = Boolean(genRes?.isPlaceholder || genRes?._placeholder);
+        if (genRes && typeof genRes === 'object') {
+          if (Number(genRes.requestedDurationSec) > 0) {
+            shot.requestedDurationSec = Number(genRes.requestedDurationSec);
+          }
+          if (Number(genRes.actualDurationSec) > 0) {
+            shot.actualDurationSec = Number(genRes.actualDurationSec);
+          }
+        }
+      }
+
+      if (isPh) hasAnyPlaceholder = true;
+      videoClips.push({
+        shotIndex: i,
+        shotNo: shot.shotNo || i + 1,
+        path: clipPath,
+        filePath: clipPath,
+        mediaKind: 'video',
+        noLoop: true,
+        durationSec: clipDuration,
+        ...(Number(shot.requestedDurationSec) > 0 ? { requestedDurationSec: Number(shot.requestedDurationSec) } : {}),
+        ...(Number(shot.actualDurationSec) > 0 ? { actualDurationSec: Number(shot.actualDurationSec) } : {}),
+        source: 'ai_video',
+        prompt: shotPrompt,
+        note: `AI 视频：${modelUsed || 'video'}`,
+        ...(isPh ? { isPlaceholder: true, _placeholder: true } : { isPlaceholder: false }),
+      });
+      shotAssets.push({
+        shotIndex: i,
+        shotNo: shot.shotNo || i + 1,
+        filePath: clipPath,
+        path: clipPath,
+        status: 'generated',
+        prompt: shotPrompt,
+        isPlaceholder: isPh,
+        ...(isPh ? { _placeholder: true } : {}),
+      });
+    }
+
+    return {
+      videoClips,
+      videoPaths: videoClips.map((c) => c.filePath || c.path),
+      shotAssets,
+      modelUsed: targetVideoModel || (hasCustomGenerator ? 'custom_video_generator' : ''),
+      ...(hasAnyPlaceholder ? { _placeholder: true } : {}),
+    };
+  }
+
+  // TTS 节点：逐镜真实合成音频文件并对齐 VTT
+  if (node.kind === 'tts') {
+    let shots = findArrayInContext(context, 'shots', sop);
+    if (shots.length === 0 && context.inputs?.scriptText) {
+      shots = parseScriptLinesToShots(context.inputs.scriptText, projectTitle);
+    }
+    const audioDir = path.join(projectOutDir, 'audio');
+    const ttsProviderConfig = isForcedLocal
+      ? { ...providerConfig, ttsModel: '', ttsBaseUrl: '', ttsApiKey: '' }
+      : providerConfig;
+    const voiceTracks = [];
+    for (let i = 0; i < shots.length; i++) {
+      throwIfAborted(effectiveSignal);
+      emitProgress(i + 1, shots.length, `第 ${i + 1}/${shots.length} 镜配音合成中`, 'tts');
+      voiceTracks.push(await ttsEngine.synthesizeShotAudio({
+        shot: shots[i],
+        index: i,
+        outDir: audioDir,
+        providerConfig: ttsProviderConfig,
+        ffmpegPath: ffmpegInfo.ffmpegPath,
+        ffprobePath: ffmpegInfo.ffprobePath,
+        fetchImpl,
+      }));
+    }
+    const ending = resolveFromContext(context, 'endingLine', sop) || resolveFromContext(context, 'sloganLine', sop) || '';
+    const subs = ffmpegComposer.buildAlignedSubtitles(shots, voiceTracks, ending);
+    return {
+      voiceTracks,
+      vttText: subs.vttText,
+      voiceGuide: voiceTracks.map((v, i) => `镜 ${i + 1}（${v.durationSec.toFixed(1)}s · ${v.engineUsed}）`),
+    };
+  }
+
+  // Compose 成片节点：真用 FFmpeg 合成 1080P MP4，优先拼接上游 videoClips！
+  if (node.kind === 'compose') {
+    if (!ffmpegInfo.ok) {
+      const ffErr = new Error(ffmpegInfo.error || '未检测到 FFmpeg，无法合成 MP4 成片。');
+      ffErr.code = 'FFMPEG_MISSING';
+      throw ffErr;
+    }
+
+    const upstreamNodes = Array.isArray(sop?.nodes) ? sop.nodes : [];
+    const hasSkippedTtsNode = upstreamNodes.some((n) => n?.kind === 'tts' && context?.[n.id]?._skipped === true);
+    const hasSkippedImageNode = upstreamNodes.some((n) => n?.kind === 'image' && context?.[n.id]?._skipped === true);
+    const effectiveTtsConfig = (isForcedLocal || hasSkippedTtsNode)
+      ? { ...providerConfig, ttsModel: '', ttsBaseUrl: '', ttsApiKey: '' }
+      : providerConfig;
+    const effectiveVisualConfig = (isForcedLocal || skipVideoFallback || hasSkippedImageNode)
+      ? { ...providerConfig, imageModel: '', imageBaseUrl: '', imageApiKey: '' }
+      : providerConfig;
+
+    let shots = findArrayInContext(context, 'shots', sop);
+    if (shots.length === 0) {
+      shots = parseScriptLinesToShots(context.inputs?.scriptText, projectTitle);
+    }
+    if (shots.length === 0) {
+      shots = buildStructuredTextOutput({ id: 'fallback', title: '分镜', kind: 'llm', outputSchema: [{ key: 'shots' }] }, sop, context).shots;
+    }
+    const voCtx = resolveFromContext(context, 'voScript', sop);
+    shots = normalizeShotsList(shots, voCtx);
+
+    const prevCompose = findLatestComposeOutput(context, sop);
+    const isDeliveryOnlyNode = Boolean(
+      prevCompose
+      && fs.existsSync(prevCompose.mp4Path)
+      && fs.statSync(prevCompose.mp4Path).size > 8192
+      && (/交付|归档|导出|deliver|archive|export/i.test(`${node.id} ${node.title}`) || prevCompose.renderMode === 'text_code_motion'),
+    );
+    if (isDeliveryOnlyNode) {
+      emitProgress(1, 1, '正在整理成片交付物与通告单', 'compose');
+      fs.mkdirSync(projectOutDir, { recursive: true });
+      const deliveredMp4 = path.join(projectOutDir, '成片-1080p.mp4');
+      if (path.resolve(prevCompose.mp4Path) !== path.resolve(deliveredMp4)) {
+        fs.copyFileSync(prevCompose.mp4Path, deliveredMp4);
+      }
+      const prevFrames = Array.isArray(prevCompose.visualFrames) && prevCompose.visualFrames.length > 0
+        ? prevCompose.visualFrames
+        : findArrayInContext(context, 'visualFrames', sop);
+      const prevVoices = findArrayInContext(context, 'voiceTracks', sop);
+      const ending = resolveFromContext(context, 'endingLine', sop) || resolveFromContext(context, 'sloganLine', sop) || '';
+      const subs = prevCompose.vttText && prevCompose.vttText.trim().length > 10
+        ? { vttText: prevCompose.vttText, totalDurationSec: prevCompose.totalDurationSec }
+        : ffmpegComposer.buildAlignedSubtitles(shots, prevVoices, ending);
+      const vttPath = prevCompose.vttPath || path.join(projectOutDir, 'subtitles.zh.vtt');
+      if (!fs.existsSync(vttPath) || fs.statSync(vttPath).size < 16) {
+        fs.writeFileSync(vttPath, subs.vttText || 'WEBVTT\n', 'utf8');
+      }
+      const callSheetPath = prevCompose.callSheetPath || path.join(projectOutDir, '拍摄通告单.html');
+      if (!fs.existsSync(callSheetPath)) {
+        fs.writeFileSync(
+          callSheetPath,
+          ffmpegComposer.buildCallSheetHtml({
+            projectTitle,
+            shots,
+            visualFrames: prevFrames,
+            totalDurationSec: subs.totalDurationSec || prevCompose.totalDurationSec || 30,
+            mp4FileName: path.basename(deliveredMp4),
+          }),
+          'utf8',
+        );
+      }
+      return {
+        mp4Path: deliveredMp4,
+        vttPath,
+        callSheetPath,
+        vttText: subs.vttText || '',
+        totalDurationSec: prevCompose.totalDurationSec || subs.totalDurationSec || 0,
+        visualFrames: prevFrames,
+        outputDir: projectOutDir,
+        renderMode: prevCompose.renderMode || 'delivered_from_upstream',
+      };
+    }
+
+    let voiceTracks = findArrayInContext(context, 'voiceTracks', sop);
+    const hasAnyNarration = shots.some((s) => Boolean(String(s?.narration || '').trim()));
+    if (voiceTracks.length === 0 && hasAnyNarration) {
+      voiceTracks = [];
+      const audioDir = path.join(projectOutDir, 'audio');
+      for (let i = 0; i < shots.length; i++) {
+        throwIfAborted(effectiveSignal);
+        emitProgress(i + 1, shots.length, `第 ${i + 1}/${shots.length} 镜配音合成中`, 'compose');
+        voiceTracks.push(await ttsEngine.synthesizeShotAudio({
+          shot: shots[i],
+          index: i,
+          outDir: audioDir,
+          providerConfig: effectiveTtsConfig,
+          ffmpegPath: ffmpegInfo.ffmpegPath,
+          ffprobePath: ffmpegInfo.ffprobePath,
+          fetchImpl,
+        }));
+      }
+    }
+
+    const wantsCodeMotion = /动效|HTML|Canvas|代码渲染|文本大模型出视频|宣传|录屏/.test(String(node.title + node.systemPrompt))
+      && !context.inputs?.assetFolder;
+    if (wantsCodeMotion && typeof captureAnimationFrames === 'function') {
+      const chosenStyle = resolveSelectedStyleObject(context, sop);
+      const framesDir = path.join(projectOutDir, 'frames');
+      fs.mkdirSync(framesDir, { recursive: true });
+      let realScreenDataUrl = '';
+      if (typeof captureAppScreenshot === 'function') {
+        try {
+          const liveShot = await captureAppScreenshot(path.join(framesDir, '_app_live_screen.png'));
+          if (liveShot && fs.existsSync(liveShot) && fs.statSync(liveShot).size > 2048) {
+            realScreenDataUrl = `data:image/png;base64,${fs.readFileSync(liveShot).toString('base64')}`;
+          }
+        } catch {}
+      }
+      const width = isVertical ? 1080 : 1920;
+      const height = isVertical ? 1920 : 1080;
+      const segFrames = [];
+
+      for (let i = 0; i < shots.length; i++) {
+        throwIfAborted(effectiveSignal);
+        emitProgress(i + 1, shots.length + 1, `第 ${i + 1}/${shots.length} 镜动效渲染中`, 'compose');
+        const shot = shots[i];
+        const voice = voiceTracks[i];
+        const dur = Math.max(Number(shot?.durationSec) || 4, Number(voice?.durationSec) ? Number(voice.durationSec) + 0.35 : 4);
+        const no = String(shot?.shotNo || i + 1).padStart(2, '0');
+        const sceneHtml = textCreativeEngine.buildHighImpactPromoSceneHtml({
+          shot,
+          shotIndex: i,
+          totalShots: shots.length,
+          projectTitle,
+          chosenStyle,
+          allShots: shots,
+          realScreenDataUrl,
+          width,
+          height,
+        });
+        const motionClipPath = path.join(projectOutDir, `_motion-clip-${no}.mp4`);
+        const keyframePath = path.join(framesDir, `frame-${no}.png`);
+        await textCreativeEngine.renderHtmlAnimationToMp4({
+          html: sceneHtml,
+          outMp4Path: motionClipPath,
+          durationSec: dur,
+          fps: 12,
+          width,
+          height,
+          ffmpegPath: ffmpegInfo.ffmpegPath,
+          captureAnimationFrames,
+          audioPath: voice?.audioPath || '',
+          keyframeOutPath: keyframePath,
+        });
+        segFrames.push({
+          shotNo: shot.shotNo || i + 1,
+          path: motionClipPath,
+          keyframePath,
+          mediaKind: 'video',
+          noLoop: true,
+          source: 'code_motion',
+          note: `${shot.shotType || '代码动效'}（含实操录屏与字幕）`,
+        });
+      }
+
+      emitProgress(shots.length + 1, shots.length + 1, '正在合成 1080P 有声成片', 'compose');
+      const ending = resolveFromContext(context, 'endingLine', sop) || resolveFromContext(context, 'sloganLine', sop) || '';
+      const composed = await ffmpegComposer.composeFilm({
+        ffmpegPath: ffmpegInfo.ffmpegPath,
+        projectTitle,
+        shots,
+        visualFrames: segFrames,
+        voiceTracks,
+        endingLine: ending,
+        outDir: projectOutDir,
+        isVertical,
+        burnSubtitles: false,
+        addTechBgm: true,
+      });
+      const motionOutPath = path.join(projectOutDir, 'final-motion-1080p.mp4');
+      try { fs.copyFileSync(composed.mp4Path, motionOutPath); } catch {}
+      const displayFrames = segFrames.map((sf) => ({
+        shotNo: sf.shotNo,
+        path: fs.existsSync(sf.keyframePath) ? sf.keyframePath : sf.path,
+        mediaKind: fs.existsSync(sf.keyframePath) ? 'image' : 'video',
+        source: 'code_motion',
+        note: sf.note,
+      }));
+      return {
+        mp4Path: composed.mp4Path,
+        motionMp4Path: motionOutPath,
+        vttPath: composed.vttPath,
+        callSheetPath: composed.callSheetPath,
+        vttText: composed.vttText,
+        totalDurationSec: composed.totalDurationSec,
+        visualFrames: displayFrames,
+        voiceTracks,
+        outputDir: projectOutDir,
+        renderMode: 'text_code_motion',
+      };
+    }
+
+    // U301: 若上游存在有效 videoClips，优先按分镜传给 ffmpeg-composer 拼接；缺口镜头再由上游静态画面或补图兜底
+    const rawMappedClips = Array.isArray(mappedInputs.videoClips) && mappedInputs.videoClips.length > 0
+      ? mappedInputs.videoClips
+      : [];
+    const rawUpstreamClips = rawMappedClips.length > 0
+      ? rawMappedClips
+      : findArrayInContext(context, 'videoClips', sop);
+    const validVideoClips = rawUpstreamClips
+      .map((clip, idx) => normalizeVideoClipEntry(clip, idx))
+      .filter(Boolean);
+
+    // 保留上游已有的合法画面帧；仅当覆盖不了全部分镜时补齐缺口分镜，绝不丢弃用户实拍图或已出图
+    let visualFrames = findArrayInContext(context, 'visualFrames', sop);
+    const validVisualFrames = visualFrames.filter((f) => f && f.path && fs.existsSync(f.path));
+
+    if (validVideoClips.length > 0) {
+      const clipByIndex = new Map();
+      validVideoClips.forEach((c, idx) => {
+        const sIdx = Number.isInteger(c.shotIndex) ? c.shotIndex : idx;
+        clipByIndex.set(sIdx, c);
+      });
+      const mergedFrames = [];
+      for (let i = 0; i < shots.length; i++) {
+        const clip = clipByIndex.get(i) || validVideoClips[i];
+        if (clip) {
+          mergedFrames.push(clip);
+        } else if (validVisualFrames[i]) {
+          mergedFrames.push(validVisualFrames[i]);
+        }
+      }
+      if (mergedFrames.length < shots.length) {
+        emitProgress(1, 2, `正在补齐 ${shots.length} 镜分镜素材`, 'compose');
+        visualFrames = await mediaGen.resolveShotVisuals({
+          shots,
+          assetFolder: context.inputs?.assetFolder || '',
+          projectTitle,
+          isVertical,
+          outDir: path.join(projectOutDir, 'frames-fill'),
+          providerConfig: effectiveVisualConfig,
+          existingFrames: mergedFrames,
+          renderHtmlToPng,
+          fetchImpl,
+        });
+      } else {
+        visualFrames = mergedFrames;
+      }
+    } else if (validVisualFrames.length < shots.length) {
+      emitProgress(1, 2, `正在准备 ${shots.length} 镜视觉画面`, 'compose');
+      visualFrames = await mediaGen.resolveShotVisuals({
+        shots,
+        assetFolder: context.inputs?.assetFolder || '',
+        projectTitle,
+        isVertical,
+        outDir: validVisualFrames.length > 0 ? path.join(projectOutDir, 'frames-fill') : path.join(projectOutDir, 'frames'),
+        providerConfig: effectiveVisualConfig,
+        existingFrames: validVisualFrames,
+        renderHtmlToPng,
+        fetchImpl,
+      });
+    } else {
+      visualFrames = validVisualFrames;
+    }
+
+    emitProgress(2, 2, `正在合成 1080P 成片（共 ${shots.length} 镜）`, 'compose');
+    const ending = resolveFromContext(context, 'endingLine', sop) || resolveFromContext(context, 'sloganLine', sop) || '';
+    const composed = await ffmpegComposer.composeFilm({
+      ffmpegPath: ffmpegInfo.ffmpegPath,
+      projectTitle,
+      shots,
+      visualFrames,
+      videoClips: validVideoClips,
+      voiceTracks,
+      endingLine: ending,
+      outDir: projectOutDir,
+      isVertical,
+    });
+
+    return {
+      mp4Path: composed.mp4Path,
+      vttPath: composed.vttPath,
+      callSheetPath: composed.callSheetPath,
+      vttText: composed.vttText,
+      totalDurationSec: composed.totalDurationSec,
+      visualFrames,
+      ...(validVideoClips.length > 0 ? { videoClips: validVideoClips } : {}),
+      voiceTracks,
+      outputDir: projectOutDir,
+    };
+  }
+
+  return buildStructuredTextOutput(node, sop, context);
+}
+
+/**
+ * 包装 fetchImpl 以对 HTTP 402/余额不足/配额耗尽及硬断网进行 1 次快速止损，避免底层重试矩阵重复探测。
+ */
+function wrapFastStopFetch(fetchImpl) {
+  const baseFetch = typeof fetchImpl === 'function'
+    ? fetchImpl
+    : (typeof globalThis.fetch === 'function' ? globalThis.fetch : null);
+  if (!baseFetch) return fetchImpl;
+  if (baseFetch._zaowuFastStopWrapped) return baseFetch;
+
+  const wrappedFetch = async (...args) => {
+    let res;
+    try {
+      res = await baseFetch(...args);
+    } catch (netErr) {
+      if (netErr && typeof netErr === 'object') {
+        const msg = String(netErr.message || netErr.code || '');
+        const code = String(netErr.code || '');
+        if (/ENOTFOUND|ECONNREFUSED|EHOSTUNREACH|ENETUNREACH|ERR_INTERNET_DISCONNECTED|getaddrinfo|ECONNRESET|ETIMEDOUT|fetch failed/i.test(`${code} ${msg}`)) {
+          netErr.isHardAbort = true;
+        }
+      }
+      throw netErr;
+    }
+
+    if (res && !res.ok && typeof res.clone === 'function') {
+      const status = Number(res.status || 0);
+      let bodyText = '';
+      if (status === 402 || status === 429 || status >= 400) {
+        try {
+          bodyText = await res.clone().text();
+        } catch {
+          bodyText = '';
+        }
+      }
+      const isProtocolMismatch = status !== 402
+        && /does not allow \/|not allow .* dispatch|unsupported protocol|endpoint .* not|route .* not|<!doctype html|<html/i.test(bodyText);
+      const isBalanceOrBilling = status === 402
+        || /insufficient[\s_-]*balance|payment\s*required|billing.*(?:limit|disabled|exceeded)|余额不足|欠费/i.test(bodyText);
+      const isQuotaOrLimit = /free-limit|free\s+usage\s+limit|usage[\s_-]*limit|limit reached|quota[\s_-]*exceeded|insufficient[\s_-]*quota|配额耗尽|额度用尽|额度已用尽|额度不足/i.test(bodyText);
+
+      if (!isProtocolMismatch && (isBalanceOrBilling || isQuotaOrLimit)) {
+        const snippet = String(bodyText || '')
+          .replace(/\b(sk|oc|pk|rk|ak|ghp|AIza)[a-zA-Z0-9_-]{8,}\b/g, '$1-***')
+          .replace(/(Bearer\s+)[a-zA-Z0-9._-]{8,}/gi, '$1***')
+          .slice(0, 240);
+        const prefix = isBalanceOrBilling
+          ? `账户余额不足 (HTTP ${status || 402})`
+          : `模型额度或配额已用尽 (HTTP ${status || 429})`;
+        const err = new Error(`${prefix}：${snippet || '请求被上游拒绝'}`);
+        err.httpStatus = status || 402;
+        err.isHardAbort = true;
+        err.isRateLimited = true;
+        err.rawError = snippet;
+        throw err;
+      }
+    }
+
+    return res;
+  };
+  wrappedFetch._zaowuFastStopWrapped = true;
+  return wrappedFetch;
+}
+
+module.exports = {
+  safeInterpolate,
+  safeResolveNodeInputs,
+  executeDataNode,
+  assistDirectorBrief,
+  runNodeStep,
+  wrapFastStopFetch,
+};

@@ -1,0 +1,2699 @@
+'use strict';
+/**
+ * 视觉资产与多模态画面生成服务（M3）：
+ * 优先级严格贴合团队真实工作流：
+ * 1. 若用户提供了已有素材文件夹（assetFolder），优先使用里面的实拍图片 / 视频片段（零重复造轮子）；
+ * 2. 若模型中心配置了生图模型（imageModel），调用中转站 /v1/images/edits（携带参考图）或 /v1/images/generations 产出真实 AI 分镜图；
+ * 3. 若未配生图额度或单镜生图失败，自动使用高质量分镜画面渲染器生成分镜帧并显式标记 _placeholder: true。
+ */
+const fs = require('fs');
+const path = require('path');
+const crypto = require('crypto');
+const { execFile } = require('child_process');
+const { stripKnownEndpointSuffix, applyGatewayHeaders } = require('../../shared/gateway-headers.cjs');
+const { normalizeShot } = require('../../shared/shot-normalizer.cjs');
+const mediaCapabilities = require('../../shared/media-capabilities.cjs');
+
+let usageLedger = null;
+try {
+  usageLedger = require('./usage-ledger.cjs');
+} catch {
+  usageLedger = null;
+}
+
+function recordMediaUsage(userDataDir, payload) {
+  if (!usageLedger || !userDataDir) return;
+  try {
+    if (typeof usageLedger.recordUsage === 'function') {
+      usageLedger.recordUsage(userDataDir, payload);
+    } else if (payload.kind === 'image' && typeof usageLedger.recordImageUsage === 'function') {
+      usageLedger.recordImageUsage(userDataDir, payload);
+    } else if (payload.kind === 'video' && typeof usageLedger.recordVideoUsage === 'function') {
+      usageLedger.recordVideoUsage(userDataDir, payload);
+    }
+  } catch {
+    // 账本记录异常不阻断主媒体生成链路
+  }
+}
+
+const ASSET_EXT_RE = /\.(png|jpe?g|webp|bmp|mp4|mov|webm)$/i;
+const VIDEO_EXT_RE = /\.(mp4|mov|webm)$/i;
+
+function createAbortError(message = '用户已取消本次媒体生成任务。') {
+  const err = new Error(message);
+  err.name = 'AbortError';
+  err.code = 'ABORT_ERR';
+  err.aborted = true;
+  return err;
+}
+
+function isAbortError(err, signal = null) {
+  return Boolean(
+    signal?.aborted
+    || err?.aborted
+    || err?.name === 'AbortError'
+    || err?.code === 'ABORT_ERR',
+  );
+}
+
+function combineAbortSignal(timeoutMs, abortSignal = null) {
+  const timeoutSignal = AbortSignal.timeout(timeoutMs);
+  if (!abortSignal) return timeoutSignal;
+  if (abortSignal.aborted) throw createAbortError();
+  if (typeof AbortSignal.any === 'function') {
+    return AbortSignal.any([timeoutSignal, abortSignal]);
+  }
+  const ctrl = new AbortController();
+  const onAbort = () => ctrl.abort(abortSignal.reason || createAbortError());
+  const onTimeout = () => ctrl.abort(timeoutSignal.reason || new Error('请求超时'));
+  abortSignal.addEventListener('abort', onAbort, { once: true });
+  timeoutSignal.addEventListener('abort', onTimeout, { once: true });
+  return ctrl.signal;
+}
+
+function abortableSleep(ms, abortSignal = null) {
+  if (abortSignal?.aborted) return Promise.reject(createAbortError());
+  return new Promise((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(createAbortError());
+    };
+    const timer = setTimeout(() => {
+      if (abortSignal) {
+        try { abortSignal.removeEventListener('abort', onAbort); } catch {}
+      }
+      resolve();
+    }, ms);
+    if (abortSignal) {
+      abortSignal.addEventListener('abort', onAbort, { once: true });
+    }
+  });
+}
+
+/**
+ * 零依赖解析本地 PNG / JPEG / WEBP 图片尺寸，供 match_input 跟随原图比例换算。
+ */
+function probeLocalImageDimensions(filePath) {
+  if (!filePath || !fs.existsSync(filePath)) return null;
+  try {
+    const fd = fs.openSync(filePath, 'r');
+    const buf = Buffer.alloc(65536);
+    const bytesRead = fs.readSync(fd, buf, 0, buf.length, 0);
+    fs.closeSync(fd);
+    if (bytesRead < 24) return null;
+
+    // PNG: 89 50 4E 47 0D 0A 1A 0A, IHDR width@16, height@20
+    if (buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) {
+      const w = buf.readUInt32BE(16);
+      const h = buf.readUInt32BE(20);
+      if (w > 0 && h > 0) return { width: w, height: h };
+    }
+
+    // WEBP: RIFF....WEBP
+    if (buf.toString('ascii', 0, 4) === 'RIFF' && buf.toString('ascii', 8, 12) === 'WEBP' && bytesRead >= 30) {
+      const chunk = buf.toString('ascii', 12, 16);
+      if (chunk === 'VP8X') {
+        const w = 1 + (buf[24] | (buf[25] << 8) | (buf[26] << 16));
+        const h = 1 + (buf[27] | (buf[28] << 8) | (buf[29] << 16));
+        if (w > 0 && h > 0) return { width: w, height: h };
+      } else if (chunk === 'VP8 ' && bytesRead >= 30) {
+        const w = buf.readUInt16LE(26) & 0x3fff;
+        const h = buf.readUInt16LE(28) & 0x3fff;
+        if (w > 0 && h > 0) return { width: w, height: h };
+      } else if (chunk === 'VP8L' && bytesRead >= 25) {
+        const b0 = buf[21];
+        const b1 = buf[22];
+        const b2 = buf[23];
+        const b3 = buf[24];
+        const w = 1 + (((b1 & 0x3f) << 8) | b0);
+        const h = 1 + (((b3 & 0x0f) << 10) | (b2 << 2) | ((b1 & 0xc0) >> 6));
+        if (w > 0 && h > 0) return { width: w, height: h };
+      }
+    }
+
+    // JPEG: FF D8 ... SOFn
+    if (buf[0] === 0xff && buf[1] === 0xd8) {
+      let offset = 2;
+      while (offset + 8 < bytesRead) {
+        if (buf[offset] !== 0xff) {
+          offset += 1;
+          continue;
+        }
+        const marker = buf[offset + 1];
+        if (marker === 0xd9 || marker === 0xda) break;
+        if (marker === 0x00 || (marker >= 0xd0 && marker <= 0xd8)) {
+          offset += 2;
+          continue;
+        }
+        const segLen = buf.readUInt16BE(offset + 2);
+        if ((marker >= 0xc0 && marker <= 0xc3) || (marker >= 0xc5 && marker <= 0xc7) || (marker >= 0xc9 && marker <= 0xcb) || (marker >= 0xcd && marker <= 0xcf)) {
+          const h = buf.readUInt16BE(offset + 5);
+          const w = buf.readUInt16BE(offset + 7);
+          if (w > 0 && h > 0) return { width: w, height: h };
+          break;
+        }
+        if (segLen < 2) break;
+        offset += 2 + segLen;
+      }
+    }
+  } catch {}
+  return null;
+}
+
+/**
+ * CV24 + 切片卡 4：统一画幅比例与清晰度 -> 生图尺寸映射（向后兼容无 resolution 的 1:1 / 9:16 / 16:9 默认输出）
+ */
+function resolveImageSize(aspectRatio = '', isVertical = false, resolution = '', refImagePath = '', delimiter = 'x') {
+  const raw = String(aspectRatio || '').trim().toLowerCase();
+  const cleanRes = String(resolution || '').trim();
+  if (/^\d{3,4}[x×*]\d{3,4}$/i.test(raw)) {
+    return raw.replace(/[x×*]/gi, delimiter);
+  }
+  if (!cleanRes && delimiter === 'x') {
+    if (raw === '1:1' || /1\s*[:：]\s*1/.test(raw) || raw === 'square' || raw.includes('方')) {
+      return '1024x1024';
+    }
+    if (raw === '9:16' || /9\s*[:：]\s*16/.test(raw) || raw.includes('竖') || (!raw && isVertical)) {
+      return '1024x1792';
+    }
+    if (!raw || raw === '16:9' || /16\s*[:：]\s*9/.test(raw) || raw.includes('横')) {
+      return '1792x1024';
+    }
+  }
+  const inputDimensions = refImagePath ? probeLocalImageDimensions(refImagePath) : null;
+  return mediaCapabilities.resolvePixelDimensions({
+    aspectRatio: aspectRatio || (isVertical ? '9:16' : '16:9'),
+    resolution: cleanRes || '1K',
+    delimiter,
+    isVertical,
+    inputDimensions,
+  }).size;
+}
+
+function resolveStoryboardDimensions(aspectRatio = '', isVertical = false) {
+  const raw = String(aspectRatio || '').trim().toLowerCase();
+  if (raw === '1:1' || /1\s*[:：]\s*1/.test(raw) || raw === 'square' || raw.includes('方')) {
+    return { width: 1080, height: 1080 };
+  }
+  if (raw === '3:4' || /3\s*[:：]\s*4/.test(raw)) {
+    return { width: 1080, height: 1440 };
+  }
+  if (raw === '4:3' || /4\s*[:：]\s*3/.test(raw)) {
+    return { width: 1440, height: 1080 };
+  }
+  if (raw === '2:3' || /2\s*[:：]\s*3/.test(raw)) {
+    return { width: 1080, height: 1620 };
+  }
+  if (raw === '3:2' || /3\s*[:：]\s*2/.test(raw)) {
+    return { width: 1620, height: 1080 };
+  }
+  if (raw === '9:16' || /9\s*[:：]\s*16/.test(raw) || raw.includes('竖') || (!raw && isVertical)) {
+    return { width: 1080, height: 1920 };
+  }
+  return { width: 1920, height: 1080 };
+}
+
+function normalizeRefImagePaths(refImagePaths = [], maxCount = 10) {
+  const limit = Math.max(1, Math.min(10, Number(maxCount) || 10));
+  const rawList = Array.isArray(refImagePaths) ? refImagePaths : [refImagePaths];
+  const seen = new Set();
+  const valid = [];
+  for (const item of rawList) {
+    const p = typeof item === 'string' ? item.trim() : String(item?.path || item?.filePath || '').trim();
+    if (!p || seen.has(p)) continue;
+    try {
+      if (fs.existsSync(p) && fs.statSync(p).isFile() && fs.statSync(p).size > 0) {
+        seen.add(p);
+        valid.push(p);
+      }
+    } catch {}
+    if (valid.length >= limit) break;
+  }
+  return valid;
+}
+
+function inferImageMime(filePath) {
+  const ext = path.extname(String(filePath || '')).toLowerCase().replace('.', '');
+  if (ext === 'jpg' || ext === 'jpeg') return 'image/jpeg';
+  if (ext === 'webp') return 'image/webp';
+  return 'image/png';
+}
+
+function resolveOriginBaseUrl(baseUrl) {
+  try {
+    return new URL(String(baseUrl || '').trim()).origin;
+  } catch {
+    return '';
+  }
+}
+
+function resolveMaybeRelativeUrl(rawUrl, originBaseUrl = '') {
+  const clean = String(rawUrl || '').trim();
+  if (!clean) return '';
+  if (/^https?:\/\//i.test(clean) || clean.startsWith('data:')) return clean;
+  if (clean.startsWith('/') && originBaseUrl) {
+    return `${originBaseUrl.replace(/\/+$/, '')}${clean}`;
+  }
+  return clean;
+}
+
+function attachHttpErrorMeta(err, httpStatus = 0) {
+  const status = Number(httpStatus || err?.httpStatus || err?.status) || 0;
+  if (err && typeof err === 'object') {
+    if (status > 0) err.httpStatus = status;
+    err.isGatewayTimeout = status === 504 || status === 408;
+    err.retryable = [408, 429, 502, 503, 504, 520, 522, 524].includes(status);
+  }
+  return err;
+}
+
+function sanitizeUpstreamErrorBody(rawText = '', httpStatus = 0, contentType = '') {
+  const rawStr = String(rawText || '').trim();
+  let status = Number(httpStatus) || 0;
+  const isHtmlContent = /text\/html/i.test(String(contentType || ''))
+    || /<!doctype\s+html|<html[\s>]|<head[\s>]|<body[\s>]|<title[\s>]|<\/html>/i.test(rawStr);
+
+  if (isHtmlContent) {
+    const titleMatch = /<title[^>]*>([\s\S]*?)<\/title>/i.exec(rawStr)
+      || /<h1[^>]*>([\s\S]*?)<\/h1>/i.exec(rawStr);
+    const titleHint = titleMatch ? String(titleMatch[1] || '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim() : '';
+    if (!status && titleHint) {
+      const codeMatch = /\b(408|413|502|503|504|520|522|524)\b/.exec(titleHint);
+      if (codeMatch) status = Number(codeMatch[1]);
+      else if (/gateway\s*time[- ]?out/i.test(titleHint)) status = 504;
+      else if (/bad\s*gateway/i.test(titleHint)) status = 502;
+      else if (/service\s*unavailable/i.test(titleHint)) status = 503;
+      else if (/payload\s*too\s*large|entity\s*too\s*large/i.test(titleHint)) status = 413;
+      else if (/request\s*time[- ]?out/i.test(titleHint)) status = 408;
+    }
+    if (status === 504) {
+      return '上游网关响应超时（HTTP 504），模型服务暂未在时限内返回，请稍后重试或切换其他生图模型';
+    }
+    if (status === 502 || status === 503) {
+      return `上游服务暂不可用（HTTP ${status}），请稍后重试或切换模型渠道`;
+    }
+    if (status === 413) {
+      return '请求体积超过网关上限（HTTP 413），建议缩小参考图体积或切换通道';
+    }
+    if (status === 408) {
+      return '上游请求超时（HTTP 408），请稍后重试';
+    }
+    return `上游网关返回异常页面（HTTP ${status || '未知'}），请稍后重试或切换其他模型渠道`;
+  }
+
+  let extracted = rawStr;
+  if (rawStr) {
+    try {
+      const parsed = JSON.parse(rawStr);
+      extracted = String(parsed?.error?.message || parsed?.message || parsed?.detail || rawStr);
+    } catch {
+      extracted = rawStr;
+    }
+  }
+  const compact = String(extracted || '')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  if (!compact) {
+    if (status === 504) return '上游网关响应超时（HTTP 504），模型服务暂未在时限内返回，请稍后重试或切换其他生图模型';
+    if (status === 502 || status === 503) return `上游服务暂不可用（HTTP ${status}），请稍后重试或切换模型渠道`;
+    if (status === 413) return '请求体积超过网关上限（HTTP 413），建议缩小参考图体积或切换通道';
+    if (status === 408) return '上游请求超时（HTTP 408），请稍后重试';
+    return '';
+  }
+
+  return compact.length > 180 ? `${compact.slice(0, 177)}...` : compact;
+}
+
+async function readErrorBodyText(res) {
+  try {
+    const raw = await res.text();
+    const contentType = typeof res?.headers?.get === 'function' ? (res.headers.get('content-type') || '') : '';
+    return sanitizeUpstreamErrorBody(raw, res?.status || 0, contentType);
+  } catch {
+    return sanitizeUpstreamErrorBody('', res?.status || 0, '');
+  }
+}
+
+function isTransientNetworkError(err) {
+  const code = String(err?.cause?.code || err?.code || '');
+  const name = String(err?.name || '');
+  const msg = String(err?.message || '');
+  return Boolean(
+    err?.isTimeout === true
+    || name === 'TimeoutError'
+    || /ECONNRESET|ETIMEDOUT|ECONNREFUSED|UND_ERR_SOCKET|UND_ERR_CONNECT_TIMEOUT|UND_ERR_HEADERS_TIMEOUT|UND_ERR_BODY_TIMEOUT|EPIPE|HEADER_TIMEOUT|STREAM_STALL|TRUNCATED_BODY/i.test(code)
+    || /fetch failed|socket hang up|ECONNRESET|ETIMEDOUT|UND_ERR_|network|timeout|timed out|terminated|premature close|unexpected end of json/i.test(msg),
+  );
+}
+
+function isTransientHttpStatus(status) {
+  return [408, 429, 502, 503, 504, 520, 522, 524].includes(Number(status));
+}
+
+const MEDIA_RESILIENCE_DEFAULTS = {
+  imageSyncTimeoutMs: 300000,
+  imageMaxSyncBudgetMs: 360000,
+  imageMaxAsyncBudgetMs: 480000,
+  videoSubmitTimeoutMs: 90000,
+  videoMaxAsyncBudgetMs: 900000,
+  pollHeaderTimeoutMs: 30000,
+  downloadHeaderTimeoutMs: 45000,
+  streamStallTimeoutMs: 45000,
+  maxBodyTransferMs: 600000,
+  maxTransientRetries: 3,
+  retryDelaysMs: [4000, 8000, 15000],
+  maxPollTransientErrors: 10,
+  pollDelaysMs: { under60s: 3000, under180s: 5000, over180s: 8000 },
+};
+
+function formatBytesCompact(bytes = 0) {
+  const n = Math.max(0, Number(bytes) || 0);
+  if (n >= 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+  if (n >= 1024) return `${Math.round(n / 1024)} KB`;
+  return `${n} B`;
+}
+
+function createStreamTimeoutError(code, message) {
+  const err = new Error(message);
+  err.name = 'TimeoutError';
+  err.code = code;
+  err.isTimeout = true;
+  err.aborted = false;
+  return err;
+}
+
+/**
+ * 通用请求头超时封装：响应头到达后立即撤除响应头计时器，避免慢速公网下载大体积媒体/JSON 时被短超时腰斩。
+ */
+async function fetchWithHeaderTimeout(fetchImpl, url, init = {}, headerTimeoutMs = 30000, effSignal = null) {
+  if (effSignal?.aborted) throw createAbortError();
+  const safeHeaderMs = Math.max(50, Number(headerTimeoutMs) || MEDIA_RESILIENCE_DEFAULTS.pollHeaderTimeoutMs);
+  const ctrl = new AbortController();
+  let timeoutReason = null;
+  let cleaned = false;
+
+  const onParentAbort = () => {
+    try { ctrl.abort(effSignal.reason || createAbortError()); } catch {}
+  };
+  if (effSignal) {
+    effSignal.addEventListener('abort', onParentAbort, { once: true });
+  }
+  const cleanup = () => {
+    if (cleaned) return;
+    cleaned = true;
+    if (effSignal) {
+      try { effSignal.removeEventListener('abort', onParentAbort); } catch {}
+    }
+  };
+
+  const headerTimer = setTimeout(() => {
+    timeoutReason = createStreamTimeoutError('HEADER_TIMEOUT', `等待上游响应头超时（${Math.round(safeHeaderMs / 1000)}s）`);
+    try { ctrl.abort(timeoutReason); } catch {}
+  }, safeHeaderMs);
+
+  try {
+    const res = await fetchImpl(url, { ...init, signal: ctrl.signal });
+    clearTimeout(headerTimer);
+    return { res, ctrl, cleanup };
+  } catch (err) {
+    clearTimeout(headerTimer);
+    cleanup();
+    if (effSignal?.aborted) throw createAbortError();
+    if (timeoutReason) throw timeoutReason;
+    throw err;
+  }
+}
+
+/**
+ * 通用流式读取（无数据停滞超时）：只要持续收到字节就不断流，连续 stallTimeoutMs 无数据到达才判定卡死。
+ * 同时完全兼容单测中不含 body.getReader() 的简易 Mock Response。
+ */
+async function readResponseBufferWithStallTimeout(res, {
+  stallTimeoutMs = MEDIA_RESILIENCE_DEFAULTS.streamStallTimeoutMs,
+  maxTotalMs = MEDIA_RESILIENCE_DEFAULTS.maxBodyTransferMs,
+  effSignal = null,
+  requestCtrl = null,
+  cleanup = null,
+  onChunkProgress = null,
+} = {}) {
+  const safeStallMs = Math.max(50, Number(stallTimeoutMs) || MEDIA_RESILIENCE_DEFAULTS.streamStallTimeoutMs);
+  const safeMaxMs = Math.max(safeStallMs, Number(maxTotalMs) || MEDIA_RESILIENCE_DEFAULTS.maxBodyTransferMs);
+  const contentLenRaw = typeof res?.headers?.get === 'function' ? Number(res.headers.get('content-length')) : 0;
+  const totalBytes = Number.isFinite(contentLenRaw) && contentLenRaw > 0 ? contentLenRaw : 0;
+
+  try {
+    if (res?.body && typeof res.body.getReader === 'function') {
+      const reader = res.body.getReader();
+      const chunks = [];
+      let receivedBytes = 0;
+      let lastReportAt = 0;
+      let lastReportBytes = 0;
+      const startedAt = Date.now();
+      let timeoutReason = null;
+
+      try {
+        for (;;) {
+          if (effSignal?.aborted) {
+            try { await reader.cancel(); } catch {}
+            throw createAbortError();
+          }
+          const remainingTotalMs = safeMaxMs - (Date.now() - startedAt);
+          if (remainingTotalMs <= 0) {
+            timeoutReason = createStreamTimeoutError('STREAM_STALL', `下载响应体总时长超限（${Math.round(safeMaxMs / 1000)}s）`);
+            try { requestCtrl?.abort(timeoutReason); } catch {}
+            try { await reader.cancel(); } catch {}
+            throw timeoutReason;
+          }
+
+          let stallTimer = null;
+          const stepMs = Math.min(safeStallMs, remainingTotalMs);
+          let readRes;
+          try {
+            readRes = await new Promise((resolve, reject) => {
+              let settled = false;
+              const finish = (fn, val) => {
+                if (settled) return;
+                settled = true;
+                if (stallTimer) clearTimeout(stallTimer);
+                if (effSignal) {
+                  try { effSignal.removeEventListener('abort', onUserAbort); } catch {}
+                }
+                fn(val);
+              };
+              const onUserAbort = () => {
+                try { reader.cancel(); } catch {}
+                finish(reject, createAbortError());
+              };
+              if (effSignal) {
+                if (effSignal.aborted) return onUserAbort();
+                effSignal.addEventListener('abort', onUserAbort, { once: true });
+              }
+              stallTimer = setTimeout(() => {
+                timeoutReason = createStreamTimeoutError(
+                  'STREAM_STALL',
+                  `下载响应体停滞超时（连续 ${Math.max(1, Math.round(stepMs / 1000))}s 无数据到达）`,
+                );
+                try { requestCtrl?.abort(timeoutReason); } catch {}
+                try { reader.cancel(); } catch {}
+                finish(reject, timeoutReason);
+              }, stepMs);
+
+              reader.read().then(
+                (v) => finish(resolve, v),
+                (e) => finish(reject, e),
+              );
+            });
+          } catch (err) {
+            if (effSignal?.aborted) throw createAbortError();
+            if (timeoutReason) throw timeoutReason;
+            throw err;
+          }
+
+          if (readRes.done) break;
+          if (readRes.value && readRes.value.byteLength > 0) {
+            const buf = Buffer.from(readRes.value.buffer, readRes.value.byteOffset, readRes.value.byteLength);
+            chunks.push(buf);
+            receivedBytes += buf.length;
+            if (typeof onChunkProgress === 'function') {
+              const now = Date.now();
+              if ((now - lastReportAt) >= 800 || (receivedBytes - lastReportBytes) >= 262144) {
+                lastReportAt = now;
+                lastReportBytes = receivedBytes;
+                try { onChunkProgress({ receivedBytes, totalBytes }); } catch {}
+              }
+            }
+          }
+        }
+        if (typeof onChunkProgress === 'function' && receivedBytes > lastReportBytes) {
+          try { onChunkProgress({ receivedBytes, totalBytes }); } catch {}
+        }
+        return Buffer.concat(chunks, receivedBytes);
+      } finally {
+        try { reader.releaseLock(); } catch {}
+      }
+    }
+
+    // 兼容无 ReadableStream.getReader 的测试桩
+    let fallbackTimer = null;
+    let timeoutReason = null;
+    try {
+      const ab = await new Promise((resolve, reject) => {
+        let settled = false;
+        const finish = (fn, val) => {
+          if (settled) return;
+          settled = true;
+          if (fallbackTimer) clearTimeout(fallbackTimer);
+          if (effSignal) {
+            try { effSignal.removeEventListener('abort', onUserAbort); } catch {}
+          }
+          fn(val);
+        };
+        const onUserAbort = () => finish(reject, createAbortError());
+        if (effSignal) {
+          if (effSignal.aborted) return onUserAbort();
+          effSignal.addEventListener('abort', onUserAbort, { once: true });
+        }
+        fallbackTimer = setTimeout(() => {
+          timeoutReason = createStreamTimeoutError('STREAM_STALL', `读取响应体超时（${Math.max(1, Math.round(safeStallMs / 1000))}s）`);
+          try { requestCtrl?.abort(timeoutReason); } catch {}
+          finish(reject, timeoutReason);
+        }, safeStallMs);
+
+        const p = typeof res?.arrayBuffer === 'function'
+          ? res.arrayBuffer()
+          : (typeof res?.text === 'function' ? res.text().then((t) => Buffer.from(String(t || ''), 'utf8')) : Promise.resolve(Buffer.alloc(0)));
+        Promise.resolve(p).then(
+          (v) => finish(resolve, v),
+          (e) => finish(reject, e),
+        );
+      });
+      return Buffer.isBuffer(ab) ? ab : Buffer.from(ab);
+    } catch (err) {
+      if (effSignal?.aborted) throw createAbortError();
+      if (timeoutReason) throw timeoutReason;
+      throw err;
+    }
+  } finally {
+    if (typeof cleanup === 'function') cleanup();
+  }
+}
+
+/**
+ * 通用流式读取 JSON（绝不吞掉读流超时或截断异常；兼容无 body.getReader 的简易 Mock Response）。
+ */
+async function readResponseJsonWithStallTimeout(res, opts = {}) {
+  const {
+    stallTimeoutMs = MEDIA_RESILIENCE_DEFAULTS.streamStallTimeoutMs,
+    effSignal = null,
+    requestCtrl = null,
+    cleanup = null,
+  } = opts;
+
+  if (res?.body && typeof res.body.getReader === 'function') {
+    const buf = await readResponseBufferWithStallTimeout(res, opts);
+    const txt = buf.toString('utf8').trim();
+    if (!txt) {
+      const err = new Error('上游返回空响应体');
+      err.code = 'TRUNCATED_BODY';
+      throw err;
+    }
+    try {
+      return JSON.parse(txt);
+    } catch (e) {
+      const err = new Error(`响应 JSON 解析失败（可能传输中断）：${e.message}`);
+      err.code = 'TRUNCATED_BODY';
+      throw err;
+    }
+  }
+
+  // 兼容不含 ReadableStream 的 Mock Response：直接走 res.json() 并带停滞超时保护，绝不吞错
+  const safeStallMs = Math.max(50, Number(stallTimeoutMs) || MEDIA_RESILIENCE_DEFAULTS.streamStallTimeoutMs);
+  let timer = null;
+  let timeoutReason = null;
+  try {
+    return await new Promise((resolve, reject) => {
+      let settled = false;
+      const finish = (fn, val) => {
+        if (settled) return;
+        settled = true;
+        if (timer) clearTimeout(timer);
+        if (effSignal) {
+          try { effSignal.removeEventListener('abort', onUserAbort); } catch {}
+        }
+        fn(val);
+      };
+      const onUserAbort = () => finish(reject, createAbortError());
+      if (effSignal) {
+        if (effSignal.aborted) return onUserAbort();
+        effSignal.addEventListener('abort', onUserAbort, { once: true });
+      }
+      timer = setTimeout(() => {
+        timeoutReason = createStreamTimeoutError('STREAM_STALL', `解析响应 JSON 超时（${Math.max(1, Math.round(safeStallMs / 1000))}s）`);
+        try { requestCtrl?.abort(timeoutReason); } catch {}
+        finish(reject, timeoutReason);
+      }, safeStallMs);
+
+      Promise.resolve(res.json()).then(
+        (v) => finish(resolve, v),
+        (e) => finish(reject, e),
+      );
+    });
+  } catch (err) {
+    if (effSignal?.aborted) throw createAbortError();
+    if (timeoutReason) throw timeoutReason;
+    if (err instanceof SyntaxError || /json/i.test(String(err?.message || ''))) {
+      err.code = err.code || 'TRUNCATED_BODY';
+    }
+    throw err;
+  } finally {
+    if (typeof cleanup === 'function') cleanup();
+  }
+}
+
+function classifyMediaFailure(status = 0, errText = '', errObj = null) {
+  const numStatus = Number(status || errObj?.httpStatus || errObj?.status || 0);
+  const text = `${String(errText || '')} ${String(errObj?.message || '')} ${String(errObj?.code || '')}`.trim();
+
+  if (/content_policy|safety|policy_violation|moderation|nsfw|违规|违法|内容安全|内容策略/i.test(text)) {
+    return { kind: 'fatal', status: numStatus, code: 'CONTENT_POLICY', retryable: false, notFound: false };
+  }
+  if (numStatus === 401 || numStatus === 403) {
+    return {
+      kind: 'fatal',
+      status: numStatus,
+      code: numStatus === 403 ? 'FORBIDDEN' : 'UNAUTHORIZED',
+      retryable: false,
+      notFound: false,
+    };
+  }
+  if (numStatus === 402) {
+    return { kind: 'fatal', status: 402, code: 'PAYMENT_REQUIRED', retryable: false, notFound: false };
+  }
+  if (numStatus === 413) {
+    return { kind: 'fatal', status: 413, code: 'PAYLOAD_TOO_LARGE', retryable: false, notFound: false };
+  }
+  if (numStatus === 400 || numStatus === 422) {
+    return { kind: 'fatal', status: numStatus, code: 'BAD_REQUEST', retryable: false, notFound: false };
+  }
+  if ([404, 405, 501].includes(numStatus)) {
+    return { kind: 'fatal', status: numStatus, code: 'ENDPOINT_NOT_FOUND', retryable: false, notFound: true };
+  }
+  if (isTransientHttpStatus(numStatus)) {
+    return { kind: 'retryable', status: numStatus, code: `HTTP_${numStatus}`, retryable: true, notFound: false };
+  }
+  if (errObj && isTransientNetworkError(errObj)) {
+    return { kind: 'retryable', status: numStatus, code: 'TRANSIENT_NETWORK', retryable: true, notFound: false };
+  }
+  if (numStatus === 0 && /ECONNRESET|ETIMEDOUT|ECONNREFUSED|UND_ERR_|socket hang up|fetch failed|network|timeout/i.test(text)) {
+    return { kind: 'retryable', status: 0, code: 'TRANSIENT_NETWORK', retryable: true, notFound: false };
+  }
+  return { kind: 'fatal', status: numStatus, code: numStatus > 0 ? `HTTP_${numStatus}` : 'MEDIA_ERROR', retryable: false, notFound: false };
+}
+
+function parseRetryAfterMs(headers, fallbackMs = 4000) {
+  try {
+    const raw = typeof headers?.get === 'function' ? headers.get('retry-after') : (headers?.['retry-after'] || '');
+    const clean = String(raw || '').trim();
+    if (!clean) return fallbackMs;
+    if (/^\d+(?:\.\d+)?$/.test(clean)) {
+      const sec = Number(clean);
+      if (Number.isFinite(sec) && sec > 0) {
+        return Math.min(60000, Math.round(sec * 1000));
+      }
+    }
+    const ts = Date.parse(clean);
+    if (Number.isFinite(ts)) {
+      const diff = ts - Date.now();
+      if (diff > 0) return Math.min(60000, diff);
+    }
+  } catch {}
+  return fallbackMs;
+}
+
+function resolveDynamicPollIntervalMs(elapsedMs, overridePollIntervalMs = 0) {
+  const ov = Number(overridePollIntervalMs);
+  if (Number.isFinite(ov) && ov > 0) return ov;
+  if (elapsedMs < 60000) return MEDIA_RESILIENCE_DEFAULTS.pollDelaysMs.under60s;
+  if (elapsedMs < 180000) return MEDIA_RESILIENCE_DEFAULTS.pollDelaysMs.under180s;
+  return MEDIA_RESILIENCE_DEFAULTS.pollDelaysMs.over180s;
+}
+
+function formatElapsedCompact(elapsedSec = 0) {
+  const s = Math.max(0, Math.floor(Number(elapsedSec) || 0));
+  if (s < 60) return `${s}s`;
+  const m = Math.floor(s / 60);
+  const rem = s % 60;
+  return `${m}分${rem}秒`;
+}
+
+function execMediaCmd(binPath, args, abortSignal = null, timeoutMs = 120000) {
+  if (abortSignal?.aborted) return Promise.reject(createAbortError());
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const child = execFile(
+      binPath,
+      args,
+      { windowsHide: true, timeout: timeoutMs, maxBuffer: 8 * 1024 * 1024 },
+      (err, stdout, stderr) => {
+        if (abortSignal) {
+          try { abortSignal.removeEventListener('abort', onAbort); } catch {}
+        }
+        if (settled) return;
+        settled = true;
+        if (abortSignal?.aborted) return reject(createAbortError());
+        if (err) {
+          err.stderr = stderr;
+          return reject(err);
+        }
+        resolve({ stdout: String(stdout || ''), stderr: String(stderr || '') });
+      },
+    );
+    const onAbort = () => {
+      try { child.kill('SIGKILL'); } catch {
+        try { child.kill(); } catch {}
+      }
+      if (settled) return;
+      settled = true;
+      reject(createAbortError());
+    };
+    if (abortSignal) {
+      abortSignal.addEventListener('abort', onAbort, { once: true });
+    }
+  });
+}
+
+async function probeVideoDurationSec(ffprobePath, filePath, abortSignal = null) {
+  if (!ffprobePath || !filePath || !fs.existsSync(filePath) || !fs.existsSync(ffprobePath)) {
+    return 0;
+  }
+  try {
+    const { stdout } = await execMediaCmd(
+      ffprobePath,
+      ['-v', 'error', '-show_entries', 'format=duration', '-of', 'default=noprint_wrappers=1:nokey=1', filePath],
+      abortSignal,
+      15000,
+    );
+    const val = Number.parseFloat(stdout.trim());
+    return Number.isFinite(val) && val > 0 ? val : 0;
+  } catch (err) {
+    if (isAbortError(err, abortSignal)) throw err;
+    return 0;
+  }
+}
+
+async function saveOpenAiImageResponse(json, outPngPath, fetchImpl, effSignal, originBaseUrl = '', dlOpts = {}) {
+  const item = json?.data?.[0];
+  if (!item) throw new Error('生图接口未返回图像数据');
+
+  fs.mkdirSync(path.dirname(outPngPath), { recursive: true });
+  if (item.b64_json) {
+    fs.writeFileSync(outPngPath, Buffer.from(item.b64_json, 'base64'));
+    return outPngPath;
+  }
+  if (item.url) {
+    const resolvedUrl = resolveMaybeRelativeUrl(item.url, originBaseUrl);
+    const dataUrlMatch = /^data:image\/[^;]+;base64,(.+)$/i.exec(resolvedUrl);
+    if (dataUrlMatch) {
+      fs.writeFileSync(outPngPath, Buffer.from(dataUrlMatch[1], 'base64'));
+      return outPngPath;
+    }
+    const {
+      onProgress = null,
+      startedAtMs = Date.now(),
+      downloadHeaderTimeoutMs = MEDIA_RESILIENCE_DEFAULTS.downloadHeaderTimeoutMs,
+      streamStallTimeoutMs = MEDIA_RESILIENCE_DEFAULTS.streamStallTimeoutMs,
+      maxBodyTransferMs = MEDIA_RESILIENCE_DEFAULTS.maxBodyTransferMs,
+    } = dlOpts || {};
+    let lastDlErr = null;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      let cleanup = null;
+      try {
+        const fetched = await fetchWithHeaderTimeout(fetchImpl, resolvedUrl, {}, downloadHeaderTimeoutMs, effSignal);
+        const imgRes = fetched.res;
+        cleanup = fetched.cleanup;
+        if (!imgRes.ok) {
+          cleanup();
+          cleanup = null;
+          if (attempt < 2 && isTransientHttpStatus(imgRes.status)) {
+            await abortableSleep(1500 * (attempt + 1), effSignal);
+            continue;
+          }
+          throw new Error(`下载生成图片失败（HTTP ${imgRes.status}）`);
+        }
+        const buf = await readResponseBufferWithStallTimeout(imgRes, {
+          stallTimeoutMs: streamStallTimeoutMs,
+          maxTotalMs: maxBodyTransferMs,
+          effSignal,
+          requestCtrl: fetched.ctrl,
+          cleanup,
+          onChunkProgress: typeof onProgress === 'function'
+            ? ({ receivedBytes, totalBytes }) => {
+              const pct = totalBytes > 0 ? Math.min(99, Math.round((receivedBytes / totalBytes) * 100)) : null;
+              const sizeTxt = totalBytes > 0
+                ? `${formatBytesCompact(receivedBytes)} / ${formatBytesCompact(totalBytes)}${pct !== null ? ` (${pct}%)` : ''}`
+                : formatBytesCompact(receivedBytes);
+              onProgress({
+                stage: 'downloading',
+                progress: pct,
+                elapsedSec: Math.max(0, Math.floor((Date.now() - startedAtMs) / 1000)),
+                message: `图片生成完成，正在下载到本地 · ${sizeTxt}`,
+              });
+            }
+            : null,
+        });
+        cleanup = null;
+        fs.writeFileSync(outPngPath, buf);
+        return outPngPath;
+      } catch (err) {
+        if (typeof cleanup === 'function') {
+          try { cleanup(); } catch {}
+        }
+        if (isAbortError(err, effSignal)) throw createAbortError();
+        lastDlErr = err;
+        if (attempt < 2 && isTransientNetworkError(err)) {
+          await abortableSleep(1500 * (attempt + 1), effSignal);
+          continue;
+        }
+        throw err;
+      }
+    }
+    throw lastDlErr || new Error('下载生成图片失败');
+  }
+  throw new Error('生图响应既无 b64_json 也无 url');
+}
+
+function scanAssetFolder(folderPath) {
+  const dir = String(folderPath || '').trim();
+  if (!dir || !fs.existsSync(dir)) return [];
+  try {
+    const names = fs.readdirSync(dir)
+      .filter((n) => ASSET_EXT_RE.test(n))
+      .sort((a, b) => a.localeCompare(b, 'zh-CN', { numeric: true }));
+    return names.map((n) => ({
+      fileName: n,
+      fullPath: path.join(dir, n),
+      kind: VIDEO_EXT_RE.test(n) ? 'video' : 'image',
+    }));
+  } catch {
+    return [];
+  }
+}
+
+function fileToImageDataUrl(filePath) {
+  const buf = fs.readFileSync(filePath);
+  const mime = inferImageMime(filePath);
+  return `data:${mime};base64,${buf.toString('base64')}`;
+}
+
+function deriveDashscopeRoot(baseUrl) {
+  const clean = String(baseUrl || '').trim().replace(/\/+$/, '');
+  const stripped = clean
+    .replace(/\/services\/aigc\/multimodal-generation\/generation\/?$/i, '')
+    .replace(/\/compatible-mode(?:\/v\d+(?:alpha\d*|beta\d*)?)?\/?$/i, '')
+    .replace(/\/api\/v\d+\/?$/i, '')
+    .replace(/\/v\d+\/?$/i, '')
+    .replace(/\/+$/, '');
+  return stripped || resolveOriginBaseUrl(clean);
+}
+
+function extractDashscopeImageInfo(json) {
+  const choices = json?.output?.choices;
+  if (Array.isArray(choices) && choices.length > 0) {
+    const content = choices[0]?.message?.content;
+    if (Array.isArray(content)) {
+      for (const item of content) {
+        if (item?.image) return { url: String(item.image) };
+        if (item?.url) return { url: String(item.url) };
+        if (item?.b64_image) return { b64: String(item.b64_image) };
+      }
+    }
+  }
+  const results = json?.output?.results;
+  if (Array.isArray(results) && results.length > 0) {
+    if (results[0]?.url) return { url: String(results[0].url) };
+    if (results[0]?.b64_image) return { b64: String(results[0].b64_image) };
+  }
+  if (Array.isArray(json?.data) && json.data[0]) {
+    if (json.data[0].b64_json) return { b64: String(json.data[0].b64_json) };
+    if (json.data[0].url) return { url: String(json.data[0].url) };
+  }
+  return null;
+}
+
+async function saveDownloadedOrB64Image(info, outPngPath, fetchImpl, effSignal, originBaseUrl = '') {
+  if (info?.b64) {
+    fs.mkdirSync(path.dirname(outPngPath), { recursive: true });
+    fs.writeFileSync(outPngPath, Buffer.from(info.b64, 'base64'));
+    return outPngPath;
+  }
+  if (info?.url) {
+    return saveOpenAiImageResponse({ data: [{ url: info.url }] }, outPngPath, fetchImpl, effSignal, originBaseUrl);
+  }
+  throw new Error('生图接口未返回有效图像 URL 或 Base64 数据');
+}
+
+function makeRefUnsupportedError(message, httpStatus = 0) {
+  const err = new Error(message);
+  err.code = 'REF_IMAGE_UNSUPPORTED';
+  err.refImageUnsupported = true;
+  if (httpStatus) err.httpStatus = httpStatus;
+  return err;
+}
+
+function extractOpenAiImagePayload(json) {
+  if (!json || typeof json !== 'object') return null;
+  const fromArr = (arr) => {
+    if (!Array.isArray(arr) || !arr[0]) return null;
+    const item = arr[0];
+    if (item.b64_json) return { b64_json: item.b64_json };
+    if (item.url) return { url: item.url };
+    if (item.image_url) return { url: typeof item.image_url === 'string' ? item.image_url : item.image_url?.url };
+    if (item.image) return { url: item.image };
+    return null;
+  };
+  return fromArr(json.data)
+    || fromArr(json.result?.data)
+    || fromArr(json.output?.results)
+    || (json.output && typeof json.output === 'object' && !Array.isArray(json.output)
+      ? (json.output.b64_json ? { b64_json: json.output.b64_json } : (json.output.url || json.output.image_url ? { url: json.output.url || json.output.image_url } : null))
+      : null)
+    || (json.b64_json ? { b64_json: json.b64_json } : null)
+    || (json.image_url ? { url: typeof json.image_url === 'string' ? json.image_url : json.image_url?.url } : null)
+    || (json.url ? { url: json.url } : null);
+}
+
+async function pollAsyncImageTask({
+  submitJson = {},
+  usedEndpoint = '',
+  apiPrefix = '',
+  originBaseUrl = '',
+  headers = {},
+  fetchImpl = globalThis.fetch,
+  effSignal = null,
+  pollIntervalMs = 0,
+  maxAsyncBudgetMs = MEDIA_RESILIENCE_DEFAULTS.imageMaxAsyncBudgetMs,
+  pollHeaderTimeoutMs = MEDIA_RESILIENCE_DEFAULTS.pollHeaderTimeoutMs,
+  streamStallTimeoutMs = MEDIA_RESILIENCE_DEFAULTS.streamStallTimeoutMs,
+  maxBodyTransferMs = MEDIA_RESILIENCE_DEFAULTS.maxBodyTransferMs,
+  startedAtMs = Date.now(),
+  onProgress = null,
+}) {
+  const taskId = String(
+    submitJson?.task_id
+    || submitJson?.id
+    || submitJson?.data?.task_id
+    || submitJson?.data?.id
+    || '',
+  ).trim();
+  const explicitPollUrl = resolveMaybeRelativeUrl(
+    submitJson?.poll_url
+    || submitJson?.status_url
+    || submitJson?.data?.poll_url
+    || submitJson?.data?.status_url
+    || '',
+    originBaseUrl,
+  );
+  const encId = encodeURIComponent(taskId);
+  const cleanEp = String(usedEndpoint || '').replace(/\/+$/, '');
+  const candidates = [...new Set([
+    explicitPollUrl,
+    taskId ? `${apiPrefix}/images/tasks/${encId}` : '',
+    taskId ? `${apiPrefix}/tasks/${encId}` : '',
+    taskId && cleanEp ? `${cleanEp}/${encId}` : '',
+  ].filter(Boolean))];
+
+  if (candidates.length === 0) {
+    throw new Error('异步生图任务缺少 task_id 或轮询地址');
+  }
+
+  let pollIdx = 0;
+  let consecutivePollErrors = 0;
+  const maxPollErrors = MEDIA_RESILIENCE_DEFAULTS.maxPollTransientErrors;
+  const deadline = startedAtMs + Math.max(1000, Number(maxAsyncBudgetMs) || MEDIA_RESILIENCE_DEFAULTS.imageMaxAsyncBudgetMs);
+
+  const initialPos = submitJson?.queue_position ?? submitJson?.queuePosition ?? submitJson?.data?.queue_position ?? null;
+  const initialSt = String(submitJson?.status || submitJson?.task_status || submitJson?.state || 'queued').toLowerCase();
+  if (typeof onProgress === 'function') {
+    onProgress({
+      stage: ['processing', 'running', 'in_progress'].includes(initialSt) ? 'processing' : 'queued',
+      queuePosition: initialPos,
+      progress: submitJson?.progress ?? null,
+      elapsedSec: Math.max(0, Math.floor((Date.now() - startedAtMs) / 1000)),
+      message: initialPos !== null && initialPos !== undefined
+        ? `上游排队中（第 ${initialPos} 位）…`
+        : '异步生图任务已提交，正在等待处理…',
+    });
+  }
+
+  let attempt = 0;
+  while (Date.now() < deadline) {
+    if (effSignal?.aborted) throw createAbortError();
+    const waitMs = resolveDynamicPollIntervalMs(Date.now() - startedAtMs, pollIntervalMs);
+    await abortableSleep(Math.min(waitMs, Math.max(10, deadline - Date.now())), effSignal);
+
+    let pRes;
+    let pJson;
+    let cleanup = null;
+    try {
+      const fetched = await fetchWithHeaderTimeout(
+        fetchImpl,
+        candidates[pollIdx],
+        { method: 'GET', headers },
+        pollHeaderTimeoutMs,
+        effSignal,
+      );
+      pRes = fetched.res;
+      cleanup = fetched.cleanup;
+
+      if (!pRes.ok) {
+        cleanup();
+        cleanup = null;
+        if ([404, 405, 501].includes(pRes.status) && attempt === 0 && pollIdx + 1 < candidates.length) {
+          pollIdx += 1;
+          continue;
+        }
+        const errTxt = await readErrorBodyText(pRes);
+        const cls = classifyMediaFailure(pRes.status, errTxt);
+        if (cls.kind === 'retryable' && consecutivePollErrors < maxPollErrors) {
+          consecutivePollErrors += 1;
+          continue;
+        }
+        throw attachHttpErrorMeta(
+          new Error(`异步生图轮询失败（HTTP ${pRes.status}）${errTxt ? `：${errTxt}` : ''}`),
+          pRes.status,
+        );
+      }
+
+      pJson = await readResponseJsonWithStallTimeout(pRes, {
+        stallTimeoutMs: streamStallTimeoutMs,
+        maxTotalMs: maxBodyTransferMs,
+        effSignal,
+        requestCtrl: fetched.ctrl,
+        cleanup,
+        onChunkProgress: typeof onProgress === 'function'
+          ? ({ receivedBytes, totalBytes }) => {
+            if (receivedBytes < 131072) return;
+            const pct = totalBytes > 0 ? Math.min(99, Math.round((receivedBytes / totalBytes) * 100)) : null;
+            const sizeTxt = totalBytes > 0
+              ? `${formatBytesCompact(receivedBytes)} / ${formatBytesCompact(totalBytes)}${pct !== null ? ` (${pct}%)` : ''}`
+              : formatBytesCompact(receivedBytes);
+            onProgress({
+              stage: 'downloading',
+              progress: pct,
+              elapsedSec: Math.max(0, Math.floor((Date.now() - startedAtMs) / 1000)),
+              message: `图片已生成，正在拉取结果 · ${sizeTxt}`,
+            });
+          }
+          : null,
+      });
+      cleanup = null;
+    } catch (err) {
+      if (typeof cleanup === 'function') {
+        try { cleanup(); } catch {}
+      }
+      if (isAbortError(err, effSignal)) throw createAbortError();
+      if (isTransientNetworkError(err) && consecutivePollErrors < maxPollErrors) {
+        consecutivePollErrors += 1;
+        if (typeof onProgress === 'function') {
+          onProgress({
+            stage: 'retrying',
+            attempt: consecutivePollErrors,
+            maxRetries: maxPollErrors,
+            elapsedSec: Math.max(0, Math.floor((Date.now() - startedAtMs) / 1000)),
+            message: `拉取任务结果波动，正在重试（第 ${consecutivePollErrors}/${maxPollErrors} 次）…`,
+          });
+        }
+        continue;
+      }
+      throw err;
+    }
+
+    consecutivePollErrors = 0;
+    attempt += 1;
+    const st = String(
+      pJson?.status
+      || pJson?.task_status
+      || pJson?.state
+      || pJson?.data?.status
+      || pJson?.data?.task_status
+      || pJson?.data?.state
+      || '',
+    ).toLowerCase();
+
+    if (['failed', 'error', 'cancelled', 'canceled'].includes(st)) {
+      const failMsg = pJson?.error?.message || pJson?.data?.error?.message || pJson?.data?.error || pJson?.detail || pJson?.message || st;
+      throw attachHttpErrorMeta(new Error(`生图任务失败：${failMsg}`), pJson?.error?.status || 0);
+    }
+
+    const extracted = extractOpenAiImagePayload(pJson);
+    if (extracted) {
+      return { data: [extracted] };
+    }
+
+    const elapsedSec = Math.max(0, Math.floor((Date.now() - startedAtMs) / 1000));
+    const qPos = pJson?.queue_position ?? pJson?.queuePosition ?? pJson?.data?.queue_position ?? null;
+    const progVal = pJson?.progress ?? pJson?.data?.progress ?? null;
+    const stage = ['queued', 'pending', 'submitted'].includes(st) ? 'queued' : 'processing';
+    if (typeof onProgress === 'function') {
+      const posTxt = qPos !== null && qPos !== undefined ? `（第 ${qPos} 位）` : '';
+      const pctTxt = typeof progVal === 'number' ? ` (${Math.round(progVal)}%)` : '';
+      onProgress({
+        stage,
+        queuePosition: qPos,
+        progress: typeof progVal === 'number' ? progVal : null,
+        elapsedSec,
+        message: `${stage === 'queued' ? `上游排队中${posTxt}` : `模型推理中${pctTxt}`} · 已等 ${formatElapsedCompact(elapsedSec)}`,
+      });
+    }
+  }
+
+  throw attachHttpErrorMeta(new Error(`异步生图任务轮询超时（已等待 ${Math.round(maxAsyncBudgetMs / 1000)}s）`), 504);
+}
+
+function isAsyncImagePendingResponse(status, json) {
+  if (!json || typeof json !== 'object') return false;
+  if (extractOpenAiImagePayload(json)) return false;
+  const taskId = json.task_id || json.id || json.data?.task_id || json.data?.id;
+  if (!taskId) return false;
+  if (status === 202) return true;
+  const st = String(json.status || json.task_status || json.state || json.data?.status || '').toLowerCase();
+  return ['queued', 'pending', 'processing', 'running', 'in_progress', 'submitted'].includes(st);
+}
+
+async function callImageGeneration({
+  baseUrl,
+  apiKey,
+  customHeaders = '',
+  model,
+  prompt,
+  outPngPath,
+  isVertical = false,
+  aspectRatio = '',
+  resolution = '',
+  mode = '',
+  negativePrompt = '',
+  refImagePaths = [],
+  userDataDir = '',
+  providerId = '',
+  abortSignal = null,
+  signal = null,
+  returnMeta = false,
+  onProgress = null,
+  syncTimeoutMs = MEDIA_RESILIENCE_DEFAULTS.imageSyncTimeoutMs,
+  maxTransientRetries = MEDIA_RESILIENCE_DEFAULTS.maxTransientRetries,
+  retryDelaysMs = MEDIA_RESILIENCE_DEFAULTS.retryDelaysMs,
+  maxSyncBudgetMs = MEDIA_RESILIENCE_DEFAULTS.imageMaxSyncBudgetMs,
+  pollIntervalMs = 0,
+  maxAsyncBudgetMs = MEDIA_RESILIENCE_DEFAULTS.imageMaxAsyncBudgetMs,
+  pollHeaderTimeoutMs = MEDIA_RESILIENCE_DEFAULTS.pollHeaderTimeoutMs,
+  downloadHeaderTimeoutMs = MEDIA_RESILIENCE_DEFAULTS.downloadHeaderTimeoutMs,
+  streamStallTimeoutMs = MEDIA_RESILIENCE_DEFAULTS.streamStallTimeoutMs,
+  fetchImpl = globalThis.fetch,
+}) {
+  const effSignal = abortSignal || signal || null;
+  if (effSignal?.aborted) throw createAbortError();
+
+  if (!baseUrl || !model) {
+    throw new Error('未配置有效的生图服务商 Base URL 或图像模型');
+  }
+
+  const startedAtMs = Date.now();
+  const safeSyncTimeoutMs = Math.max(1000, Number(syncTimeoutMs) || MEDIA_RESILIENCE_DEFAULTS.imageSyncTimeoutMs);
+  const safeMaxRetries = Math.max(0, Number(maxTransientRetries ?? MEDIA_RESILIENCE_DEFAULTS.maxTransientRetries));
+  const safeDelays = Array.isArray(retryDelaysMs) && retryDelaysMs.length > 0
+    ? retryDelaysMs
+    : MEDIA_RESILIENCE_DEFAULTS.retryDelaysMs;
+  const safeSyncBudgetMs = Math.max(1000, Number(maxSyncBudgetMs) || MEDIA_RESILIENCE_DEFAULTS.imageMaxSyncBudgetMs);
+
+  const emitProgress = (prog) => {
+    if (typeof onProgress !== 'function') return;
+    try { onProgress(prog); } catch {}
+  };
+
+  const imgCaps = mediaCapabilities.resolveImageModelCapabilities(model, { baseUrl });
+  const explicitMode = String(mode || '').trim();
+  const explicitRefMode = explicitMode === 'i2i_ref' || explicitMode === 'image_edit' || explicitMode === 'inpaint_outpaint';
+  const maxRefLimit = Math.max(1, Number(imgCaps.maxRefImages) || 10);
+  const validRefs = explicitMode === 't2i' ? [] : normalizeRefImagePaths(refImagePaths, maxRefLimit);
+
+  if (explicitRefMode && validRefs.length === 0) {
+    throw makeRefUnsupportedError(`已选择「${imgCaps.modeLabels?.[explicitMode] || explicitMode}」模式，但未传入有效的本地参考图文件`);
+  }
+  if (explicitRefMode && imgCaps.maxRefImages === 0) {
+    throw makeRefUnsupportedError(`模型「${model}」仅支持纯文生图（t2i），不支持参考图垫图或图片编辑`);
+  }
+
+  const targetSize = resolveImageSize(aspectRatio, isVertical, resolution, validRefs[0] || '', 'x');
+  const shouldReturnObject = Boolean(returnMeta || validRefs.length > 0);
+
+  const rawClean = stripKnownEndpointSuffix(baseUrl);
+  const originBaseUrl = resolveOriginBaseUrl(rawClean);
+  const apiPrefix = /\/v\d+(alpha\d*|beta\d*)?$/i.test(rawClean)
+    ? rawClean
+    : `${rawClean}/v1`;
+  const genEndpoint = `${apiPrefix}/images/generations`;
+  const editsEndpoint = `${apiPrefix}/images/edits`;
+
+  const baseReqHeaders = {
+    'User-Agent': 'ZaoWu-Studio/1.0 (Desktop; OpenAI-Compatible)',
+    Prefer: 'respond-async',
+  };
+  if (apiKey) baseReqHeaders.Authorization = `Bearer ${apiKey}`;
+
+  // 分支 1：阿里云百炼 DashScope 原生多模态编辑（仅在百炼渠道/主机/compatible-mode 时触发，避免第三方 OpenAI 兼容中转站无效探测）
+  const isDashscopeHost = /dashscope\.aliyuncs\.com/i.test(String(baseUrl || ''));
+  const hasCompatibleMode = /\/compatible-mode(?:\/v\d+(?:alpha\d*|beta\d*)?)?\/?$/i.test(rawClean);
+  const isExplicitDashscopeNative = /\/services\/aigc\/multimodal-generation/i.test(rawClean);
+  const isDashscopeProvider = String(providerId || '').trim().toLowerCase() === 'dashscope';
+  const isDashscopePath = /\/dashscope(\/|$)/i.test(rawClean);
+  const shouldTryDashscope = Boolean(
+    isExplicitDashscopeNative
+    || isDashscopeHost
+    || hasCompatibleMode
+    || isDashscopeProvider
+    || isDashscopePath,
+  );
+
+  if (shouldTryDashscope) {
+    const dsRoot = deriveDashscopeRoot(rawClean);
+    const dsEndpoint = isExplicitDashscopeNative
+      ? rawClean
+      : `${dsRoot}/api/v1/services/aigc/multimodal-generation/generation`;
+    const dsSize = resolveImageSize(
+      aspectRatio || (validRefs.length > 0 ? 'match_input' : '16:9'),
+      isVertical,
+      resolution || imgCaps.defaultResolution || '2K',
+      validRefs[0] || '',
+      '*',
+    );
+    const dsContent = [
+      ...validRefs.map((rp) => ({ image: fileToImageDataUrl(rp) })),
+      { text: String(prompt || '高质量写实画面') },
+    ];
+    const dsParams = {
+      size: dsSize,
+      n: 1,
+      watermark: false,
+      ...(!imgCaps.forbidNegativePrompt && negativePrompt ? { negative_prompt: String(negativePrompt) } : {}),
+    };
+    const dsHeaders = applyGatewayHeaders(
+      { ...baseReqHeaders, 'Content-Type': 'application/json' },
+      { baseUrl, customHeaders },
+    );
+
+    let dsRetryCount = 0;
+    for (;;) {
+      if (effSignal?.aborted) throw createAbortError();
+      try {
+        const dsRes = await fetchImpl(dsEndpoint, {
+          method: 'POST',
+          headers: dsHeaders,
+          body: JSON.stringify({
+            model: String(model),
+            input: {
+              messages: [{ role: 'user', content: dsContent }],
+            },
+            parameters: dsParams,
+          }),
+          signal: combineAbortSignal(safeSyncTimeoutMs, effSignal),
+        });
+
+        if (dsRes.ok) {
+          const dsJson = await dsRes.json();
+          let imgInfo = extractDashscopeImageInfo(dsJson);
+          const dsTaskId = dsJson?.output?.task_id || dsJson?.task_id || '';
+          if (!imgInfo && dsTaskId) {
+            const pollUrl = `${dsRoot}/api/v1/tasks/${encodeURIComponent(dsTaskId)}`;
+            const asyncDeadline = startedAtMs + Math.max(1000, Number(maxAsyncBudgetMs) || MEDIA_RESILIENCE_DEFAULTS.imageMaxAsyncBudgetMs);
+            let pollErrCount = 0;
+            while (Date.now() < asyncDeadline) {
+              const pWait = resolveDynamicPollIntervalMs(Date.now() - startedAtMs, pollIntervalMs);
+              await abortableSleep(Math.min(pWait, Math.max(10, asyncDeadline - Date.now())), effSignal);
+              let pRes;
+              try {
+                pRes = await fetchImpl(pollUrl, { headers: dsHeaders, signal: combineAbortSignal(25000, effSignal) });
+              } catch (pollErr) {
+                if (isAbortError(pollErr, effSignal)) throw createAbortError();
+                if (isTransientNetworkError(pollErr) && pollErrCount < MEDIA_RESILIENCE_DEFAULTS.maxPollTransientErrors) {
+                  pollErrCount += 1;
+                  continue;
+                }
+                throw pollErr;
+              }
+              if (!pRes.ok) {
+                if (isTransientHttpStatus(pRes.status) && pollErrCount < MEDIA_RESILIENCE_DEFAULTS.maxPollTransientErrors) {
+                  pollErrCount += 1;
+                  continue;
+                }
+                continue;
+              }
+              pollErrCount = 0;
+              const pJson = await pRes.json().catch(() => ({}));
+              imgInfo = extractDashscopeImageInfo(pJson);
+              if (imgInfo) break;
+              const st = String(pJson?.output?.task_status || '').toUpperCase();
+              if (st === 'FAILED' || st === 'CANCELED') {
+                throw new Error(`百炼多模态生图任务失败：${pJson?.message || st}`);
+              }
+              emitProgress({
+                stage: 'processing',
+                elapsedSec: Math.max(0, Math.floor((Date.now() - startedAtMs) / 1000)),
+                message: `模型处理中 · 已等 ${formatElapsedCompact((Date.now() - startedAtMs) / 1000)}`,
+              });
+            }
+          }
+          if (imgInfo) {
+            await saveDownloadedOrB64Image(imgInfo, outPngPath, fetchImpl, effSignal, originBaseUrl);
+            recordMediaUsage(userDataDir, { kind: 'image', providerId, model, imageCount: 1 });
+            return {
+              ok: true,
+              filePath: outPngPath,
+              path: outPngPath,
+              size: dsSize,
+              endpointUsed: dsEndpoint,
+              protocolFamily: 'dashscope_multimodal',
+              refImagePaths: validRefs,
+              refImageCount: validRefs.length,
+              refImageUsed: validRefs.length > 0,
+              refImageUnsupported: false,
+              refImageMessage: '',
+            };
+          }
+          throw new Error('百炼多模态接口未返回图像内容');
+        }
+
+        const dsErrText = await readErrorBodyText(dsRes);
+        const canFallbackOpenAi = !isDashscopeHost && !hasCompatibleMode && [404, 405, 501].includes(dsRes.status);
+        if (canFallbackOpenAi) break;
+
+        const cls = classifyMediaFailure(dsRes.status, dsErrText);
+        if (cls.kind === 'retryable' && dsRetryCount < safeMaxRetries && (Date.now() - startedAtMs) < safeSyncBudgetMs) {
+          const baseDelay = safeDelays[Math.min(dsRetryCount, safeDelays.length - 1)] || 4000;
+          const delayMs = parseRetryAfterMs(dsRes.headers, baseDelay);
+          dsRetryCount += 1;
+          emitProgress({
+            stage: 'retrying',
+            attempt: dsRetryCount,
+            maxRetries: safeMaxRetries,
+            elapsedSec: Math.max(0, Math.floor((Date.now() - startedAtMs) / 1000)),
+            message: `上游较忙（HTTP ${dsRes.status}），第 ${dsRetryCount}/${safeMaxRetries} 次重试中…`,
+          });
+          await abortableSleep(delayMs, effSignal);
+          continue;
+        }
+        throw attachHttpErrorMeta(
+          new Error(`百炼生图接口失败（HTTP ${dsRes.status}）${dsErrText ? `：${dsErrText}` : ''}`),
+          dsRes.status,
+        );
+      } catch (err) {
+        if (isAbortError(err, effSignal)) throw createAbortError();
+        if (err?.httpStatus || err?.isGatewayTimeout || /百炼.*失败|百炼多模态|上游网关|上游服务|请求体积|上游请求超时/.test(String(err?.message || ''))) {
+          throw err;
+        }
+        const cls = classifyMediaFailure(0, err?.message || '', err);
+        if (cls.kind === 'retryable' && dsRetryCount < safeMaxRetries && (Date.now() - startedAtMs) < safeSyncBudgetMs) {
+          const delayMs = safeDelays[Math.min(dsRetryCount, safeDelays.length - 1)] || 4000;
+          dsRetryCount += 1;
+          emitProgress({
+            stage: 'retrying',
+            attempt: dsRetryCount,
+            maxRetries: safeMaxRetries,
+            elapsedSec: Math.max(0, Math.floor((Date.now() - startedAtMs) / 1000)),
+            message: `连接超时/波动，第 ${dsRetryCount}/${safeMaxRetries} 次重试中…`,
+          });
+          await abortableSleep(delayMs, effSignal);
+          continue;
+        }
+        if (isDashscopeHost || hasCompatibleMode || isDashscopeProvider || isDashscopePath) {
+          throw new Error(`百炼生图请求失败：${err?.message || '网络异常'}`);
+        }
+        break;
+      }
+    }
+  }
+
+  // 分支 2：火山方舟 Ark Images 原生 JSON（支持单图/多图 image 数组）
+  const isArkHost = /volces\.com/i.test(String(baseUrl || ''));
+  if ((isArkHost || imgCaps.protocolFamily === 'volc_ark_images') && validRefs.length > 0) {
+    const arkImgHeaders = applyGatewayHeaders(
+      { ...baseReqHeaders, 'Content-Type': 'application/json' },
+      { baseUrl, customHeaders },
+    );
+    const arkSize = resolveImageSize(aspectRatio, isVertical, resolution || imgCaps.defaultResolution || '2K', validRefs[0] || '', 'x');
+    const arkImages = validRefs.map(fileToImageDataUrl);
+    const arkBody = {
+      model: String(model),
+      prompt: String(prompt || ''),
+      image: arkImages.length === 1 ? arkImages[0] : arkImages,
+      size: arkSize,
+      response_format: 'b64_json',
+      watermark: false,
+    };
+    const arkRes = await fetchImpl(genEndpoint, {
+      method: 'POST',
+      headers: arkImgHeaders,
+      body: JSON.stringify(arkBody),
+      signal: combineAbortSignal(safeSyncTimeoutMs, effSignal),
+    });
+    if (arkRes.ok) {
+      const arkJson = await arkRes.json();
+      await saveOpenAiImageResponse(arkJson, outPngPath, fetchImpl, effSignal, originBaseUrl);
+      recordMediaUsage(userDataDir, { kind: 'image', providerId, model, imageCount: 1 });
+      return {
+        ok: true,
+        filePath: outPngPath,
+        path: outPngPath,
+        size: arkSize,
+        endpointUsed: genEndpoint,
+        protocolFamily: 'volc_ark_images',
+        refImagePaths: validRefs,
+        refImageCount: validRefs.length,
+        refImageUsed: true,
+        refImageUnsupported: false,
+        refImageMessage: '',
+      };
+    }
+    const arkErrText = await readErrorBodyText(arkRes);
+    if (explicitRefMode || (![404, 405].includes(arkRes.status))) {
+      throw attachHttpErrorMeta(
+        makeRefUnsupportedError(
+          `参考图生图接口不支持或失败（HTTP ${arkRes.status}）${arkErrText ? `：${arkErrText}` : ''}`,
+          arkRes.status,
+        ),
+        arkRes.status,
+      );
+    }
+  }
+
+  let refImageUnsupported = false;
+  let refImageMessage = '';
+
+  // 分支 3：OpenAI 兼容渠道；存在本地参考图时优先尝试 /images/edits（multipart/form-data，支持 Prefer: respond-async 与 202 轮询）
+  if (validRefs.length > 0) {
+    const editHeaders = applyGatewayHeaders({ ...baseReqHeaders }, { baseUrl, customHeaders });
+    for (const k of Object.keys(editHeaders)) {
+      if (k.toLowerCase() === 'content-type') delete editHeaders[k];
+    }
+
+    const buildEditForm = () => {
+      const form = new FormData();
+      form.append('model', String(model || ''));
+      form.append('prompt', String(prompt || ''));
+      form.append('n', '1');
+      form.append('size', targetSize);
+      form.append('response_format', 'b64_json');
+      validRefs.forEach((refPath, idx) => {
+        const buf = fs.readFileSync(refPath);
+        const mime = inferImageMime(refPath);
+        const fileName = path.basename(refPath) || `ref-${idx + 1}.png`;
+        form.append(validRefs.length > 1 ? 'image[]' : 'image', new Blob([buf], { type: mime }), fileName);
+      });
+      return form;
+    };
+
+    let editRetryCount = 0;
+    for (;;) {
+      if (effSignal?.aborted) throw createAbortError();
+      try {
+        const editRes = await fetchImpl(editsEndpoint, {
+          method: 'POST',
+          headers: editHeaders,
+          body: buildEditForm(),
+          signal: combineAbortSignal(safeSyncTimeoutMs, effSignal),
+        });
+        if (editRes.ok || editRes.status === 202) {
+          let editJson = await editRes.json();
+          if (isAsyncImagePendingResponse(editRes.status, editJson)) {
+            editJson = await pollAsyncImageTask({
+              submitJson: editJson,
+              usedEndpoint: editsEndpoint,
+              apiPrefix,
+              originBaseUrl,
+              headers: applyGatewayHeaders({ ...baseReqHeaders }, { baseUrl, customHeaders }),
+              fetchImpl,
+              effSignal,
+              pollIntervalMs,
+              maxAsyncBudgetMs,
+              pollHeaderTimeoutMs,
+              streamStallTimeoutMs,
+              startedAtMs,
+              onProgress: emitProgress,
+            });
+          }
+          await saveOpenAiImageResponse(editJson, outPngPath, fetchImpl, effSignal, originBaseUrl, {
+            onProgress: emitProgress,
+            startedAtMs,
+            downloadHeaderTimeoutMs,
+            streamStallTimeoutMs,
+          });
+          recordMediaUsage(userDataDir, { kind: 'image', providerId, model, imageCount: 1 });
+          return {
+            ok: true,
+            filePath: outPngPath,
+            path: outPngPath,
+            size: targetSize,
+            endpointUsed: editsEndpoint,
+            refImagePaths: validRefs,
+            refImageCount: validRefs.length,
+            refImageUsed: true,
+            refImageUnsupported: false,
+            refImageMessage: '',
+          };
+        }
+        const editErrText = await readErrorBodyText(editRes);
+        const cls = classifyMediaFailure(editRes.status, editErrText);
+        if (cls.code === 'CONTENT_POLICY' || [401, 402, 403, 413].includes(editRes.status)) {
+          const fastErr = attachHttpErrorMeta(
+            new Error(`参考图生图接口失败（HTTP ${editRes.status}）${editErrText ? `：${editErrText}` : ''}`),
+            editRes.status,
+          );
+          fastErr.errorCode = cls.code;
+          throw fastErr;
+        }
+        if ([400, 404, 405, 415, 422, 501].includes(editRes.status)) {
+          const msg = `当前生图通道不支持参考图编辑接口（/images/edits 返回 HTTP ${editRes.status}${editErrText ? `：${editErrText.slice(0, 120)}` : ''}）`;
+          if (explicitRefMode) {
+            throw attachHttpErrorMeta(makeRefUnsupportedError(msg, editRes.status), editRes.status);
+          }
+          refImageUnsupported = true;
+          refImageMessage = `${msg}，已降级为纯文本生图`;
+          break;
+        }
+        if (cls.kind === 'retryable' && editRetryCount < safeMaxRetries && (Date.now() - startedAtMs) < safeSyncBudgetMs) {
+          const baseDelay = safeDelays[Math.min(editRetryCount, safeDelays.length - 1)] || 4000;
+          const delayMs = parseRetryAfterMs(editRes.headers, baseDelay);
+          editRetryCount += 1;
+          emitProgress({
+            stage: 'retrying',
+            attempt: editRetryCount,
+            maxRetries: safeMaxRetries,
+            elapsedSec: Math.max(0, Math.floor((Date.now() - startedAtMs) / 1000)),
+            message: `上游较忙（HTTP ${editRes.status}），第 ${editRetryCount}/${safeMaxRetries} 次重试中…`,
+          });
+          await abortableSleep(delayMs, effSignal);
+          continue;
+        }
+        throw attachHttpErrorMeta(
+          new Error(`参考图生图接口失败（HTTP ${editRes.status}）${editErrText ? `：${editErrText}` : ''}`),
+          editRes.status,
+        );
+      } catch (err) {
+        if (isAbortError(err, effSignal)) throw createAbortError();
+        if (err?.code === 'REF_IMAGE_UNSUPPORTED' || err?.httpStatus || err?.isGatewayTimeout || /参考图生图接口失败|异步生图|生图任务失败|上游网关|上游服务|请求体积|上游请求超时/.test(String(err?.message || ''))) throw err;
+        const cls = classifyMediaFailure(0, err?.message || '', err);
+        if (cls.kind === 'retryable' && editRetryCount < safeMaxRetries && (Date.now() - startedAtMs) < safeSyncBudgetMs) {
+          const delayMs = safeDelays[Math.min(editRetryCount, safeDelays.length - 1)] || 4000;
+          editRetryCount += 1;
+          emitProgress({
+            stage: 'retrying',
+            attempt: editRetryCount,
+            maxRetries: safeMaxRetries,
+            elapsedSec: Math.max(0, Math.floor((Date.now() - startedAtMs) / 1000)),
+            message: `连接波动，第 ${editRetryCount}/${safeMaxRetries} 次重试中…`,
+          });
+          await abortableSleep(delayMs, effSignal);
+          continue;
+        }
+        const msg = `当前生图通道暂不支持参考图编辑（${err?.message || '端点不可用'}）`;
+        if (explicitRefMode) {
+          throw makeRefUnsupportedError(msg);
+        }
+        refImageUnsupported = true;
+        refImageMessage = `${msg}，已降级为纯文本生图`;
+        break;
+      }
+    }
+  }
+
+  const reqId = `zw-img-${crypto.randomUUID()}`;
+  const jsonHeaders = applyGatewayHeaders(
+    { ...baseReqHeaders, 'Content-Type': 'application/json', 'X-Request-Id': reqId },
+    { baseUrl, customHeaders },
+  );
+
+  let reqSize = targetSize;
+  let includeResponseFormat = true;
+  let paramDowngraded = false;
+  let transientRetryCount = 0;
+  let json = null;
+
+  for (;;) {
+    if (effSignal?.aborted) throw createAbortError();
+    const bodyObj = {
+      model,
+      prompt,
+      n: 1,
+      size: reqSize,
+      ...(includeResponseFormat ? { response_format: 'b64_json' } : {}),
+    };
+    try {
+      const res = await fetchImpl(genEndpoint, {
+        method: 'POST',
+        headers: jsonHeaders,
+        body: JSON.stringify(bodyObj),
+        signal: combineAbortSignal(safeSyncTimeoutMs, effSignal),
+      });
+      if (res.ok || res.status === 202) {
+        json = await res.json();
+        if (isAsyncImagePendingResponse(res.status, json)) {
+          json = await pollAsyncImageTask({
+            submitJson: json,
+            usedEndpoint: genEndpoint,
+            apiPrefix,
+            originBaseUrl,
+            headers: jsonHeaders,
+            fetchImpl,
+            effSignal,
+            pollIntervalMs,
+            maxAsyncBudgetMs,
+            pollHeaderTimeoutMs,
+            streamStallTimeoutMs,
+            startedAtMs,
+            onProgress: emitProgress,
+          });
+        }
+        break;
+      }
+      const errDetail = await readErrorBodyText(res);
+      const cls = classifyMediaFailure(res.status, errDetail);
+      const canDowngradeParams = !paramDowngraded
+        && [400, 422].includes(res.status)
+        && cls.code !== 'CONTENT_POLICY'
+        && (
+          /size|1k|2k|4k|response_format|unsupported|resolution|format/i.test(errDetail)
+          || reqSize !== '1024x1024'
+          || includeResponseFormat
+        );
+      if (canDowngradeParams) {
+        paramDowngraded = true;
+        includeResponseFormat = false;
+        const mSize = /^(\d+)x(\d+)$/i.exec(reqSize);
+        if (mSize && (Number(mSize[1]) > 1024 || Number(mSize[2]) > 1024)) {
+          reqSize = '1024x1024';
+        }
+        continue;
+      }
+      if (cls.kind === 'retryable' && transientRetryCount < safeMaxRetries && (Date.now() - startedAtMs) < safeSyncBudgetMs) {
+        const baseDelay = safeDelays[Math.min(transientRetryCount, safeDelays.length - 1)] || 4000;
+        const delayMs = parseRetryAfterMs(res.headers, baseDelay);
+        transientRetryCount += 1;
+        emitProgress({
+          stage: 'retrying',
+          attempt: transientRetryCount,
+          maxRetries: safeMaxRetries,
+          elapsedSec: Math.max(0, Math.floor((Date.now() - startedAtMs) / 1000)),
+          message: `上游较忙（HTTP ${res.status}），第 ${transientRetryCount}/${safeMaxRetries} 次重试中…`,
+        });
+        await abortableSleep(delayMs, effSignal);
+        continue;
+      }
+      throw attachHttpErrorMeta(
+        new Error(`生图接口失败（HTTP ${res.status}）${errDetail ? `：${errDetail}` : ''}`),
+        res.status,
+      );
+    } catch (err) {
+      if (isAbortError(err, effSignal)) throw createAbortError();
+      if (err?.httpStatus || /生图接口失败|异步生图|生图任务失败/.test(String(err?.message || ''))) throw err;
+      const cls = classifyMediaFailure(0, err?.message || '', err);
+      if (cls.kind === 'retryable' && transientRetryCount < safeMaxRetries && (Date.now() - startedAtMs) < safeSyncBudgetMs) {
+        const delayMs = safeDelays[Math.min(transientRetryCount, safeDelays.length - 1)] || 4000;
+        transientRetryCount += 1;
+        emitProgress({
+          stage: 'retrying',
+          attempt: transientRetryCount,
+          maxRetries: safeMaxRetries,
+          elapsedSec: Math.max(0, Math.floor((Date.now() - startedAtMs) / 1000)),
+          message: `连接波动，第 ${transientRetryCount}/${safeMaxRetries} 次重试中…`,
+        });
+        await abortableSleep(delayMs, effSignal);
+        continue;
+      }
+      throw err;
+    }
+  }
+
+  await saveOpenAiImageResponse(json, outPngPath, fetchImpl, effSignal, originBaseUrl, {
+    onProgress: emitProgress,
+    startedAtMs,
+    downloadHeaderTimeoutMs,
+    streamStallTimeoutMs,
+  });
+  recordMediaUsage(userDataDir, { kind: 'image', providerId, model, imageCount: 1 });
+
+  if (shouldReturnObject) {
+    return {
+      ok: true,
+      filePath: outPngPath,
+      path: outPngPath,
+      size: reqSize,
+      endpointUsed: genEndpoint,
+      refImagePaths: validRefs,
+      refImageCount: validRefs.length,
+      refImageUsed: false,
+      refImageUnsupported,
+      refImageMessage,
+    };
+  }
+  return outPngPath;
+}
+
+function escapeHtml(s) {
+  return String(s || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+/** 构造精美电影分镜帧 HTML，供 Electron 离屏截图成高清 PNG，中文字体 100% 锐利 */
+function buildStoryboardHtml({ shot, index, total, projectTitle, isVertical, aspectRatio = '' }) {
+  const palettes = [
+    ['#1C2331', '#2B3A55'],
+    ['#1E292B', '#2E4745'],
+    ['#2A2229', '#4A3643'],
+    ['#26241E', '#484132'],
+  ];
+  const [c1, c2] = palettes[index % palettes.length];
+  const { width, height } = resolveStoryboardDimensions(aspectRatio, isVertical);
+  const portrait = height > width;
+  const no = String(shot?.shotNo || index + 1).padStart(2, '0');
+  const line = shot?.narration || shot?.dialogue || '';
+
+  return `<!doctype html><html><head><meta charset="utf-8"><style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      width: ${width}px; height: ${height}px; overflow: hidden;
+      background: radial-gradient(circle at 25% 20%, ${c2} 0%, ${c1} 65%, #0D0E12 100%);
+      color: #F5F5F7; font-family: "Microsoft YaHei", "PingFang SC", sans-serif;
+      display: flex; flex-direction: column; justify-content: space-between; padding: ${portrait ? 84 : 72}px;
+      position: relative;
+    }
+    .frame-guide {
+      position: absolute; inset: ${portrait ? 44 : 38}px;
+      border: 1px solid rgba(255,255,255,0.14); pointer-events: none;
+    }
+    .top { display: flex; justify-content: space-between; align-items: center; font-size: ${portrait ? 28 : 24}px; opacity: .82; letter-spacing: .06em; }
+    .badge { padding: 8px 22px; border-radius: 999px; background: rgba(255,255,255,0.14); font-weight: 600; }
+    .center { display: flex; flex-direction: column; gap: 28px; max-width: ${portrait ? 900 : Math.min(1440, width - 160)}px; }
+    .shot-num { font-size: ${portrait ? 32 : 28}px; color: #93C5FD; font-weight: 600; letter-spacing: .08em; }
+    .prompt { font-size: ${portrait ? 46 : 44}px; line-height: 1.48; font-weight: 600; color: #FFFFFF; text-shadow: 0 4px 24px rgba(0,0,0,0.45); }
+    .line { font-size: ${portrait ? 34 : 30}px; line-height: 1.6; color: #E5E7EB; border-left: 5px solid #60A5FA; padding-left: 24px; }
+    .bottom { display: flex; justify-content: space-between; font-size: 22px; opacity: .62; }
+  </style></head><body>
+    <div class="frame-guide"></div>
+    <div class="top">
+      <span class="badge">${escapeHtml(shot?.shotType || '电影镜头')} · ${escapeHtml(shot?.camera || '自然推拉')}</span>
+      <span>${escapeHtml(projectTitle || '造物 ZaoWu')}</span>
+    </div>
+    <div class="center">
+      <div class="shot-num">SHOT ${no} / ${String(total).padStart(2, '0')} · ${shot?.durationSec || 5}s</div>
+      <div class="prompt">${escapeHtml(shot?.visualPrompt || shot?.action || '待配实拍或 AI 画面')}</div>
+      ${line ? `<div class="line">“${escapeHtml(line)}”</div>` : ''}
+    </div>
+    <div class="bottom">
+      <span>造物 ZaoWu · 分镜动态预演帧</span>
+      <span>${shot?.sfx ? `声效：${escapeHtml(shot.sfx)}` : ''}</span>
+    </div>
+  </body></html>`;
+}
+
+async function resolveShotVisuals({
+  shots,
+  assetFolder = '',
+  projectTitle = '',
+  isVertical = false,
+  aspectRatio = '',
+  refImagePaths = [],
+  outDir,
+  providerConfig = {},
+  existingFrames = [],
+  renderHtmlToPng,
+  sessionObj = null,
+  BrowserWindow = null,
+  abortSignal = null,
+  signal = null,
+  fetchImpl = globalThis.fetch,
+}) {
+  const effSignal = abortSignal || signal || null;
+  if (effSignal?.aborted) throw createAbortError();
+
+  fs.mkdirSync(outDir, { recursive: true });
+  const localAssets = scanAssetFolder(assetFolder);
+  const useRemoteImg = Boolean(providerConfig.baseUrl && providerConfig.imageModel);
+  const existingList = Array.isArray(existingFrames) ? existingFrames : [];
+  const validRefs = normalizeRefImagePaths(refImagePaths);
+  const { width: sbW, height: sbH } = resolveStoryboardDimensions(aspectRatio, isVertical);
+  const results = [];
+
+  for (let i = 0; i < shots.length; i++) {
+    if (effSignal?.aborted) throw createAbortError();
+    const shot = normalizeShot(shots[i], i, shots.length);
+    const no = String(shot.shotNo || i + 1).padStart(2, '0');
+
+    // 0. 保留上游已有的合法画面（如实拍帧或已付费生成的分镜图），绝不整组丢弃
+    const prev = existingList[i];
+    if (prev && prev.path && fs.existsSync(prev.path)) {
+      results.push({
+        ...prev,
+        shotNo: shot?.shotNo || prev.shotNo || i + 1,
+      });
+      continue;
+    }
+
+    // 1. 优先复用已有本地素材文件夹
+    if (localAssets[i]) {
+      results.push({
+        shotNo: shot?.shotNo || i + 1,
+        path: localAssets[i].fullPath,
+        mediaKind: localAssets[i].kind,
+        source: 'local_asset',
+        note: `本地素材：${localAssets[i].fileName}`,
+      });
+      continue;
+    }
+
+    let placeholderReason = '未配置生图模型，已生成分镜动态预演占位帧';
+
+    // 2. 尝试调用中转站或网页会员直连生图模型
+    if (useRemoteImg) {
+      const aiPng = path.join(outDir, `shot-${no}.png`);
+      const shotRefs = normalizeRefImagePaths([...(shot?.refImagePaths || []), ...validRefs]);
+      try {
+        const genMeta = await callImageGeneration({
+          baseUrl: providerConfig.baseUrl,
+          apiKey: providerConfig.apiKey || '',
+          customHeaders: providerConfig.customHeaders || '',
+          model: providerConfig.imageModel,
+          prompt: shot?.visualPrompt || shot?.narration || 'Cinematic daily life still',
+          outPngPath: aiPng,
+          isVertical,
+          aspectRatio,
+          refImagePaths: shotRefs,
+          userDataDir: providerConfig.userDataDir || '',
+          sessionObj,
+          BrowserWindow,
+          renderHtmlToPng,
+          abortSignal: effSignal,
+          returnMeta: true,
+          fetchImpl,
+        });
+        results.push({
+          shotNo: shot?.shotNo || i + 1,
+          path: genMeta.filePath || aiPng,
+          mediaKind: 'image',
+          source: 'ai_image',
+          note: `AI 生图：${providerConfig.imageModel}`,
+          ...(genMeta.refImageUsed ? { refImageUsed: true } : {}),
+          ...(genMeta.refImageUnsupported ? {
+            refImageUnsupported: true,
+            refImageMessage: genMeta.refImageMessage || '当前生图通道不支持参考图，已降级为纯文本生图',
+          } : {}),
+        });
+        continue;
+      } catch (err) {
+        if (isAbortError(err, effSignal)) throw createAbortError();
+        placeholderReason = `AI 生图回退占位帧：${err?.message || '请求失败'}`;
+      }
+    }
+
+    // 3. U306：本地高分辨率中文分镜帧兜底，显式标注 _placeholder: true 与 placeholderReason
+    if (effSignal?.aborted) throw createAbortError();
+    const framePath = path.join(outDir, `frame-${no}.png`);
+    if (typeof renderHtmlToPng === 'function') {
+      const html = buildStoryboardHtml({ shot, index: i, total: shots.length, projectTitle, isVertical, aspectRatio });
+      await renderHtmlToPng(html, framePath, sbW, sbH);
+    } else {
+      fs.writeFileSync(framePath, '');
+    }
+    results.push({
+      shotNo: shot?.shotNo || i + 1,
+      path: framePath,
+      mediaKind: 'image',
+      source: 'storyboard_frame',
+      note: '分镜动态预演帧（占位图）',
+      _placeholder: true,
+      placeholderReason,
+    });
+  }
+
+  return results;
+}
+
+function resolveRelativeOrAbsolutePollUrl(rawUrl = '', originBaseUrl = '') {
+  const clean = String(rawUrl || '').trim();
+  if (!clean) return '';
+  if (/^https?:\/\//i.test(clean)) return clean;
+  const originClean = String(originBaseUrl || '').trim().replace(/\/+$/, '');
+  if (!originClean) return clean;
+  if (clean.startsWith('/')) {
+    return `${originClean}${clean}`;
+  }
+  return `${originClean}/${clean}`;
+}
+
+function buildVideoPollUrls(usedEndpoint, taskId, submitJson = null, apiPrefix = '', originBaseUrl = '') {
+  const cleanEp = String(usedEndpoint || '').replace(/\/+$/, '');
+  const cleanPrefix = String(apiPrefix || '').replace(/\/+$/, '');
+  const enc = encodeURIComponent(taskId);
+  const list = [];
+
+  const directPoll = submitJson?.poll_url
+    || submitJson?.status_url
+    || submitJson?.data?.poll_url
+    || submitJson?.data?.status_url
+    || '';
+  if (directPoll) {
+    const resolved = resolveRelativeOrAbsolutePollUrl(directPoll, originBaseUrl);
+    if (resolved) list.push(resolved);
+  }
+
+  if (/\/generate$/i.test(cleanEp)) {
+    list.push(`${cleanEp.replace(/\/generate$/i, '/tasks')}/${enc}`);
+    list.push(`${cleanEp}/${enc}`);
+  } else {
+    list.push(`${cleanEp}/${enc}`);
+    if (/\/videos$/i.test(cleanEp)) {
+      list.push(`${cleanEp}/tasks/${enc}`);
+    }
+  }
+
+  if (cleanPrefix) {
+    list.push(`${cleanPrefix}/videos/tasks/${enc}`);
+    list.push(`${cleanPrefix}/tasks/${enc}`);
+  }
+  return [...new Set(list.filter(Boolean))];
+}
+
+function extractVideoUrlFromJson(obj) {
+  if (!obj || typeof obj !== 'object') return '';
+  const contentArr = Array.isArray(obj?.content)
+    ? obj.content
+    : (Array.isArray(obj?.data?.content) ? obj.data.content : null);
+  if (contentArr) {
+    for (const c of contentArr) {
+      if (c?.video_url) return typeof c.video_url === 'string' ? c.video_url : (c.video_url?.url || '');
+      if (c?.type === 'video_url' && c?.url) return c.url;
+    }
+  }
+  return obj?.video_url
+    || obj?.url
+    || obj?.data?.video_url
+    || obj?.data?.url
+    || obj?.data?.output?.video_url
+    || obj?.data?.result?.video_url
+    || obj?.data?.[0]?.url
+    || obj?.data?.[0]?.video_url
+    || obj?.output?.video_url
+    || obj?.content?.video_url
+    || obj?.result?.video_url
+    || '';
+}
+
+function normalizeVideoDurationField(durationSec) {
+  if (durationSec === 'auto' || Number(durationSec) === -1) return -1;
+  const num = Number(durationSec);
+  return Number.isFinite(num) && num > 0 ? num : 4;
+}
+
+async function generateSingleVideoSegment({
+  baseUrl,
+  apiKey,
+  customHeaders = '',
+  model,
+  prompt,
+  imagePath = '',
+  firstFramePath = '',
+  lastFramePath = '',
+  refImagePaths = [],
+  videoMode = '',
+  durationSec = 4,
+  aspectRatio = '16:9',
+  resolution = '',
+  generateAudio = undefined,
+  outMp4Path,
+  pollIntervalMs = 0,
+  maxPollAttempts = 0,
+  submitTimeoutMs = MEDIA_RESILIENCE_DEFAULTS.videoSubmitTimeoutMs,
+  maxTransientRetries = MEDIA_RESILIENCE_DEFAULTS.maxTransientRetries,
+  retryDelaysMs = MEDIA_RESILIENCE_DEFAULTS.retryDelaysMs,
+  maxAsyncBudgetMs = MEDIA_RESILIENCE_DEFAULTS.videoMaxAsyncBudgetMs,
+  pollHeaderTimeoutMs = MEDIA_RESILIENCE_DEFAULTS.pollHeaderTimeoutMs,
+  downloadHeaderTimeoutMs = MEDIA_RESILIENCE_DEFAULTS.downloadHeaderTimeoutMs,
+  streamStallTimeoutMs = MEDIA_RESILIENCE_DEFAULTS.streamStallTimeoutMs,
+  onProgress = null,
+  ffprobePath = '',
+  effSignal = null,
+  fetchImpl = globalThis.fetch,
+}) {
+  const startedAtMs = Date.now();
+  const safeSubmitTimeoutMs = Math.max(1000, Number(submitTimeoutMs) || MEDIA_RESILIENCE_DEFAULTS.videoSubmitTimeoutMs);
+  const safeMaxRetries = Math.max(0, Number(maxTransientRetries ?? MEDIA_RESILIENCE_DEFAULTS.maxTransientRetries));
+  const safeDelays = Array.isArray(retryDelaysMs) && retryDelaysMs.length > 0
+    ? retryDelaysMs
+    : MEDIA_RESILIENCE_DEFAULTS.retryDelaysMs;
+  const safeMaxAsyncBudgetMs = Math.max(1000, Number(maxAsyncBudgetMs) || MEDIA_RESILIENCE_DEFAULTS.videoMaxAsyncBudgetMs);
+  const emitProgress = (prog) => {
+    if (typeof onProgress !== 'function') return;
+    try { onProgress(prog); } catch {}
+  };
+
+  const rawClean = stripKnownEndpointSuffix(baseUrl);
+  const originClean = resolveOriginBaseUrl(rawClean);
+  const apiPrefix = /\/v\d+(alpha\d*|beta\d*)?$/i.test(rawClean) ? rawClean : `${rawClean}/v1`;
+  const vidCaps = mediaCapabilities.resolveVideoModelCapabilities(model, { baseUrl });
+  const explicitMode = String(videoMode || '').trim();
+
+  const validRefs = normalizeRefImagePaths([
+    ...(firstFramePath ? [firstFramePath] : []),
+    ...(lastFramePath ? [lastFramePath] : []),
+    ...(Array.isArray(refImagePaths) ? refImagePaths : []),
+    ...(imagePath ? [imagePath] : []),
+  ], 6);
+
+  const effFirstPath = explicitMode === 't2v'
+    ? ''
+    : (firstFramePath && fs.existsSync(firstFramePath) ? firstFramePath : (imagePath && fs.existsSync(imagePath) ? imagePath : (validRefs[0] || '')));
+  const effLastPath = explicitMode === 'i2v_first_last'
+    ? (lastFramePath && fs.existsSync(lastFramePath) ? lastFramePath : (validRefs[1] && validRefs[1] !== effFirstPath ? validRefs[1] : ''))
+    : '';
+  const effRefPaths = explicitMode === 'ref2v' ? validRefs : [];
+  const resolvedMode = explicitMode || (effLastPath ? 'i2v_first_last' : (effFirstPath ? 'i2v_first' : 't2v'));
+
+  const baseReqHeaders = {
+    'Content-Type': 'application/json',
+    'User-Agent': 'ZaoWu-Studio/1.0 (Desktop; OpenAI-Compatible)',
+    Prefer: 'respond-async',
+  };
+  if (apiKey) baseReqHeaders.Authorization = `Bearer ${apiKey}`;
+  const headers = applyGatewayHeaders(baseReqHeaders, { baseUrl, customHeaders });
+
+  let firstDataUrl = effFirstPath ? fileToImageDataUrl(effFirstPath) : '';
+  let lastDataUrl = effLastPath ? fileToImageDataUrl(effLastPath) : '';
+  const refDataUrls = effRefPaths.map(fileToImageDataUrl);
+  const initialResolution = String(resolution || '').trim();
+  const normalizedDur = normalizeVideoDurationField(durationSec);
+
+  let submitRes = null;
+  let submitJson = null;
+  let usedEndpoint = '';
+  let lastStatus = 0;
+  const attemptErrors = [];
+
+  emitProgress({
+    stage: 'submitting',
+    elapsedSec: 0,
+    message: '正在向视频模型提交任务…',
+  });
+
+  // 分支 1：火山方舟 Ark（volces.com/api/v3 或 seedance* 模型）
+  const isArkHost = /volces\.com/i.test(String(baseUrl || ''));
+  const shouldTryArk = isArkHost || vidCaps.protocolFamily === 'volc_ark_tasks';
+  if (shouldTryArk) {
+    const arkPrefix = /\/(?:api\/)?v\d+(?:alpha\d*|beta\d*)?$/i.test(rawClean)
+      ? rawClean
+      : `${rawClean}/api/v3`;
+    const arkEndpoint = `${arkPrefix}/contents/generations/tasks`;
+    const arkContent = [{ type: 'text', text: String(prompt || 'Natural cinematic video shot') }];
+    if (resolvedMode === 'i2v_first_last') {
+      if (firstDataUrl) arkContent.push({ type: 'image_url', image_url: { url: firstDataUrl }, role: 'first_frame' });
+      if (lastDataUrl) arkContent.push({ type: 'image_url', image_url: { url: lastDataUrl }, role: 'last_frame' });
+    } else if (resolvedMode === 'ref2v') {
+      for (const rUrl of refDataUrls) {
+        arkContent.push({ type: 'image_url', image_url: { url: rUrl }, role: 'reference_image' });
+      }
+    } else if (resolvedMode !== 't2v' && firstDataUrl) {
+      arkContent.push({ type: 'image_url', image_url: { url: firstDataUrl }, role: 'first_frame' });
+    }
+
+    const arkPayload = {
+      model: String(model),
+      content: arkContent,
+      duration: normalizedDur,
+      ...(initialResolution ? { resolution: initialResolution } : {}),
+      ...(aspectRatio ? { ratio: aspectRatio } : {}),
+      ...(typeof generateAudio === 'boolean' ? { generate_audio: generateAudio } : {}),
+    };
+
+    let arkRetryCount = 0;
+    for (;;) {
+      if (effSignal?.aborted) throw createAbortError();
+      try {
+        const res = await fetchImpl(arkEndpoint, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify(arkPayload),
+          signal: combineAbortSignal(safeSubmitTimeoutMs, effSignal),
+        });
+        lastStatus = res.status;
+        if (res.ok || res.status === 202) {
+          submitRes = res;
+          submitJson = await res.json();
+          usedEndpoint = arkEndpoint;
+          break;
+        }
+        const errTxt = await readErrorBodyText(res);
+        const canFallbackGeneric = !isArkHost && [404, 405, 501].includes(res.status);
+        if (canFallbackGeneric) {
+          attemptErrors.push({ endpoint: arkEndpoint, status: res.status, message: errTxt || `HTTP ${res.status}`, notFound: true });
+          break;
+        }
+        const cls = classifyMediaFailure(res.status, errTxt);
+        if (cls.kind === 'retryable' && arkRetryCount < safeMaxRetries) {
+          const baseDelay = safeDelays[Math.min(arkRetryCount, safeDelays.length - 1)] || 4000;
+          const delayMs = parseRetryAfterMs(res.headers, baseDelay);
+          arkRetryCount += 1;
+          emitProgress({
+            stage: 'retrying',
+            attempt: arkRetryCount,
+            maxRetries: safeMaxRetries,
+            elapsedSec: Math.max(0, Math.floor((Date.now() - startedAtMs) / 1000)),
+            message: `上游较忙（HTTP ${res.status}），第 ${arkRetryCount}/${safeMaxRetries} 次重试中…`,
+          });
+          await abortableSleep(delayMs, effSignal);
+          continue;
+        }
+        throw attachHttpErrorMeta(
+          new Error(`方舟视频模型接口报错（HTTP ${res.status}）${errTxt ? `：${errTxt}` : ''}`),
+          res.status,
+        );
+      } catch (err) {
+        if (isAbortError(err, effSignal)) throw createAbortError();
+        if (/方舟视频模型接口报错/.test(String(err?.message || ''))) throw err;
+        const cls = classifyMediaFailure(0, err?.message || '', err);
+        if (cls.kind === 'retryable' && arkRetryCount < safeMaxRetries) {
+          const delayMs = safeDelays[Math.min(arkRetryCount, safeDelays.length - 1)] || 4000;
+          arkRetryCount += 1;
+          emitProgress({
+            stage: 'retrying',
+            attempt: arkRetryCount,
+            maxRetries: safeMaxRetries,
+            elapsedSec: Math.max(0, Math.floor((Date.now() - startedAtMs) / 1000)),
+            message: `连接波动，第 ${arkRetryCount}/${safeMaxRetries} 次重试中…`,
+          });
+          await abortableSleep(delayMs, effSignal);
+          continue;
+        }
+        if (isArkHost) throw err;
+        attemptErrors.push({ endpoint: arkEndpoint, status: 0, message: err?.message || '网络异常', notFound: false });
+        break;
+      }
+    }
+  }
+
+  // 分支 2：通用异步视频接口（/v1/videos/generations 等）
+  if (!submitRes || !submitJson) {
+    const candidates = [...new Set([
+      `${apiPrefix}/videos/generations`,
+      `${apiPrefix}/videos`,
+      `${apiPrefix}/video/generations`,
+      ...(originClean ? [`${originClean}/api/v1/videos/generate`] : []),
+    ])];
+    usedEndpoint = candidates[0];
+
+    const basePayload = {
+      model,
+      prompt: String(prompt || 'Natural cinematic video shot'),
+      duration: normalizedDur,
+      aspect_ratio: aspectRatio || '16:9',
+      canvas: aspectRatio || '16:9',
+      ...(initialResolution ? { resolution: initialResolution } : {}),
+      ...(typeof generateAudio === 'boolean' ? { generate_audio: generateAudio } : {}),
+    };
+
+    for (const endpoint of candidates) {
+      if (effSignal?.aborted) throw createAbortError();
+      usedEndpoint = endpoint;
+      let payloadToSend = { ...basePayload };
+      if (resolvedMode === 'i2v_first_last') {
+        if (firstDataUrl) {
+          payloadToSend.image_url = firstDataUrl;
+        }
+        if (lastDataUrl) {
+          payloadToSend.last_frame_url = lastDataUrl;
+          payloadToSend.end_image_url = lastDataUrl;
+          payloadToSend.tail_image = lastDataUrl;
+        }
+      } else if (resolvedMode === 'ref2v') {
+        if (refDataUrls.length > 0) {
+          payloadToSend.reference_images = refDataUrls;
+          payloadToSend.image_url = refDataUrls[0];
+        }
+      } else if (resolvedMode !== 't2v' && firstDataUrl) {
+        payloadToSend.image_url = firstDataUrl;
+      }
+
+      let retriedWithLegacyImage = false;
+      let retriedWithoutImage = false;
+      const resolutionQueue = ['720p', '480p'].filter((r) => r.toLowerCase() !== initialResolution.toLowerCase());
+      let resolutionRetryCount = 0;
+      let transientRetryCount = 0;
+
+      for (;;) {
+        if (effSignal?.aborted) throw createAbortError();
+        try {
+          const res = await fetchImpl(endpoint, {
+            method: 'POST',
+            headers,
+            body: JSON.stringify(payloadToSend),
+            signal: combineAbortSignal(safeSubmitTimeoutMs, effSignal),
+          });
+          lastStatus = res.status;
+          if ([404, 405, 501].includes(res.status)) {
+            const notFoundTxt = await readErrorBodyText(res);
+            attemptErrors.push({
+              endpoint,
+              status: res.status,
+              message: notFoundTxt || `HTTP ${res.status}`,
+              notFound: true,
+            });
+            break;
+          }
+          if (!res.ok && res.status !== 202) {
+            const errTxt = await readErrorBodyText(res);
+            const cls = classifyMediaFailure(res.status, errTxt);
+            const isResolutionError = [400, 422].includes(res.status) && /resolution|分辨率/i.test(errTxt);
+            if (isResolutionError && resolutionRetryCount < 2 && resolutionQueue.length > 0) {
+              const nextRes = resolutionQueue.shift();
+              resolutionRetryCount += 1;
+              payloadToSend = { ...payloadToSend, resolution: nextRes };
+              continue;
+            }
+            const needsLegacyImageField = !retriedWithLegacyImage
+              && Boolean(firstDataUrl)
+              && !payloadToSend.image
+              && [400, 422].includes(res.status)
+              && /missing.*\bimage\b|\bimage\b.*required|field.*\bimage\b/i.test(errTxt);
+            if (needsLegacyImageField) {
+              retriedWithLegacyImage = true;
+              payloadToSend = { ...payloadToSend, image: firstDataUrl };
+              continue;
+            }
+            const canRetryTextOnly = !explicitMode
+              && Boolean(firstDataUrl)
+              && !retriedWithoutImage
+              && [400, 413, 422].includes(res.status)
+              && cls.code !== 'CONTENT_POLICY'
+              && !isResolutionError
+              && !/model|unauthorized|forbidden|quota|allowance|套餐/i.test(errTxt);
+            if (canRetryTextOnly) {
+              retriedWithoutImage = true;
+              const {
+                image_url: _u,
+                image: _im,
+                last_frame_url: _lfu,
+                end_image_url: _eiu,
+                tail_image: _ti,
+                reference_images: _ris,
+                ...withoutImage
+              } = payloadToSend;
+              payloadToSend = withoutImage;
+              continue;
+            }
+            if (cls.kind === 'retryable' && transientRetryCount < safeMaxRetries) {
+              const baseDelay = safeDelays[Math.min(transientRetryCount, safeDelays.length - 1)] || 4000;
+              const delayMs = parseRetryAfterMs(res.headers, baseDelay);
+              transientRetryCount += 1;
+              emitProgress({
+                stage: 'retrying',
+                attempt: transientRetryCount,
+                maxRetries: safeMaxRetries,
+                elapsedSec: Math.max(0, Math.floor((Date.now() - startedAtMs) / 1000)),
+                message: `上游较忙（HTTP ${res.status}），第 ${transientRetryCount}/${safeMaxRetries} 次重试中…`,
+              });
+              await abortableSleep(delayMs, effSignal);
+              continue;
+            }
+            const fatalErr = attachHttpErrorMeta(
+              new Error(`视频模型接口报错（HTTP ${res.status}）${errTxt ? `：${errTxt}` : ''}`),
+              res.status,
+            );
+            attemptErrors.push({
+              endpoint,
+              status: res.status,
+              message: fatalErr.message,
+              notFound: false,
+            });
+            throw fatalErr;
+          }
+          submitRes = res;
+          submitJson = await res.json();
+          break;
+        } catch (err) {
+          if (isAbortError(err, effSignal)) throw createAbortError();
+          if (err?.httpStatus || /视频模型接口报错/.test(String(err?.message || ''))) throw err;
+          const cls = classifyMediaFailure(0, err?.message || '', err);
+          if (cls.kind === 'retryable' && transientRetryCount < safeMaxRetries) {
+            const delayMs = safeDelays[Math.min(transientRetryCount, safeDelays.length - 1)] || 4000;
+            transientRetryCount += 1;
+            emitProgress({
+              stage: 'retrying',
+              attempt: transientRetryCount,
+              maxRetries: safeMaxRetries,
+              elapsedSec: Math.max(0, Math.floor((Date.now() - startedAtMs) / 1000)),
+              message: `连接超时/波动，第 ${transientRetryCount}/${safeMaxRetries} 次重试中…`,
+            });
+            await abortableSleep(delayMs, effSignal);
+            continue;
+          }
+          const netErr = attachHttpErrorMeta(
+            new Error(`视频模型接口请求失败（${endpoint}）：${err?.message || '网络异常'}`),
+            0,
+          );
+          attemptErrors.push({
+            endpoint,
+            status: 0,
+            message: netErr.message,
+            notFound: false,
+          });
+          throw netErr;
+        }
+      }
+      if (submitRes && submitJson) break;
+    }
+  }
+
+  if (!submitRes || !submitJson) {
+    const substantialErr = attemptErrors.find((ae) => ae && !ae.notFound);
+    if (substantialErr) {
+      throw attachHttpErrorMeta(new Error(substantialErr.message), substantialErr.status);
+    }
+    const triedPaths = attemptErrors.map((ae) => `${ae.endpoint}(${ae.status || 0})`).join('、');
+    throw attachHttpErrorMeta(
+      new Error(`视频直出端点不支持（HTTP ${lastStatus || 404}；已尝试：${triedPaths || usedEndpoint}）`),
+      lastStatus || 404,
+    );
+  }
+
+  let finalVideoUrl = extractVideoUrlFromJson(submitJson);
+  const taskId = submitJson?.task_id
+    || submitJson?.id
+    || submitJson?.data?.task_id
+    || submitJson?.data?.id
+    || '';
+
+  if (!finalVideoUrl && taskId) {
+    const pollUrls = buildVideoPollUrls(usedEndpoint, taskId, submitJson, apiPrefix, originClean);
+    let pollIdx = 0;
+    let consecutiveNetErrors = 0;
+    let completedEmptyWaitCount = 0;
+    const maxPollErrs = MEDIA_RESILIENCE_DEFAULTS.maxPollTransientErrors;
+    const asyncDeadline = startedAtMs + safeMaxAsyncBudgetMs;
+    const capAttempts = Number(maxPollAttempts) > 0 ? Number(maxPollAttempts) : 999999;
+
+    const initPos = submitJson?.queue_position ?? submitJson?.queuePosition ?? submitJson?.data?.queue_position ?? null;
+    emitProgress({
+      stage: 'queued',
+      queuePosition: initPos,
+      elapsedSec: Math.max(0, Math.floor((Date.now() - startedAtMs) / 1000)),
+      message: initPos !== null && initPos !== undefined
+        ? `视频任务上游排队中（第 ${initPos} 位）…`
+        : '视频任务已提交，等待上游渲染…',
+    });
+
+    for (let attempt = 0; attempt < capAttempts && Date.now() < asyncDeadline; attempt++) {
+      const waitMs = resolveDynamicPollIntervalMs(Date.now() - startedAtMs, pollIntervalMs);
+      await abortableSleep(Math.min(waitMs, Math.max(10, asyncDeadline - Date.now())), effSignal);
+      let pRes;
+      let pJson;
+      let cleanup = null;
+      try {
+        const fetched = await fetchWithHeaderTimeout(
+          fetchImpl,
+          pollUrls[pollIdx],
+          { headers },
+          pollHeaderTimeoutMs,
+          effSignal,
+        );
+        pRes = fetched.res;
+        cleanup = fetched.cleanup;
+
+        if (!pRes.ok) {
+          cleanup();
+          cleanup = null;
+          if ([404, 405, 501].includes(pRes.status) && attempt === 0) {
+            if (pollIdx + 1 < pollUrls.length) {
+              pollIdx += 1;
+              attempt -= 1;
+              continue;
+            }
+            throw attachHttpErrorMeta(new Error('视频任务轮询端点不存在（HTTP 404）'), 404);
+          }
+          const pollErrTxt = await readErrorBodyText(pRes);
+          const cls = classifyMediaFailure(pRes.status, pollErrTxt);
+          if (cls.kind === 'retryable' && consecutiveNetErrors < maxPollErrs) {
+            consecutiveNetErrors += 1;
+            continue;
+          }
+          if (cls.kind === 'fatal') {
+            throw attachHttpErrorMeta(
+              new Error(`视频任务查询失败（HTTP ${pRes.status}）${pollErrTxt ? `：${pollErrTxt}` : ''}`),
+              pRes.status,
+            );
+          }
+          continue;
+        }
+
+        pJson = await readResponseJsonWithStallTimeout(pRes, {
+          stallTimeoutMs: streamStallTimeoutMs,
+          effSignal,
+          requestCtrl: fetched.ctrl,
+          cleanup,
+        });
+        cleanup = null;
+        consecutiveNetErrors = 0;
+      } catch (err) {
+        if (typeof cleanup === 'function') {
+          try { cleanup(); } catch {}
+        }
+        if (isAbortError(err, effSignal)) throw createAbortError();
+        if (isTransientNetworkError(err) && consecutiveNetErrors < maxPollErrs) {
+          consecutiveNetErrors += 1;
+          emitProgress({
+            stage: 'retrying',
+            attempt: consecutiveNetErrors,
+            maxRetries: maxPollErrs,
+            elapsedSec: Math.max(0, Math.floor((Date.now() - startedAtMs) / 1000)),
+            message: `查询视频状态波动，正在重试（第 ${consecutiveNetErrors}/${maxPollErrs} 次）…`,
+          });
+          continue;
+        }
+        throw err;
+      }
+
+      const st = String(
+        pJson?.data?.status
+        || pJson?.data?.task_status
+        || pJson?.data?.state
+        || pJson?.status
+        || pJson?.task_status
+        || pJson?.state
+        || '',
+      ).toLowerCase();
+      finalVideoUrl = extractVideoUrlFromJson(pJson);
+      if (finalVideoUrl) break;
+      if (['failed', 'error', 'cancelled', 'canceled'].includes(st)) {
+        const failMsg = pJson?.data?.error?.message || pJson?.data?.error || pJson?.error?.message || pJson?.detail || pJson?.message || st;
+        throw new Error(`视频生成任务失败：${failMsg}`);
+      }
+      if (['completed', 'succeeded', 'done'].includes(st)) {
+        completedEmptyWaitCount += 1;
+        if (completedEmptyWaitCount > 6) break;
+      }
+      const elapsedSec = Math.max(0, Math.floor((Date.now() - startedAtMs) / 1000));
+      const qPos = pJson?.queue_position ?? pJson?.queuePosition ?? pJson?.data?.queue_position ?? null;
+      const progVal = pJson?.progress ?? pJson?.data?.progress ?? null;
+      const stage = ['queued', 'pending', 'submitted'].includes(st) ? 'queued' : 'processing';
+      const posTxt = qPos !== null && qPos !== undefined ? `（第 ${qPos} 位）` : '';
+      const pctTxt = typeof progVal === 'number' ? ` (${Math.round(progVal)}%)` : '';
+      emitProgress({
+        stage,
+        queuePosition: qPos,
+        progress: typeof progVal === 'number' ? progVal : null,
+        elapsedSec,
+        message: `${stage === 'queued' ? `上游排队中${posTxt}` : `视频生成渲染中${pctTxt}`} · 已等 ${formatElapsedCompact(elapsedSec)}`,
+      });
+    }
+  }
+
+  if (!finalVideoUrl) {
+    throw new Error('视频模型未返回成片下载地址或任务超时');
+  }
+
+  emitProgress({
+    stage: 'downloading',
+    elapsedSec: Math.max(0, Math.floor((Date.now() - startedAtMs) / 1000)),
+    message: '视频渲染完成，正在下载到本地…',
+  });
+
+  const resolvedVideoUrl = resolveMaybeRelativeUrl(finalVideoUrl, originClean);
+  let buf = null;
+  let lastDlErr = null;
+  for (let dlAttempt = 0; dlAttempt < 3; dlAttempt++) {
+    let cleanup = null;
+    try {
+      const fetched = await fetchWithHeaderTimeout(
+        fetchImpl,
+        resolvedVideoUrl,
+        {},
+        downloadHeaderTimeoutMs,
+        effSignal,
+      );
+      const vidRes = fetched.res;
+      cleanup = fetched.cleanup;
+      if (!vidRes.ok) {
+        cleanup();
+        cleanup = null;
+        if (dlAttempt < 2 && isTransientHttpStatus(vidRes.status)) {
+          await abortableSleep(2000 * (dlAttempt + 1), effSignal);
+          continue;
+        }
+        throw new Error(`下载视频成片失败（HTTP ${vidRes.status}）`);
+      }
+      buf = await readResponseBufferWithStallTimeout(vidRes, {
+        stallTimeoutMs: streamStallTimeoutMs,
+        maxTotalMs: MEDIA_RESILIENCE_DEFAULTS.maxBodyTransferMs,
+        effSignal,
+        requestCtrl: fetched.ctrl,
+        cleanup,
+        onChunkProgress: ({ receivedBytes, totalBytes }) => {
+          const pct = totalBytes > 0 ? Math.min(99, Math.round((receivedBytes / totalBytes) * 100)) : null;
+          const sizeTxt = totalBytes > 0
+            ? `${formatBytesCompact(receivedBytes)} / ${formatBytesCompact(totalBytes)}${pct !== null ? ` (${pct}%)` : ''}`
+            : formatBytesCompact(receivedBytes);
+          emitProgress({
+            stage: 'downloading',
+            progress: pct,
+            elapsedSec: Math.max(0, Math.floor((Date.now() - startedAtMs) / 1000)),
+            message: `视频渲染完成，正在下载到本地 · ${sizeTxt}`,
+          });
+        },
+      });
+      cleanup = null;
+      break;
+    } catch (err) {
+      if (typeof cleanup === 'function') {
+        try { cleanup(); } catch {}
+      }
+      if (isAbortError(err, effSignal)) throw createAbortError();
+      lastDlErr = err;
+      if (dlAttempt < 2 && isTransientNetworkError(err)) {
+        emitProgress({
+          stage: 'downloading',
+          elapsedSec: Math.max(0, Math.floor((Date.now() - startedAtMs) / 1000)),
+          message: `视频下载连接波动，第 ${dlAttempt + 1}/2 次重试中…`,
+        });
+        await abortableSleep(2000 * (dlAttempt + 1), effSignal);
+        continue;
+      }
+      throw err;
+    }
+  }
+  if (!buf) throw lastDlErr || new Error('下载视频成片失败');
+  if (buf.length < 1024) {
+    throw new Error('下载的视频文件异常过小');
+  }
+  fs.mkdirSync(path.dirname(outMp4Path), { recursive: true });
+  fs.writeFileSync(outMp4Path, buf);
+
+  const actualDurationSec = await probeVideoDurationSec(ffprobePath, outMp4Path, effSignal);
+  return { outMp4Path, taskId, actualDurationSec, videoModeUsed: resolvedMode };
+}
+
+/**
+ * 标准异步 Submit + Poll 视频模型直出接口（A3 / I-23 / U301 + 切片卡 4 方舟/首尾帧/伴音扩展）
+ */
+async function callVideoGeneration({
+  baseUrl,
+  apiKey,
+  customHeaders = '',
+  model,
+  prompt,
+  imagePath = '',
+  firstFramePath = '',
+  lastFramePath = '',
+  refImagePaths = [],
+  videoMode = '',
+  durationSec = 4,
+  aspectRatio = '16:9',
+  resolution = '',
+  generateAudio = undefined,
+  outMp4Path,
+  pollIntervalMs = 0,
+  maxPollAttempts = 0,
+  submitTimeoutMs = MEDIA_RESILIENCE_DEFAULTS.videoSubmitTimeoutMs,
+  maxTransientRetries = MEDIA_RESILIENCE_DEFAULTS.maxTransientRetries,
+  retryDelaysMs = MEDIA_RESILIENCE_DEFAULTS.retryDelaysMs,
+  maxAsyncBudgetMs = MEDIA_RESILIENCE_DEFAULTS.videoMaxAsyncBudgetMs,
+  pollHeaderTimeoutMs = MEDIA_RESILIENCE_DEFAULTS.pollHeaderTimeoutMs,
+  downloadHeaderTimeoutMs = MEDIA_RESILIENCE_DEFAULTS.downloadHeaderTimeoutMs,
+  streamStallTimeoutMs = MEDIA_RESILIENCE_DEFAULTS.streamStallTimeoutMs,
+  onProgress = null,
+  ffmpegPath = '',
+  ffprobePath = '',
+  userDataDir = '',
+  providerId = '',
+  abortSignal = null,
+  signal = null,
+  fetchImpl = globalThis.fetch,
+}) {
+  const effSignal = abortSignal || signal || null;
+  if (effSignal?.aborted) throw createAbortError();
+
+  if (!baseUrl || !model) {
+    const err = new Error('未配置视频模型');
+    err.code = 'NO_VIDEO_MODEL';
+    throw err;
+  }
+
+  let effFfprobePath = ffprobePath;
+  if (!effFfprobePath && ffmpegPath) {
+    const sibling = path.join(path.dirname(ffmpegPath), process.platform === 'win32' ? 'ffprobe.exe' : 'ffprobe');
+    if (fs.existsSync(sibling)) effFfprobePath = sibling;
+  }
+
+  const isAutoDur = durationSec === 'auto' || Number(durationSec) === -1;
+  const requestedDurationSec = isAutoDur ? -1 : (Number(durationSec) || 4);
+  const single = await generateSingleVideoSegment({
+    baseUrl,
+    apiKey,
+    customHeaders,
+    model,
+    prompt,
+    imagePath,
+    firstFramePath,
+    lastFramePath,
+    refImagePaths,
+    videoMode,
+    durationSec: isAutoDur ? 'auto' : requestedDurationSec,
+    aspectRatio,
+    resolution,
+    generateAudio,
+    outMp4Path,
+    pollIntervalMs,
+    maxPollAttempts,
+    submitTimeoutMs,
+    maxTransientRetries,
+    retryDelaysMs,
+    maxAsyncBudgetMs,
+    pollHeaderTimeoutMs,
+    downloadHeaderTimeoutMs,
+    streamStallTimeoutMs,
+    onProgress,
+    ffprobePath: effFfprobePath,
+    effSignal,
+    fetchImpl,
+  });
+  const actualDurationSec = Number(single.actualDurationSec) || 0;
+  const finalDur = actualDurationSec || (requestedDurationSec > 0 ? requestedDurationSec : 5);
+  recordMediaUsage(userDataDir, { kind: 'video', providerId, model, videoSeconds: finalDur });
+  return {
+    ok: true,
+    videoPath: outMp4Path,
+    modelUsed: model,
+    taskId: single.taskId,
+    videoModeUsed: single.videoModeUsed,
+    durationSec: finalDur,
+    requestedDurationSec,
+    ...(actualDurationSec > 0 ? { actualDurationSec } : {}),
+  };
+}
+
+module.exports = {
+  MEDIA_RESILIENCE_DEFAULTS,
+  classifyMediaFailure,
+  buildVideoPollUrls,
+  sanitizeUpstreamErrorBody,
+  readErrorBodyText,
+  attachHttpErrorMeta,
+  scanAssetFolder,
+  probeLocalImageDimensions,
+  resolveImageSize,
+  resolveStoryboardDimensions,
+  normalizeRefImagePaths,
+  callImageGeneration,
+  callVideoGeneration,
+  buildStoryboardHtml,
+  resolveShotVisuals,
+};

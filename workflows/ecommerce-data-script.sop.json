@@ -1,0 +1,130 @@
+{
+  "schemaVersion": "1.0",
+  "meta": {
+    "id": "ecommerce-data-script",
+    "name": "电商痛点数据驱动短片 · 基础 SOP",
+    "category": "电商",
+    "version": "1.1.0",
+    "author": "造物默认模板库",
+    "description": "通用电商数据驱动流程：先读取商品评价或投流表格中的真实痛点，由策略节点制定开场结构并生成分镜，经人工审校（可打回重做）后合成成片。",
+    "tier": "free"
+  },
+  "inputs": [
+    {
+      "key": "productName",
+      "label": "商品名称与核心卖点",
+      "type": "text",
+      "placeholder": "填写商品名称及核心差异化卖点",
+      "required": true,
+      "defaultValue": "核心主推商品（请替换为实际商品名与卖点）"
+    },
+    {
+      "key": "dataSource",
+      "label": "评价/投流回传数据表（可选本地 CSV 或接口）",
+      "type": "file",
+      "placeholder": "选择导入评价或投流完播率 CSV，留空则直接依据卖点创作",
+      "required": false,
+      "defaultValue": ""
+    },
+    {
+      "key": "audience",
+      "label": "核心购买人群",
+      "type": "text",
+      "placeholder": "填写典型购买人群及使用场景",
+      "required": true,
+      "defaultValue": "关注实用体验与口碑的日常消费人群"
+    }
+  ],
+  "nodes": [
+    {
+      "id": "n1_fetch",
+      "title": "01 商品数据 / 表格采集",
+      "kind": "data",
+      "slot": "none",
+      "position": { "x": 40, "y": 140 },
+      "systemPrompt": "读取上传的真实买家评价表、退货原因或投流反馈，提炼高频 3 个真实使用痛点与高频正向反馈词。",
+      "inputMapping": [
+        { "key": "dataSource", "source": "{{inputs.dataSource}}" },
+        { "key": "productName", "source": "{{inputs.productName}}" }
+      ],
+      "outputSchema": [
+        { "key": "painPoints", "label": "高频真实痛点 Top3", "type": "array" },
+        { "key": "rows", "label": "原始数据行（最多 200 行）", "type": "array" }
+      ],
+      "requiresReview": false
+    },
+    {
+      "id": "n2_strategy",
+      "title": "02 数据策略定调",
+      "kind": "llm",
+      "slot": "llm",
+      "position": { "x": 360, "y": 140 },
+      "systemPrompt": "根据真实买家痛点与人群需求决定本条短视频的最优开场策略：若核心体验瓶颈或使用不便排第一，采用「痛点反差对比开场（前 3 秒旧困扰对比新体验）」；若外观质感、材质细节或礼赠属性排第一，采用「场景开箱与细节直出」；若价格顾虑或复购决策排第一，采用「真实评测与口碑佐证」。严禁夸大与违禁极限宣传词。",
+      "inputMapping": [
+        { "key": "painPoints", "source": "{{n1_fetch.painPoints}}" },
+        { "key": "audience", "source": "{{inputs.audience}}" }
+      ],
+      "outputSchema": [
+        { "key": "hookLine", "label": "前 3 秒抓人钩子", "type": "string" },
+        { "key": "structure", "label": "选定脚本结构", "type": "string" }
+      ],
+      "requiresReview": false
+    },
+    {
+      "id": "n3_shots",
+      "title": "03 商品分镜与提示词",
+      "kind": "llm",
+      "slot": "llm",
+      "position": { "x": 680, "y": 140 },
+      "systemPrompt": "依据前 3 秒钩子与原始评价细节，输出 5 镜头 20 秒通用电商短视频分镜，突出真实使用场景对比，确保商品外观描述一致与核心卖点清晰可读。",
+      "inputMapping": [
+        { "key": "hookLine", "source": "{{n2_strategy.hookLine}}" },
+        { "key": "rows", "source": "{{n1_fetch.rows}}" }
+      ],
+      "outputSchema": [
+        { "key": "shots", "label": "5 镜头分镜数组", "type": "array" }
+      ],
+      "requiresReview": false
+    },
+    {
+      "id": "n3b_script_review",
+      "title": "04 脚本与分镜审核卡点",
+      "roleLabel": "电商编导审核",
+      "kind": "review",
+      "slot": "none",
+      "position": { "x": 1000, "y": 140 },
+      "systemPrompt": "在进入配音与成片合成前审校前 3 秒钩子与 5 镜分镜表；如需改稿可附意见打回「03 商品分镜与提示词」重写。",
+      "inputMapping": [
+        { "key": "hookLine", "source": "{{n2_strategy.hookLine}}" },
+        { "key": "shots", "source": "{{n3_shots.shots}}" }
+      ],
+      "outputSchema": [
+        { "key": "hookLine", "label": "确认后的开场钩子", "type": "string" },
+        { "key": "shots", "label": "确认后的分镜列表", "type": "array" }
+      ],
+      "requiresReview": true
+    },
+    {
+      "id": "n4_export",
+      "title": "05 配音与 1080P 合成",
+      "kind": "compose",
+      "slot": "none",
+      "position": { "x": 1320, "y": 140 },
+      "systemPrompt": "调用本机 FFmpeg 合成竖屏 9:16 或横屏 16:9 成片，并生成带时间戳的字幕轨。",
+      "inputMapping": [
+        { "key": "shots", "source": "{{n3_shots.shots}}" }
+      ],
+      "outputSchema": [
+        { "key": "mp4Path", "label": "导出视频路径", "type": "string" }
+      ],
+      "requiresReview": false
+    }
+  ],
+  "edges": [
+    { "id": "e1", "source": "n1_fetch", "target": "n2_strategy", "label": "真实痛点", "edgeType": "flow" },
+    { "id": "e2", "source": "n2_strategy", "target": "n3_shots", "label": "策略模板", "edgeType": "flow" },
+    { "id": "e3", "source": "n3_shots", "target": "n3b_script_review", "label": "分镜送审", "edgeType": "flow" },
+    { "id": "e_reject_script", "source": "n3b_script_review", "target": "n3_shots", "label": "退回重写分镜", "edgeType": "reject", "maxRetries": 2 },
+    { "id": "e4", "source": "n3b_script_review", "target": "n4_export", "label": "审核通过", "edgeType": "flow" }
+  ]
+}

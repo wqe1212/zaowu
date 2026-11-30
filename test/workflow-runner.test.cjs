@@ -1,0 +1,154 @@
+'use strict';
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const http = require('http');
+
+const runner = require('../electron/services/workflow-runner.cjs');
+const finder = require('../electron/services/ffmpeg-finder.cjs');
+const schema = require('../shared/sop-schema.cjs');
+
+function readSop(name) {
+  const raw = fs.readFileSync(path.resolve(__dirname, '../workflows', name), 'utf8');
+  return schema.parseSopJson(raw).sop;
+}
+
+test('全部 5 套基础与直投 SOP 合法且「已有全套资料直投成片」可真实输出 1080P MP4', async () => {
+  const files = fs.readdirSync(path.resolve(__dirname, '../workflows')).filter((f) => f.endsWith('.sop.json'));
+  assert.ok(files.length >= 5, '应包含 5 套 SOP（含团队资料直投成片直通车）');
+
+  const ff = finder.detectFfmpeg();
+  assert.equal(ff.ok, true);
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'zaowu-direct-film-'));
+  const csvPath = path.join(tmpDir, 'ad-metrics.csv');
+  fs.writeFileSync(csvPath, '素材版本,3秒跳出率,完播率,转化率\n第一版开场,68%,12%,1.1%\n对比实测版,31%,39%,4.5%\n', 'utf8');
+
+  try {
+    const directSop = readSop('direct-assets-to-film.sop.json');
+    const session = runner.startWorkflowRun({
+      runId: 'test-direct-1',
+      sop: directSop,
+      inputs: {
+        projectTitle: '破壁机投流第二版',
+        scriptText: '清晨打豆浆怕吵醒家人？\n掌心静音破壁机，声音轻得像翻书。',
+        adMetricsFile: csvPath,
+        ratio: '16:9 横屏高清 (1920x1080)',
+      },
+      ffmpegInfo: ff,
+      outputBaseDir: tmpDir,
+      onEvent: (ev) => {
+        if (ev.type === 'node:waiting_review') {
+          setImmediate(() => session.resumeReview(ev.output));
+        }
+      },
+    });
+
+    const res = await session.promise;
+    assert.equal(res.ok, true, res.error || '');
+    assert.match(res.context.n2_metrics.calibrationNotes[0], /共读取 2 条历史数据/);
+    assert.equal(res.context.n3_polish.shots.length, 2);
+    assert.match(res.context.n3_polish.shots[0].narration, /清晨打豆浆/);
+    assert.ok(fs.existsSync(res.context.n6_render.mp4Path), '必须产出真 MP4 文件');
+    assert.ok(fs.statSync(res.context.n6_render.mp4Path).size > 20000);
+    assert.ok(fs.existsSync(res.context.n6_render.callSheetPath));
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('无资料多轮引导导演能提出追问与快捷回答，随后完成参数装配', async () => {
+  const psa = readSop('psa-short-classic.sop.json');
+  const turn1 = await runner.assistDirectorBrief({
+    sop: psa,
+    userMessage: '我想拍一个关爱外卖骑手的短片，还没想好怎么拍',
+    history: [],
+  });
+  assert.equal(turn1.readyToShoot, false);
+  assert.ok(turn1.quickReplies.length >= 2);
+  assert.match(turn1.extractedInputs.topic, /外卖骑手/);
+
+  const turn2 = await runner.assistDirectorBrief({
+    sop: psa,
+    userMessage: '30 秒，温暖克制日常感（推荐）',
+    currentInputs: turn1.extractedInputs,
+    history: [
+      { role: 'user', text: '我想拍一个关爱外卖骑手的短片' },
+      { role: 'assistant', text: turn1.reply },
+    ],
+  });
+  assert.equal(turn2.readyToShoot, true);
+  assert.equal(turn2.extractedInputs.durationSec, '30 秒（6 镜头）');
+});
+
+test('live 模式真实调用 /v1/chat/completions 与本地 CSV、HTTP 数据抓取及局部重跑全绿', async () => {
+  const mockLlm = http.createServer((req, res) => {
+    let body = '';
+    req.on('data', (d) => { body += d; });
+    req.on('end', () => {
+      const parsed = JSON.parse(body);
+      if (parsed.response_format) {
+        res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: { message: 'response_format not supported' } }));
+        return;
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      const sys = parsed.messages[0].content;
+      const usr = parsed.messages[1].content;
+      const replyObj = sys.includes('金牌引导导演')
+        ? { reply: '已收到防诈需求', extractedInputs: { topic: '防范AI换脸诈骗', durationSec: '30 秒（6 镜头）' }, quickReplies: [], readyToShoot: true }
+        : usr.includes('分镜')
+          ? { shots: [{ shotNo: 1, shotType: '特写', durationSec: 3, narration: '先核对视频电话里的声音。' }] }
+          : { title: '《真假来电》', acts: ['接通电话', '起疑核验'], endingLine: '真亲情不怕慢半拍核实。' };
+      res.end(JSON.stringify({
+        model: parsed.model,
+        choices: [{ message: { content: '```json\n' + JSON.stringify(replyObj) + '\n```' } }],
+      }));
+    });
+  });
+
+  const ff = finder.detectFfmpeg();
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'zaowu-live-m3-'));
+  await new Promise((r) => mockLlm.listen(0, '127.0.0.1', r));
+  try {
+    const port = mockLlm.address().port;
+    const psa = readSop('psa-short-classic.sop.json');
+    const providerConfig = { baseUrl: `http://127.0.0.1:${port}/v1`, apiKey: 'sk-live', llmModel: 'claude-3-7-sonnet' };
+
+    const brief = await runner.assistDirectorBrief({
+      sop: psa,
+      userMessage: '拍一条 30 秒防范 AI 换脸诈骗公益片',
+      providerConfig,
+    });
+    assert.equal(brief.modeUsed, 'live');
+    assert.equal(brief.extractedInputs.topic, '防范AI换脸诈骗');
+
+    // 从 n3_director 开始局部重跑，直达真实 FFmpeg 合成 MP4
+    const subRun = runner.startWorkflowRun({
+      runId: 'test-sub-live',
+      sop: psa,
+      inputs: brief.extractedInputs,
+      startFromNodeId: 'n3_director',
+      initialContext: {
+        n1_brief: { coreMessage: '保留前置简报' },
+        n2_benchmark: { propAnchor: '老式座机与微信通话界面' },
+      },
+      providerConfig,
+      ffmpegInfo: ff,
+      outputBaseDir: tmpDir,
+      onEvent: (ev) => {
+        if (ev.type === 'node:waiting_review') setImmediate(() => subRun.resumeReview(ev.output));
+      },
+    });
+    const res = await subRun.promise;
+    assert.equal(res.ok, true, res.error || '');
+    assert.equal(res.context.n1_brief.coreMessage, '保留前置简报');
+    assert.equal(res.context.n3_director.title, '《真假来电》');
+    assert.ok(fs.existsSync(res.context.n7_compose.mp4Path));
+  } finally {
+    await new Promise((r) => mockLlm.close(r));
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

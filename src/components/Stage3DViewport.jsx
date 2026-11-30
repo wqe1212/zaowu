@@ -1,0 +1,1694 @@
+import React, { useEffect, useRef, useState, useCallback, useMemo } from 'react';
+import * as THREE from 'three';
+import { TransformControls } from 'three/examples/jsm/controls/TransformControls.js';
+import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { OBJLoader } from 'three/examples/jsm/loaders/OBJLoader.js';
+import { FBXLoader } from 'three/examples/jsm/loaders/FBXLoader.js';
+import { STAGE3D_ITEM_COLORS, STAGE3D_THREE_COLORS, resolveStageItemColor } from '../styles/theme-tokens.js';
+import { usePresence } from '../hooks/usePresence.js';
+import { ZwIcon } from './Icons.jsx';
+
+export const POSE_PRESETS = {
+  stand_talk: { label: '站立交谈', torsoY: 0.92, torsoRotX: 0, lArmZ: 0.25, rArmZ: -0.45, lArmX: 0, rArmX: 0, lLegX: 0, rLegX: 0, headRotY: 0, headRotX: 0 },
+  sit_listen: { label: '坐姿倾听', torsoY: 0.62, torsoRotX: 0.08, lArmZ: 0.15, rArmZ: -0.15, lArmX: -0.25, rArmX: -0.25, lLegX: -1.15, rLegX: -1.15, headRotY: 0, headRotX: 0.05 },
+  phone_check: { label: '低头看手机', torsoY: 0.9, torsoRotX: 0.18, lArmZ: 0.4, rArmZ: -1.05, lArmX: -0.5, rArmX: -0.7, lLegX: 0, rLegX: 0, headRotY: 0, headRotX: 0.35 },
+  point_front: { label: '抬手指向前方', torsoY: 0.92, torsoRotX: -0.05, lArmZ: 0.18, rArmZ: -0.35, lArmX: 0, rArmX: -1.35, lLegX: 0.1, rLegX: -0.1, headRotY: 0, headRotX: 0 },
+  walk_step: { label: '迈步向前', torsoY: 0.92, torsoRotX: 0.12, lArmZ: 0.25, rArmZ: -0.25, lArmX: 0.48, rArmX: -0.48, lLegX: -0.42, rLegX: 0.42, headRotY: 0, headRotX: 0 },
+  look_back: { label: '转身回眸', torsoY: 0.92, torsoRotX: 0, lArmZ: 0.2, rArmZ: -0.25, lArmX: 0, rArmX: 0, lLegX: 0.1, rLegX: -0.1, headRotY: 0.85, headRotX: 0 },
+};
+
+export const ITEM_CATALOG = [
+  { kind: 'human', label: '人物角色', colorToken: STAGE3D_ITEM_COLORS.human.token, defaultColor: STAGE3D_ITEM_COLORS.human.hex, defaultY: 0 },
+  { kind: 'desk', label: '长方桌', colorToken: STAGE3D_ITEM_COLORS.desk.token, defaultColor: STAGE3D_ITEM_COLORS.desk.hex, defaultY: 0 },
+  { kind: 'round_table', label: '小圆桌', colorToken: STAGE3D_ITEM_COLORS.round_table.token, defaultColor: STAGE3D_ITEM_COLORS.round_table.hex, defaultY: 0 },
+  { kind: 'chair', label: '座椅', colorToken: STAGE3D_ITEM_COLORS.chair.token, defaultColor: STAGE3D_ITEM_COLORS.chair.hex, defaultY: 0 },
+  { kind: 'sofa', label: '双人沙发', colorToken: STAGE3D_ITEM_COLORS.sofa.token, defaultColor: STAGE3D_ITEM_COLORS.sofa.hex, defaultY: 0 },
+  { kind: 'phone', label: '智能手机', colorToken: STAGE3D_ITEM_COLORS.phone.token, defaultColor: STAGE3D_ITEM_COLORS.phone.hex, defaultY: 0.74 },
+  { kind: 'cup', label: '水杯/保温杯', colorToken: STAGE3D_ITEM_COLORS.cup.token, defaultColor: STAGE3D_ITEM_COLORS.cup.hex, defaultY: 0.74 },
+  { kind: 'box', label: '产品礼盒', colorToken: STAGE3D_ITEM_COLORS.box.token, defaultColor: STAGE3D_ITEM_COLORS.box.hex, defaultY: 0.74 },
+  { kind: 'lamp', label: '立式灯柱', colorToken: STAGE3D_ITEM_COLORS.lamp.token, defaultColor: STAGE3D_ITEM_COLORS.lamp.hex, defaultY: 0 },
+  { kind: 'window', label: '背景窗墙', colorToken: STAGE3D_ITEM_COLORS.window.token, defaultColor: STAGE3D_ITEM_COLORS.window.hex, defaultY: 0 },
+];
+
+const DEFAULT_SCENE_ITEMS = [
+  { id: 'obj_hero_1', kind: 'human', label: '主角人物', x: 0, y: 0, z: -0.35, rotY: 0, scale: 1, colorToken: STAGE3D_ITEM_COLORS.human.token, color: STAGE3D_ITEM_COLORS.human.hex, poseKey: 'stand_talk', poseJoints: POSE_PRESETS.stand_talk },
+  { id: 'obj_desk_1', kind: 'desk', label: '长方桌', x: 0, y: 0, z: 0.65, rotY: 0, scale: 1, colorToken: STAGE3D_ITEM_COLORS.desk.token, color: STAGE3D_ITEM_COLORS.desk.hex },
+  { id: 'obj_cup_1', kind: 'cup', label: '水杯道具', x: 0.28, y: 0.74, z: 0.65, rotY: 0, scale: 1, colorToken: STAGE3D_ITEM_COLORS.cup.token, color: STAGE3D_ITEM_COLORS.cup.hex },
+];
+
+const DEFAULT_KEYFRAMES = [
+  { t: 0, label: '起点机位', theta: 0.42, phi: 1.24, radius: 4.1, targetX: 0, targetY: 0.9, targetZ: 0.1, focalMm: 35 },
+  { t: 1, label: '终点机位', theta: -0.25, phi: 1.15, radius: 2.8, targetX: 0, targetY: 1.0, targetZ: -0.1, focalMm: 50 },
+];
+
+function focalToFov(mm) {
+  const f = Number(mm) || 35;
+  return Math.max(18, Math.min(76, 2 * (180 / Math.PI) * Math.atan(24 / (2 * f))));
+}
+
+function createHumanMesh(item) {
+  const root = new THREE.Group();
+  const matBody = new THREE.MeshStandardMaterial({ color: resolveStageItemColor({ ...item, kind: 'human' }), roughness: 0.45, metalness: 0.1 });
+  const matHead = new THREE.MeshStandardMaterial({ color: STAGE3D_THREE_COLORS.headHex, roughness: 0.35 });
+  const matEye = new THREE.MeshStandardMaterial({ color: STAGE3D_THREE_COLORS.eyeHex, emissive: STAGE3D_THREE_COLORS.eyeEmissiveHex, emissiveIntensity: 0.4 });
+  const basePose = POSE_PRESETS[item.poseKey] || POSE_PRESETS.stand_talk;
+  const p = { ...basePose, ...(item.poseJoints || {}) };
+
+  const pelvis = new THREE.Group();
+  pelvis.position.y = p.torsoY ?? 0.92;
+  pelvis.rotation.x = p.torsoRotX ?? 0;
+  root.add(pelvis);
+
+  const torso = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.56, 0.22), matBody);
+  torso.position.y = 0.28;
+  torso.castShadow = true;
+  pelvis.add(torso);
+
+  const headGroup = new THREE.Group();
+  headGroup.position.y = 0.72;
+  headGroup.rotation.y = p.headRotY || 0;
+  headGroup.rotation.x = p.headRotX || 0;
+  pelvis.add(headGroup);
+  const head = new THREE.Mesh(new THREE.SphereGeometry(0.16, 20, 20), matHead);
+  head.castShadow = true;
+  headGroup.add(head);
+  const visor = new THREE.Mesh(new THREE.BoxGeometry(0.19, 0.055, 0.06), matEye);
+  visor.position.set(0, 0.02, 0.14);
+  headGroup.add(visor);
+
+  const armGeo = new THREE.CylinderGeometry(0.055, 0.05, 0.48, 12);
+  armGeo.translate(0, -0.22, 0);
+  const leftArm = new THREE.Mesh(armGeo, matBody);
+  leftArm.position.set(-0.27, 0.52, 0);
+  leftArm.rotation.z = p.lArmZ || 0.22;
+  leftArm.rotation.x = p.lArmX || 0;
+  leftArm.castShadow = true;
+  pelvis.add(leftArm);
+
+  const rightArm = new THREE.Mesh(armGeo, matBody);
+  rightArm.position.set(0.27, 0.52, 0);
+  rightArm.rotation.z = p.rArmZ || -0.22;
+  rightArm.rotation.x = p.rArmX || 0;
+  rightArm.castShadow = true;
+  pelvis.add(rightArm);
+
+  const legGeo = new THREE.CylinderGeometry(0.068, 0.058, 0.76, 12);
+  legGeo.translate(0, -0.38, 0);
+  const leftLeg = new THREE.Mesh(legGeo, matBody);
+  leftLeg.position.set(-0.11, 0, 0);
+  leftLeg.rotation.x = p.lLegX || 0;
+  leftLeg.castShadow = true;
+  pelvis.add(leftLeg);
+
+  const rightLeg = new THREE.Mesh(legGeo, matBody);
+  rightLeg.position.set(0.11, 0, 0);
+  rightLeg.rotation.x = p.rLegX || 0;
+  rightLeg.castShadow = true;
+  pelvis.add(rightLeg);
+
+  return root;
+}
+
+function createPropMesh(item) {
+  const mat = new THREE.MeshStandardMaterial({ color: resolveStageItemColor(item), roughness: 0.55, metalness: 0.15 });
+  const grp = new THREE.Group();
+
+  if (item.kind === 'desk') {
+    const top = new THREE.Mesh(new THREE.BoxGeometry(1.4, 0.08, 0.72), mat);
+    top.position.y = 0.72;
+    top.castShadow = true;
+    top.receiveShadow = true;
+    grp.add(top);
+    const legGeo = new THREE.BoxGeometry(0.06, 0.7, 0.06);
+    [[-0.64, -0.3], [0.64, -0.3], [-0.64, 0.3], [0.64, 0.3]].forEach(([lx, lz]) => {
+      const leg = new THREE.Mesh(legGeo, mat);
+      leg.position.set(lx, 0.35, lz);
+      leg.castShadow = true;
+      grp.add(leg);
+    });
+  } else if (item.kind === 'round_table') {
+    const top = new THREE.Mesh(new THREE.CylinderGeometry(0.45, 0.45, 0.06, 24), mat);
+    top.position.y = 0.72;
+    top.castShadow = true;
+    grp.add(top);
+    const col = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.08, 0.7, 16), mat);
+    col.position.y = 0.35;
+    grp.add(col);
+  } else if (item.kind === 'chair') {
+    const seat = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.06, 0.46), mat);
+    seat.position.y = 0.44;
+    seat.castShadow = true;
+    grp.add(seat);
+    const back = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.46, 0.06), mat);
+    back.position.set(0, 0.7, -0.2);
+    back.castShadow = true;
+    grp.add(back);
+    const legGeo = new THREE.BoxGeometry(0.05, 0.44, 0.05);
+    [[-0.18, -0.18], [0.18, -0.18], [-0.18, 0.18], [0.18, 0.18]].forEach(([lx, lz]) => {
+      const leg = new THREE.Mesh(legGeo, mat);
+      leg.position.set(lx, 0.22, lz);
+      grp.add(leg);
+    });
+  } else if (item.kind === 'sofa') {
+    const base = new THREE.Mesh(new THREE.BoxGeometry(1.5, 0.36, 0.75), mat);
+    base.position.y = 0.18;
+    base.castShadow = true;
+    grp.add(base);
+    const back = new THREE.Mesh(new THREE.BoxGeometry(1.5, 0.55, 0.16), mat);
+    back.position.set(0, 0.55, -0.3);
+    grp.add(back);
+  } else if (item.kind === 'phone') {
+    const body = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.21, 0.02), new THREE.MeshStandardMaterial({ color: resolveStageItemColor(item), emissive: STAGE3D_THREE_COLORS.phoneEmissiveHex, emissiveIntensity: 0.45 }));
+    body.position.y = 0.11;
+    body.castShadow = true;
+    grp.add(body);
+  } else if (item.kind === 'cup') {
+    const cup = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.05, 0.17, 16), mat);
+    cup.position.y = 0.085;
+    cup.castShadow = true;
+    grp.add(cup);
+  } else if (item.kind === 'box') {
+    const box = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.22, 0.24), mat);
+    box.position.y = 0.11;
+    box.castShadow = true;
+    grp.add(box);
+  } else if (item.kind === 'lamp') {
+    const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.04, 1.75, 12), mat);
+    pole.position.y = 0.875;
+    grp.add(pole);
+    const bulb = new THREE.Mesh(new THREE.SphereGeometry(0.14, 16, 16), new THREE.MeshStandardMaterial({ color: STAGE3D_THREE_COLORS.bulbHex, emissive: STAGE3D_THREE_COLORS.bulbEmissiveHex, emissiveIntensity: 0.85 }));
+    bulb.position.y = 1.8;
+    grp.add(bulb);
+  } else if (item.kind === 'window') {
+    const wall = new THREE.Mesh(new THREE.BoxGeometry(2.6, 2.2, 0.12), mat);
+    wall.position.y = 1.1;
+    wall.receiveShadow = true;
+    grp.add(wall);
+  }
+  return grp;
+}
+
+function interpolateKeyframes(kfs, tRatio) {
+  const list = Array.isArray(kfs) && kfs.length > 0 ? [...kfs].sort((a, b) => a.t - b.t) : DEFAULT_KEYFRAMES;
+  if (list.length === 1 || tRatio <= list[0].t) return list[0];
+  const last = list[list.length - 1];
+  if (tRatio >= last.t) return last;
+
+  for (let i = 0; i < list.length - 1; i++) {
+    const a = list[i];
+    const b = list[i + 1];
+    if (tRatio >= a.t && tRatio <= b.t) {
+      const span = Math.max(0.0001, b.t - a.t);
+      const u = (tRatio - a.t) / span;
+      const s = u * u * (3 - 2 * u); // 平滑 S 曲线插值
+      return {
+        t: tRatio,
+        theta: a.theta + (b.theta - a.theta) * s,
+        phi: a.phi + (b.phi - a.phi) * s,
+        radius: a.radius + (b.radius - a.radius) * s,
+        targetX: (a.targetX || 0) + ((b.targetX || 0) - (a.targetX || 0)) * s,
+        targetY: (a.targetY ?? 0.9) + ((b.targetY ?? 0.9) - (a.targetY ?? 0.9)) * s,
+        targetZ: (a.targetZ || 0) + ((b.targetZ || 0) - (a.targetZ || 0)) * s,
+        focalMm: Math.round((a.focalMm || 35) + ((b.focalMm || 35) - (a.focalMm || 35)) * s),
+      };
+    }
+  }
+  return list[0];
+}
+
+function camPoseToWorldXZ(kp) {
+  const r = kp.radius || 3.8;
+  const sinPhi = Math.sin(kp.phi || 1.2);
+  return {
+    cx: (kp.targetX || 0) + r * sinPhi * Math.sin(kp.theta || 0),
+    cz: (kp.targetZ || 0) + r * sinPhi * Math.cos(kp.theta || 0),
+    cy: (kp.targetY ?? 0.9) + r * Math.cos(kp.phi || 1.2),
+  };
+}
+
+function worldXZToOrbitPose(cx, cz, targetX = 0, targetZ = 0, radiusFallback = 3.8, curPhi = 1.22, focalMm = 35) {
+  const dx = cx - targetX;
+  const dz = cz - targetZ;
+  const horiz = Math.hypot(dx, dz);
+  const sinPhi = Math.max(0.2, Math.sin(curPhi));
+  const radius = Math.max(1.4, Math.min(9.5, horiz / sinPhi));
+  const theta = Math.atan2(dx, dz);
+  return { theta, phi: curPhi, radius, targetX, targetY: 0.9, targetZ, focalMm };
+}
+
+function normalizeImportedModelRoot(object3d) {
+  const box = new THREE.Box3().setFromObject(object3d);
+  const size = new THREE.Vector3();
+  const center = new THREE.Vector3();
+  box.getSize(size);
+  box.getCenter(center);
+  const maxDim = Math.max(size.x, size.y, size.z, 0.001);
+  const scaleFactor = 1.35 / maxDim;
+  const wrapper = new THREE.Group();
+  object3d.scale.multiplyScalar(scaleFactor);
+  object3d.position.set(-center.x * scaleFactor, -box.min.y * scaleFactor, -center.z * scaleFactor);
+  object3d.traverse((ch) => {
+    if (ch.isMesh) {
+      ch.castShadow = true;
+      ch.receiveShadow = true;
+    }
+  });
+  wrapper.add(object3d);
+  return wrapper;
+}
+
+/** 无限画布中的精简 3D 卡片预览 */
+export function Stage3DViewport({ data, mediaSrc, onOpenEditor }) {
+  return (
+    <div
+      className="mac-lib-3d-box nodrag"
+      onClick={(e) => {
+        e.stopPropagation();
+        onOpenEditor?.();
+      }}
+      title="点击打开双视图（2D 俯视画线 + 3D Gizmo 手柄 + 时间轴）全屏导演舞台"
+    >
+      {mediaSrc ? (
+        <img src={mediaSrc} alt="3D 机位构图" className="mac-3d-snapshot-img" />
+      ) : (
+        <div className="mac-3d-empty-preview">
+          <div className="mac-3d-mini-stage">
+            <div className="mac-3d-mini-head" />
+            <div className="mac-3d-mini-body" />
+          </div>
+          <div style={{ fontSize: 'var(--fs-12)', fontWeight: 500, color: 'var(--d3-ink)' }}>
+            双视图 3D 导演机位台
+          </div>
+          <div style={{ fontSize: 'var(--fs-11)', color: 'var(--d3-muted)' }}>
+            2D 俯视画轨 · 3D 摆位预演 · 导出首尾帧与运镜片
+          </div>
+        </div>
+      )}
+      <div className="mac-lib-float-pill">
+        <span>{data?.shotType || '中近景'} · <span className="zw-num">{data?.focalMm || 35}mm</span></span>
+      </div>
+      {data?.previsMp4Path && (
+        <div className="mac-lib-float-pill" style={{ left: 'auto', right: 8, background: 'var(--d3-pill-ok)' }}>
+          <span>含 3D 运镜 MP4</span>
+        </div>
+      )}
+      <span className="mac-3d-open-cta">
+        <ZwIcon name="box" size={12} />
+        <span>{mediaSrc ? '重调机位' : '打开 3D 导演台'}</span>
+      </span>
+    </div>
+  );
+}
+
+/** 2D 俯视平面图与手绘运镜路径组件（对标 Shot Designer & FrameForge） */
+function Floorplan2D({
+  items,
+  selectedId,
+  keyframes,
+  timelineRatio,
+  toolMode, // 'select' | 'draw_path'
+  onSelectItem,
+  onMoveItem,
+  onMoveCameraTarget,
+  onCommitDrawnPath,
+}) {
+  const svgRef = useRef(null);
+  const [draggingId, setDraggingId] = useState('');
+  const [drawingPts, setDrawingPts] = useState([]);
+
+  const SIZE = 320;
+  const WORLD_RADIUS = 6.5; // [-6.5m, +6.5m]
+  const toPx = (wx, wz) => ({
+    px: ((wx + WORLD_RADIUS) / (WORLD_RADIUS * 2)) * SIZE,
+    py: ((wz + WORLD_RADIUS) / (WORLD_RADIUS * 2)) * SIZE,
+  });
+  const toWorld = (clientX, clientY) => {
+    const r = svgRef.current.getBoundingClientRect();
+    const nx = Math.max(0, Math.min(1, (clientX - r.left) / r.width));
+    const ny = Math.max(0, Math.min(1, (clientY - r.top) / r.height));
+    return {
+      wx: Number(((nx * 2 - 1) * WORLD_RADIUS).toFixed(2)),
+      wz: Number(((ny * 2 - 1) * WORLD_RADIUS).toFixed(2)),
+    };
+  };
+
+  const curPose = interpolateKeyframes(keyframes, timelineRatio);
+  const camWorld = camPoseToWorldXZ(curPose);
+  const camPx = toPx(camWorld.cx, camWorld.cz);
+  const tgtPx = toPx(curPose.targetX || 0, curPose.targetZ || 0);
+
+  // 计算视野扇形锥三角顶点
+  const angle = Math.atan2(tgtPx.py - camPx.py, tgtPx.px - camPx.px);
+  const halfFov = ((focalToFov(curPose.focalMm) / 2) * Math.PI) / 180;
+  const coneLen = 115;
+  const p1x = camPx.px + coneLen * Math.cos(angle - halfFov);
+  const p1y = camPx.py + coneLen * Math.sin(angle - halfFov);
+  const p2x = camPx.px + coneLen * Math.cos(angle + halfFov);
+  const p2y = camPx.py + coneLen * Math.sin(angle + halfFov);
+
+  // 绘制关键帧曲线连线
+  const pathPoints = useMemo(() => {
+    const pts = [];
+    for (let s = 0; s <= 16; s++) {
+      const kp = interpolateKeyframes(keyframes, s / 16);
+      const cw = camPoseToWorldXZ(kp);
+      const p = toPx(cw.cx, cw.cz);
+      pts.push(`${p.px.toFixed(1)},${p.py.toFixed(1)}`);
+    }
+    return pts.join(' ');
+  }, [keyframes]);
+
+  // 防重叠俯视图标签坐标布局：文字不随图标旋转，相邻物体自动错开上下左右象限
+  const labelLayouts = useMemo(() => {
+    const PADDING = 14;
+    const CHAR_W = 8.5;
+    const BOX_H = 12;
+    const placedBoxes = [];
+    const itemPts = items.map((it) => ({
+      id: it.id,
+      ...toPx(it.x || 0, it.z || 0),
+    }));
+
+    const overlapsBox = (a, b) => !(
+      a.x2 <= b.x1 || a.x1 >= b.x2 || a.y2 <= b.y1 || a.y1 >= b.y2
+    );
+
+    const CANDIDATES = [
+      { dx: 0, dy: 19, anchor: 'middle' },
+      { dx: 0, dy: -16, anchor: 'middle' },
+      { dx: 16, dy: 12, anchor: 'start' },
+      { dx: -16, dy: 12, anchor: 'end' },
+      { dx: 16, dy: -11, anchor: 'start' },
+      { dx: -16, dy: -11, anchor: 'end' },
+      { dx: 0, dy: 30, anchor: 'middle' },
+      { dx: 0, dy: -28, anchor: 'middle' },
+      { dx: 24, dy: 24, anchor: 'start' },
+      { dx: -24, dy: 24, anchor: 'end' },
+      { dx: 24, dy: -22, anchor: 'start' },
+      { dx: -24, dy: -22, anchor: 'end' },
+      { dx: 0, dy: 42, anchor: 'middle' },
+      { dx: 0, dy: -40, anchor: 'middle' },
+    ];
+
+    const result = new Map();
+    items.forEach((it, idx) => {
+      const pt = itemPts[idx];
+      const text = String(it.label || it.kind).slice(0, 6);
+      const boxW = Math.max(24, text.length * CHAR_W + 6);
+
+      let best = null;
+      let bestScore = Infinity;
+
+      for (const cand of CANDIDATES) {
+        let tx = pt.px + cand.dx;
+        let ty = pt.py + cand.dy;
+        let x1 = cand.anchor === 'middle'
+          ? tx - boxW / 2
+          : cand.anchor === 'start'
+            ? tx
+            : tx - boxW;
+        if (x1 < PADDING) {
+          const shift = PADDING - x1;
+          x1 += shift;
+          tx += shift;
+        }
+        if (x1 + boxW > SIZE - PADDING) {
+          const shift = (x1 + boxW) - (SIZE - PADDING);
+          x1 -= shift;
+          tx -= shift;
+        }
+        ty = Math.max(PADDING + 8, Math.min(SIZE - 8, ty));
+        const box = { x1, y1: ty - BOX_H + 2, x2: x1 + boxW, y2: ty + 2 };
+
+        let score = Math.hypot(cand.dx, cand.dy) * 0.02;
+        for (const pb of placedBoxes) {
+          if (overlapsBox(box, pb)) score += 1000;
+        }
+        for (let j = 0; j < itemPts.length; j++) {
+          if (j === idx) continue;
+          const op = itemPts[j];
+          const iconBox = { x1: op.px - 12, y1: op.py - 12, x2: op.px + 12, y2: op.py + 12 };
+          if (overlapsBox(box, iconBox)) score += 400;
+        }
+        if (score < bestScore) {
+          bestScore = score;
+          best = {
+            tx,
+            ty,
+            anchor: cand.anchor,
+            box,
+            dist: Math.hypot(tx - pt.px, ty - pt.py),
+          };
+        }
+        if (score < 10) break;
+      }
+
+      if (best) {
+        placedBoxes.push(best.box);
+        result.set(it.id, best);
+      }
+    });
+    return result;
+  }, [items]);
+
+  return (
+    <div className="mac-2d-floorplan-wrap">
+      <div className="mac-2d-head">
+        <span className="zw-num">2D 俯视机位图（14m×14m）</span>
+        <small>{toolMode === 'draw_path' ? '按住鼠标画机位运动轨' : '拖动人物/物体或焦距目标点'}</small>
+      </div>
+      <svg
+        ref={svgRef}
+        viewBox={`0 0 ${SIZE} ${SIZE}`}
+        className={`mac-2d-svg ${toolMode === 'draw_path' ? 'is-draw' : ''}`}
+        onPointerDown={(ev) => {
+          if (ev.button !== 0) return;
+          if (toolMode === 'draw_path') {
+            ev.currentTarget.setPointerCapture?.(ev.pointerId);
+            const pt = toWorld(ev.clientX, ev.clientY);
+            setDrawingPts([pt]);
+            return;
+          }
+          // 检查是否点中了物体或目标十字
+          const pt = toWorld(ev.clientX, ev.clientY);
+          const distTarget = Math.hypot(pt.wx - (curPose.targetX || 0), pt.wz - (curPose.targetZ || 0));
+          if (distTarget < 0.65) {
+            ev.currentTarget.setPointerCapture?.(ev.pointerId);
+            setDraggingId('__cam_target__');
+            return;
+          }
+          const hitItem = [...items].reverse().find((it) => Math.hypot((it.x || 0) - pt.wx, (it.z || 0) - pt.wz) < 0.72);
+          if (hitItem) {
+            ev.currentTarget.setPointerCapture?.(ev.pointerId);
+            onSelectItem(hitItem.id);
+            setDraggingId(hitItem.id);
+          }
+        }}
+        onPointerMove={(ev) => {
+          if (toolMode === 'draw_path' && drawingPts.length > 0) {
+            const pt = toWorld(ev.clientX, ev.clientY);
+            const last = drawingPts[drawingPts.length - 1];
+            if (Math.hypot(pt.wx - last.wx, pt.wz - last.wz) >= 0.25) {
+              setDrawingPts((prev) => [...prev, pt]);
+            }
+            return;
+          }
+          if (!draggingId) return;
+          const pt = toWorld(ev.clientX, ev.clientY);
+          if (draggingId === '__cam_target__') {
+            onMoveCameraTarget(pt.wx, pt.wz);
+          } else {
+            onMoveItem(draggingId, pt.wx, pt.wz);
+          }
+        }}
+        onPointerUp={(ev) => {
+          ev.currentTarget.releasePointerCapture?.(ev.pointerId);
+          if (toolMode === 'draw_path' && drawingPts.length >= 2) {
+            onCommitDrawnPath(drawingPts);
+          }
+          setDrawingPts([]);
+          setDraggingId('');
+        }}
+        onPointerCancel={() => {
+          setDrawingPts([]);
+          setDraggingId('');
+        }}
+      >
+        {/* 网格底线 */}
+        {Array.from({ length: 13 }).map((_, idx) => {
+          const pos = ((idx + 1) / 14) * SIZE;
+          const isCenter = idx === 6;
+          return (
+            <g key={idx}>
+              <line x1={pos} y1={0} x2={pos} y2={SIZE} stroke={isCenter ? 'var(--d3-grid-center)' : 'var(--d3-grid-minor)'} strokeWidth={1} />
+              <line x1={0} y1={pos} x2={SIZE} y2={pos} stroke={isCenter ? 'var(--d3-grid-center)' : 'var(--d3-grid-minor)'} strokeWidth={1} />
+            </g>
+          );
+        })}
+
+        {/* 机位 FOV 视野锥 */}
+        <polygon
+          points={`${camPx.px},${camPx.py} ${p1x},${p1y} ${p2x},${p2y}`}
+          fill="var(--d3-cam-soft)"
+          stroke="var(--d3-cam-stroke)"
+          strokeWidth={1}
+          strokeDasharray="3 3"
+        />
+
+        {/* 关键帧运镜轨迹 */}
+        <polyline fill="none" stroke="var(--d3-cam)" strokeWidth={2.2} points={pathPoints} />
+        {keyframes.map((kf, idx) => {
+          const w = camPoseToWorldXZ(kf);
+          const p = toPx(w.cx, w.cz);
+          return (
+            <g key={idx}>
+              <circle cx={p.px} cy={p.py} r={5} fill="var(--d3-cam)" stroke="var(--d3-ink)" strokeWidth={1.2} />
+              <text x={p.px + 7} y={p.py + 3} fontSize={9} fill="var(--d3-ink)">{idx === 0 ? 'A' : idx === keyframes.length - 1 ? 'B' : `K${idx + 1}`}</text>
+            </g>
+          );
+        })}
+
+        {/* 正在手绘的轨线 */}
+        {drawingPts.length > 1 && (
+          <polyline
+            fill="none"
+            stroke="var(--d3-cup)"
+            strokeWidth={3}
+            strokeLinecap="round"
+            points={drawingPts.map((pt) => {
+              const p = toPx(pt.wx, pt.wz);
+              return `${p.px},${p.py}`;
+            }).join(' ')}
+          />
+        )}
+
+        {/* 场景物品与人物俯视图标 */}
+        {items.map((it) => {
+          const p = toPx(it.x || 0, it.z || 0);
+          const isSel = it.id === selectedId;
+          const isHuman = it.kind === 'human';
+          const deg = ((it.rotY || 0) * 180) / Math.PI;
+          const itemFill = resolveStageItemColor(it);
+          const lbl = labelLayouts.get(it.id) || { tx: p.px, ty: p.py + 19, anchor: 'middle', dist: 19 };
+          return (
+            <g key={it.id}>
+              {lbl.dist > 26 && (
+                <line
+                  x1={p.px}
+                  y1={p.py}
+                  x2={lbl.tx}
+                  y2={lbl.ty - 4}
+                  stroke="var(--d3-muted)"
+                  strokeWidth={0.85}
+                  strokeDasharray="2 2"
+                  opacity={0.7}
+                />
+              )}
+              <g transform={`translate(${p.px}, ${p.py}) rotate(${-deg})`}>
+                {isHuman ? (
+                  <>
+                    <circle r={isSel ? 11 : 9} fill={itemFill} stroke={isSel ? 'var(--d3-ink)' : 'var(--d3-stroke-dark)'} strokeWidth={isSel ? 2.2 : 1.2} />
+                    <polygon points="0,-14 -4,-7 4,-7" fill="var(--d3-ink)" />
+                  </>
+                ) : (
+                  <rect
+                    x={-11}
+                    y={-7}
+                    width={22}
+                    height={14}
+                    rx={3}
+                    fill={itemFill}
+                    stroke={isSel ? 'var(--d3-cam)' : 'var(--d3-stroke-dark)'}
+                    strokeWidth={isSel ? 2 : 1}
+                  />
+                )}
+              </g>
+              <text
+                x={lbl.tx}
+                y={lbl.ty}
+                textAnchor={lbl.anchor}
+                fontSize={9}
+                fill="var(--d3-ink)"
+                stroke="var(--d3-panel-bg)"
+                strokeWidth={3}
+                paintOrder="stroke"
+              >
+                {String(it.label || it.kind).slice(0, 6)}
+              </text>
+            </g>
+          );
+        })}
+
+        {/* 注视目标十字准星 */}
+        <g transform={`translate(${tgtPx.px}, ${tgtPx.py})`}>
+          <circle r={5} fill="none" stroke="var(--d3-target)" strokeWidth={1.6} />
+          <line x1={-7} y1={0} x2={7} y2={0} stroke="var(--d3-target)" strokeWidth={1.3} />
+          <line x1={0} y1={-7} x2={0} y2={7} stroke="var(--d3-target)" strokeWidth={1.3} />
+        </g>
+
+        {/* 当前时刻活跃机位图标 */}
+        <g transform={`translate(${camPx.px}, ${camPx.py}) rotate(${(angle * 180) / Math.PI})`}>
+          <rect x={-7} y={-5} width={12} height={10} rx={2} fill="var(--d3-cam)" stroke="var(--d3-ink)" strokeWidth={1.4} />
+          <polygon points="5,0 11,-4 11,4" fill="var(--d3-cam)" />
+        </g>
+      </svg>
+    </div>
+  );
+}
+
+/**
+ * 商业级双视图全屏 3D 导演工作台（对标 Shot Designer + FrameForge + Cine Tracer + Previs Pro）
+ */
+export function Stage3DModal({ open, data, onCaptureSnapshot, onClose }) {
+  const canvasHostRef = useRef(null);
+  const threeRef = useRef({
+    renderer: null,
+    scene: null,
+    directorCam: null,
+    observerCam: null,
+    transformCtrl: null,
+    itemMeshMap: new Map(),
+    selectionRing: null,
+    renderFrame: () => {},
+  });
+
+  const [sceneItems, setSceneItems] = useState(DEFAULT_SCENE_ITEMS);
+  const [selectedId, setSelectedId] = useState('obj_hero_1');
+  const [keyframes, setKeyframes] = useState(DEFAULT_KEYFRAMES);
+  const [timelineRatio, setTimelineRatio] = useState(0);
+  const [durationSec, setDurationSec] = useState(4);
+  const [playing, setPlaying] = useState(false);
+  const [toolMode2D, setToolMode2D] = useState('select'); // 'select' | 'draw_path'
+  const [viewCameraMode, setViewCameraMode] = useState('director'); // 'director' | 'observer'
+  const [gizmoMode, setGizmoMode] = useState('translate'); // 'translate' | 'rotate' | 'scale'
+  const [cameraMove, setCameraMove] = useState('缓慢前推（Dolly In）');
+  const [framing, setFraming] = useState('中近景 · 平视');
+  const [focalMm, setFocalMm] = useState(35);
+  const [exporting, setExporting] = useState(false);
+  const [webglError, setWebglError] = useState(false);
+  const [capturedShots, setCapturedShots] = useState([]);
+  const [propMenuOpen, setPropMenuOpen] = useState(false);
+
+  const selectedItem = sceneItems.find((it) => it.id === selectedId) || null;
+  const activeCamPose = useMemo(() => interpolateKeyframes(keyframes, timelineRatio), [keyframes, timelineRatio]);
+  const externalModelCacheRef = useRef(new Map());
+  const modalPresence = usePresence(Boolean(open), 170);
+  const propMenuPresence = usePresence(Boolean(open && propMenuOpen), 160);
+  const stageReady = Boolean(open && modalPresence.mounted);
+  const timelineRatioRef = useRef(timelineRatio);
+  timelineRatioRef.current = timelineRatio;
+
+  // 键盘快捷键（D-09, D-13, D-01）
+  useEffect(() => {
+    if (!open) return undefined;
+    const onKeyDown = (e) => {
+      if (/INPUT|TEXTAREA|SELECT/.test(e.target?.tagName || '')) return;
+      const k = e.key.toLowerCase();
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        if (propMenuOpen) {
+          setPropMenuOpen(false);
+        } else {
+          onClose?.();
+        }
+      } else if (k === 'w') {
+        setGizmoMode('translate');
+      } else if (k === 'e') {
+        setGizmoMode('rotate');
+      } else if (k === 'r') {
+        setGizmoMode('scale');
+      } else if (e.key === ' ') {
+        e.preventDefault();
+        setPlaying((p) => {
+          if (!p && timelineRatioRef.current >= 0.99) {
+            setTimelineRatio(0);
+          }
+          return !p;
+        });
+      } else if ((e.key === 'Delete' || e.key === 'Backspace') && selectedId) {
+        setSceneItems((prev) => {
+          if (prev.length <= 1) return prev;
+          const next = prev.filter((it) => it.id !== selectedId);
+          setSelectedId(next[0]?.id || '');
+          return next;
+        });
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [open, selectedId, propMenuOpen, onClose]);
+
+  // 同步外部数据
+  useEffect(() => {
+    if (!open) return;
+    setSceneItems(Array.isArray(data?.sceneItems) && data.sceneItems.length > 0 ? data.sceneItems : DEFAULT_SCENE_ITEMS);
+    setKeyframes(Array.isArray(data?.keyframes) && data.keyframes.length >= 2 ? data.keyframes : DEFAULT_KEYFRAMES);
+    setFocalMm(data?.focalMm || 35);
+    setCameraMove(data?.cameraMove || '缓慢前推（Dolly In）');
+    setFraming(data?.shotType || '中近景 · 平视');
+    setDurationSec(Number(data?.durationSec) || 4);
+    setTimelineRatio(0);
+    setSelectedId('obj_hero_1');
+    setPlaying(false);
+  }, [open, data]);
+
+  // 时间轴平滑播放循环
+  useEffect(() => {
+    if (!open || !playing) return undefined;
+    let last = performance.now();
+    let rafId = 0;
+    const tick = (now) => {
+      const dt = (now - last) / 1000;
+      last = now;
+      setTimelineRatio((prev) => {
+        const next = prev + dt / Math.max(1, durationSec);
+        if (next >= 1) {
+          setPlaying(false);
+          return 1;
+        }
+        return next;
+      });
+      rafId = requestAnimationFrame(tick);
+    };
+    rafId = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(rafId);
+  }, [open, playing, durationSec]);
+
+  // 初始化 Three.js 全屏工作台 + 官方 TransformControls 三轴手柄
+  useEffect(() => {
+    if (!stageReady || !canvasHostRef.current) return undefined;
+    const container = canvasHostRef.current;
+    const w = container.clientWidth || 960;
+    const h = container.clientHeight || 600;
+
+    let renderer = null;
+    try {
+      renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
+      setWebglError(false);
+    } catch {
+      setWebglError(true);
+      container.innerHTML = '';
+      return undefined;
+    }
+    renderer.setSize(w, h, false);
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    container.innerHTML = '';
+    container.appendChild(renderer.domElement);
+
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(0x0b0f17);
+    scene.fog = new THREE.Fog(0x0b0f17, 9, 26);
+
+    const directorCam = new THREE.PerspectiveCamera(focalToFov(focalMm), w / h, 0.1, 80);
+    const observerCam = new THREE.PerspectiveCamera(50, w / h, 0.1, 100);
+    observerCam.position.set(5.5, 5.0, 5.8);
+    observerCam.lookAt(0, 0.7, 0);
+
+    scene.add(new THREE.AmbientLight(0xffffff, 0.72));
+    const keyLight = new THREE.DirectionalLight(0xfff7ed, 1.35);
+    keyLight.position.set(4, 6.5, 4);
+    keyLight.castShadow = true;
+    keyLight.shadow.mapSize.set(1024, 1024);
+    scene.add(keyLight);
+    const rimLight = new THREE.DirectionalLight(0x818cf8, 0.72);
+    rimLight.position.set(-4.5, 3.2, -3.8);
+    scene.add(rimLight);
+
+    scene.add(new THREE.GridHelper(14, 28, 0x4f46e5, 0x1e293b));
+    const floor = new THREE.Mesh(
+      new THREE.PlaneGeometry(24, 24),
+      new THREE.MeshStandardMaterial({ color: 0x111827, roughness: 0.9, metalness: 0.05 }),
+    );
+    floor.rotation.x = -Math.PI / 2;
+    floor.position.y = -0.005;
+    floor.receiveShadow = true;
+    scene.add(floor);
+
+    const ring = new THREE.Mesh(
+      new THREE.RingGeometry(0.42, 0.5, 32),
+      new THREE.MeshBasicMaterial({ color: 0x38bdf8, side: THREE.DoubleSide }),
+    );
+    ring.rotation.x = -Math.PI / 2;
+    ring.visible = false;
+    scene.add(ring);
+
+    // 导演相机可视辅助锥（全局视图下可见）
+    const camHelper = new THREE.CameraHelper(directorCam);
+    scene.add(camHelper);
+
+    const transformCtrl = new TransformControls(directorCam, renderer.domElement);
+    transformCtrl.setSize(0.85);
+    scene.add(transformCtrl.getHelper());
+
+    let gizmoDragging = false;
+    const syncObjectTransform = () => {
+      if (!gizmoDragging) return;
+      const attached = transformCtrl.object;
+      if (!attached || !attached.userData.rootItemId) return;
+      const tid = attached.userData.rootItemId;
+      const nx = Number(attached.position.x.toFixed(2));
+      const ny = Number(attached.position.y.toFixed(2));
+      const nz = Number(attached.position.z.toFixed(2));
+      const nRotY = Number(attached.rotation.y.toFixed(2));
+      const nScale = Number(Math.max(0.25, Math.min(4, attached.scale.x)).toFixed(2));
+      ring.position.set(nx, 0.015, nz);
+      setSceneItems((prev) => {
+        let changed = false;
+        const next = prev.map((it) => {
+          if (it.id !== tid) return it;
+          if (
+            it.x === nx &&
+            it.y === ny &&
+            it.z === nz &&
+            it.rotY === nRotY &&
+            it.scale === nScale
+          ) {
+            return it;
+          }
+          changed = true;
+          return { ...it, x: nx, y: ny, z: nz, rotY: nRotY, scale: nScale };
+        });
+        return changed ? next : prev;
+      });
+    };
+
+    transformCtrl.addEventListener('objectChange', syncObjectTransform);
+    transformCtrl.addEventListener('dragging-changed', (e) => {
+      gizmoDragging = Boolean(e.value);
+    });
+
+    const renderFrame = (overrideCamPose = null, forceDirector = false) => {
+      if (!threeRef.current.renderer || !threeRef.current.scene) return;
+      const useDirector = forceDirector || threeRef.current.viewCameraMode === 'director';
+      const kp = overrideCamPose || threeRef.current.activeCamPose;
+      if (kp) {
+        const wpos = camPoseToWorldXZ(kp);
+        directorCam.fov = focalToFov(kp.focalMm || 35);
+        directorCam.updateProjectionMatrix();
+        directorCam.position.set(wpos.cx, wpos.cy, wpos.cz);
+        directorCam.lookAt(kp.targetX || 0, kp.targetY ?? 0.9, kp.targetZ || 0);
+      }
+      camHelper.visible = !useDirector;
+      camHelper.update();
+      const activeCam = useDirector ? directorCam : observerCam;
+      transformCtrl.camera = activeCam;
+      renderer.render(scene, activeCam);
+    };
+
+    threeRef.current = {
+      ...threeRef.current,
+      renderer,
+      scene,
+      directorCam,
+      observerCam,
+      transformCtrl,
+      selectionRing: ring,
+      renderFrame,
+      activeCamPose,
+      viewCameraMode,
+    };
+
+    // 鼠标空白区旋转当前观察/导演机位，点选物体切换选中与 Gizmo 手柄
+    const raycaster = new THREE.Raycaster();
+    const pointerVec = new THREE.Vector2();
+    const dom = renderer.domElement;
+    let rotating = false;
+    let lastMouse = { x: 0, y: 0 };
+
+    const onDown = (ev) => {
+      if (ev.button !== 0 || gizmoDragging || transformCtrl.axis) return;
+      const r = dom.getBoundingClientRect();
+      pointerVec.x = ((ev.clientX - r.left) / r.width) * 2 - 1;
+      pointerVec.y = -((ev.clientY - r.top) / r.height) * 2 + 1;
+      const activeCam = threeRef.current.viewCameraMode === 'director' ? directorCam : observerCam;
+      raycaster.setFromCamera(pointerVec, activeCam);
+      const targets = Array.from(threeRef.current.itemMeshMap.values());
+      const hits = raycaster.intersectObjects(targets, true);
+      if (hits.length > 0) {
+        let obj = hits[0].object;
+        while (obj && !obj.userData.rootItemId) obj = obj.parent;
+        if (obj?.userData?.rootItemId) {
+          setSelectedId(obj.userData.rootItemId);
+          return;
+        }
+      }
+      rotating = true;
+      lastMouse = { x: ev.clientX, y: ev.clientY };
+    };
+
+    const onMove = (ev) => {
+      if (!rotating || gizmoDragging) return;
+      const dx = ev.clientX - lastMouse.x;
+      const dy = ev.clientY - lastMouse.y;
+      lastMouse = { x: ev.clientX, y: ev.clientY };
+      if (threeRef.current.viewCameraMode === 'observer') {
+        const offset = observerCam.position.clone().sub(new THREE.Vector3(0, 0.7, 0));
+        const sph = new THREE.Spherical().setFromVector3(offset);
+        sph.theta -= dx * 0.008;
+        sph.phi = Math.max(0.2, Math.min(1.5, sph.phi - dy * 0.007));
+        observerCam.position.setFromSpherical(sph).add(new THREE.Vector3(0, 0.7, 0));
+        observerCam.lookAt(0, 0.7, 0);
+        renderFrame();
+      } else {
+        // 调节当前时刻机位或起点机位
+        setKeyframes((prev) => {
+          const idx = timelineRatioRef.current >= 0.5 && prev.length > 1 ? prev.length - 1 : 0;
+          return prev.map((k, ki) => (ki === idx ? {
+            ...k,
+            theta: Number((k.theta - dx * 0.008).toFixed(3)),
+            phi: Number(Math.max(0.25, Math.min(2.1, k.phi - dy * 0.007)).toFixed(3)),
+          } : k));
+        });
+      }
+    };
+
+    const onUp = () => { rotating = false; };
+    const onWheel = (ev) => {
+      ev.preventDefault();
+      if (threeRef.current.viewCameraMode === 'observer') {
+        observerCam.position.multiplyScalar(1 + ev.deltaY * 0.0008);
+        renderFrame();
+      } else {
+        setKeyframes((prev) => {
+          const idx = timelineRatioRef.current >= 0.5 && prev.length > 1 ? prev.length - 1 : 0;
+          return prev.map((k, ki) => (ki === idx ? {
+            ...k,
+            radius: Number(Math.max(1.5, Math.min(9.5, k.radius + ev.deltaY * 0.003)).toFixed(2)),
+          } : k));
+        });
+      }
+    };
+
+    let lastW = container.clientWidth || 0;
+    let lastH = container.clientHeight || 0;
+    const onResize = () => {
+      if (!canvasHostRef.current || !threeRef.current.renderer) return;
+      const nw = canvasHostRef.current.clientWidth || 960;
+      const nh = canvasHostRef.current.clientHeight || 600;
+      if (nw === lastW && nh === lastH) return;
+      lastW = nw;
+      lastH = nh;
+      directorCam.aspect = nw / nh;
+      directorCam.updateProjectionMatrix();
+      observerCam.aspect = nw / nh;
+      observerCam.updateProjectionMatrix();
+      renderer.setSize(nw, nh, false);
+      renderFrame();
+    };
+
+    dom.addEventListener('pointerdown', onDown);
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    dom.addEventListener('wheel', onWheel, { passive: false });
+    window.addEventListener('resize', onResize);
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(onResize) : null;
+    ro?.observe(container);
+    renderFrame();
+    const initRaf = requestAnimationFrame(() => {
+      onResize();
+      renderFrame();
+    });
+    const settleTimer = setTimeout(() => {
+      onResize();
+      renderFrame();
+    }, 260);
+
+    return () => {
+      clearTimeout(settleTimer);
+      cancelAnimationFrame(initRaf);
+      ro?.disconnect();
+      dom.removeEventListener('pointerdown', onDown);
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      dom.removeEventListener('wheel', onWheel);
+      window.removeEventListener('resize', onResize);
+      if (transformCtrl.object) transformCtrl.detach();
+      transformCtrl.dispose();
+      renderer.dispose();
+      threeRef.current.itemMeshMap.clear();
+      threeRef.current.scene = null;
+      threeRef.current.renderer = null;
+      threeRef.current.transformCtrl = null;
+      threeRef.current.selectionRing = null;
+    };
+  }, [stageReady]);
+
+  const selectedIdRef = useRef(selectedId);
+  selectedIdRef.current = selectedId;
+  const gizmoModeRef = useRef(gizmoMode);
+  gizmoModeRef.current = gizmoMode;
+
+  // 1) 仅当 stageReady / sceneItems 变化时增量同步 3D 场景物体，外观未变则原地更新坐标避免反复重建与重挂手柄
+  useEffect(() => {
+    const st = threeRef.current;
+    if (!stageReady || !st.scene) return undefined;
+    let cancelled = false;
+
+    const currentIds = new Set(sceneItems.map((i) => i.id));
+    for (const [id, mesh] of st.itemMeshMap.entries()) {
+      if (!currentIds.has(id)) {
+        if (st.transformCtrl?.object === mesh) st.transformCtrl.detach();
+        st.scene.remove(mesh);
+        st.itemMeshMap.delete(id);
+      }
+    }
+
+    const syncItems = async () => {
+      for (const item of sceneItems) {
+        if (cancelled || !st.scene) return;
+        const visualSig = JSON.stringify({
+          kind: item.kind,
+          modelPath: item.modelPath || '',
+          ext: item.ext || '',
+          color: item.color || '',
+          poseKey: item.poseKey || '',
+          poseJoints: item.poseJoints || null,
+        });
+        const old = st.itemMeshMap.get(item.id);
+        let mesh = old;
+
+        if (!old || old.userData?.visualSig !== visualSig) {
+          let built = null;
+          if (item.kind === 'external_model' && item.modelPath) {
+            const cacheKey = item.modelPath;
+            if (externalModelCacheRef.current.has(cacheKey)) {
+              built = externalModelCacheRef.current.get(cacheKey).clone();
+            } else {
+              try {
+                const url = `zaowu-media://local?path=${encodeURIComponent(item.modelPath)}`;
+                const ext = String(item.ext || '').toLowerCase();
+                let loadedObj = null;
+                if (ext === '.glb' || ext === '.gltf') {
+                  const gltf = await new GLTFLoader().loadAsync(url);
+                  loadedObj = gltf.scene;
+                } else if (ext === '.obj') {
+                  loadedObj = await new OBJLoader().loadAsync(url);
+                } else if (ext === '.fbx') {
+                  loadedObj = await new FBXLoader().loadAsync(url);
+                }
+                if (cancelled) return;
+                if (loadedObj) {
+                  const normalized = normalizeImportedModelRoot(loadedObj);
+                  externalModelCacheRef.current.set(cacheKey, normalized);
+                  built = normalized.clone();
+                }
+              } catch {
+                built = createPropMesh({ ...item, kind: 'box' });
+              }
+            }
+          } else if (item.kind === 'human') {
+            built = createHumanMesh(item);
+          } else {
+            built = createPropMesh(item);
+          }
+
+          if (!built) built = createPropMesh({ ...item, kind: 'box' });
+          if (old) {
+            if (st.transformCtrl?.object === old) st.transformCtrl.detach();
+            st.scene.remove(old);
+          }
+          built.userData.rootItemId = item.id;
+          built.userData.visualSig = visualSig;
+          built.traverse((ch) => { ch.userData.rootItemId = item.id; });
+          st.scene.add(built);
+          st.itemMeshMap.set(item.id, built);
+          mesh = built;
+        }
+
+        mesh.position.set(item.x || 0, item.y || 0, item.z || 0);
+        mesh.rotation.y = item.rotY || 0;
+        const sc = item.scale || 1;
+        mesh.scale.set(sc, sc, sc);
+      }
+
+      if (cancelled || !st.scene) return;
+      const curSelId = selectedIdRef.current;
+      const selMesh = st.itemMeshMap.get(curSelId);
+      if (selMesh && st.selectionRing) {
+        st.selectionRing.visible = true;
+        st.selectionRing.position.set(selMesh.position.x, 0.015, selMesh.position.z);
+        st.transformCtrl?.setMode(gizmoModeRef.current);
+        if (st.transformCtrl && st.transformCtrl.object !== selMesh) {
+          st.transformCtrl.attach(selMesh);
+        }
+      } else if (st.selectionRing) {
+        st.selectionRing.visible = false;
+        if (st.transformCtrl?.object) st.transformCtrl.detach();
+      }
+      st.renderFrame();
+    };
+
+    syncItems();
+    return () => { cancelled = true; };
+  }, [stageReady, sceneItems]);
+
+  // 2) 仅同步选中框、手柄模式与相机视角重绘，不重建场景物体
+  useEffect(() => {
+    const st = threeRef.current;
+    if (!stageReady || !st.scene) return;
+    st.viewCameraMode = viewCameraMode;
+    st.activeCamPose = activeCamPose;
+
+    const selMesh = st.itemMeshMap.get(selectedId);
+    if (selMesh && st.selectionRing) {
+      st.selectionRing.visible = true;
+      st.selectionRing.position.set(selMesh.position.x, 0.015, selMesh.position.z);
+      st.transformCtrl?.setMode(gizmoMode);
+      if (st.transformCtrl && st.transformCtrl.object !== selMesh) {
+        st.transformCtrl.attach(selMesh);
+      }
+    } else if (st.selectionRing) {
+      st.selectionRing.visible = false;
+      if (st.transformCtrl?.object) st.transformCtrl.detach();
+    }
+    st.renderFrame(activeCamPose);
+  }, [stageReady, selectedId, gizmoMode, activeCamPose, viewCameraMode]);
+
+  if (!modalPresence.mounted) return null;
+
+  const updateSelected = (patch) => {
+    if (!selectedId) return;
+    setSceneItems((prev) => prev.map((it) => (it.id === selectedId ? { ...it, ...patch } : it)));
+  };
+
+  const handleAddCatalogItem = (catalogEntry) => {
+    const idx = sceneItems.filter((i) => i.kind === catalogEntry.kind).length + 1;
+    const newItem = {
+      id: `obj_${catalogEntry.kind}_${Date.now().toString(36).slice(-4)}`,
+      kind: catalogEntry.kind,
+      label: `${catalogEntry.label}${idx}`,
+      x: Number(((Math.random() - 0.5) * 2.2).toFixed(2)),
+      y: catalogEntry.defaultY || 0,
+      z: Number(((Math.random() - 0.5) * 2.2).toFixed(2)),
+      rotY: 0,
+      scale: 1,
+      color: catalogEntry.defaultColor,
+      ...(catalogEntry.kind === 'human' ? { poseKey: 'stand_talk', poseJoints: POSE_PRESETS.stand_talk } : {}),
+    };
+    setSceneItems((prev) => [...prev, newItem]);
+    setSelectedId(newItem.id);
+  };
+
+  const handleImportExternalModel = async () => {
+    const res = await window.zaowuAPI?.pickStage3dModel?.();
+    if (!res || res.canceled || !res.path) return;
+    const newItem = {
+      id: `obj_ext_${Date.now().toString(36).slice(-4)}`,
+      kind: 'external_model',
+      label: res.name.replace(/\.[^.]+$/, '').slice(0, 12),
+      modelPath: res.path,
+      ext: res.ext,
+      x: 0,
+      y: 0,
+      z: 0,
+      rotY: 0,
+      scale: 1,
+    };
+    setSceneItems((prev) => [...prev, newItem]);
+    setSelectedId(newItem.id);
+  };
+
+  const handleCommitDrawnPath = (pts) => {
+    // 将 2D 平面手绘点阵抽样成 4 个关键帧路径
+    const sampleCount = Math.min(5, Math.max(2, pts.length));
+    const newKfs = [];
+    for (let i = 0; i < sampleCount; i++) {
+      const idx = Math.round((i / (sampleCount - 1)) * (pts.length - 1));
+      const p = pts[idx];
+      const pose = worldXZToOrbitPose(p.wx, p.wz, activeCamPose.targetX || 0, activeCamPose.targetZ || 0, activeCamPose.radius, activeCamPose.phi, focalMm);
+      newKfs.push({
+        t: Number((i / (sampleCount - 1)).toFixed(2)),
+        label: i === 0 ? '手绘起点' : i === sampleCount - 1 ? '手绘终点' : `轨迹点 ${i}`,
+        ...pose,
+      });
+    }
+    setKeyframes(newKfs);
+    setTimelineRatio(0);
+    setToolMode2D('select');
+    setCameraMove('手绘自定义运镜轨迹');
+  };
+
+  const handleAddKeyframeHere = () => {
+    const curT = Number(timelineRatio.toFixed(2));
+    setKeyframes((prev) => {
+      const filtered = prev.filter((k) => Math.abs(k.t - curT) > 0.05);
+      return [...filtered, { ...activeCamPose, t: curT, label: `关键帧 ${(curT * durationSec).toFixed(1)}s`, focalMm }].sort((a, b) => a.t - b.t);
+    });
+  };
+
+  const handleCaptureShot = () => {
+    const st = threeRef.current;
+    if (!st.renderer) return;
+    const prevMode = st.viewCameraMode;
+    if (st.transformCtrl) st.transformCtrl.getHelper().visible = false;
+    if (st.selectionRing) st.selectionRing.visible = false;
+    st.renderFrame(activeCamPose, true);
+    const dataUrl = st.renderer.domElement.toDataURL('image/png');
+    if (st.transformCtrl) st.transformCtrl.getHelper().visible = true;
+    st.viewCameraMode = prevMode;
+    st.renderFrame(activeCamPose);
+    setCapturedShots((prev) => [
+      ...prev,
+      { id: `shot_${Date.now()}`, src: dataUrl, label: `镜 ${prev.length + 1} · ${(timelineRatio * durationSec).toFixed(1)}s` },
+    ]);
+  };
+
+  const applyCameraMovePreset = (moveName) => {
+    setCameraMove(moveName);
+    if (moveName.includes('手绘')) return;
+    const base = { targetX: 0, targetY: 0.9, targetZ: 0, phi: 1.25, focalMm };
+    let kfsNext = DEFAULT_KEYFRAMES;
+    if (moveName.includes('Dolly In')) {
+      kfsNext = [
+        { t: 0, label: '起幅', radius: 4.8, theta: 0.35, ...base },
+        { t: 1, label: '落幅', radius: 2.3, theta: 0.25, ...base },
+      ];
+    } else if (moveName.includes('Dolly Out')) {
+      kfsNext = [
+        { t: 0, label: '起幅', radius: 2.2, theta: 0.25, ...base },
+        { t: 1, label: '落幅', radius: 5.0, theta: 0.4, ...base },
+      ];
+    } else if (moveName.includes('Truck Left')) {
+      kfsNext = [
+        { t: 0, label: '起幅', radius: 3.6, theta: 0.7, ...base },
+        { t: 1, label: '落幅', radius: 3.6, theta: -0.35, ...base },
+      ];
+    } else if (moveName.includes('Orbit')) {
+      kfsNext = [
+        { t: 0, label: '起幅', radius: 3.6, theta: -0.6, ...base },
+        { t: 1, label: '落幅', radius: 3.6, theta: 2.4, ...base },
+      ];
+    } else if (moveName.includes('Crane')) {
+      kfsNext = [
+        { t: 0, label: '起幅', radius: 3.8, theta: 0.35, targetX: 0, targetY: 0.7, targetZ: 0, phi: 1.38, focalMm },
+        { t: 1, label: '落幅', radius: 4.2, theta: 0.2, targetX: 0, targetY: 1.1, targetZ: 0, phi: 0.65, focalMm },
+      ];
+    }
+    setKeyframes(kfsNext);
+    setTimelineRatio(0);
+  };
+
+  const handleConfirm = async () => {
+    const st = threeRef.current;
+    setExporting(true);
+    try {
+      const cameraSpec = {
+        focalMm,
+        shotType: framing,
+        motionLabel: cameraMove,
+        durationSec,
+        keyframes,
+        itemsSummary: sceneItems.map((i) => ({ label: i.label, kind: i.kind, x: i.x, y: i.y, z: i.z })),
+      };
+
+      if (!st.renderer || webglError) {
+        await onCaptureSnapshot?.('', {
+          shotType: framing,
+          focalMm,
+          cameraMove,
+          durationSec,
+          sceneItems,
+          keyframes,
+          cameraSpec,
+          webglFallbackOnly: true,
+        });
+        onClose?.();
+        return;
+      }
+
+      // 1. 强制切换到标准 1280x720 16:9 导演取景器（隐藏辅助线）逐帧捕获高清首帧、尾帧及连续预演帧
+      const prevMode = st.viewCameraMode;
+      const prevPixelRatio = st.renderer.getPixelRatio();
+      const restoreW = Math.max(1, canvasHostRef.current?.clientWidth || 960);
+      const restoreH = Math.max(1, canvasHostRef.current?.clientHeight || 600);
+      const exportW = 1280;
+      const exportH = 720;
+
+      if (st.transformCtrl) st.transformCtrl.getHelper().visible = false;
+      if (st.selectionRing) st.selectionRing.visible = false;
+
+      st.renderer.setPixelRatio(1);
+      st.renderer.setSize(exportW, exportH, false);
+      if (st.directorCam) {
+        st.directorCam.aspect = exportW / exportH;
+        st.directorCam.updateProjectionMatrix();
+      }
+
+      st.renderFrame(interpolateKeyframes(keyframes, 0), true);
+      const startDataUrl = st.renderer.domElement.toDataURL('image/png');
+
+      st.renderFrame(interpolateKeyframes(keyframes, 1), true);
+      const endDataUrl = st.renderer.domElement.toDataURL('image/png');
+
+      const fps = 12;
+      const totalF = Math.min(48, Math.max(12, Math.round(durationSec * fps)));
+      const frameDataUrls = [];
+      for (let f = 0; f < totalF; f++) {
+        st.renderFrame(interpolateKeyframes(keyframes, f / Math.max(1, totalF - 1)), true);
+        frameDataUrls.push(st.renderer.domElement.toDataURL('image/png'));
+        if (f > 0 && f % 12 === 0) {
+          await new Promise((r) => setTimeout(r, 0));
+        }
+      }
+
+      // 恢复交互视口分辨率与辅助手柄
+      st.renderer.setPixelRatio(prevPixelRatio);
+      st.renderer.setSize(restoreW, restoreH, false);
+      if (st.directorCam) {
+        st.directorCam.aspect = restoreW / restoreH;
+        st.directorCam.updateProjectionMatrix();
+      }
+      if (st.observerCam) {
+        st.observerCam.aspect = restoreW / restoreH;
+        st.observerCam.updateProjectionMatrix();
+      }
+      if (st.transformCtrl) st.transformCtrl.getHelper().visible = true;
+      st.viewCameraMode = prevMode;
+      st.renderFrame(activeCamPose);
+
+      let exportedPkg = null;
+      let exportError = '';
+      if (window.zaowuAPI?.exportStage3dPackage) {
+        try {
+          exportedPkg = await window.zaowuAPI.exportStage3dPackage({
+            name: `stage3d_${Date.now().toString(36)}`,
+            frameDataUrls,
+            startDataUrl,
+            endDataUrl,
+            cameraSpec,
+            fps,
+          });
+        } catch (err) {
+          exportError = String(err?.message || '');
+        }
+      }
+
+      await onCaptureSnapshot?.(startDataUrl, {
+        shotType: framing,
+        focalMm,
+        cameraMove,
+        durationSec,
+        sceneItems,
+        keyframes,
+        startDataUrl,
+        endDataUrl,
+        startPngPath: exportedPkg?.startPngPath || '',
+        endSnapshotPath: exportedPkg?.endPngPath || '',
+        previsMp4Path: exportedPkg?.mp4Path || '',
+        cameraJsonPath: exportedPkg?.cameraJsonPath || '',
+        cameraSpec,
+        exportError,
+      });
+      onClose?.();
+    } finally {
+      setExporting(false);
+    }
+  };
+
+  return (
+    <div className="mac-3d-fullscreen-backdrop" data-state={modalPresence.state} role="dialog" aria-modal="true" aria-label="双视图 3D 导演舞台" onClick={() => setPropMenuOpen(false)}>
+      {/* 顶部沉浸资产与功能工具栏 */}
+      <div className="mac-3d-hud-top">
+        <div className="mac-3d-hud-title">
+          <strong>导演台 · {data?.title || '机位规划'}</strong>
+          <span>结果回传到无限画布 · 左 2D 俯视画线定轨 · 右 3D Gizmo · 支持 GLB/OBJ/FBX 导入</span>
+        </div>
+
+        <div className="mac-3d-asset-dock u-rel">
+          <button
+            type="button"
+            className="mac-3d-dock-btn"
+            onClick={() => handleAddCatalogItem(ITEM_CATALOG[0])}
+          >
+            <ZwIcon name="user-round" size={13} />
+            <span>+ 人物角色</span>
+          </button>
+
+          <button
+            type="button"
+            className="mac-3d-dock-btn"
+            onClick={(e) => {
+              e.stopPropagation();
+              setPropMenuOpen((v) => !v);
+            }}
+          >
+            <ZwIcon name="box" size={13} />
+            <span>+ 道具与场景 (<span className="zw-num">{ITEM_CATALOG.length - 1}</span>)</span>
+          </button>
+
+          {propMenuPresence.mounted && (
+            <div className="zw-menu from-tl" data-state={propMenuPresence.state} style={{ position: 'absolute', top: '100%', left: 96, marginTop: 6 }} onClick={(e) => e.stopPropagation()}>
+              <h6>场景物品与道具（9 类）</h6>
+              {ITEM_CATALOG.slice(1).map((entry) => (
+                <button
+                  key={entry.kind}
+                  type="button"
+                  onClick={() => {
+                    handleAddCatalogItem(entry);
+                    setPropMenuOpen(false);
+                  }}
+                >
+                  <span style={{ width: 10, height: 10, borderRadius: '50%', background: resolveStageItemColor({ kind: entry.kind, colorToken: entry.colorToken }), flex: 'none' }} />
+                  <span>{entry.label}</span>
+                </button>
+              ))}
+            </div>
+          )}
+
+          <button type="button" className="mac-3d-dock-btn is-accent" onClick={handleImportExternalModel}>
+            <ZwIcon name="upload" size={13} />
+            <span>导入 3D 模型 (.glb/obj/fbx)</span>
+          </button>
+        </div>
+
+        <div className="mac-3d-top-actions">
+          <button type="button" className="mac-btn mac-btn-secondary" onClick={onClose}>退出</button>
+          <button type="button" className="mac-btn mac-btn-primary" disabled={exporting} onClick={handleConfirm}>
+            {exporting ? '正在压制首尾帧与运镜 MP4...' : '拍定首尾帧 + 运镜 MP4 回传画布'}
+          </button>
+        </div>
+      </div>
+
+      {/* 主双视窗舞台：左 2D 俯视图 + 右 3D 实时机位 + 悬浮属性 */}
+      <div className="mac-3d-dual-body">
+        <div className="mac-3d-left-2d">
+          <div className="u-fs11 u-c3-d3 u-mb6">
+            俯视 · 14m × 14m 场地
+          </div>
+          <div className="mac-2d-tool-strip">
+            <button
+              type="button"
+              className={`mac-2d-tool${toolMode2D === 'select' ? ' is-active' : ''}`}
+              onClick={() => setToolMode2D('select')}
+            >
+              拖动摆位
+            </button>
+            <button
+              type="button"
+              className={`mac-2d-tool${toolMode2D === 'draw_path' ? ' is-active' : ''}`}
+              onClick={() => setToolMode2D('draw_path')}
+            >
+              鼠标画运镜路径
+            </button>
+          </div>
+          <Floorplan2D
+            items={sceneItems}
+            selectedId={selectedId}
+            keyframes={keyframes}
+            timelineRatio={timelineRatio}
+            toolMode={toolMode2D}
+            onSelectItem={setSelectedId}
+            onMoveItem={(id, nx, nz) => setSceneItems((prev) => prev.map((it) => (it.id === id ? { ...it, x: nx, z: nz } : it)))}
+            onMoveCameraTarget={(tx, tz) => {
+              setKeyframes((prev) => {
+                const idx = timelineRatioRef.current >= 0.5 && prev.length > 1 ? prev.length - 1 : 0;
+                return prev.map((k, ki) => (ki === idx ? { ...k, targetX: tx, targetZ: tz } : k));
+              });
+            }}
+            onCommitDrawnPath={handleCommitDrawnPath}
+          />
+          <div className="u-flex u-ac u-g8 u-mt8">
+            <button type="button" className="mac-3d-dock-btn" disabled={webglError} onClick={handleCaptureShot}>
+              <ZwIcon name="camera" size={12} />
+              <span>生成分镜图 (<span className="zw-num">{capturedShots.length}</span>)</span>
+            </button>
+          </div>
+          {capturedShots.length > 0 && (
+            <div className="u-flex u-g6 u-ox-auto u-mt8">
+              {capturedShots.map((sh) => (
+                <div key={sh.id} style={{ width: 68, flex: 'none', textAlign: 'center' }}>
+                  <img src={sh.src} alt={sh.label} style={{ width: 68, height: 40, objectFit: 'cover', borderRadius: 6 }} />
+                  <div className="u-fs11 u-c3-d3">{sh.label}</div>
+                </div>
+              ))}
+            </div>
+          )}
+          <div className="mac-2d-hint-note">
+            提示：点选「鼠标画运镜路径」后直接在上方平面图上按下画线，相机即自动沿手绘轨迹抽样关键帧。
+          </div>
+        </div>
+
+        <div className="mac-3d-right-stage">
+          {webglError ? (
+            <div className="u-h100 u-grid u-pc u-p24 u-tc u-c3-d3">
+              <div>
+                <ZwIcon name="triangle-alert" size={24} />
+                <div style={{ marginTop: 8, fontSize: 'var(--fs-14)', color: 'var(--d3-ink)' }}>
+                  当前浏览器或环境不支持 WebGL，无法显示 3D 视图。2D 俯视图仍可摆位与画运镜。
+                </div>
+              </div>
+            </div>
+          ) : (
+            <div className="mac-3d-stage-wrap" ref={canvasHostRef} />
+          )}
+
+          {/* 3D 视口左上工具条：视窗模式 + Gizmo 手柄模式 */}
+          <div className="mac-3d-viewport-bar">
+            <div className="mac-3d-pill-grp">
+              <button type="button" className={viewCameraMode === 'director' ? 'is-active' : ''} onClick={() => setViewCameraMode('director')}>
+                导演机位视窗（所见即所拍）
+              </button>
+              <button type="button" className={viewCameraMode === 'observer' ? 'is-active' : ''} onClick={() => setViewCameraMode('observer')}>
+                全局场记视角
+              </button>
+            </div>
+            <div className="mac-3d-pill-grp">
+              <button type="button" className={gizmoMode === 'translate' ? 'is-active' : ''} onClick={() => setGizmoMode('translate')}>移动 (W)</button>
+              <button type="button" className={gizmoMode === 'rotate' ? 'is-active' : ''} onClick={() => setGizmoMode('rotate')}>旋转 (E)</button>
+              <button type="button" className={gizmoMode === 'scale' ? 'is-active' : ''} onClick={() => setGizmoMode('scale')}>缩放 (R)</button>
+            </div>
+          </div>
+
+          {/* 选中物体或人物骨骼关节调控浮卡 */}
+          {selectedItem && (
+            <div className="mac-3d-hud-inspector">
+              <div className="mac-3d-ins-head">
+                <strong>选中：{selectedItem.label}</strong>
+                {sceneItems.length > 1 && (
+                  <button
+                    type="button"
+                    className="mac-3d-del-btn"
+                    onClick={() => {
+                      const remain = sceneItems.filter((it) => it.id !== selectedItem.id);
+                      setSceneItems(remain);
+                      setSelectedId(remain[0]?.id || '');
+                    }}
+                  >
+                    删除
+                  </button>
+                )}
+              </div>
+              <small className="zw-num">X: {selectedItem.x}m · Y: {selectedItem.y}m · Z: {selectedItem.z}m · 缩放 {selectedItem.scale || 1}x</small>
+
+              {selectedItem.kind === 'human' && (
+                <>
+                  <div className="mac-3d-pose-grid">
+                    {Object.entries(POSE_PRESETS).map(([pk, pv]) => (
+                      <button
+                        key={pk}
+                        type="button"
+                        className={`mac-chip is-dark${selectedItem.poseKey === pk ? ' is-active' : ''}`}
+                        onClick={() => updateSelected({ poseKey: pk, poseJoints: { ...pv } })}
+                      >
+                        {pv.label}
+                      </button>
+                    ))}
+                  </div>
+                  <div className="mac-field">
+                    <label className="zw-num">头部转角 ({Math.round(((selectedItem.poseJoints?.headRotY || 0) * 180) / Math.PI)}°)</label>
+                    <input
+                      type="range" min={-90} max={90}
+                      value={Math.round(((selectedItem.poseJoints?.headRotY || 0) * 180) / Math.PI)}
+                      onChange={(e) => updateSelected({ poseJoints: { ...(selectedItem.poseJoints || {}), headRotY: (Number(e.target.value) * Math.PI) / 180 } })}
+                    />
+                  </div>
+                  <div className="mac-field">
+                    <label className="zw-num">右臂前抬 ({Math.round((-(selectedItem.poseJoints?.rArmX || 0) * 180) / Math.PI)}°)</label>
+                    <input
+                      type="range" min={-45} max={150}
+                      value={Math.round((-(selectedItem.poseJoints?.rArmX || 0) * 180) / Math.PI)}
+                      onChange={(e) => updateSelected({ poseJoints: { ...(selectedItem.poseJoints || {}), rArmX: -(Number(e.target.value) * Math.PI) / 180 } })}
+                    />
+                  </div>
+                  <div className="mac-field">
+                    <label className="zw-num">身体前倾 ({Math.round(((selectedItem.poseJoints?.torsoRotX || 0) * 180) / Math.PI)}°)</label>
+                    <input
+                      type="range" min={-20} max={45}
+                      value={Math.round(((selectedItem.poseJoints?.torsoRotX || 0) * 180) / Math.PI)}
+                      onChange={(e) => updateSelected({ poseJoints: { ...(selectedItem.poseJoints || {}), torsoRotX: (Number(e.target.value) * Math.PI) / 180 } })}
+                    />
+                  </div>
+                </>
+              )}
+            </div>
+          )}
+
+          {/* 底部时间轴关键帧轨道 + 焦距与运镜控制 */}
+          <div className="mac-3d-timeline-bar">
+            <button
+              type="button"
+              className="mac-btn mac-btn-primary is-sm"
+              onClick={() => {
+                if (!playing && timelineRatio >= 0.99) {
+                  setTimelineRatio(0);
+                }
+                setPlaying(!playing);
+              }}
+            >
+              <ZwIcon name={playing ? 'pause' : 'play'} size={13} />
+              <span>{playing ? '暂停' : '预演'}</span>
+            </button>
+            <div className="mac-3d-tl-track">
+              <div className="mac-3d-tl-marks">
+                {keyframes.map((k, ki) => (
+                  <button
+                    key={ki}
+                    type="button"
+                    className="mac-3d-kf-dot"
+                    style={{ left: `${k.t * 100}%` }}
+                    onClick={() => setTimelineRatio(k.t)}
+                    title={`${k.label} (${(k.t * durationSec).toFixed(1)}s)`}
+                  />
+                ))}
+              </div>
+              <input
+                type="range"
+                min={0}
+                max={100}
+                value={Math.round(timelineRatio * 100)}
+                onChange={(e) => { setPlaying(false); setTimelineRatio(Number(e.target.value) / 100); }}
+              />
+              <span className="zw-num">{(timelineRatio * durationSec).toFixed(1)}s / {durationSec}s</span>
+            </div>
+            <button type="button" className="mac-3d-hud-btn" onClick={handleAddKeyframeHere}>
+              + 在此时刻打关键帧
+            </button>
+            <select
+              className="zw-sel xs"
+              value={durationSec}
+              onChange={(e) => setDurationSec(Number(e.target.value))}
+              title="运镜时长"
+            >
+              <option value={3}>3 秒</option>
+              <option value={4}>4 秒</option>
+              <option value={6}>6 秒</option>
+              <option value={8}>8 秒</option>
+            </select>
+            <select
+              className="zw-sel xs"
+              value={focalMm}
+              onChange={(e) => {
+                const mm = Number(e.target.value);
+                setFocalMm(mm);
+                setKeyframes((prev) => prev.map((k) => ({ ...k, focalMm: mm })));
+              }}
+            >
+              <option value={24}>24mm 广角</option>
+              <option value={35}>35mm 人文</option>
+              <option value={50}>50mm 叙事</option>
+              <option value={85}>85mm 特写</option>
+            </select>
+            <select className="zw-sel xs" value={framing} onChange={(e) => setFraming(e.target.value)}>
+              <option value="远景 · 全场">远景</option>
+              <option value="中景 · 人物">中景</option>
+              <option value="中近景 · 平视">中近景</option>
+              <option value="特写 · 细节">特写</option>
+            </select>
+            <select className="zw-sel xs" value={cameraMove} onChange={(e) => applyCameraMovePreset(e.target.value)}>
+              <option value="手绘自定义运镜轨迹">手绘轨迹</option>
+              <option value="缓慢前推（Dolly In）">缓慢前推（Dolly In）</option>
+              <option value="缓慢拉远（Dolly Out）">缓慢拉远（Dolly Out）</option>
+              <option value="左横移摇镜（Truck Left）">左横移摇镜（Truck Left）</option>
+              <option value="180° 环绕运镜（Orbit）">环绕运镜（Orbit）</option>
+              <option value="升格俯仰升降（Crane）">升格俯仰升降（Crane）</option>
+            </select>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export default Stage3DViewport;

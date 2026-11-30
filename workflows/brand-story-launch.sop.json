@@ -1,0 +1,183 @@
+{
+  "schemaVersion": "1.0",
+  "meta": {
+    "id": "brand-story-launch",
+    "name": "品牌故事与新品发布短片 · 基础 SOP",
+    "category": "品牌",
+    "version": "1.1.0",
+    "author": "造物默认模板库",
+    "description": "面向企业与品牌方：从产品价值观与参考简报切入，提炼记忆点与三段式脚本，经人工审校（可打回重做）后再进入视觉设定、分镜拆解与成片合成。",
+    "tier": "free"
+  },
+  "inputs": [
+    {
+      "key": "brandName",
+      "label": "品牌名称与产品定位",
+      "type": "text",
+      "placeholder": "填写品牌名及核心产品定位",
+      "required": true,
+      "defaultValue": "轻简工坊 · 日常便携器物"
+    },
+    {
+      "key": "coreValue",
+      "label": "想让观众记住的一句话",
+      "type": "text",
+      "placeholder": "填写希望观众看完后记住的核心价值主张",
+      "required": true,
+      "defaultValue": "把克制而长久的陪伴，带进日常生活的每一处缝隙"
+    },
+    {
+      "key": "dataSource",
+      "label": "参考资料或品牌简报文件（可选 URL 或本地文件）",
+      "type": "file",
+      "placeholder": "留空则直接依据品牌定位创作",
+      "required": false,
+      "defaultValue": ""
+    },
+    {
+      "key": "tone",
+      "label": "视觉与叙事调性",
+      "type": "select",
+      "options": [
+        "克制自然光 · 电影纪实感",
+        "明快节奏 · 现代都市生活",
+        "东方美学 · 留白与材质特写"
+      ],
+      "required": true,
+      "defaultValue": "克制自然光 · 电影纪实感"
+    }
+  ],
+  "nodes": [
+    {
+      "id": "n1_brief",
+      "title": "01 品牌简报拆解",
+      "kind": "input",
+      "slot": "llm",
+      "position": { "x": 40, "y": 70 },
+      "systemPrompt": "整理品牌名称、核心价值主张与视觉调性，定义受众在看完 45 秒后能记住的唯一情感词。",
+      "inputMapping": [
+        { "key": "brandName", "source": "{{inputs.brandName}}" },
+        { "key": "coreValue", "source": "{{inputs.coreValue}}" },
+        { "key": "tone", "source": "{{inputs.tone}}" }
+      ],
+      "outputSchema": [
+        { "key": "brandKeyword", "label": "核心记忆词", "type": "string" },
+        { "key": "visualMood", "label": "镜头色调关键词", "type": "string" }
+      ],
+      "requiresReview": false
+    },
+    {
+      "id": "n2_research",
+      "title": "02 资料与竞品特征提取",
+      "kind": "data",
+      "slot": "none",
+      "position": { "x": 360, "y": 70 },
+      "systemPrompt": "读取参考品牌资料或结合品牌简报，避开同质化参数堆砌，找出一处能代表用户真实生活场景的动作锚点。",
+      "inputMapping": [
+        { "key": "dataSource", "source": "{{inputs.dataSource}}" },
+        { "key": "brandKeyword", "source": "{{n1_brief.brandKeyword}}" }
+      ],
+      "outputSchema": [
+        { "key": "rawSummary", "label": "品牌资料原文（解析后的文本）", "type": "string" }
+      ],
+      "requiresReview": false
+    },
+    {
+      "id": "n3_narrative",
+      "title": "03 品牌三段式叙事脚本",
+      "kind": "llm",
+      "slot": "llm",
+      "position": { "x": 680, "y": 70 },
+      "systemPrompt": "你是一位擅长品牌微电影的总导演。以设定调性撰写三段式 45 秒脚本：第一段拍具体工作或旅途疲惫时刻，第二段用产品质感微距声画转换情绪，第三段自然露出品牌核心价值口号，切忌生硬叫卖参数。",
+      "inputMapping": [
+        { "key": "brandName", "source": "{{inputs.brandName}}" },
+        { "key": "brandBrief", "source": "{{n2_research.rawSummary}}" }
+      ],
+      "outputSchema": [
+        { "key": "title", "label": "短片标题", "type": "string" },
+        { "key": "acts", "label": "三幕分场梗概", "type": "array" },
+        { "key": "sloganLine", "label": "片尾主口号字幕", "type": "string" }
+      ],
+      "requiresReview": false
+    },
+    {
+      "id": "n3b_script_review",
+      "title": "04 脚本定稿审核卡点",
+      "roleLabel": "品牌编导审核",
+      "kind": "review",
+      "slot": "none",
+      "position": { "x": 1000, "y": 70 },
+      "systemPrompt": "在进入生图与合成前审校三段式脚本与片尾口号，如不满意可附修改意见打回「03 品牌三段式叙事脚本」重写。",
+      "inputMapping": [
+        { "key": "title", "source": "{{n3_narrative.title}}" },
+        { "key": "acts", "source": "{{n3_narrative.acts}}" },
+        { "key": "sloganLine", "source": "{{n3_narrative.sloganLine}}" }
+      ],
+      "outputSchema": [
+        { "key": "title", "label": "审核通过标题", "type": "string" },
+        { "key": "acts", "label": "审核通过三幕梗概", "type": "array" },
+        { "key": "sloganLine", "label": "审核通过口号", "type": "string" }
+      ],
+      "requiresReview": true
+    },
+    {
+      "id": "n4_look",
+      "title": "05 视觉情绪板与主视觉设定",
+      "kind": "image",
+      "slot": "image",
+      "position": { "x": 160, "y": 330 },
+      "systemPrompt": "提炼统一的摄影机位、光线色彩 LUT 描述与产品外观一致性提示词，输出主视觉海报及材质特写生图提示词。",
+      "inputMapping": [
+        { "key": "visualMood", "source": "{{n1_brief.visualMood}}" },
+        { "key": "acts", "source": "{{n3_narrative.acts}}" }
+      ],
+      "outputSchema": [
+        { "key": "styleBible", "label": "摄影风格一致性设定", "type": "string" },
+        { "key": "keyVisualPrompt", "label": "主视觉生图提示词", "type": "string" }
+      ],
+      "requiresReview": false
+    },
+    {
+      "id": "n5_shots",
+      "title": "06 品牌分镜表与运镜提示词",
+      "kind": "llm",
+      "slot": "llm",
+      "position": { "x": 500, "y": 330 },
+      "systemPrompt": "基于三幕脚本与视觉一致性设定，拆解为 6 镜电影感分镜卡片，逐镜写出景别、秒数、运镜、生图与视频提示词、质感环境音效与旁白词。",
+      "inputMapping": [
+        { "key": "acts", "source": "{{n3_narrative.acts}}" },
+        { "key": "styleBible", "source": "{{n4_look.styleBible}}" }
+      ],
+      "outputSchema": [
+        { "key": "shots", "label": "6 镜头品牌分镜列表", "type": "array" }
+      ],
+      "requiresReview": false
+    },
+    {
+      "id": "n6_compose",
+      "title": "07 旁白字幕与成片输出清单",
+      "kind": "compose",
+      "slot": "tts",
+      "position": { "x": 840, "y": 330 },
+      "systemPrompt": "生成全片配音时间轴文本、WebVTT 字幕文件以及本地 FFmpeg 合成所需工程描述。",
+      "inputMapping": [
+        { "key": "shots", "source": "{{n5_shots.shots}}" },
+        { "key": "sloganLine", "source": "{{n3_narrative.sloganLine}}" }
+      ],
+      "outputSchema": [
+        { "key": "vttText", "label": "WebVTT 字幕稿", "type": "string" },
+        { "key": "mp4Path", "label": "成片 MP4 路径", "type": "string" }
+      ],
+      "requiresReview": false
+    }
+  ],
+  "edges": [
+    { "id": "e1", "source": "n1_brief", "target": "n2_research", "label": "调性参数", "edgeType": "flow" },
+    { "id": "e2", "source": "n2_research", "target": "n3_narrative", "label": "生活锚点", "edgeType": "flow" },
+    { "id": "e3", "source": "n3_narrative", "target": "n3b_script_review", "label": "送审脚本", "edgeType": "flow" },
+    { "id": "e_reject_script", "source": "n3b_script_review", "target": "n3_narrative", "label": "退回重写品牌脚本", "edgeType": "reject", "maxRetries": 2 },
+    { "id": "e4", "source": "n3b_script_review", "target": "n4_look", "label": "脚本定稿", "edgeType": "flow" },
+    { "id": "e5", "source": "n4_look", "target": "n5_shots", "label": "统一光影", "edgeType": "flow" },
+    { "id": "e6", "source": "n5_shots", "target": "n6_compose", "label": "分镜成品", "edgeType": "flow" }
+  ]
+}

@@ -1,0 +1,130 @@
+{
+  "schemaVersion": "1.0",
+  "meta": {
+    "id": "campaign-review",
+    "name": "投放数据复盘与下一轮测试计划 · 报告 SOP",
+    "category": "投放复盘",
+    "version": "1.0.0",
+    "author": "造物默认模板库",
+    "description": "纯文字分析报告工作流（不合成视频）：读入投放数据 CSV 与可选批量素材清单，完成全表统计、组合胜负归因分析与下一轮测试计划表格输出，并设人工复核卡点。",
+    "tier": "free"
+  },
+  "inputs": [
+    {
+      "key": "dataSource",
+      "label": "投放数据表（CSV）",
+      "type": "file",
+      "placeholder": "选择导出的投放效果 CSV 数据表（含曝光、点击、完播、消耗、转化等列）",
+      "required": true,
+      "defaultValue": ""
+    },
+    {
+      "key": "campaignGoal",
+      "label": "本次投放目标与核心考核指标",
+      "type": "text",
+      "placeholder": "例如：控制获客成本、提升 3 秒完播率并筛选可放量素材组合",
+      "required": true,
+      "defaultValue": "提升点击转化效率并筛选高留存素材组合"
+    },
+    {
+      "key": "manifestFile",
+      "label": "批量出片素材清单（可选 CSV）",
+      "type": "file",
+      "placeholder": "可选：选择批量队列导出的 素材清单.csv 以关联钩子与卖点组合",
+      "required": false,
+      "defaultValue": ""
+    }
+  ],
+  "nodes": [
+    {
+      "id": "n1_ingest_stats",
+      "title": "01 投放数据读入与全表统计",
+      "roleLabel": "数据分析师",
+      "kind": "data",
+      "slot": "none",
+      "position": { "x": 40, "y": 140 },
+      "systemPrompt": "读取上传的投放效果 CSV 表格，汇总总行数、表头字段、关键数值统计特征与抽样记录，为归因分析提供客观数据底稿。",
+      "inputMapping": [
+        { "key": "dataSource", "source": "{{inputs.dataSource}}" },
+        { "key": "manifestFile", "source": "{{inputs.manifestFile}}" },
+        { "key": "campaignGoal", "source": "{{inputs.campaignGoal}}" }
+      ],
+      "outputSchema": [
+        { "key": "headers", "label": "表格列头列表", "type": "array" },
+        { "key": "recordCount", "label": "读取样本总数", "type": "number" },
+        { "key": "calibrationNotes", "label": "全表统计与指标摘要", "type": "array" },
+        { "key": "rows", "label": "数据抽样行", "type": "array" }
+      ],
+      "requiresReview": false
+    },
+    {
+      "id": "n2_attribution",
+      "title": "02 胜负组合归因分析",
+      "roleLabel": "投放策略专家",
+      "kind": "llm",
+      "slot": "llm",
+      "position": { "x": 380, "y": 140 },
+      "systemPrompt": "严格依据上游提供的全表统计摘要与样本数据，对照本次投放目标进行客观归因分析：1）核对核心指标表现，禁止编造表格中不存在的数字；2）识别表现最好的素材组合（钩子/卖点/人群/画幅）并解释可能原因；3）识别高消耗低转化或高跳出组合并定位症结。",
+      "inputMapping": [
+        { "key": "campaignGoal", "source": "{{inputs.campaignGoal}}" },
+        { "key": "headers", "source": "{{n1_ingest_stats.headers}}" },
+        { "key": "recordCount", "source": "{{n1_ingest_stats.recordCount}}" },
+        { "key": "calibrationNotes", "source": "{{n1_ingest_stats.calibrationNotes}}" },
+        { "key": "rows", "source": "{{n1_ingest_stats.rows}}" }
+      ],
+      "outputSchema": [
+        { "key": "summaryMetrics", "label": "关键指标总览", "type": "string" },
+        { "key": "winningCombinations", "label": "高绩效胜出组合列表", "type": "array" },
+        { "key": "losingCombinations", "label": "低效待淘汰组合列表", "type": "array" },
+        { "key": "attributionReport", "label": "归因分析正文", "type": "string" }
+      ],
+      "requiresReview": false
+    },
+    {
+      "id": "n3_next_plan",
+      "title": "03 下一轮测试计划表格",
+      "roleLabel": "营销总监助理",
+      "kind": "llm",
+      "slot": "llm",
+      "position": { "x": 720, "y": 140 },
+      "systemPrompt": "基于归因分析结论，制定可直接交由制作团队执行的下一轮素材测试计划：1）明确建议保留放量的组合（keepList）；2）明确建议立即止损放弃的组合（dropList）；3）用标准 Markdown 表格输出下一轮建议新测的组合矩阵（列含：序号、动作类型、建议钩子、核心卖点、目标人群、预期验证指标）；4）汇总成一份清晰完整的复盘执行报告。",
+      "inputMapping": [
+        { "key": "campaignGoal", "source": "{{inputs.campaignGoal}}" },
+        { "key": "winningCombinations", "source": "{{n2_attribution.winningCombinations}}" },
+        { "key": "losingCombinations", "source": "{{n2_attribution.losingCombinations}}" },
+        { "key": "attributionReport", "source": "{{n2_attribution.attributionReport}}" }
+      ],
+      "outputSchema": [
+        { "key": "keepList", "label": "建议保留放量清单", "type": "array" },
+        { "key": "dropList", "label": "建议暂停淘汰清单", "type": "array" },
+        { "key": "newTestMatrixMarkdown", "label": "下一轮测试计划 Markdown 表格", "type": "string" },
+        { "key": "executiveReport", "label": "完整复盘报告正文", "type": "string" }
+      ],
+      "requiresReview": false
+    },
+    {
+      "id": "n4_review",
+      "title": "04 复盘报告终审定稿",
+      "roleLabel": "营销总监审核",
+      "kind": "review",
+      "slot": "none",
+      "position": { "x": 1060, "y": 140 },
+      "systemPrompt": "审阅复盘报告数据口径与下一轮测试计划表，确认无误后放行导出；如归因视角需调整，可带意见打回「02 胜负组合归因分析」重做。",
+      "inputMapping": [
+        { "key": "executiveReport", "source": "{{n3_next_plan.executiveReport}}" },
+        { "key": "newTestMatrixMarkdown", "source": "{{n3_next_plan.newTestMatrixMarkdown}}" }
+      ],
+      "outputSchema": [
+        { "key": "executiveReport", "label": "定稿复盘报告", "type": "string" },
+        { "key": "newTestMatrixMarkdown", "label": "定稿测试计划表", "type": "string" }
+      ],
+      "requiresReview": true
+    }
+  ],
+  "edges": [
+    { "id": "e1", "source": "n1_ingest_stats", "target": "n2_attribution", "label": "全表统计", "edgeType": "flow" },
+    { "id": "e2", "source": "n2_attribution", "target": "n3_next_plan", "label": "归因结论", "edgeType": "flow" },
+    { "id": "e3", "source": "n3_next_plan", "target": "n4_review", "label": "计划送审", "edgeType": "flow" },
+    { "id": "e_reject_attribution", "source": "n4_review", "target": "n2_attribution", "label": "退回重做归因与计划", "edgeType": "reject", "maxRetries": 2 }
+  ]
+}

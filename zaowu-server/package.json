@@ -1,0 +1,13 @@
+{
+  "name": "zaowu-server",
+  "version": "1.0.0",
+  "description": "造物（ZaoWu）开源企业团队协同与 SOP 任务流转私有服务端",
+  "license": "Apache-2.0",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "ws": "^8.18.0"
+  }
+}

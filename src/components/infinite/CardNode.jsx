@@ -1,0 +1,801 @@
+import React, { useState, useEffect, useRef } from 'react';
+import { Handle, Position } from '@xyflow/react';
+import { toMediaUrl } from '../../utils/output-format.js';
+import Stage3DViewport from '../Stage3DViewport.jsx';
+import { ZwIcon } from '../Icons.jsx';
+import {
+  resolveImageModelCapabilities,
+  resolveVideoModelCapabilities,
+} from '../../../shared/media-capabilities.cjs';
+
+export const CARD_TYPE_META = {
+  text: { label: '文本', icon: 'type', desc: '剧本、设定、分镜描述', portVar: 'var(--p-text)' },
+  image: { label: '图片', icon: 'image', desc: '文生图 / 图生图 / 上传', portVar: 'var(--p-image)' },
+  video: { label: '视频', icon: 'video', desc: '动态运镜、代码动效或视频模型直出', portVar: 'var(--p-video)' },
+  audio: { label: '音频', icon: 'audio-lines', desc: '配音、旁白、音乐', portVar: 'var(--p-audio)' },
+  character: { label: '人物', icon: 'user-round', desc: '人物形象与三视图', portVar: 'var(--p-image)' },
+  stage3d: { label: '3D 导演台', icon: 'box', desc: '站位、机位与运镜参考', portVar: 'var(--p-image)' },
+  compose: { label: '合成成片', icon: 'clapperboard', desc: '把视频、音频、字幕合成', portVar: 'var(--p-video)' },
+  note: { label: '便签', icon: 'file-text', desc: '只做备注，不参与生成', portVar: 'var(--text-3)' },
+};
+
+// 旧版节点兼容映射
+export function normalizeNodeKind(rawType) {
+  if (rawType === 'infNote') return 'note';
+  if (rawType === 'infRefImage' || rawType === 'infImageGen') return 'image';
+  if (rawType === 'infStage3d') return 'stage3d';
+  if (rawType === 'infVideoGen') return 'video';
+  return CARD_TYPE_META[rawType] ? rawType : 'image';
+}
+
+export function getCardDimensions(kind, ratio = '16:9') {
+  if (kind === 'text') return { w: 260, h: 184 };
+  if (kind === 'audio') return { w: 280, h: 86 };
+  if (kind === 'note') return { w: 230, h: 136 };
+  if (ratio === '9:16') return { w: 170, h: 302 };
+  if (ratio === '3:4') return { w: 196, h: 262 };
+  if (ratio === '2:3') return { w: 180, h: 270 };
+  if (ratio === '4:3') return { w: 264, h: 198 };
+  if (ratio === '3:2') return { w: 270, h: 180 };
+  if (ratio === '1:1') return { w: 210, h: 210 };
+  return { w: 300, h: 170 };
+}
+
+export function getResultImage(data) {
+  if (data?.imagePath) return data.imagePath;
+  if (data?.snapshotPath) return data.snapshotPath;
+  if (Array.isArray(data?.variants) && data.variants.length > 0) {
+    const idx = Math.min(data.selectedVariantIndex || 0, data.variants.length - 1);
+    return data.variants[idx]?.path || '';
+  }
+  return '';
+}
+
+export function resolveNodeDownloadable(node) {
+  if (!node || typeof node !== 'object') {
+    return { canDownload: false, isTextOnly: false, filePath: '', dataUrl: '', remoteUrl: '', textContent: '', kind: '', suggestedName: '' };
+  }
+  const kind = normalizeNodeKind(node.type);
+  const data = node.data || {};
+  const suggestedName = String(data.title || node.id || 'zaowu-card').trim();
+  const img = getResultImage(data);
+  const vid = typeof data.videoPath === 'string' ? data.videoPath.trim() : '';
+  const aud = typeof data.audioPath === 'string' ? data.audioPath.trim() : '';
+  const docFile = typeof data.filePath === 'string' ? data.filePath.trim() : '';
+  const textContent = String(data.textResult || (kind === 'note' ? data.prompt || '' : '')).trim();
+
+  let chosenMedia = '';
+  if (kind === 'video' || kind === 'compose') {
+    chosenMedia = vid || img;
+  } else if (kind === 'audio') {
+    chosenMedia = aud;
+  } else if (kind === 'text' || kind === 'note') {
+    chosenMedia = docFile;
+  } else {
+    chosenMedia = img || vid || aud;
+  }
+
+  if (chosenMedia) {
+    const isDataUrl = /^data:/i.test(chosenMedia);
+    const isRemoteUrl = /^https?:\/\//i.test(chosenMedia);
+    return {
+      canDownload: true,
+      isTextOnly: false,
+      filePath: (isDataUrl || isRemoteUrl) ? '' : chosenMedia,
+      dataUrl: isDataUrl ? chosenMedia : '',
+      remoteUrl: isRemoteUrl ? chosenMedia : '',
+      textContent: '',
+      kind,
+      suggestedName,
+    };
+  }
+  if (textContent) {
+    return {
+      canDownload: true,
+      isTextOnly: true,
+      filePath: '',
+      dataUrl: '',
+      remoteUrl: '',
+      textContent,
+      kind,
+      suggestedName,
+    };
+  }
+  return {
+    canDownload: false,
+    isTextOnly: false,
+    filePath: '',
+    dataUrl: '',
+    remoteUrl: '',
+    textContent: '',
+    kind,
+    suggestedName,
+  };
+}
+
+export function hasConfiguredVideoSlot(appState) {
+  return Boolean(
+    String(appState?.slotBindings?.video?.modelId || '').trim()
+    || String(appState?.slots?.video || '').trim(),
+  );
+}
+
+export function hasConfiguredImageSlot(appState) {
+  return Boolean(
+    String(appState?.slotBindings?.image?.modelId || '').trim()
+    || String(appState?.slots?.image || '').trim(),
+  );
+}
+
+export function hasConfiguredLlmSlot(appState) {
+  return Boolean(
+    String(appState?.slotBindings?.llm?.modelId || '').trim()
+    || String(appState?.slots?.llm || '').trim(),
+  );
+}
+
+export function getDefaultSlotModel(kind, appState) {
+  const bindings = appState?.slotBindings || {};
+  const slots = appState?.slots || {};
+  if (kind === 'image' || kind === 'character') return bindings.image?.modelId || slots.image || '';
+  if (kind === 'video') return bindings.video?.modelId || slots.video || '';
+  if (kind === 'audio') return slots.tts || 'edge-tts-free';
+  if (kind === 'text') return bindings.llm?.modelId || slots.llm || '';
+  return '';
+}
+
+export function getDefaultSlotProviderId(kind, appState) {
+  const bindings = appState?.slotBindings || {};
+  const fallbackPid = appState?.provider?.id || '';
+  if (kind === 'image' || kind === 'character') return bindings.image?.providerId || fallbackPid;
+  if (kind === 'video') return bindings.video?.providerId || fallbackPid;
+  if (kind === 'text') return bindings.llm?.providerId || fallbackPid;
+  return '';
+}
+
+export function resolveEffectiveVideoRoute({ nodeData = {}, hasUpstreamVisual = false, appState = null } = {}) {
+  const nodeModel = String(nodeData?.model || '').trim();
+  const hasGlobalVideo = hasConfiguredVideoSlot(appState);
+  const hasAnyVideoModel = Boolean(nodeModel || hasGlobalVideo);
+  const rawRoute = String(nodeData?.route || 'auto').trim();
+
+  if (rawRoute === 'motion') {
+    return { route: 'motion', label: '本机动态运镜', missingExplicitModel: false, isAuto: false };
+  }
+  if (rawRoute === 'llm') {
+    return { route: 'llm', label: '大模型动效', missingExplicitModel: false, isAuto: false };
+  }
+  if (rawRoute === 'model') {
+    if (hasAnyVideoModel) {
+      return { route: 'model', label: '视频模型直出', missingExplicitModel: false, isAuto: false };
+    }
+    if (nodeData?.userExplicitRoute === true) {
+      return { route: 'model', label: '视频模型直出', missingExplicitModel: true, isAuto: false };
+    }
+  }
+
+  if (hasAnyVideoModel) {
+    return { route: 'model', label: '视频模型直出', missingExplicitModel: false, isAuto: true };
+  }
+  if (hasUpstreamVisual) {
+    return { route: 'motion', label: '本机动态运镜', missingExplicitModel: false, isAuto: true };
+  }
+  if (hasConfiguredLlmSlot(appState)) {
+    return { route: 'llm', label: '大模型动效', missingExplicitModel: false, isAuto: true };
+  }
+  return { route: 'motion', label: '本机动态运镜', missingExplicitModel: false, isAuto: true };
+}
+
+export function encodeNodeModelOptionValue(providerId = '', modelId = '') {
+  const cleanId = String(modelId || '').trim();
+  if (!cleanId) return '';
+  return `${String(providerId || '').trim()}::${cleanId}`;
+}
+
+export function decodeNodeModelOptionValue(raw = '') {
+  const s = String(raw || '').trim();
+  if (!s) return { providerId: '', modelId: '' };
+  const idx = s.indexOf('::');
+  if (idx < 0) return { providerId: '', modelId: s };
+  return {
+    providerId: s.slice(0, idx),
+    modelId: s.slice(idx + 2),
+  };
+}
+
+export function findNodeModelOptionValue(options = [], modelId = '', providerId = '') {
+  const cleanModel = String(modelId || '').trim();
+  if (!cleanModel) return '';
+  const cleanPid = String(providerId || '').trim();
+  if (cleanPid) {
+    const exact = options.find((o) => o.id === cleanModel && o.providerId === cleanPid);
+    if (exact) return exact.value;
+  }
+  const byModel = options.find((o) => o.id === cleanModel);
+  return byModel ? byModel.value : encodeNodeModelOptionValue(cleanPid, cleanModel);
+}
+
+export function buildNodeModelOptions(kind, appState, currentNodeModel = '', currentProviderId = '') {
+  const defaultSlot = getDefaultSlotModel(kind, appState);
+  const defaultSlotPid = getDefaultSlotProviderId(kind, appState);
+  const items = [];
+  const seen = new Set();
+
+  const resolveCapTag = (id, prov) => {
+    if (kind === 'image' || kind === 'character') {
+      return resolveImageModelCapabilities(id, prov).capabilityTag;
+    }
+    if (kind === 'video') {
+      return resolveVideoModelCapabilities(id, prov).capabilityTag;
+    }
+    return '';
+  };
+
+  const pushOpt = (id, label, group = 'recommended', providerId = '', providerName = '', provObj = null) => {
+    const clean = String(id || '').trim();
+    if (!clean) return;
+    const cleanPid = String(providerId || '').trim();
+    const key = `${cleanPid}::${clean}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    const capTag = resolveCapTag(clean, provObj || {});
+    items.push({
+      value: encodeNodeModelOptionValue(cleanPid, clean),
+      id: clean,
+      providerId: cleanPid,
+      providerName: String(providerName || '').trim(),
+      capabilityTag: capTag,
+      label: label || (providerName ? `[${providerName}] ${clean}${capTag ? ` · ${capTag}` : ''}` : clean),
+      group,
+    });
+  };
+
+  const providersMap = appState?.providers && typeof appState.providers === 'object' ? appState.providers : {};
+  const providerEntries = Array.isArray(providersMap) ? providersMap : Object.values(providersMap);
+
+  if (currentNodeModel) {
+    const curProv = currentProviderId && !Array.isArray(providersMap) ? providersMap[currentProviderId] : null;
+    const curTag = resolveCapTag(currentNodeModel, curProv || {});
+    const pPrefix = curProv?.name ? `[${curProv.name}] ` : '';
+    pushOpt(
+      currentNodeModel,
+      `${pPrefix}${currentNodeModel}（当前卡片${curTag ? ` · ${curTag}` : ''}）`,
+      'current',
+      currentProviderId,
+      curProv?.name || currentProviderId,
+      curProv,
+    );
+  }
+  if (defaultSlot) {
+    const slotProv = defaultSlotPid && !Array.isArray(providersMap) ? providersMap[defaultSlotPid] : null;
+    const slotTag = resolveCapTag(defaultSlot, slotProv || {});
+    pushOpt(
+      defaultSlot,
+      `${slotProv?.name ? `[${slotProv.name}] ` : ''}${defaultSlot}（默认槽位${slotTag ? ` · ${slotTag}` : ''}）`,
+      'slot',
+      defaultSlotPid,
+      slotProv?.name || defaultSlotPid,
+      slotProv,
+    );
+  }
+
+  // 聚合多服务商中的可用模型（排除本地终端 ACP 纯文本助手混入生图/视频槽位）
+  const allProviderModels = [];
+  providerEntries.forEach((prov) => {
+    if (!prov || prov.enabled === false) return;
+    const isAcp = prov.type === 'acp';
+    if (isAcp && (kind === 'image' || kind === 'character' || kind === 'video')) return;
+    const pid = prov.id || '';
+    const pName = prov.name || prov.id || '';
+    (Array.isArray(prov.cachedModels) ? prov.cachedModels : []).forEach((m) => {
+      if (m && m.id) {
+        allProviderModels.push({ ...m, providerId: pid, providerName: pName, provObj: prov });
+      }
+    });
+  });
+  (Array.isArray(appState?.cachedModels) ? appState.cachedModels : []).forEach((m) => {
+    if (m && m.id) {
+      allProviderModels.push({
+        ...m,
+        providerId: appState?.provider?.id || '',
+        providerName: appState?.provider?.name || '',
+        provObj: appState?.provider || null,
+      });
+    }
+  });
+
+  if (kind === 'image' || kind === 'character') {
+    allProviderModels
+      .filter((m) => m?.kind === 'image')
+      .forEach((m) => {
+        const capTag = resolveCapTag(m.id, m.provObj);
+        const lbl = m.providerName
+          ? `[${m.providerName}] ${m.id}${capTag ? ` · ${capTag}` : ''}`
+          : `${m.id}（生图${capTag ? ` · ${capTag}` : ''}）`;
+        pushOpt(m.id, lbl, 'cached', m.providerId, m.providerName, m.provObj);
+      });
+  } else if (kind === 'video') {
+    allProviderModels
+      .filter((m) => m?.kind === 'video')
+      .forEach((m) => {
+        const capTag = resolveCapTag(m.id, m.provObj);
+        const lbl = m.providerName
+          ? `[${m.providerName}] ${m.id}${capTag ? ` · ${capTag}` : ''}`
+          : `${m.id}（视频${capTag ? ` · ${capTag}` : ''}）`;
+        pushOpt(m.id, lbl, 'cached', m.providerId, m.providerName, m.provObj);
+      });
+  } else if (kind === 'text') {
+    allProviderModels
+      .filter((m) => !m?.kind || m.kind === 'llm')
+      .forEach((m) => pushOpt(m.id, m.providerName ? `[${m.providerName}] ${m.id}` : m.id, 'cached', m.providerId, m.providerName, m.provObj));
+  } else if (kind === 'audio') {
+    pushOpt('edge-tts-free', '微软 Edge 神经配音（免费）', 'member');
+    pushOpt('windows-tts-native', 'Windows 本地离线配音', 'member');
+    allProviderModels
+      .filter((m) => m?.kind === 'tts')
+      .forEach((m) => pushOpt(m.id, m.id, 'cached', m.providerId, m.providerName, m.provObj));
+  }
+
+  return items;
+}
+
+export default function CanvasCardNode({ id, data, selected }) {
+  const kind = normalizeNodeKind(data.nodeType || data.kind);
+  const isEn = data.uiLanguage === 'en-US';
+  const meta = CARD_TYPE_META[kind] || CARD_TYPE_META.image;
+  const dims = getCardDimensions(kind, data.ratio || '16:9');
+  const [editingTitle, setEditingTitle] = useState(false);
+  const [draftTitle, setDraftTitle] = useState(data.title || meta.label);
+  const audioRef = useRef(null);
+  const [audioPlaying, setAudioPlaying] = useState(false);
+  const [errorExpanded, setErrorExpanded] = useState(false);
+  const [copiedError, setCopiedError] = useState(false);
+
+  useEffect(() => {
+    setDraftTitle(data.title || meta.label);
+  }, [data.title, meta.label]);
+
+  useEffect(() => {
+    setErrorExpanded(false);
+    setCopiedError(false);
+  }, [data.errorText]);
+
+  const imgPath = getResultImage(data);
+  const imgSrc = imgPath ? toMediaUrl(imgPath) : '';
+  const vidSrc = data.videoPath ? toMediaUrl(data.videoPath) : '';
+  const audSrc = data.audioPath ? toMediaUrl(data.audioPath) : '';
+  const hasResult = Boolean(imgSrc || vidSrc || audSrc || data.textResult || (kind === 'stage3d' && data.previsMp4Path));
+  const activeVariant = Array.isArray(data.variants) && data.variants.length > 0
+    ? data.variants[Math.min(data.selectedVariantIndex || 0, data.variants.length - 1)]
+    : null;
+  const isPlaceholder = Boolean(
+    data._placeholder === true
+    || data.isPlaceholder === true
+    || activeVariant?._placeholder === true
+    || activeVariant?.isPlaceholder === true,
+  );
+
+  const status = data.status === 'error'
+    ? 'error'
+    : (data.isBusy || data.status === 'running' || data.status === 'queued')
+      ? 'busy'
+      : hasResult
+        ? 'done'
+        : data.prompt
+          ? 'prompted'
+          : 'empty';
+
+  const videoRouteInfo = kind === 'video'
+    ? (data.effectiveVideoRoute || { route: 'motion', label: '本机动态运镜', missingExplicitModel: false })
+    : null;
+
+  const isMissingVideoModelErr = kind === 'video' && String(data.errorText || '').includes('尚未绑定外部视频模型');
+  const canRunLocalFallbackPreview = (kind === 'image' || kind === 'character' || kind === 'video') && !isMissingVideoModelErr;
+
+  const headerSpecText = (() => {
+    if (data.locked) return '已锁定';
+    const parts = [];
+    if (data.ratio) {
+      parts.push(data.ratio === 'match_input' ? '原图比例' : (data.ratio === 'adaptive' ? '跟随首帧' : data.ratio));
+    }
+    if ((kind === 'image' || kind === 'character') && data.resolution) {
+      parts.push(data.resolution);
+    }
+    if (kind === 'video') {
+      const durVal = data.duration !== undefined && data.duration !== '' ? data.duration : data.durationSec;
+      if (durVal === 'auto' || Number(durVal) === -1) parts.push('自动时长');
+      else if (Number(durVal) > 0) parts.push(`${durVal}s`);
+      if (data.resolution) parts.push(data.resolution);
+    }
+    return parts.join(' · ');
+  })();
+
+  const commitTitle = () => {
+    setEditingTitle(false);
+    const clean = draftTitle.trim();
+    if (clean && clean !== data.title) {
+      data.onRenameNode?.(id, clean);
+    }
+  };
+
+  if (kind === 'note') {
+    return (
+      <div className="zw-inf-card" style={{ width: dims.w }}>
+        <div className="zw-inf-hd">
+          <ZwIcon name="file-text" size={12} />
+          <span className="zw-inf-name">{data.title || '创作便签（只做备注）'}</span>
+        </div>
+        <div
+          className={`zw-inf-body${selected ? ' is-sel' : ''}`}
+          style={{ minHeight: dims.h, padding: 10, borderStyle: 'dashed', background: 'var(--bg)' }}
+        >
+          <textarea
+            className="zw-ta nodrag u-b0 u-bg-none u-p0 u-fs12"
+            rows={4}
+            value={data.content || ''}
+            placeholder="便签仅作创作备注，不参与生成调度..."
+            onChange={(e) => data.onPatchData?.(id, { content: e.target.value })}
+          />
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className={`zw-inf-card${data.isAgentFocus ? ' is-agent-focus' : ''}`} style={{ width: dims.w }}>
+      {data.isAgentFocus && (
+        <div className="zw-inf-agent-tag">
+          <ZwIcon name="sparkles" size={11} />
+          <span>造物 Agent 正在操作{data.agentActionLabel ? ` · ${data.agentActionLabel}` : ''}</span>
+        </div>
+      )}
+      <Handle type="target" position={Position.Left} style={{ borderColor: meta.portVar, background: 'var(--surface)' }} />
+      <div className="zw-inf-hd">
+        <span style={{ color: meta.portVar, display: 'inline-flex' }}>
+          <ZwIcon name={meta.icon} size={13} />
+        </span>
+        {editingTitle ? (
+          <input
+            type="text"
+            className="zw-inp nodrag"
+            style={{ height: 22, padding: '0 6px', fontSize: 'var(--fs-12)' }}
+            value={draftTitle}
+            autoFocus
+            onChange={(e) => setDraftTitle(e.target.value)}
+            onBlur={commitTitle}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') commitTitle();
+              else if (e.key === 'Escape') {
+                setDraftTitle(data.title || meta.label);
+                setEditingTitle(false);
+              }
+            }}
+          />
+        ) : (
+          <span
+            className="zw-inf-name"
+            onDoubleClick={(e) => {
+              e.stopPropagation();
+              setEditingTitle(true);
+            }}
+            title="双击重命名卡片"
+          >
+            {data.title || meta.label}
+          </span>
+        )}
+        {isPlaceholder && (
+          <span
+            className="zw-badge acc"
+            title={data.placeholderReason || '当前使用内置高清分镜构图预演，可在设置中绑定外部模型生成实景画风'}
+          >
+            分镜预演
+          </span>
+        )}
+        <span className="zw-mono zw-num u-fs11 u-c3">
+          {headerSpecText}
+        </span>
+      </div>
+
+      <div className={`zw-inf-body${selected ? ' is-sel' : ''}${status === 'error' ? ' is-err' : ''}`} style={{ height: dims.h }}>
+        {kind === 'stage3d' ? (
+          <Stage3DViewport data={data} mediaSrc={imgSrc} onOpenEditor={() => data.onOpenStage3D?.(id)} />
+        ) : status === 'busy' ? (
+          <div className="u-h100 u-flex u-col u-ac u-jc u-g8 u-surf2 u-p12 u-tc">
+            <ZwIcon name="loader-circle" size={20} className="zw-spin" />
+            <div className="u-fs12 u-c2">
+              {data.busyText || (kind === 'video' ? (isEn ? 'Generating video…' : '正在生成动态视频…') : (isEn ? 'Generating…' : '正在生成…'))}
+            </div>
+            <button
+              type="button"
+              className="zw-btn sm ghost nodrag"
+              onClick={(e) => {
+                e.stopPropagation();
+                data.onCancelNode?.(id);
+              }}
+            >
+              {isEn ? 'Cancel' : '取消'}
+            </button>
+          </div>
+        ) : status === 'error' ? (
+          <div className="zw-inf-err-box zw-msg-enter">
+            <div className="zw-inf-err-head">
+              <ZwIcon name="triangle-alert" size={16} />
+              <b className="u-fs12">
+                {isMissingVideoModelErr ? (isEn ? 'No External Video Model Bound' : '尚未绑定外部视频模型') : (isEn ? 'Generation Failed' : '模型生成失败')}
+              </b>
+            </div>
+            <div
+              className={`zw-inf-err-text${errorExpanded ? ' is-expanded' : ''}`}
+              title={data.errorText || (isEn ? 'Execution failed' : '执行过程出现异常')}
+            >
+              {data.errorText || (isEn ? 'Execution failed' : '执行过程出现异常')}
+            </div>
+            {String(data.errorText || '').length > 52 && (
+              <div className="nodrag zw-inf-err-meta">
+                <button
+                  type="button"
+                  className="zw-inf-err-link"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setErrorExpanded((v) => !v);
+                  }}
+                >
+                  {errorExpanded ? (isEn ? 'Hide' : '收起详情') : (isEn ? 'Details' : '查看详情')}
+                </button>
+                <button
+                  type="button"
+                  className="zw-inf-err-link"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    try {
+                      navigator.clipboard?.writeText?.(String(data.errorText || ''));
+                      setCopiedError(true);
+                      setTimeout(() => setCopiedError(false), 1500);
+                    } catch {}
+                  }}
+                >
+                  {copiedError ? (isEn ? 'Copied' : '已复制') : (isEn ? 'Copy Error' : '复制错误')}
+                </button>
+              </div>
+            )}
+            <div className="nodrag u-flex u-g6 u-wrap u-jc">
+              {isMissingVideoModelErr ? (
+                <>
+                  <button
+                    type="button"
+                    className="zw-btn sm pri"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      if (data.onSwitchToAutoVideo) data.onSwitchToAutoVideo(id);
+                      else data.onSwitchToLlmRender?.(id);
+                    }}
+                  >
+                    {isEn ? 'Local Motion Preview' : '免配置生成动态预演'}
+                  </button>
+                  <button type="button" className="zw-btn sm" onClick={(e) => { e.stopPropagation(); data.onOpenVideoConfig?.(); }}>
+                    {isEn ? 'Configure Video Model' : '前往设置绑定视频模型'}
+                  </button>
+                </>
+              ) : (
+                <>
+                  <button type="button" className="zw-btn sm pri" onClick={(e) => { e.stopPropagation(); data.onRunNode?.(id); }}>
+                    {isEn ? 'Retry' : '重试'}
+                  </button>
+                  {typeof data.onSwitchModel === 'function' && (
+                    <button type="button" className="zw-btn sm" onClick={(e) => { e.stopPropagation(); data.onSwitchModel(id); }}>
+                      {isEn ? 'Switch Model' : '切换模型'}
+                    </button>
+                  )}
+                  {canRunLocalFallbackPreview && (
+                    <button
+                      type="button"
+                      className="zw-btn sm"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        if (data.onRunLocalPreview) data.onRunLocalPreview(id);
+                        else data.onRunNode?.(id, { forceLocal: true });
+                      }}
+                    >
+                      {isEn ? 'Local Preview Only' : '仅生成本地分镜预演'}
+                    </button>
+                  )}
+                </>
+              )}
+            </div>
+          </div>
+        ) : status === 'done' ? (
+          <>
+            {kind === 'text' ? (
+              <div className="u-p10-12 u-fs12 u-c2 u-lh16 u-h100 u-ova u-prewrap">
+                {data.textResult}
+              </div>
+            ) : kind === 'audio' ? (
+              <div className="u-h100 u-flex u-ac u-g10 u-p0-12">
+                <button
+                  type="button"
+                  className="zw-btn sm pri nodrag"
+                  style={{ width: 32, height: 32, borderRadius: '50%', padding: 0 }}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    if (!audioRef.current) return;
+                    if (audioPlaying) {
+                      audioRef.current.pause();
+                      setAudioPlaying(false);
+                    } else {
+                      audioRef.current.play();
+                      setAudioPlaying(true);
+                    }
+                  }}
+                >
+                  <ZwIcon name={audioPlaying ? 'pause' : 'play'} size={13} />
+                </button>
+                <div className="u-f1 u-minw0">
+                  <div className="u-ellipsis u-fs12 u-fw5">
+                    {data.engineUsed || '中文配音'}
+                  </div>
+                  <div className="u-fs11 u-c3 zw-num">
+                    {data.durationSec ? `${Number(data.durationSec).toFixed(1)}s` : '已就绪'}
+                  </div>
+                </div>
+                <audio ref={audioRef} src={audSrc} onEnded={() => setAudioPlaying(false)} className="u-none" />
+              </div>
+            ) : vidSrc ? (
+              <div className="u-rel u-w100 u-h100">
+                <video
+                  controls
+                  loop
+                  muted
+                  playsInline
+                  preload="auto"
+                  poster={imgSrc || undefined}
+                  className="nodrag u-w100 u-h100 u-cover u-block u-bg-media"
+                  src={vidSrc}
+                />
+                {(data.badgeText || videoRouteInfo?.label) && (
+                  <span style={{ position: 'absolute', left: 8, top: 8, padding: '2px 7px', borderRadius: 6, background: 'var(--media-control-dim)', color: 'var(--text-inverse)', fontSize: 'var(--fs-11)', pointerEvents: 'none' }}>
+                    {data.badgeText || videoRouteInfo?.label}
+                  </span>
+                )}
+              </div>
+            ) : (
+              <div className="u-rel u-w100 u-h100">
+                <img src={imgSrc} alt={data.title || '画布画面'} className="u-w100 u-h100 u-cover u-block" />
+                {data.badgeText && (
+                  <span style={{ position: 'absolute', left: 8, bottom: 8, padding: '2px 7px', borderRadius: 6, background: 'var(--media-control-dim)', color: 'var(--text-inverse)', fontSize: 'var(--fs-11)', pointerEvents: 'none' }}>
+                    {data.badgeText}
+                  </span>
+                )}
+              </div>
+            )}
+          </>
+        ) : videoRouteInfo?.missingExplicitModel ? (
+          <div className="u-h100 u-flex u-col u-ac u-jc u-p12 u-tc u-g6 u-bg">
+            <span className="zw-badge warn">尚未绑定外部视频模型</span>
+            <span className="u-fs11 u-c2 u-lh145">
+              可前往设置绑定视频模型，或直接免配置生成动态预演 MP4
+            </span>
+            <div className="nodrag u-flex u-g6 u-wrap u-jc">
+              <button type="button" className="zw-btn sm" onClick={(e) => { e.stopPropagation(); data.onOpenVideoConfig?.(); }}>
+                前往设置绑定视频模型
+              </button>
+              <button type="button" className="zw-btn sm pri" onClick={(e) => { e.stopPropagation(); data.onSwitchToAutoVideo?.(id); }}>
+                免配置生成
+              </button>
+            </div>
+          </div>
+        ) : status === 'prompted' ? (
+          <div className="u-h100 u-flex u-col u-ac u-jc u-p14 u-tc u-g6 u-bg">
+            <div className="u-flex u-ac u-g6 u-wrap u-jc">
+              <span className="zw-badge acc">已就绪</span>
+              {videoRouteInfo && <span className="zw-badge">{videoRouteInfo.label}</span>}
+            </div>
+            <span style={{ fontSize: 'var(--fs-12)', color: 'var(--text-2)', lineHeight: 1.5, display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden' }}>
+              {data.prompt}
+            </span>
+            <button type="button" className="zw-btn sm pri nodrag" onClick={(e) => { e.stopPropagation(); data.onRunNode?.(id); }}>
+              <ZwIcon name="sparkles" size={11} />
+              <span>立即生成</span>
+            </button>
+          </div>
+        ) : (
+          <div className="u-h100 u-flex u-col u-ac u-jc u-g6 u-p10 u-c3 u-fs12 u-bg">
+            {kind === 'compose' ? (
+              <>
+                <span>
+                  {Number(data.upstreamVideoCount) > 0
+                    ? `已连入 ${data.upstreamVideoCount} 段视频${Number(data.upstreamAudioCount) > 0 ? ` · ${data.upstreamAudioCount} 段配音` : ''}`
+                    : '合成成片 · 连入左侧视频与音频卡'}
+                </span>
+                <div className="nodrag u-flex u-g6 u-wrap u-jc">
+                  <button type="button" className="zw-btn sm pri" onClick={() => data.onRunNode?.(id)}>
+                    {Number(data.upstreamVideoCount) > 0 ? '立即合成完整成片' : '连接视频与音频后合成'}
+                  </button>
+                </div>
+              </>
+            ) : (
+              <>
+                <div className="u-flex u-ac u-g6 u-wrap u-jc">
+                  <span>{meta.label}</span>
+                  {videoRouteInfo && <span className="zw-badge">{videoRouteInfo.label}</span>}
+                </div>
+                <div className="nodrag u-flex u-g6 u-wrap u-jc">
+                  {(kind === 'image' || kind === 'character') ? (
+                    <>
+                      <button type="button" className="zw-btn sm pri" onClick={() => data.onRunNode?.(id)}>{kind === 'character' ? '生成人物' : '生成画面'}</button>
+                      <button type="button" className="zw-btn sm" onClick={() => data.onPickLocalImage?.(id)}>上传图片</button>
+                    </>
+                  ) : kind === 'video' ? (
+                    <button type="button" className="zw-btn sm pri" onClick={() => data.onRunNode?.(id)}>
+                      生成动态视频
+                    </button>
+                  ) : kind === 'audio' ? (
+                    <button type="button" className="zw-btn sm pri" onClick={() => data.onRunNode?.(id)}>配音 (TTS)</button>
+                  ) : (
+                    <button type="button" className="zw-btn sm pri" onClick={() => data.onRunNode?.(id)}>生成文本 / 分镜</button>
+                  )}
+                </div>
+              </>
+            )}
+          </div>
+        )}
+      </div>
+
+      <Handle type="source" position={Position.Right} style={{ borderColor: meta.portVar, background: 'var(--surface)' }} />
+
+      {status === 'done' && (kind === 'text' || kind === 'image' || kind === 'character' || kind === 'video' || kind === 'stage3d') && typeof data.onDeriveNextStep === 'function' && (
+        <div
+          className="nodrag u-flex u-ac u-jb u-g6 u-mt4"
+          style={{
+            padding: '4px 8px',
+            borderRadius: 8,
+            background: 'var(--surface)',
+            border: '1px solid var(--line)',
+            fontSize: 'var(--fs-11)',
+          }}
+        >
+          <span className="u-c3">下一步</span>
+          {kind === 'text' ? (
+            <button
+              type="button"
+              className="zw-btn sm acc nodrag"
+              style={{ height: 22, padding: '0 8px', fontSize: 'var(--fs-11)' }}
+              onClick={(e) => {
+                e.stopPropagation();
+                data.onDeriveNextStep(id, 'text_to_image');
+              }}
+            >
+              <ZwIcon name="image" size={11} />
+              <span>衍生画面卡</span>
+            </button>
+          ) : (kind === 'image' || kind === 'character' || kind === 'stage3d') ? (
+            <button
+              type="button"
+              className="zw-btn sm acc nodrag"
+              style={{ height: 22, padding: '0 8px', fontSize: 'var(--fs-11)' }}
+              onClick={(e) => {
+                e.stopPropagation();
+                data.onDeriveNextStep(id, 'image_to_video');
+              }}
+            >
+              <ZwIcon name="video" size={11} />
+              <span>生成视频分镜</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="zw-btn sm acc nodrag"
+              style={{ height: 22, padding: '0 8px', fontSize: 'var(--fs-11)' }}
+              onClick={(e) => {
+                e.stopPropagation();
+                data.onDeriveNextStep(id, 'video_to_compose');
+              }}
+            >
+              <ZwIcon name="clapperboard" size={11} />
+              <span>连入合成成片卡</span>
+            </button>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
