@@ -61,7 +61,7 @@ function createUpdateService(options = {}) {
       updatedAt: new Date().toISOString(),
     };
     const win = typeof getWindow === 'function' ? getWindow() : null;
-    if (win && !win.isDestroyed && !win.isDestroyed()) {
+    if (win && typeof win.isDestroyed === 'function' && !win.isDestroyed()) {
       try {
         win.webContents.send('update:status', state);
       } catch {}

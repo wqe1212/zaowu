@@ -10,14 +10,20 @@ export default function AboutGiftPage({ appState, onStateChange }) {
 
   useEffect(() => {
     let alive = true;
+    const pull = () => {
+      window.zaowuAPI?.getUpdateState?.()
+        .then((next) => { if (alive && next) setUpdateState(next); })
+        .catch(() => {});
+    };
     const off = window.zaowuAPI?.onUpdateStatus?.((next) => {
       if (alive && next) setUpdateState(next);
     });
-    window.zaowuAPI?.getUpdateState?.()
-      .then((next) => { if (alive && next) setUpdateState(next); })
-      .catch(() => {});
+    pull();
+    // 事件推送之外再加一层轮询兜底，网络抖动或窗口重建也不会丢状态
+    const timer = setInterval(pull, 1200);
     return () => {
       alive = false;
+      clearInterval(timer);
       if (typeof off === 'function') off();
     };
   }, []);
