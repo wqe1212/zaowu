@@ -49,6 +49,7 @@ const { registerInfiniteIpc } = require('./ipc/infinite.cjs');
 const { registerCollabIpc } = require('./ipc/collab.cjs');
 const { registerRunIpc } = require('./ipc/run.cjs');
 const { registerMediaIpc } = require('./ipc/media.cjs');
+const { createUpdateService } = require('./services/updater.cjs');
 
 // U203 便携模式：必须在任何 app.getPath('userData') 与单实例锁之前重定向用户数据目录
 if (process.env.PORTABLE_EXECUTABLE_DIR) {
@@ -62,6 +63,7 @@ if (customDataArg) {
 
 const activeRuns = new Map();
 const batchManager = createBatchManager();
+let updateService = null;
 const mediaAllowlist = outputPaths.createMediaAllowlist();
 const ALLOWED_MEDIA_EXT = /\.(mp4|webm|mov|png|jpe?g|webp|wav|mp3|vtt|srt|glb|gltf|obj|fbx)$/i;
 const ALLOWED_ARTIFACT_SAVE_EXT = new Set(['.md', '.txt', '.json', '.html', '.vtt', '.srt', '.csv']);
@@ -878,6 +880,16 @@ function registerIpc() {
   registerCollabIpc(ipcCtx);
   registerRunIpc(ipcCtx);
   registerMediaIpc(ipcCtx);
+
+  updateService = createUpdateService({ app, getWindow: () => mainWindow });
+  for (const channel of ['update:check', 'update:download', 'update:install', 'update:getState']) {
+    ipcMain.removeHandler(channel);
+  }
+  ipcMain.handle('update:check', () => updateService.check());
+  ipcMain.handle('update:download', () => updateService.download());
+  ipcMain.handle('update:install', () => updateService.install());
+  ipcMain.handle('update:getState', () => updateService.getState());
+  updateService.startAutoCheck();
 }
 
 function resolveWindowIconPath() {

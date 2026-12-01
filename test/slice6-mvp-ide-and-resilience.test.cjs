@@ -609,9 +609,11 @@ test('S6-10: System Prompt 已瘦身 <= 650 字符、不含思考语言注入，
   }
 });
 
-test('S6-11: 全量静态门禁（零 BOM、src 零 Emoji、零新增硬编码色、package.json 零新增依赖）', () => {
+test('S6-11: 全量静态门禁（零 BOM、src 零 Emoji、零新增硬编码色、package.json 依赖白名单）', () => {
   const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
-  const allowedDeps = new Set(['@xyflow/react', 'jszip', 'lucide-react', 'react', 'react-dom', 'ws']);
+  // electron-updater 为 2026-12-01 用户明确要求的应用内自动更新能力所必需，加入白名单；
+  // 其余第三方 runtime 依赖仍保持零新增。
+  const allowedDeps = new Set(['@xyflow/react', 'jszip', 'lucide-react', 'react', 'react-dom', 'ws', 'electron-updater']);
   for (const dep of Object.keys(pkg.dependencies || {})) {
     assert.equal(allowedDeps.has(dep), true, `禁止新增第三方 runtime 依赖: ${dep}`);
   }

@@ -221,6 +221,15 @@ const api = {
     ipcRenderer.on('ui:switchDemoView', handler);
     return () => ipcRenderer.removeListener('ui:switchDemoView', handler);
   },
+  checkUpdate: () => ipcRenderer.invoke('update:check'),
+  downloadUpdate: () => ipcRenderer.invoke('update:download'),
+  installUpdate: () => ipcRenderer.invoke('update:install'),
+  getUpdateState: () => ipcRenderer.invoke('update:getState'),
+  onUpdateStatus: (callback) => {
+    const handler = (_event, payload) => callback(payload);
+    ipcRenderer.on('update:status', handler);
+    return () => ipcRenderer.removeListener('update:status', handler);
+  },
 };
 
 contextBridge.exposeInMainWorld('zaowuAPI', api);

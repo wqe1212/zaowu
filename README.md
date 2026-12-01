@@ -8,7 +8,7 @@
 几分钟收束繁琐执行，高阶精控按需展开。  
 不抢占你的注意力，只让真正的好作品更快成形。
 
-**当前版本：v0.0.01**（包内 SemVer `0.0.1`，首个公开 MVP · Windows x64）
+**当前版本：v0.0.02**（包内 SemVer `0.0.2`，体验修复版 · Windows x64）
 
 **简体中文** · [English](./README.en.md) · [产品哲学与理念](./docs/product-philosophy.md) · [品牌定位宪章](./docs/BRAND-PHILOSOPHY.md) · [用户手册](./docs/user-manual.md) · [命令与存储规范](./docs/commands-reference.md)
 

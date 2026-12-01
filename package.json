@@ -1,7 +1,7 @@
 {
   "name": "zaowu",
   "productName": "造物 ZaoWu",
-  "version": "0.0.1",
+  "version": "0.0.2",
   "description": "开源的多智能体无限创作画布与企业 SOP 自动化引擎（由公益影像档案馆发起）",
   "license": "Apache-2.0",
   "author": "ZaoWu Contributors",
@@ -18,15 +18,16 @@
     "pack:win": "npm run build && electron-builder --win"
   },
   "dependencies": {
+    "electron-updater": "^6.8.11",
     "jszip": "^3.10.2",
     "ws": "^8.23.0"
   },
   "devDependencies": {
     "@vitejs/plugin-react": "^6.3.0",
-    "lucide-react": "^1.76.0",
     "@xyflow/react": "^13.0.2",
     "electron": "^41.3.0",
     "electron-builder": "^26.18.0",
+    "lucide-react": "^1.76.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "three": "^0.187.0",
@@ -74,6 +75,12 @@
     },
     "portable": {
       "artifactName": "ZaoWu-${version}-${arch}-Portable.${ext}"
-    }
+    },
+    "publish": [
+      {
+        "provider": "generic",
+        "url": "https://github.com/wqe1212/zaowu/releases/latest/download"
+      }
+    ]
   }
 }

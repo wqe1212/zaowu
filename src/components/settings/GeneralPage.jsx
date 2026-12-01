@@ -481,7 +481,7 @@ export default function GeneralPage({
       <div className="zw-srow">
         <div className="l">
           <b>{t('settings.general.version')}</b>
-          <span>{t('app.brand')} {appState?.appVersion || '0.0.1'}</span>
+          <span>{t('app.brand')} {appState?.appVersion || '0.0.2'}</span>
         </div>
         <div className="r">
           <span className="zw-badge">{activeLanguage === 'en-US' ? 'Installed' : '已安装'}</span>
