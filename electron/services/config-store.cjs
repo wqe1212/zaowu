@@ -417,8 +417,8 @@ function defaultConfig() {
 function maskKey(raw) {
   const s = String(raw || '').trim();
   if (!s) return '';
-  if (s.length <= 8) return `${s.slice(0, 2)}••••`;
-  return `${s.slice(0, 4)}••••${s.slice(-4)}`;
+  if (s.length <= 4) return '••••';
+  return `••••${s.slice(-4)}`;
 }
 
 function normalizeProviderRecord(id, raw = {}) {

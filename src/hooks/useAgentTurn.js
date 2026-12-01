@@ -626,7 +626,7 @@ export function useAgentTurn({
         attachments: curAtts,
         currentInputs: originInputs,
         directorSkillIds: originDirectorSkillIds,
-        history: nextMessagesBefore.map((m) => ({ role: m.role, text: m.text })),
+        history: nextMessagesBefore.slice(0, -1).map((m) => ({ role: m.role, text: m.text })),
         summaryMemo: updatedSessBefore.summaryMemo || '',
         summaryUpToCount: updatedSessBefore.summaryUpToCount || 0,
         forceFallback,

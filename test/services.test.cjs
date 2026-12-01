@@ -30,7 +30,7 @@ test('配置 store 加密落盘密钥并在公共视图脱敏', () => {
 
   const pub = configStore.toPublicState(configStore.loadRawConfig(cfgPath), true);
   assert.equal(pub.provider.hasSavedKey, true);
-  assert.equal(pub.provider.keyHint, 'sk-1••••cdef');
+  assert.equal(pub.provider.keyHint, '••••cdef');
   assert.equal(pub.provider.encryptedKey, undefined);
   assert.equal(pub.slots.llm, 'claude-3-7-sonnet');
 

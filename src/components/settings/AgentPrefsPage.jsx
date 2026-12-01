@@ -22,8 +22,8 @@ export default function AgentPrefsPage({ agentPrefs, toolsCatalog, onSaveUiPrefs
           ['auto', 'Smart Safety Auto-Approve (Recommended)', 'Auto-allow reads, layout, and local rendering; confirm destructive or paid API calls'],
           ['allow_all', 'Full Auto Mode', 'Execute autonomously end-to-end except explicit review checkpoints'],
         ] : [
-          ['ask', '每次关键动作询问我', '写文件、终端命令与生图生视频 API 每次都弹出确认'],
-          ['auto', '安全分类器自动审批（推荐）', '读网页/飞书、排版、本地免费动效自动放行；高危/消费步拦截确认'],
+          ['ask', '关键操作先问我', '写文件、终端命令与生图生视频 API 每次都弹出确认'],
+          ['auto', '智能安全放行（推荐）', '读网页/飞书、排版、本地免费动效自动放行；高危/消费步拦截确认'],
           ['allow_all', '全自动直通模式', '除工作流明确人工卡点外全自主完成并交付（仍拦截毁灭系统命令）'],
         ]).map(([mode, title, desc]) => (
           <button
@@ -86,7 +86,7 @@ export default function AgentPrefsPage({ agentPrefs, toolsCatalog, onSaveUiPrefs
       <div className="zw-tools">
         {toolsCatalog.map((toolItem) => (
           <div key={toolItem.name} className="zw-tool">
-            <span className="zw-mono u-ovh u-ellip">{toolItem.name}</span>
+            <span className="u-ovh u-ellip" title={toolItem.title || toolItem.name}>{toolItem.title || toolItem.name}</span>
             <span>{toolItem.description || toolItem.title}</span>
             <span className={`zw-badge ${toolItem.requiresApproval ? 'warn' : 'ok'}`}>
               {toolItem.requiresApproval ? (isEn ? 'Confirm' : '需确认') : (isEn ? 'Auto' : '自动放行')}

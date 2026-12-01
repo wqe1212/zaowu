@@ -65,15 +65,15 @@
         "nsis",
         "portable"
       ],
-      "artifactName": "造物-ZaoWu-${version}-${arch}.${ext}"
+      "artifactName": "ZaoWu-${version}-${arch}.${ext}"
     },
     "nsis": {
       "oneClick": false,
       "allowToChangeInstallationDirectory": true,
-      "artifactName": "造物-ZaoWu-${version}-${arch}-Setup.${ext}"
+      "artifactName": "ZaoWu-${version}-${arch}-Setup.${ext}"
     },
     "portable": {
-      "artifactName": "造物-ZaoWu-${version}-${arch}-Portable.${ext}"
+      "artifactName": "ZaoWu-${version}-${arch}-Portable.${ext}"
     }
   }
 }

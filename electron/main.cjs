@@ -376,8 +376,22 @@ const cryptoCodec = {
   isAvailable: () => {
     try { return safeStorage.isEncryptionAvailable(); } catch { return false; }
   },
-  encrypt: (plain) => safeStorage.encryptString(plain).toString('base64'),
-  decrypt: (cipherB64) => safeStorage.decryptString(Buffer.from(cipherB64, 'base64')),
+  encrypt: (plain) => {
+    if (!safeStorage.isEncryptionAvailable()) {
+      const err = new Error('系统密钥环不可用：请在图形桌面会话中运行造物；Linux 请安装并解锁 gnome-keyring / libsecret 后重启。为安全起见，Key 不会以明文写入磁盘。');
+      err.code = 'KEYRING_UNAVAILABLE';
+      throw err;
+    }
+    return safeStorage.encryptString(plain).toString('base64');
+  },
+  decrypt: (cipherB64) => {
+    if (!safeStorage.isEncryptionAvailable()) {
+      const err = new Error('系统密钥环不可用，无法解密已保存的 Key。请先恢复系统密钥环后重启造物。');
+      err.code = 'KEYRING_UNAVAILABLE';
+      throw err;
+    }
+    return safeStorage.decryptString(Buffer.from(cipherB64, 'base64'));
+  },
 };
 
 function getFfmpegInfo() {
@@ -533,7 +547,7 @@ async function captureWebPage(url, outDir = '') {
 }
 
 /** 离屏逐帧推进文本大模型编写的 HTML5/CSS/SVG 动画，导出连续 PNG 序列喂给 FFmpeg 压制 1080P MP4 */
-async function captureAnimationFrames(html, { width = 1920, height = 1080, durationSec = 6, fps = 15, outDir, onProgress = null }) {
+async function captureAnimationFrames(html, { width = 1920, height = 1080, durationSec = 6, fps = 24, outDir, onProgress = null }) {
   fs.mkdirSync(outDir, { recursive: true });
   const totalFrames = Math.max(2, Math.round(durationSec * fps));
   const win = new BrowserWindow({

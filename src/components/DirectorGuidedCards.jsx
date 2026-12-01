@@ -808,6 +808,7 @@ export function DirectorMinimalVideoCard({
   artifact,
   onOpenFolder,
   onOpenFile,
+  onShowToast,
 }) {
   if (!artifact?.mp4Path) return null;
   const durationSec = Number(artifact.durationSec || artifact.totalDurationSec) || 0;
@@ -836,6 +837,20 @@ export function DirectorMinimalVideoCard({
           <button
             type="button"
             className="zw-btn sm pri"
+            onClick={async () => {
+              const api = window.zaowuAPI?.saveFileAs;
+              if (!api) return;
+              const res = await api({ filePath: artifact.mp4Path, suggestedName: title });
+              if (res?.ok) onShowToast?.(`已保存到「${res.fileName || '成片'}」`, 'ok');
+              else if (!res?.canceled) onShowToast?.(`下载失败：${res?.error || '未知错误'}`, 'err');
+            }}
+          >
+            <ZwIcon name="download" size={13} />
+            <span>下载到本地</span>
+          </button>
+          <button
+            type="button"
+            className="zw-btn sm ghost"
             onClick={() => (onOpenFolder ? onOpenFolder(artifact.mp4Path) : window.zaowuAPI?.showInFolder?.(artifact.mp4Path))}
           >
             <ZwIcon name="folder-open" size={13} />

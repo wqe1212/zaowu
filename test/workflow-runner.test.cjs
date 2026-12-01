@@ -79,8 +79,20 @@ test('无资料多轮引导导演能提出追问与快捷回答，随后完成�
       { role: 'assistant', text: turn1.reply },
     ],
   });
-  assert.equal(turn2.readyToShoot, true);
+  assert.equal(turn2.readyToShoot, false);
+  assert.equal(turn2.needsModel, true);
+  assert.deepEqual(turn2.quickReplies, ['去模型中心配置']);
   assert.equal(turn2.extractedInputs.durationSec, '30 秒（6 镜头）');
+
+  // 回归：调用方若把本轮消息也放进 history，首轮仍应追问时长而不是跳过
+  const turnWithCurrent = await runner.assistDirectorBrief({
+    sop: psa,
+    userMessage: '帮我做一个咖啡店宣传视频',
+    history: [{ role: 'user', text: '帮我做一个咖啡店宣传视频' }],
+  });
+  assert.equal(turnWithCurrent.readyToShoot, false);
+  assert.match(turnWithCurrent.reply, /节奏与时长/);
+  assert.ok(turnWithCurrent.extractedInputs.topic.length > 0);
 });
 
 test('live 模式真实调用 /v1/chat/completions 与本地 CSV、HTTP 数据抓取及局部重跑全绿', async () => {

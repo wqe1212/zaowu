@@ -181,9 +181,10 @@ function normalizeShot(rawShot, index = 0, total = 1, fallbackVoText = '') {
   }
 
   const timecode = pickFirstNonEmpty(src, TIMECODE_KEYS);
-  let narration = pickFirstNonEmpty(src, NARRATION_KEYS);
-  if (!narration && fallbackVoText) narration = String(fallbackVoText).trim();
-  let subtitle = pickFirstNonEmpty(src, SUBTITLE_KEYS);
+  const cleanLine = (s) => String(s || '').replace(/\\n/g, '\n').replace(/\r\n/g, '\n').trim();
+  let narration = cleanLine(pickFirstNonEmpty(src, NARRATION_KEYS));
+  if (!narration && fallbackVoText) narration = cleanLine(fallbackVoText);
+  let subtitle = cleanLine(pickFirstNonEmpty(src, SUBTITLE_KEYS));
   if (!subtitle) subtitle = narration;
   if (!narration && subtitle) narration = subtitle;
 

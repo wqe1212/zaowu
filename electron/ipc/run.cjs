@@ -420,7 +420,23 @@ function registerRunIpc(ctx) {
     return out;
   });
 
-  ipcMain.handle('run:list', (_event, { limit } = {}) => runHistoryStore.listRuns(limit || 50));
+  ipcMain.handle('run:list', (_event, { limit } = {}) => {
+    const max = limit || 50;
+    const history = runHistoryStore.listRuns(max);
+    let projectRuns = [];
+    try {
+      const projects = projectStore.listProjects(getProjectsDir()) || [];
+      projectRuns = projects.flatMap((p) => (p.runRecords || []).map((r) => ({ ...r, projectId: p.id })));
+    } catch {}
+    const seen = new Set((history || []).map((r) => r && r.runId));
+    const merged = [
+      ...(history || []),
+      ...projectRuns.filter((r) => r && r.runId && !seen.has(r.runId)),
+    ];
+    merged.sort((a, b) => String(b.endedAt || b.updatedAt || b.startedAt || '')
+      .localeCompare(String(a.endedAt || a.updatedAt || a.startedAt || '')));
+    return merged.slice(0, max);
+  });
 
   ipcMain.handle('run:delete', (_event, { runId } = {}) => {
     const res = runHistoryStore.deleteRun(runId);
@@ -499,7 +515,7 @@ function registerRunIpc(ctx) {
       return { ok: false, error: '仅允许预览造物沙盒产物或工作流目录内的文件' };
     }
     if (stat.size > 2 * 1024 * 1024) {
-      return { ok: false, error: '文件超过 2MB，请直接点击「定位文件」用外部编辑器打开' };
+      return { ok: false, error: '文件超过 2MB，暂不支持在应用内编辑；请用系统文件管理器打开原文件' };
     }
     return {
       ok: true,

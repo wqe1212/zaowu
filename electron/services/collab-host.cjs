@@ -37,7 +37,7 @@ function createLanHostManager({ getUserDataDir }) {
     const dataDir = path.join(getUserDataDir(), 'collab-host-data');
     activeEngine = createCollabEngine({ dataDir, roomCode: String(roomCode || '').trim(), roomName });
     const bound = await activeEngine.listen(port, '0.0.0.0');
-    const resolvedRoomCode = activeEngine.getSnapshot().roomCode;
+    const resolvedRoomCode = activeEngine.getRoomCode ? activeEngine.getRoomCode() : '';
     const ips = getLocalLanIps();
     hostMeta = {
       running: true,
@@ -59,12 +59,7 @@ function createLanHostManager({ getUserDataDir }) {
         if (!beaconSocket || !hostMeta) return;
         const msg = Buffer.from(JSON.stringify({
           magic: 'ZAOWU_LAN_ROOM_V1',
-          roomName: hostMeta.roomName,
           port: hostMeta.port,
-          url: hostMeta.primaryUrl,
-          ips: hostMeta.ips,
-          hostMemberName: hostMeta.hostMemberName,
-          onlineCount: activeEngine ? activeEngine.getSnapshot().members.length : 0,
         }));
         try { beaconSocket.send(msg, 0, msg.length, DISCOVERY_PORT, '255.255.255.255'); } catch {}
       };

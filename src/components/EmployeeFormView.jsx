@@ -305,8 +305,8 @@ export default function EmployeeFormView({
             <span className="u-ellipsis u-fw5 u-c1">{sop.meta?.name}</span>
           )}
 
-          <span className={`zw-badge ${collabConnected ? 'ok' : ''}`}>
-            {collabConnected ? '团队协同流转' : '本机直出成片'}
+          <span className={`u-fs11 ${collabConnected ? 'u-cok' : 'u-c3'}`}>
+            {collabConnected ? '团队协同流转' : '运行模式：本机直出成片'}
           </span>
 
           <span className="sp" />

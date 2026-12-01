@@ -10,6 +10,7 @@ export default function ResultSummary({
   onExportMarkdown,
   onOpenInfinite,
   onSaveAsSop,
+  onShowToast,
 }) {
   const [viewerKind, setViewerKind] = useState(''); // '' | 'sheet' | 'vtt'
   const [copied, setCopied] = useState(false);
@@ -114,6 +115,21 @@ export default function ResultSummary({
           <ZwIcon name="file-text" size={14} />
           <span>导出文稿</span>
         </button>
+        {mp4Path && (
+          <button
+            type="button"
+            onClick={async () => {
+              const api = window.zaowuAPI?.saveFileAs;
+              if (!api) return;
+              const res = await api({ filePath: mp4Path, suggestedName: title || 'zaowu-film' });
+              if (res?.ok) onShowToast?.(`已保存到「${res.fileName || '成片'}」`, 'ok');
+              else if (!res?.canceled) onShowToast?.(`下载失败：${res?.error || '未知错误'}`, 'err');
+            }}
+          >
+            <ZwIcon name="download" size={14} />
+            <span>下载到本地</span>
+          </button>
+        )}
         {mp4Path && (
           <button type="button" onClick={() => window.zaowuAPI?.openFile?.(mp4Path)}>
             <ZwIcon name="play" size={14} />

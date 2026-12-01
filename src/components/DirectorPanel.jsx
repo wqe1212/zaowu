@@ -168,7 +168,7 @@ function ThinkingFold({
     if (k === 'thinking.showOriginal') return '原文';
     if (k === 'thinking.showTranslated') return '译文';
     if (k === 'thinking.placeholderPreview') return '正在梳理思路';
-    if (k === 'thinking.downloadPack') return '下载离线包 (36MB)';
+    if (k === 'thinking.downloadPack') return '下载翻译语言包 (36MB)';
     if (k === 'thinking.downloadingPack') return `下载中 ${vars?.percent ?? 0}%…`;
     return k;
   };
@@ -489,8 +489,8 @@ function ToolGroupCard({ steps = [], activeStreaming = false, t: tProp }) {
           <div key={st.id || `live_${idx}`} className="zw-tl-tool-live is-expanded" data-testid="tool-step-live">
             <div className="zw-tl-tool-live-row">
               <ZwIcon name="loader-circle" size={13} className="zw-spin" />
-              <b>{st.thoughtSummary || st.tool}</b>
-              {st.tool && <code className="zw-tool-code">{st.tool}</code>}
+              <b>{st.thoughtSummary || st.toolLabel || st.tool}</b>
+              {st.tool && <code className="zw-tool-code">{st.toolLabel || st.tool}</code>}
               <span className="zw-mono u-fs11 u-c3 u-ml-a">{renderStatusBadge(st)}</span>
             </div>
             {previewCmd && (
@@ -520,7 +520,11 @@ function ToolGroupCard({ steps = [], activeStreaming = false, t: tProp }) {
             const previewCmd = st.command || st.argsPreview || '';
             const cleanSummary = st.summary ? stripIpcErrorText(st.summary) : '';
             const tailText = Array.isArray(st.outputTail) ? st.outputTail.join('\n').trim() : String(st.outputTail || '').trim();
-            const hasMoreDetail = Boolean(tailText || (cleanSummary && cleanSummary.length > 100));
+            const hasMoreDetail = Boolean(
+              tailText
+              || (cleanSummary && cleanSummary.length > 100)
+              || (previewCmd && previewCmd.length > 80),
+            );
             const iconName = (st.effectiveStatus === 'error' || st.effectiveStatus === 'denied' || st.effectiveStatus === 'aborted')
               ? 'circle-x'
               : 'circle-check';
@@ -536,12 +540,12 @@ function ToolGroupCard({ steps = [], activeStreaming = false, t: tProp }) {
                     <span className={`zw-tl-tool-ic ${statusClass}`}>
                       <ZwIcon name={iconName} size={13} />
                     </span>
-                    <span className="zw-tl-tool-title">{st.thoughtSummary || st.tool}</span>
-                    {st.tool && <code className="zw-tool-code">{st.tool}</code>}
+                    <span className="zw-tl-tool-title">{st.thoughtSummary || st.toolLabel || st.tool}</span>
+                    {st.tool && <code className="zw-tool-code">{st.toolLabel || st.tool}</code>}
                     <span className="zw-tl-tool-meta zw-mono">{renderStatusBadge(st)}</span>
                   </div>
                   {previewCmd && (
-                    <div className="zw-tl-tool-cmd zw-mono" title={previewCmd}>{previewCmd}</div>
+                    <div className={`zw-tl-tool-cmd zw-mono${isDetailOpen ? ' is-expanded' : ''}`} title={previewCmd}>{previewCmd}</div>
                   )}
                   {cleanSummary && (
                     <div className={`zw-tl-tool-summary${isDetailOpen ? ' is-open' : ''}`}>
@@ -1966,7 +1970,16 @@ export default function DirectorPanel({
                           {m.attachments.map((att, ai) => (
                             <span key={ai} className="zw-att">
                               <AttachmentKindIcon kind={att.kind} size={12} />
-                              <span>{att.name}</span>
+                              <button
+                    type="button"
+                    className="zw-att-name"
+                    title={att.path ? `打开文件：${att.path}` : att.name}
+                    onClick={() => {
+                      if (att.path) window.zaowuAPI?.openFile?.(att.path);
+                    }}
+                  >
+                    {att.name}
+                  </button>
                             </span>
                           ))}
                         </div>
@@ -2149,6 +2162,24 @@ export default function DirectorPanel({
                     )
                   ))}
 
+                  {Array.isArray(m.quickReplies) && m.quickReplies.length > 0 && !m.isError && (
+                    <div className="zw-quick-replies">
+                      {m.quickReplies.map((replyText, qIdx) => (
+                        <button
+                          key={`${idx}_qr_${qIdx}`}
+                          type="button"
+                          className="zw-btn sm ghost"
+                          onClick={() => {
+                            if (/模型中心/.test(String(replyText))) onOpenSettings?.('model');
+                            else submitMessage(String(replyText), false);
+                          }}
+                        >
+                          {replyText}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+
                   {displayTimelineItems && displayTimelineItems.length > 0 && mentionsExpert && (
                     <div className="zw-hint-inline">
                       <ZwIcon name="zw-expert" size={14} />
@@ -2238,12 +2269,14 @@ export default function DirectorPanel({
                       onExportMarkdown={onExportMarkdown}
                       onOpenInfinite={() => onOpenCanvasSide?.('R')}
                       onSaveAsSop={() => onSaveWorkflowAsSop?.(sop)}
+                      onShowToast={onShowToast}
                     />
                   ) : m.mediaArtifact?.mp4Path ? (
                     <DirectorMinimalVideoCard
                       artifact={m.mediaArtifact}
                       onOpenFolder={(p) => window.zaowuAPI?.showInFolder?.(p)}
                       onOpenFile={(p) => window.zaowuAPI?.openFile?.(p)}
+                      onShowToast={onShowToast}
                     />
                   ) : null}
 
@@ -2762,7 +2795,16 @@ export default function DirectorPanel({
                   ) : (
                     <AttachmentKindIcon kind={att.kind} size={12} />
                   )}
-                  <span>{att.name}</span>
+                  <button
+                    type="button"
+                    className="zw-att-name"
+                    title={att.path ? `打开文件：${att.path}` : att.name}
+                    onClick={() => {
+                      if (att.path) window.zaowuAPI?.openFile?.(att.path);
+                    }}
+                  >
+                    {att.name}
+                  </button>
                   <button
                     type="button"
                     onClick={() => onAttachmentsChange?.(attachments.filter((x) => x.id !== att.id))}
@@ -2865,6 +2907,10 @@ export default function DirectorPanel({
                     handleSelectAtItem(atFlatItems[atIndex]);
                     return;
                   }
+                  e.preventDefault();
+                  setAtTrigger(null);
+                  onShowToast?.('没有匹配的引用，请换个关键词或先关闭面板', 'info');
+                  return;
                 }
                 if (e.key === 'Escape') {
                   e.preventDefault();

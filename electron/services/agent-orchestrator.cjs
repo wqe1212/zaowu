@@ -30,6 +30,7 @@ const {
   buildSopEntryInfo,
   summarizeToolIntent,
   buildToolArgsPreview,
+  TOOL_CATEGORY_LABELS,
   extractTailLines,
   getAgentToolsCatalog,
   createAgentToolExecutor,
@@ -1734,6 +1735,7 @@ function createAgentOrchestrator({
         const stepRecord = {
           id: `${callId}_${toolSteps.length + 1}`,
           tool: toolName,
+          toolLabel: TOOL_CATEGORY_LABELS[toolName] || toolName,
           thoughtSummary: summaryMsg,
           argsPreview: buildToolArgsPreview(toolName, args),
           command: toolName === 'run_shell_command' ? String(args.command || '').trim() : '',
@@ -2268,6 +2270,27 @@ function createAgentOrchestrator({
             statusText: '全部步骤已顺利完成',
             estimatedHint: '',
           });
+
+          const agentRunId = `agent_${String(chatSessionId || sessionId || 'turn').replace(/[^a-zA-Z0-9_-]/g, '_')}_${Date.now().toString(36)}`;
+          if (collectedMedia?.mp4Path) {
+            try {
+              const projectStore = typeof getProjectStore === 'function' ? getProjectStore() : null;
+              const projectsDir = typeof getProjectsDir === 'function' ? getProjectsDir() : '';
+              if (projectStore && projectsDir && typeof projectStore.recordRun === 'function') {
+                projectStore.recordRun(projectsDir, projectId || '', {
+                  runId: agentRunId,
+                  sessionId,
+                  sopId: workingSop?.meta?.id || '',
+                  sopName: workingSop?.meta?.name || '造物 Agent 直出成片',
+                  status: 'completed',
+                  projectOutDir: path.dirname(collectedMedia.mp4Path),
+                  mp4Path: collectedMedia.mp4Path,
+                  startedAt: new Date(Date.now() - 1000).toISOString(),
+                  endedAt: new Date().toISOString(),
+                });
+              }
+            } catch {}
+          }
 
           const finalizedTools = finalizeStaleToolSteps(toolSteps, 'done');
           const finalizedPlan = finalizeStalePlan(collectedPlan, 'done');

@@ -231,7 +231,25 @@ function resolveImageModelCapabilities(modelId = '', providerInfo = {}) {
   const baseUrl = String(providerInfo?.baseUrl || '').toLowerCase();
 
   let profile;
-  if (/qwen-image/i.test(id)) {
+  if (/gemini.*image|flash-image|imagen/i.test(id)) {
+    profile = {
+      modelId: rawId,
+      family: 'gemini_image',
+      modes: ['t2i'],
+      maxRefImages: 0,
+      resolutions: ['1K', '2K'],
+      aspectRatios: [...IMAGE_ASPECT_RATIOS],
+      defaultMode: 't2i',
+      defaultRefMode: 't2i',
+      defaultResolution: '1K',
+      protocolFamily: 'gemini_openai_images',
+      forbidNegativePrompt: false,
+      supportsInpaint: false,
+      supportsEdits: false,
+      capabilityTag: '文生图',
+      note: 'Gemini 图像模型当前仅支持文生图；参考图编辑需改用原生 generateContent 协议，OpenAI 兼容层不提供 /images/edits',
+    };
+  } else if (/qwen-image/i.test(id)) {
     profile = {
       modelId: rawId,
       family: 'qwen_image',

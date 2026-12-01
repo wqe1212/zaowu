@@ -76,6 +76,7 @@ function createCollabEngine({ dataDir, roomCode = '', roomName = '造物团队�
   const state = loadInitialState();
   const onlineMembers = new Map(); // memberId -> info
   const wsClients = new Set();
+  const roomCodeFailures = new Map();
 
   function persist() {
     fs.writeFileSync(statePath, JSON.stringify({
@@ -92,13 +93,16 @@ function createCollabEngine({ dataDir, roomCode = '', roomName = '造物团队�
   function getSnapshot() {
     return {
       roomName: state.roomName,
-      roomCode: state.roomCode,
       members: Array.from(onlineMembers.values()),
       roles: state.roles,
       sharedSops: state.sharedSops,
       tasks: state.tasks.slice().reverse(),
       runs: state.runs.slice().reverse(),
     };
+  }
+
+  function getRoomCode() {
+    return state.roomCode;
   }
 
   function broadcast(payload) {
@@ -146,19 +150,52 @@ function createCollabEngine({ dataDir, roomCode = '', roomName = '造物团队�
   function sendJson(res, status, data) {
     res.writeHead(status, {
       'Content-Type': 'application/json; charset=utf-8',
-      'Access-Control-Allow-Origin': '*',
+      ...(res.__corsOrigin ? { 'Access-Control-Allow-Origin': res.__corsOrigin } : {}),
       'Access-Control-Allow-Headers': 'Content-Type, X-ZaoWu-Room-Code',
       'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
     });
     res.end(JSON.stringify(data));
   }
 
+  function allowedCorsOrigin(req) {
+    const origin = String(req?.headers?.origin || '').trim();
+    if (!origin) return '';
+    if (origin === 'null' || /^file:\/\//i.test(origin)) return origin;
+    if (/^https?:\/\/(?:localhost|127\.0\.0\.1|\[::1\]|10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|172\.(?:1[6-9]|2\d|3[01])\.\d+\.\d+)(?::\d+)?$/i.test(origin)) {
+      return origin;
+    }
+    return '';
+  }
+
   function checkRoomCode(req, urlObj) {
+    const ip = String(req?.socket?.remoteAddress || 'unknown');
+    const now = Date.now();
+    const prev = roomCodeFailures.get(ip);
+    if (prev?.lockedUntil && prev.lockedUntil > now) return false;
     const code = req.headers['x-zaowu-room-code'] || urlObj.searchParams.get('roomCode') || '';
-    return isRoomCodeEqual(state.roomCode, String(code).trim());
+    const ok = isRoomCodeEqual(state.roomCode, String(code).trim());
+    if (ok) {
+      roomCodeFailures.delete(ip);
+      return true;
+    }
+    const withinWindow = prev && (now - (prev.firstAt || 0)) < 60000;
+    const count = (withinWindow ? Number(prev.count || 0) : 0) + 1;
+    roomCodeFailures.set(ip, {
+      count,
+      firstAt: withinWindow ? prev.firstAt : now,
+      lockedUntil: count >= 5 ? now + 60000 : 0,
+    });
+    return false;
+  }
+
+  function isRoomCodeLocked(req) {
+    const ip = String(req?.socket?.remoteAddress || 'unknown');
+    const rec = roomCodeFailures.get(ip);
+    return Boolean(rec?.lockedUntil && rec.lockedUntil > Date.now());
   }
 
   const server = http.createServer(async (req, res) => {
+    res.__corsOrigin = allowedCorsOrigin(req);
     if (req.method === 'OPTIONS') {
       sendJson(res, 204, {});
       return;
@@ -168,16 +205,17 @@ function createCollabEngine({ dataDir, roomCode = '', roomName = '造物团队�
     const pathname = urlObj.pathname;
 
     if (pathname === '/api/health') {
-      sendJson(res, 200, {
-        ok: true,
-        roomName: state.roomName,
-        requiresCode: Boolean(state.roomCode),
-        onlineCount: onlineMembers.size,
-      });
+      sendJson(res, 200, { ok: true });
       return;
     }
 
     if (pathname.startsWith('/api/collab/assets/') && req.method === 'GET') {
+      if (!checkRoomCode(req, urlObj)) {
+        sendJson(res, isRoomCodeLocked(req) ? 429 : 403, {
+          error: isRoomCodeLocked(req) ? '口令尝试次数过多，请 60 秒后再试。' : '房间口令不匹配，无法读取该团队素材。',
+        });
+        return;
+      }
       const assetId = pathname.slice('/api/collab/assets/'.length).replace(/[^a-zA-Z0-9_.-]/g, '');
       const meta = state.assets[assetId];
       if (!meta || !meta.fileName || !fs.existsSync(path.join(assetsDir, meta.fileName))) {
@@ -187,14 +225,16 @@ function createCollabEngine({ dataDir, roomCode = '', roomName = '造物团队�
       const fullPath = path.join(assetsDir, meta.fileName);
       res.writeHead(200, {
         'Content-Type': meta.mime || 'application/octet-stream',
-        'Access-Control-Allow-Origin': '*',
+        ...(res.__corsOrigin ? { 'Access-Control-Allow-Origin': res.__corsOrigin } : {}),
       });
       fs.createReadStream(fullPath).pipe(res);
       return;
     }
 
     if (!checkRoomCode(req, urlObj)) {
-      sendJson(res, 403, { error: '房间口令不匹配，无法接入该团队空间。' });
+      sendJson(res, isRoomCodeLocked(req) ? 429 : 403, {
+        error: isRoomCodeLocked(req) ? '口令尝试次数过多，请 60 秒后再试。' : '房间口令不匹配，无法接入该团队空间。',
+      });
       return;
     }
 
@@ -402,6 +442,7 @@ function createCollabEngine({ dataDir, roomCode = '', roomName = '造物团队�
     wss,
     state,
     getSnapshot,
+    getRoomCode,
     async listen(port = 19620, host = '0.0.0.0') {
       await new Promise((resolve, reject) => {
         server.once('error', reject);

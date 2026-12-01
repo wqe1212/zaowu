@@ -21,13 +21,36 @@ function createCollabClient({ onEvent }) {
     return h;
   }
 
+  function redactForCollab(value, depth = 0) {
+    if (depth > 8) return value;
+    if (typeof value === 'string') {
+      return value
+        .replace(/Bearer\s+[^\s"']+/gi, 'Bearer <KEY>')
+        .replace(/\b(?:sk-|AQ\.)[A-Za-z0-9._-]{8,}\b/g, '<KEY>')
+        .replace(/[A-Z]:\\Users\\[^\\]+|\/home\/[^/]+/g, '~');
+    }
+    if (Array.isArray(value)) return value.map((item) => redactForCollab(item, depth + 1));
+    if (value && typeof value === 'object') {
+      const out = {};
+      for (const [k, v] of Object.entries(value)) {
+        if (/^(apiKey|api_key|secret|token|accessToken|refreshToken|password|authorization)$/i.test(k)) {
+          out[k] = '<REDACTED>';
+        } else {
+          out[k] = redactForCollab(v, depth + 1);
+        }
+      }
+      return out;
+    }
+    return value;
+  }
+
   async function apiJson(apiPath, method = 'GET', body = null) {
     if (!connInfo?.baseUrl) throw new Error('尚未连接到团队房间或协同服务器。');
     const url = `${connInfo.baseUrl.replace(/\/+$/, '')}${apiPath}`;
     const res = await fetch(url, {
       method,
       headers: headers(),
-      body: body ? JSON.stringify(body) : undefined,
+      body: body ? JSON.stringify(redactForCollab(body)) : undefined,
       signal: AbortSignal.timeout(15000),
     });
     const json = await res.json();

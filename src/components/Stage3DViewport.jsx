@@ -668,6 +668,21 @@ export function Stage3DModal({ open, data, onCaptureSnapshot, onClose }) {
   const [webglError, setWebglError] = useState(false);
   const [capturedShots, setCapturedShots] = useState([]);
   const [propMenuOpen, setPropMenuOpen] = useState(false);
+  const sceneUndoRef = useRef([]);
+
+  useEffect(() => {
+    const onUndo = (e) => {
+      if (!(e.ctrlKey || e.metaKey) || e.shiftKey || String(e.key).toLowerCase() !== 'z') return;
+      const prev = sceneUndoRef.current.pop();
+      if (!prev) return;
+      e.preventDefault();
+      e.stopPropagation();
+      setSceneItems(prev);
+      setSelectedId((cur) => (prev.some((it) => it.id === cur) ? cur : (prev[0]?.id || '')));
+    };
+    window.addEventListener('keydown', onUndo, true);
+    return () => window.removeEventListener('keydown', onUndo, true);
+  }, []);
 
   const selectedItem = sceneItems.find((it) => it.id === selectedId) || null;
   const activeCamPose = useMemo(() => interpolateKeyframes(keyframes, timelineRatio), [keyframes, timelineRatio]);
@@ -1148,6 +1163,14 @@ export function Stage3DModal({ open, data, onCaptureSnapshot, onClose }) {
 
   if (!modalPresence.mounted) return null;
 
+  const commitSceneItems = (updater) => {
+    setSceneItems((prev) => {
+      sceneUndoRef.current.push(prev);
+      if (sceneUndoRef.current.length > 50) sceneUndoRef.current.shift();
+      return typeof updater === 'function' ? updater(prev) : updater;
+    });
+  };
+
   const updateSelected = (patch) => {
     if (!selectedId) return;
     setSceneItems((prev) => prev.map((it) => (it.id === selectedId ? { ...it, ...patch } : it)));
@@ -1167,7 +1190,7 @@ export function Stage3DModal({ open, data, onCaptureSnapshot, onClose }) {
       color: catalogEntry.defaultColor,
       ...(catalogEntry.kind === 'human' ? { poseKey: 'stand_talk', poseJoints: POSE_PRESETS.stand_talk } : {}),
     };
-    setSceneItems((prev) => [...prev, newItem]);
+    commitSceneItems((prev) => [...prev, newItem]);
     setSelectedId(newItem.id);
   };
 
@@ -1186,7 +1209,7 @@ export function Stage3DModal({ open, data, onCaptureSnapshot, onClose }) {
       rotY: 0,
       scale: 1,
     };
-    setSceneItems((prev) => [...prev, newItem]);
+    commitSceneItems((prev) => [...prev, newItem]);
     setSelectedId(newItem.id);
   };
 
@@ -1552,7 +1575,7 @@ export function Stage3DModal({ open, data, onCaptureSnapshot, onClose }) {
                     className="mac-3d-del-btn"
                     onClick={() => {
                       const remain = sceneItems.filter((it) => it.id !== selectedItem.id);
-                      setSceneItems(remain);
+                      commitSceneItems(remain);
                       setSelectedId(remain[0]?.id || '');
                     }}
                   >

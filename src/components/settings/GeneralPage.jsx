@@ -17,6 +17,8 @@ export default function GeneralPage({
 }) {
   const t = typeof tProp === 'function' ? tProp : (k) => k;
   const activeLanguage = (uiPrefs?.language === 'en-US' || language === 'en-US') ? 'en-US' : 'zh-CN';
+  const isWindows = /^win/i.test(String(navigator.platform || '')) || /\.exe$/i.test(String(appState?.ffmpegRecommendedPath || ''));
+  const ffmpegBinaryName = isWindows ? 'ffmpeg.exe' : 'ffmpeg';
   const translateThinkingOn = uiPrefs?.agentPrefs?.translateThinkingToZh !== false;
   const defaultOutPath = appState?.defaultOutputBaseDir
     || (appState?.userDataDir ? `${appState.userDataDir}\\outputs` : '应用数据目录/outputs');
@@ -24,9 +26,10 @@ export default function GeneralPage({
   const [previousDir, setPreviousDir] = useState(appState?.legacyOutputBaseDirs?.[0] || '');
   const [ffmpegStatus, setFfmpegStatus] = useState(() => ({
     ...(appState?.ffmpeg || {}),
-    recommendedPath: appState?.userDataDir
-      ? `${appState.userDataDir}\\bin\\ffmpeg.exe`
-      : '应用数据目录\\bin\\ffmpeg.exe',
+    recommendedPath: appState?.ffmpegRecommendedPath
+      || (appState?.userDataDir
+        ? `${appState.userDataDir}${isWindows ? '\\bin\\ffmpeg.exe' : '/bin/ffmpeg'}`
+        : `应用数据目录/bin/${ffmpegBinaryName}`),
   }));
   const [storageNote, setStorageNote] = useState('');
   const [packStatus, setPackStatus] = useState({
@@ -83,7 +86,7 @@ export default function GeneralPage({
       if (res && typeof res === 'object') setPackStatus(res);
       onShowToast?.('已删除本地离线翻译语言包', 'info');
     } catch (err) {
-      onShowToast?.(err?.message || '删除语言包失败', 'err');
+      onShowToast?.(err?.message || '删除翻译语言包失败', 'err');
     }
   };
 
@@ -165,14 +168,14 @@ export default function GeneralPage({
   const handlePickFfmpeg = async () => {
     const fn = window.zaowu?.pickFfmpegPath || window.zaowuAPI?.pickFfmpegPath || window.zaowuAPI?.pickFfmpeg;
     if (!fn) {
-      onShowToast?.('当前为浏览器预览环境，请在桌面端选择 ffmpeg.exe', 'info');
+      onShowToast?.('当前为浏览器预览环境，请在桌面端选择 FFmpeg 可执行文件', 'info');
       return;
     }
     try {
       const res = await fn();
       if (!res || res.canceled) return;
       if (res.ok === false) {
-        onShowToast?.(res.error || '所选文件不是有效的 ffmpeg.exe', 'err');
+        onShowToast?.(res.error || '所选文件不是有效的 FFmpeg 可执行文件', 'err');
         return;
       }
       if (res.ffmpeg) {
@@ -276,7 +279,7 @@ export default function GeneralPage({
                 return (
                   <div className="u-flex u-ac u-jb u-g8 u-wrap">
                     <span className="zw-badge ok" data-testid="translator-pack-ready">
-                      离线语言包已就绪（{diskMb} MB · 纯本地 0 额度）
+                      翻译语言包已就绪（{diskMb} MB · 纯本地 0 额度）
                     </span>
                     <button
                       type="button"
@@ -319,7 +322,7 @@ export default function GeneralPage({
                     data-testid="translator-pack-download-btn"
                     onClick={handleDownloadPack}
                   >
-                    下载语言包
+                    下载翻译语言包
                   </button>
                 </div>
               );
@@ -481,7 +484,7 @@ export default function GeneralPage({
           <span>{t('app.brand')} {appState?.appVersion || '0.0.1'}</span>
         </div>
         <div className="r">
-          <span className="zw-badge">package.json</span>
+          <span className="zw-badge">{activeLanguage === 'en-US' ? 'Installed' : '已安装'}</span>
         </div>
       </div>
     </div>

@@ -270,6 +270,10 @@ function attachHttpErrorMeta(err, httpStatus = 0) {
 function sanitizeUpstreamErrorBody(rawText = '', httpStatus = 0, contentType = '') {
   const rawStr = String(rawText || '').trim();
   let status = Number(httpStatus) || 0;
+  const redact = (text) => String(text || '')
+    .replace(/Bearer\s+[^\s"']+/gi, 'Bearer <KEY>')
+    .replace(/\b(?:sk-|AQ\.)[A-Za-z0-9._-]{8,}\b/g, '<KEY>')
+    .replace(/([?&](?:key|api_key|token)=)[^&\s]+/gi, '$1<KEY>');
   const isHtmlContent = /text\/html/i.test(String(contentType || ''))
     || /<!doctype\s+html|<html[\s>]|<head[\s>]|<body[\s>]|<title[\s>]|<\/html>/i.test(rawStr);
 
@@ -285,6 +289,12 @@ function sanitizeUpstreamErrorBody(rawText = '', httpStatus = 0, contentType = '
       else if (/service\s*unavailable/i.test(titleHint)) status = 503;
       else if (/payload\s*too\s*large|entity\s*too\s*large/i.test(titleHint)) status = 413;
       else if (/request\s*time[- ]?out/i.test(titleHint)) status = 408;
+    }
+    if (status === 404) {
+      return '上游接口不存在（HTTP 404）。请检查 Base URL 是否填写为该服务商的 OpenAI 兼容地址，以及当前模型是否支持此接口。';
+    }
+    if (status === 403) {
+      return '当前 Key 无权调用该接口（HTTP 403）：免费额度可能未开通，或该模型需要计费。请到服务商控制台开通计费或更换 Key。';
     }
     if (status === 504) {
       return '上游网关响应超时（HTTP 504），模型服务暂未在时限内返回，请稍后重试或切换其他生图模型';
@@ -310,10 +320,17 @@ function sanitizeUpstreamErrorBody(rawText = '', httpStatus = 0, contentType = '
       extracted = rawStr;
     }
   }
-  const compact = String(extracted || '')
+  const compact = redact(String(extracted || '')
     .replace(/<[^>]+>/g, ' ')
     .replace(/\s+/g, ' ')
-    .trim();
+    .trim());
+
+  if (status === 404) {
+    return '上游接口不存在（HTTP 404）。请检查 Base URL 是否填写为该服务商的 OpenAI 兼容地址，以及当前模型是否支持此接口。';
+  }
+  if (status === 403 && /free tier|billing|quota|permission|API_KEY_SERVICE_BLOCKED|not available/i.test(compact)) {
+    return '当前 Key 无权调用该接口（HTTP 403）：免费额度可能未开通，或该模型需要计费。请到服务商控制台开通计费或更换 Key。';
+  }
 
   if (!compact) {
     if (status === 504) return '上游网关响应超时（HTTP 504），模型服务暂未在时限内返回，请稍后重试或切换其他生图模型';
@@ -344,12 +361,31 @@ function isTransientNetworkError(err) {
     err?.isTimeout === true
     || name === 'TimeoutError'
     || /ECONNRESET|ETIMEDOUT|ECONNREFUSED|UND_ERR_SOCKET|UND_ERR_CONNECT_TIMEOUT|UND_ERR_HEADERS_TIMEOUT|UND_ERR_BODY_TIMEOUT|EPIPE|HEADER_TIMEOUT|STREAM_STALL|TRUNCATED_BODY/i.test(code)
-    || /fetch failed|socket hang up|ECONNRESET|ETIMEDOUT|UND_ERR_|network|timeout|timed out|terminated|premature close|unexpected end of json/i.test(msg),
+    || /fetch failed|socket hang up|ECONNRESET|ETIMEDOUT|UND_ERR_|network|timeout|timed out|terminated|premature close/i.test(msg),
   );
+}
+
+function isTruncatedJsonError(err) {
+  return String(err?.name || '') === 'SyntaxError'
+    || /unexpected end of json|json input|unterminated string/i.test(String(err?.message || ''));
 }
 
 function isTransientHttpStatus(status) {
   return [408, 429, 502, 503, 504, 520, 522, 524].includes(Number(status));
+}
+
+function isPossibleBilledTimeout(err, signal) {
+  if (signal?.aborted) return false;
+  const name = String(err?.name || '');
+  const msg = String(err?.message || '');
+  return name === 'TimeoutError' || name === 'AbortError' || /aborted|timed out|timeout/i.test(msg);
+}
+
+function billedTimeoutError() {
+  return attachHttpErrorMeta(
+    new Error('上游响应超时或返回内容不完整，任务可能已受理并扣费。请先到服务商后台确认任务状态；确认未受理后再重试，避免重复扣费。'),
+    0,
+  );
 }
 
 const MEDIA_RESILIENCE_DEFAULTS = {
@@ -1224,21 +1260,27 @@ async function callImageGeneration({
   if (explicitRefMode && imgCaps.maxRefImages === 0) {
     throw makeRefUnsupportedError(`模型「${model}」仅支持纯文生图（t2i），不支持参考图垫图或图片编辑`);
   }
+  if (validRefs.length > 0 && imgCaps.maxRefImages === 0 && imgCaps.protocolFamily === 'gemini_openai_images') {
+    throw makeRefUnsupportedError(`模型「${model}」当前仅支持文生图，不提供 /images/edits 参考图编辑接口。请移除参考图，或改用支持参考图编辑的模型。`);
+  }
 
   const targetSize = resolveImageSize(aspectRatio, isVertical, resolution, validRefs[0] || '', 'x');
   const shouldReturnObject = Boolean(returnMeta || validRefs.length > 0);
 
   const rawClean = stripKnownEndpointSuffix(baseUrl);
   const originBaseUrl = resolveOriginBaseUrl(rawClean);
-  const apiPrefix = /\/v\d+(alpha\d*|beta\d*)?$/i.test(rawClean)
-    ? rawClean
-    : `${rawClean}/v1`;
+  const isGeminiHost = /generativelanguage\.googleapis\.com/i.test(rawClean);
+  const apiPrefix = isGeminiHost
+    ? `${originBaseUrl}/v1beta/openai`
+    : (/\/v\d+(alpha\d*|beta\d*)?$/i.test(rawClean) ? rawClean : `${rawClean}/v1`);
   const genEndpoint = `${apiPrefix}/images/generations`;
   const editsEndpoint = `${apiPrefix}/images/edits`;
 
+  const idempotencyKey = crypto.randomUUID();
   const baseReqHeaders = {
     'User-Agent': 'ZaoWu-Studio/1.0 (Desktop; OpenAI-Compatible)',
     Prefer: 'respond-async',
+    'Idempotency-Key': idempotencyKey,
   };
   if (apiKey) baseReqHeaders.Authorization = `Bearer ${apiKey}`;
 
@@ -1497,12 +1539,24 @@ async function callImageGeneration({
     for (;;) {
       if (effSignal?.aborted) throw createAbortError();
       try {
-        const editRes = await fetchImpl(editsEndpoint, {
-          method: 'POST',
-          headers: editHeaders,
-          body: buildEditForm(),
-          signal: combineAbortSignal(safeSyncTimeoutMs, effSignal),
-        });
+        const editSlowTimer = setTimeout(() => {
+          emitProgress({
+            stage: 'processing',
+            elapsedSec: Math.max(0, Math.floor((Date.now() - startedAtMs) / 1000)),
+            message: '上游响应较慢，仍在等待…',
+          });
+        }, 8000);
+        let editRes;
+        try {
+          editRes = await fetchImpl(editsEndpoint, {
+            method: 'POST',
+            headers: editHeaders,
+            body: buildEditForm(),
+            signal: combineAbortSignal(safeSyncTimeoutMs, effSignal),
+          });
+        } finally {
+          clearTimeout(editSlowTimer);
+        }
         if (editRes.ok || editRes.status === 202) {
           let editJson = await editRes.json();
           if (isAsyncImagePendingResponse(editRes.status, editJson)) {
@@ -1581,6 +1635,7 @@ async function callImageGeneration({
         );
       } catch (err) {
         if (isAbortError(err, effSignal)) throw createAbortError();
+        if (isTruncatedJsonError(err)) throw billedTimeoutError();
         if (err?.code === 'REF_IMAGE_UNSUPPORTED' || err?.httpStatus || err?.isGatewayTimeout || /参考图生图接口失败|异步生图|生图任务失败|上游网关|上游服务|请求体积|上游请求超时/.test(String(err?.message || ''))) throw err;
         const cls = classifyMediaFailure(0, err?.message || '', err);
         if (cls.kind === 'retryable' && editRetryCount < safeMaxRetries && (Date.now() - startedAtMs) < safeSyncBudgetMs) {
@@ -1629,12 +1684,24 @@ async function callImageGeneration({
       ...(includeResponseFormat ? { response_format: 'b64_json' } : {}),
     };
     try {
-      const res = await fetchImpl(genEndpoint, {
-        method: 'POST',
-        headers: jsonHeaders,
-        body: JSON.stringify(bodyObj),
-        signal: combineAbortSignal(safeSyncTimeoutMs, effSignal),
-      });
+      let res;
+      const genSlowTimer = setTimeout(() => {
+        emitProgress({
+          stage: 'processing',
+          elapsedSec: Math.max(0, Math.floor((Date.now() - startedAtMs) / 1000)),
+          message: '上游响应较慢，仍在等待…',
+        });
+      }, 8000);
+      try {
+        res = await fetchImpl(genEndpoint, {
+          method: 'POST',
+          headers: jsonHeaders,
+          body: JSON.stringify(bodyObj),
+          signal: combineAbortSignal(safeSyncTimeoutMs, effSignal),
+        });
+      } finally {
+        clearTimeout(genSlowTimer);
+      }
       if (res.ok || res.status === 202) {
         json = await res.json();
         if (isAsyncImagePendingResponse(res.status, json)) {
@@ -1695,6 +1762,7 @@ async function callImageGeneration({
       );
     } catch (err) {
       if (isAbortError(err, effSignal)) throw createAbortError();
+      if (isTruncatedJsonError(err)) throw billedTimeoutError();
       if (err?.httpStatus || /生图接口失败|异步生图|生图任务失败/.test(String(err?.message || ''))) throw err;
       const cls = classifyMediaFailure(0, err?.message || '', err);
       if (cls.kind === 'retryable' && transientRetryCount < safeMaxRetries && (Date.now() - startedAtMs) < safeSyncBudgetMs) {
@@ -2322,6 +2390,7 @@ async function generateSingleVideoSegment({
           break;
         } catch (err) {
           if (isAbortError(err, effSignal)) throw createAbortError();
+          if (isTruncatedJsonError(err)) throw billedTimeoutError();
           if (err?.httpStatus || /视频模型接口报错/.test(String(err?.message || ''))) throw err;
           const cls = classifyMediaFailure(0, err?.message || '', err);
           if (cls.kind === 'retryable' && transientRetryCount < safeMaxRetries) {

@@ -435,7 +435,7 @@ export function BoardHeader({
         ) : (
           <select
             className="zw-sel xs"
-            style={{ maxWidth: 126, minWidth: 84 }}
+            style={{ maxWidth: 190, minWidth: 110 }}
             value={boardMeta.id}
             onChange={(e) => {
               if (e.target.value === '__new__') onCreateNewBoard();

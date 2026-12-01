@@ -103,12 +103,14 @@ test('X18 协同空间未配置口令时自动生成高熵随机口令，空口�
   const engine = createCollabEngine({ dataDir: dir, roomCode: '' });
   try {
     const snap = engine.getSnapshot();
-    assert.ok(snap.roomCode && snap.roomCode !== 'ZW-TEAM' && snap.roomCode.length >= 8);
+    const roomCode = engine.getRoomCode();
+    assert.ok(roomCode && roomCode !== 'ZW-TEAM' && roomCode.length >= 8);
+    assert.equal(Object.prototype.hasOwnProperty.call(snap, 'roomCode'), false, '公开快照不得回显房间口令');
     const bound = await engine.listen(0, '127.0.0.1');
     const badRes = await fetch(`http://127.0.0.1:${bound.port}/api/collab/state`);
     assert.equal(badRes.status, 403);
     const okRes = await fetch(`http://127.0.0.1:${bound.port}/api/collab/state`, {
-      headers: { 'X-ZaoWu-Room-Code': snap.roomCode },
+      headers: { 'X-ZaoWu-Room-Code': roomCode },
     });
     assert.equal(okRes.status, 200);
   } finally {

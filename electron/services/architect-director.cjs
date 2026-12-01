@@ -608,7 +608,7 @@ async function assistUnifiedAgent({
   const wantsImmediateRun = /立即开拍|开始生成|直接出片|马上去跑|启动流程|一键生成/i.test(msg);
   return {
     intent: 'create_film',
-    autoStart: wantsImmediateRun && briefRes.readyToShoot !== false,
+    autoStart: wantsImmediateRun && briefRes.readyToShoot !== false && !briefRes.needsModel,
     ...briefRes,
   };
 }

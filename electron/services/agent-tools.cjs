@@ -68,13 +68,17 @@ const READONLY_SHELL_PATTERNS = [
   /^git\s+log(?:\s+(?:--oneline|--stat|--decorate|--graph|-n\s*\d+|-\d+|[a-zA-Z0-9_./:-]+))*$/,
   /^node\s+(?:-v|--version)$/,
   /^python\s+(?:-V|--version)$/,
+  /^ffmpeg\s+-version$/i,
   /^ffprobe(?:\s+(?:-[a-zA-Z0-9_]+|[a-zA-Z0-9_.:/\\ =-]+))*$/i,
 ];
 
-function isSafeReadOnlyCommand(rawCommand) {
+function isSafeReadOnlyCommand(rawCommand, context = {}) {
   const cmd = String(rawCommand || '').trim();
   if (!cmd || cmd.length > 300) return false;
   if (SHELL_META_CHAR_RE.test(cmd)) return false;
+  if (/(?:^|[\s"'=])\.\.(?:[\s/\\]|$)/.test(cmd)) return false;
+  if (/(?:^|[\s"'])(?:\/etc\/|\/home\/|\/root\/|\/proc\/|\/sys\/|\/var\/|[a-z]:\\windows\\|[a-z]:\\users\\|~\/)/i.test(cmd)) return false;
+  if (/\bffprobe\b.*(?:-report\b|-o\b|--output\b)/i.test(cmd)) return false;
   if (/\b(?:git\s+log\b.*--(?:output|exec|upload-pack)|--delete\b)/i.test(cmd)) return false;
   return READONLY_SHELL_PATTERNS.some((re) => re.test(cmd));
 }
@@ -178,7 +182,10 @@ function classifyToolRisk(toolName, args = {}, context = {}) {
     };
   }
   if (toolName === 'workspace_file_write') {
-    const targetPath = path.resolve(String(args.filePath || ''));
+    const rawPath = String(args.filePath || '');
+    const targetPath = path.isAbsolute(rawPath)
+      ? path.resolve(rawPath)
+      : path.resolve(context.outputBaseDir || process.cwd(), rawPath);
     const inSandbox = isPathInside(context.outputBaseDir, targetPath);
     if (inSandbox) return { level: 'safe', reason: '写入造物本次项目输出沙盒目录，不影响系统核心文件' };
     return { level: 'dangerous', reason: `将在本地磁盘写入/覆写文件：${targetPath}` };
@@ -188,7 +195,7 @@ function classifyToolRisk(toolName, args = {}, context = {}) {
     if (/(rm\s+-rf|del\s+\/s|format\s+[a-z]:|rmdir\s+\/s|shutdown|reg\s+delete|remove-item.*-recurse|mkfs|dd\s+if=)/i.test(cmd)) {
       return { level: 'critical', reason: `检测到潜在高危破坏性系统命令：${cmd.slice(0, 120)}` };
     }
-    if (isSafeReadOnlyCommand(cmd)) {
+    if (isSafeReadOnlyCommand(cmd, context)) {
       return { level: 'safe', reason: '只读查询类命令行操作（已校验无命令拼接或重定向）' };
     }
     return { level: 'dangerous', reason: `将在本机执行终端命令：${cmd.slice(0, 140)}` };
@@ -198,7 +205,7 @@ function classifyToolRisk(toolName, args = {}, context = {}) {
 
 function shouldRequireApproval(permissionMode, risk) {
   if (permissionMode === 'allow_all') {
-    return risk.level === 'critical';
+    return risk.level === 'critical' || risk.level === 'dangerous';
   }
   if (permissionMode === 'ask') {
     return risk.level !== 'safe';

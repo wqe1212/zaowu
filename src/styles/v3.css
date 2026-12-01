@@ -1245,6 +1245,24 @@
   color: var(--accent);
 }
 
+.zw-att-name {
+  border: 0;
+  background: none;
+  padding: 0;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.zw-att-name:hover {
+  color: var(--accent);
+  text-decoration: underline;
+}
+
 .zw-att button {
   border: 0;
   background: none;
@@ -3150,7 +3168,7 @@
   background: var(--surface);
   min-width: 0;
 }
-.zw-pv-slot-card .h { display: flex; align-items: center; gap: 8px; font-weight: 500; font-size: var(--fs-13); }
+.zw-pv-slot-card .h { display: flex; align-items: center; gap: 8px; font-weight: 500; font-size: var(--fs-13); min-width: 0; }
 .zw-pv-slot-card .h .ic {
   width: 26px;
   height: 26px;
@@ -3161,7 +3179,26 @@
   color: var(--text-2);
   flex: none;
 }
-.zw-pv-slot-card .h .zw-badge { margin-left: auto; }
+.zw-pv-slot-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.zw-pv-slot-card .h .zw-badge {
+  margin-left: auto;
+  flex: none;
+  max-width: 46%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+@media (max-width: 1180px) {
+  .zw-pv-slots { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 760px) {
+  .zw-pv-slots { grid-template-columns: 1fr; }
+}
 .zw-pv-slot-meta {
   display: flex;
   align-items: center;
@@ -5487,6 +5524,12 @@ details.zw-ide-fold[open] > .zw-ide-fold-sum .zw-chev {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.zw-tl-tool-cmd.is-expanded {
+  white-space: pre-wrap;
+  overflow: visible;
+  text-overflow: clip;
+  word-break: break-all;
+}
 .zw-tl-tool-prog {
   font-size: var(--fs-11);
   color: var(--text-2);
@@ -5662,4 +5705,18 @@ details.zw-ide-fold[open] > .zw-ide-fold-sum .zw-chev {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* 导演引导快捷回复（纯 Design Token） */
+.zw-quick-replies {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 8px;
+}
+.zw-quick-replies .zw-btn {
+  max-width: 100%;
+  white-space: normal;
+  text-align: left;
+  line-height: 1.45;
 }

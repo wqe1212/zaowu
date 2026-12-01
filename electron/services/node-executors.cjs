@@ -514,10 +514,15 @@ async function assistDirectorBrief({
   if (!msg) throw new Error('请先输入你的创作想法或需求。');
 
   const inputDefs = Array.isArray(sop?.inputs) ? sop.inputs : [];
+  // 调用方可能把本轮用户消息也放进 history；这里剔除，避免首轮被误判为追问轮次
+  const historyList = (Array.isArray(history) ? history : []).filter((m, i, arr) => (
+    !(i === arr.length - 1 && m?.role === 'user' && String(m.text || '').trim() === msg)
+  ));
   const hasLiveLlm = Boolean(
     providerConfig.llmModel
     && (providerConfig.baseUrl || cliBridge.parseCliTarget(providerConfig.baseUrl, providerConfig.llmModel, providerConfig.apiProtocol))
   );
+  const needsModel = !hasLiveLlm;
 
   if (hasLiveLlm) {
     const schemaHint = inputDefs.map((f) => ({
@@ -560,6 +565,24 @@ async function assistDirectorBrief({
           nextInputs[f.key] = String(extracted[f.key]).trim();
         }
       });
+      const keyFieldKeys = ['topic', 'durationSec', 'audience'].filter((k) => inputDefs.some((f) => f.key === k));
+      const missingKeys = keyFieldKeys.filter((k) => !String(nextInputs[k] || '').trim());
+      if (missingKeys.length > 0 && parsed.readyToShoot !== false) {
+        const labels = missingKeys.map((k) => inputDefs.find((f) => f.key === k)?.label || k).join('、');
+        const firstDef = inputDefs.find((f) => f.key === missingKeys[0]);
+        const options = (Array.isArray(firstDef?.options) ? firstDef.options : []).slice(0, 3);
+        return {
+          modeUsed: 'live',
+          modelUsed: res.modelUsed,
+          protocolLabel,
+          reply: `开拍前还差 ${labels} 没确认。先补这一项，我就能按完整参数生成计划卡：`,
+          extractedInputs: nextInputs,
+          quickReplies: options.length > 0
+            ? options
+            : ['30 秒，温暖克制日常感（推荐）', '60 秒，强细节故事代入感', '15 秒，直接点题高节奏'],
+          readyToShoot: false,
+        };
+      }
       return {
         modeUsed: 'live',
         modelUsed: res.modelUsed,
@@ -588,7 +611,7 @@ async function assistDirectorBrief({
   });
 
   const mainKey = inputDefs[0]?.key;
-  const isFollowUpReply = /^(风格|时长|受众|直接|确认|温暖|节奏|30秒|60秒|15秒)/.test(msg) || (history && history.length >= 2);
+  const isFollowUpReply = /^(风格|时长|受众|直接|确认|温暖|节奏|30秒|60秒|15秒)/.test(msg) || historyList.length >= 2;
 
   if (mainKey && !isFollowUpReply) {
     nextInputs[mainKey] = msg.length > 60 ? msg.slice(0, 60) : msg;
@@ -615,29 +638,45 @@ async function assistDirectorBrief({
     nextInputs.extraNote = msg;
   }
 
-  const turnCount = (history || []).filter((m) => m.role === 'user').length;
+  const turnCount = historyList.filter((m) => m.role === 'user').length;
   if (turnCount === 0 && !/30\s*秒|60\s*秒|15\s*秒/.test(msg)) {
     return {
       modeUsed: 'local_guide',
       modelUsed: '本地引导向导',
-      reply: `明白！你想做「${nextInputs[mainKey] || msg}」。再确认一个小问题就能拍：你偏爱哪种节奏与时长？`,
+      reply: `明白！你想做「${nextInputs[mainKey] || msg}」。再确认一个小问题就能拍：你偏爱哪种节奏与时长？${needsModel ? '\n\n（当前还没有配置创作模型；可以先聊清方向，配好模型后才能真正生成成片。）' : ''}`,
       extractedInputs: nextInputs,
-      quickReplies: [
-        '30 秒，温暖克制日常感（推荐）',
-        '60 秒，强细节故事代入感',
-        '15 秒，直接点题高节奏',
-      ],
+      quickReplies: needsModel
+        ? ['30 秒，温暖克制日常感（推荐）', '60 秒，强细节故事代入感', '15 秒，直接点题高节奏', '去模型中心配置']
+        : [
+          '30 秒，温暖克制日常感（推荐）',
+          '60 秒，强细节故事代入感',
+          '15 秒，直接点题高节奏',
+        ],
       readyToShoot: false,
+      needsModel,
+    };
+  }
+
+  if (needsModel) {
+    return {
+      modeUsed: 'local_guide',
+      modelUsed: '本地引导向导',
+      reply: '参数已经整理好了；但当前还没有可用的创作模型，无法真正生成画面与成片。请先到「模型中心」配置并测通一个大模型，配好后回复「开始生成」即可开拍。',
+      extractedInputs: nextInputs,
+      quickReplies: ['去模型中心配置'],
+      readyToShoot: false,
+      needsModel: true,
     };
   }
 
   return {
     modeUsed: 'local_guide',
     modelUsed: '本地引导向导',
-    reply: `方案已齐全！将围绕「${nextInputs[mainKey] || ''}」分步生成剧本、画面分镜、中文配音并合成 1080P 成片。点下方蓝色按钮即可开拍！`,
+    reply: `方案已齐全！将围绕「${nextInputs[mainKey] || msg}」分步生成剧本、画面分镜、中文配音并合成 1080P 成片。点下方「开始生成」按钮即可开拍！`,
     extractedInputs: nextInputs,
     quickReplies: [],
     readyToShoot: true,
+    needsModel: false,
   };
 }
 

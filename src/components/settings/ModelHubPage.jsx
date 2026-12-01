@@ -450,8 +450,8 @@ export default function ModelHubPage({
       <div key={slotMeta.key} className="zw-pv-slot-card">
         <div className="h">
           <span className="ic"><ZwIcon name={SLOT_ICONS[slotMeta.key] || 'cpu'} size={14} /></span>
-          <span>{slotMeta.label}</span>
-          <span className={`zw-badge ${binding.modelId ? 'ok' : ''}`}>
+          <span className="zw-pv-slot-name" title={slotMeta.label}>{slotMeta.label}</span>
+          <span className={`zw-badge ${binding.modelId ? 'ok' : ''}`} title={boundProvider?.name || (binding.modelId ? '已选择' : '未配置')}>
             {binding.modelId ? (boundProvider?.name || '已选择') : '未配置'}
           </span>
         </div>

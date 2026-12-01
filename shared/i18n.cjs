@@ -190,7 +190,7 @@ const MESSAGES = {
     'settings.general.ffmpegTitle': 'FFmpeg 本地合成引擎',
     'settings.general.ffmpegOk': '已检测到可用引擎',
     'settings.general.ffmpegMissing': '未检测到 FFmpeg',
-    'settings.general.pickFfmpeg': '选择 ffmpeg.exe',
+    'settings.general.pickFfmpeg': '选择 FFmpeg 可执行文件',
     'settings.general.onboarding': '入门弹窗',
     'settings.general.onboardingDesc': '重新选择工作台模式',
     'settings.general.reopenOnboarding': '重看入门弹窗',

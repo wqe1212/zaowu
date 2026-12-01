@@ -32,11 +32,18 @@ function buildModelCandidateUrls(baseUrl) {
     return [rawTrimmed];
   }
   const clean = stripKnownEndpointSuffix(rawTrimmed) || rawTrimmed;
+  if (/generativelanguage\.googleapis\.com/i.test(clean)) {
+    const geminiBase = clean
+      .replace(/\/v1beta\/openai\/?$/i, '')
+      .replace(/\/openai\/?$/i, '')
+      .replace(/\/+$/, '');
+    if (/\/v1beta$/i.test(geminiBase)) {
+      return [`${geminiBase}/models`, `${geminiBase}/openai/models`];
+    }
+    return [`${geminiBase}/v1beta/models`, `${geminiBase}/v1beta/openai/models`];
+  }
   if (/\/v\d+(?:alpha\d*|beta\d*)?$/i.test(clean) || /\/api\/v\d+$/i.test(clean)) {
     return [`${clean}/models`];
-  }
-  if (/generativelanguage\.googleapis\.com/i.test(clean)) {
-    return [`${clean}/v1beta/models`, `${clean}/v1beta/openai/models`];
   }
   return [`${clean}/v1/models`, `${clean}/models`];
 }

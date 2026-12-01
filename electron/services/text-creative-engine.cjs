@@ -825,7 +825,7 @@ async function renderHtmlAnimationToMp4({
   html,
   outMp4Path,
   durationSec = 6,
-  fps = 15,
+  fps = 24,
   width = 1920,
   height = 1080,
   ffmpegPath,

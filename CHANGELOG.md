@@ -38,8 +38,8 @@
 - 隔离 `--user-data-dir` 真机冒烟：无限画布右键下载、真实落盘字节与魔数校验、全屏/资产库入口、英文界面与设置页版本/离线翻译状态均已取证，0 console error、0 pageerror。
 
 ### 安装与校验（Windows x64）
-- **标准安装向导版（NSIS）**：`造物-ZaoWu-0.0.1-x64-Setup.exe`
-- **免安装便携版（Portable）**：`造物-ZaoWu-0.0.1-x64-Portable.exe`
+- **标准安装向导版（NSIS）**：`ZaoWu-0.0.1-x64-Setup.exe`
+- **免安装便携版（Portable）**：`ZaoWu-0.0.1-x64-Portable.exe`
 - 下载后请使用随版 `SHA256SUMS.txt` 核对安装包完整性。
 - **Windows SmartScreen 提示**：本开源 MVP 版本尚未购买商业 EV 代码签名证书，首次运行若出现「Windows 已保护你的电脑」，点击 **「更多信息」→「仍要运行」** 即可正常启动。
 

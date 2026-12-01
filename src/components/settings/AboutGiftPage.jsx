@@ -9,7 +9,7 @@ export default function AboutGiftPage({ appState, onStateChange }) {
   return (
     <div>
       <h3>共创码与开源</h3>
-      <div className="sub">造物 ZaoWu {appState?.appVersion || '0.1.0'} · Apache-2.0</div>
+      <div className="sub">造物 ZaoWu {appState?.appVersion || '0.0.1'} · Apache-2.0</div>
 
       <div className="zw-box soft u-flex u-g14 u-ac">
         <BrandTile size={44} />
@@ -27,12 +27,20 @@ export default function AboutGiftPage({ appState, onStateChange }) {
           <ZwIcon name="external-link" size={13} />
           <span>打开 GitHub 仓库</span>
         </button>
+        <button
+          type="button"
+          className="zw-btn sm ghost"
+          onClick={() => window.zaowuAPI?.openExternal?.('https://github.com/wqe1212/zaowu/releases/latest')}
+        >
+          <ZwIcon name="refresh-cw" size={13} />
+          <span>检查更新</span>
+        </button>
       </div>
 
       <h4><ZwIcon name="ticket" size={15} />公益共创码</h4>
       <div className="zw-box">
         <div className="zw-note u-mb8">
-          共创码只用来解锁更多精选进阶拆片与垂直场景模板合集；离线校验，不上传任何信息。
+          共创码只是公益影像档案馆的邀请标记，用来领取后续公益模板内容；它不解锁任何付费功能，核心画布、无限镜头、SOP 与成片导出始终免费。
         </div>
 
         {appState?.giftCode?.verified ? (

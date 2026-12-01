@@ -147,7 +147,7 @@ function formatVttTime(sec) {
   return formatSrtTime(sec).replace(',', '.');
 }
 
-function buildAlignedSubtitles(shots, voiceTracks, endingLine = '') {
+function buildAlignedSubtitles(shots, voiceTracks, endingLine = '', totalDurationSec = 0) {
   const vtt = ['WEBVTT', ''];
   const srt = [];
   let cursor = 0;
@@ -156,8 +156,15 @@ function buildAlignedSubtitles(shots, voiceTracks, endingLine = '') {
   shots.forEach((rawShot, i) => {
     const shot = normalizeShot(rawShot, i, shots.length);
     const track = voiceTracks[i];
-    const dur = Math.max(Number(shot?.durationSec) || 4, Number(track?.durationSec) ? Number(track.durationSec) + 0.35 : 4);
-    const text = String(shot?.subtitle || shot?.narration || track?.text || '').trim();
+    let dur = Math.max(Number(shot?.durationSec) || 4, Number(track?.durationSec) ? Number(track.durationSec) + 0.35 : 4);
+    if (totalDurationSec > 0) {
+      dur = Math.min(dur, Math.max(0, totalDurationSec - cursor));
+    }
+    if (dur <= 0.08) return;
+    const text = String(shot?.subtitle || shot?.narration || track?.text || '')
+      .replace(/\\n/g, '\n')
+      .replace(/\r\n/g, '\n')
+      .trim();
     if (text) {
       vtt.push(String(idx));
       vtt.push(`${formatVttTime(cursor)} --> ${formatVttTime(cursor + dur)}`);
@@ -247,6 +254,25 @@ function probeHasAudioStream(ffprobePath, filePath) {
           return;
         }
         resolve(Boolean(String(stdout || '').trim()));
+      },
+    );
+  });
+}
+
+function probeDurationSec(ffprobePath, filePath) {
+  if (!ffprobePath || !filePath || !fs.existsSync(filePath)) return Promise.resolve(0);
+  return new Promise((resolve) => {
+    execFile(
+      ffprobePath,
+      ['-v', 'error', '-show_entries', 'format=duration', '-of', 'default=nw=1:nk=1', filePath],
+      { windowsHide: true, timeout: 8000 },
+      (err, stdout) => {
+        if (err) {
+          resolve(0);
+          return;
+        }
+        const value = Number(String(stdout || '').trim());
+        resolve(Number.isFinite(value) && value > 0 ? value : 0);
       },
     );
   });
@@ -405,7 +431,7 @@ async function composeFilm({
       '-map', keepNativeAudio ? '0:a:0' : '1:a:0',
       '-vf', videoFilter,
       '-af', `aresample=44100,aformat=channel_layouts=stereo,apad,afade=t=in:ss=0:d=0.04,afade=t=out:st=${Math.max(0.2, dur - 0.1).toFixed(2)}:d=0.08`,
-      '-c:v', 'libx264', '-preset', 'veryfast', '-pix_fmt', 'yuv420p',
+      '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '18', '-maxrate', '10M', '-bufsize', '20M', '-pix_fmt', 'yuv420p',
       '-c:a', 'aac', '-b:a', '128k',
       '-shortest',
       segPath,
@@ -438,7 +464,8 @@ async function composeFilm({
   if (effSignal?.aborted) throw createAbortError();
 
   // 3. 写入字幕文件；按 audioMode 控制默认是否硬烧字幕（无旁白动效片默认不强制遮挡底部排版）
-  const subs = buildAlignedSubtitles(alignedShots, voiceTracks, endingLine);
+  const rawMergedDurationSec = await probeDurationSec(resolvedFfprobe, rawMerged);
+  const subs = buildAlignedSubtitles(alignedShots, voiceTracks, endingLine, rawMergedDurationSec);
   const vttPath = path.join(outDir, 'subtitles.zh.vtt');
   const srtPath = path.join(outDir, 'subtitles.zh.srt');
   fs.writeFileSync(vttPath, subs.vttText, 'utf8');
@@ -476,7 +503,7 @@ async function composeFilm({
         '-map', '0:v',
         '-map', '[aout]',
         ...(shouldBurnSub
-          ? ['-vf', "subtitles=subtitles.zh.srt:force_style='FontName=Microsoft YaHei,FontSize=20,PrimaryColour=&H00FFFFFF,OutlineColour=&H00111111,Outline=1.5,MarginV=28'", '-c:v', 'libx264', '-preset', 'veryfast', '-pix_fmt', 'yuv420p']
+          ? ['-vf', "subtitles=subtitles.zh.srt:force_style='FontName=Microsoft YaHei,FontSize=20,PrimaryColour=&H00FFFFFF,OutlineColour=&H00111111,Outline=1.5,MarginV=28'", '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '18', '-maxrate', '10M', '-bufsize', '20M', '-pix_fmt', 'yuv420p']
           : ['-c:v', 'copy']),
         '-c:a', 'aac', '-b:a', '192k',
         '-shortest',
@@ -493,7 +520,7 @@ async function composeFilm({
           [
             '-y', '-i', 'merged-raw.mp4',
             '-vf', "subtitles=subtitles.zh.srt:force_style='FontName=Microsoft YaHei,FontSize=20,PrimaryColour=&H00FFFFFF,OutlineColour=&H00111111,Outline=1.5,MarginV=28'",
-            '-c:v', 'libx264', '-preset', 'veryfast', '-pix_fmt', 'yuv420p',
+            '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '18', '-maxrate', '10M', '-bufsize', '20M', '-pix_fmt', 'yuv420p',
             '-c:a', 'copy',
             '-movflags', '+faststart',
             path.basename(finalMp4),
@@ -512,7 +539,7 @@ async function composeFilm({
       [
         '-y', '-i', 'merged-raw.mp4',
         '-vf', "subtitles=subtitles.zh.srt:force_style='FontName=Microsoft YaHei,FontSize=20,PrimaryColour=&H00FFFFFF,OutlineColour=&H00111111,Outline=1.5,MarginV=28'",
-        '-c:v', 'libx264', '-preset', 'veryfast', '-pix_fmt', 'yuv420p',
+        '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '18', '-maxrate', '10M', '-bufsize', '20M', '-pix_fmt', 'yuv420p',
         '-c:a', 'copy',
         '-movflags', '+faststart',
         path.basename(finalMp4),
@@ -539,6 +566,11 @@ async function composeFilm({
     'utf8',
   );
 
+  const probedDurationSec = await probeDurationSec(resolvedFfprobe, finalMp4);
+  const actualDurationSec = probedDurationSec > 0
+    ? Number(probedDurationSec.toFixed(2))
+    : subs.totalDurationSec;
+
   return {
     ok: true,
     mp4Path: finalMp4,
@@ -546,7 +578,8 @@ async function composeFilm({
     srtPath,
     callSheetPath,
     vttText: subs.vttText,
-    totalDurationSec: subs.totalDurationSec,
+    totalDurationSec: actualDurationSec,
+    plannedDurationSec: subs.totalDurationSec,
     width,
     height,
     audioMode: effectiveAudioMode,
@@ -559,5 +592,6 @@ module.exports = {
   resolveAudioMode,
   buildAlignedSubtitles,
   buildCallSheetHtml,
+  probeDurationSec,
   composeFilm,
 };
