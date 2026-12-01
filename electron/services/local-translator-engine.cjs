@@ -90,7 +90,14 @@ function resolvePackDir({ userDataDir = '', packDirOverride = '', env = process.
   return path.join(path.resolve(String(userDataDir)), 'models', 'local-translator', 'en-zh-hans');
 }
 
-function defaultResolveFetch() {
+const DOWNLOAD_REQUEST_HEADERS = {
+  'User-Agent': 'ZaoWu-Studio/1.0',
+  Accept: '*/*',
+};
+const MAX_CHANNEL_RETRIES = 2;
+const RETRY_BASE_DELAY_MS = 250;
+
+function resolveElectronNetFetch() {
   try {
     const electron = require('electron');
     if (electron?.net && typeof electron.net.fetch === 'function') {
@@ -99,9 +106,70 @@ function defaultResolveFetch() {
       }
     }
   } catch {
-    // 非 Electron 环境（如 node --test）自动回退全局 fetch
+    // 非 Electron 环境（如 node --test）自动跳过
   }
-  return globalThis.fetch;
+  return null;
+}
+
+function defaultResolveFetch() {
+  return resolveElectronNetFetch() || globalThis.fetch;
+}
+
+function resolveDownloadFetchPair({
+  fetchImpl = null,
+  fallbackFetchImpl = null,
+  electronFetchResolver = resolveElectronNetFetch,
+} = {}) {
+  if (typeof fetchImpl === 'function') {
+    return {
+      primaryFetch: fetchImpl,
+      fallbackFetch: typeof fallbackFetchImpl === 'function' && fallbackFetchImpl !== fetchImpl
+        ? fallbackFetchImpl
+        : null,
+    };
+  }
+  const electronFetch = typeof electronFetchResolver === 'function' ? electronFetchResolver() : null;
+  const globalFetch = typeof globalThis.fetch === 'function' ? globalThis.fetch : null;
+  if (electronFetch && globalFetch) {
+    return { primaryFetch: electronFetch, fallbackFetch: globalFetch };
+  }
+  return {
+    primaryFetch: electronFetch || globalFetch || null,
+    fallbackFetch: typeof fallbackFetchImpl === 'function' ? fallbackFetchImpl : null,
+  };
+}
+
+function abortableSleep(ms, abortSignal) {
+  if (abortSignal?.aborted) return Promise.reject(createAbortError());
+  const waitMs = Math.max(0, Number(ms) || 0);
+  if (!waitMs) return Promise.resolve();
+  return new Promise((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(createAbortError());
+    };
+    const timer = setTimeout(() => {
+      if (abortSignal) {
+        try { abortSignal.removeEventListener('abort', onAbort); } catch {}
+      }
+      resolve();
+    }, waitMs);
+    if (abortSignal) {
+      abortSignal.addEventListener('abort', onAbort, { once: true });
+    }
+  });
+}
+
+function isChannelRetryableDownloadError(err, httpStatus = 0) {
+  const status = Number(httpStatus || err?.httpStatus || 0);
+  if (status === 406 || status === 403 || status === 408 || status === 429 || status >= 500) {
+    return true;
+  }
+  if (!err || err.code === 'SHA256_MISMATCH') return false;
+  if (err.code === 'STALL_TIMEOUT') return true;
+  const msg = String(err.message || '');
+  if (/HTTP\s+(406|403|408|429|5\d\d)\b/.test(msg)) return true;
+  return err.name === 'TypeError' || /fetch|network|timeout|ECONN|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|socket|reset/i.test(msg);
 }
 
 function createAbortError(msg = '已取消') {
@@ -182,6 +250,8 @@ function createLocalTranslatorEngine({
   packDirOverride = '',
   filesSpec = PACK_FILES,
   fetchImpl = null,
+  fallbackFetchImpl = null,
+  retryBaseDelayMs = RETRY_BASE_DELAY_MS,
   zstdDecompress = zlib.zstdDecompressSync,
   workerFactory = defaultWorkerFactory,
   stallTimeoutMs = STALL_TIMEOUT_MS,
@@ -301,8 +371,8 @@ function createLocalTranslatorEngine({
     }
   }
 
-  function getActiveFetch() {
-    return typeof fetchImpl === 'function' ? fetchImpl : defaultResolveFetch();
+  function getActiveFetchPair() {
+    return resolveDownloadFetchPair({ fetchImpl, fallbackFetchImpl });
   }
 
   async function downloadSingleFile(fileSpec, packDir, { baseDownloaded, totalBytes, abortSignal }) {
@@ -329,116 +399,146 @@ function createLocalTranslatorEngine({
       } catch {}
     }
 
-    const fetchFn = getActiveFetch();
-    if (typeof fetchFn !== 'function') {
+    const { primaryFetch, fallbackFetch } = getActiveFetchPair();
+    if (typeof primaryFetch !== 'function') {
       throw new Error('当前运行时不支持网络 fetch');
     }
 
     const urls = Array.isArray(fileSpec.urls) ? fileSpec.urls.filter(Boolean) : [];
+    const hasDualChannel = Boolean(fallbackFetch && fallbackFetch !== primaryFetch);
+    const fetchChain = hasDualChannel
+      ? [primaryFetch, fallbackFetch, fallbackFetch]
+      : [primaryFetch, primaryFetch, primaryFetch];
+    const baseDelay = Math.max(0, Number(retryBaseDelayMs) || 0);
     let lastAttemptErr = null;
 
-    for (const url of urls) {
-      if (abortSignal.aborted) throw createAbortError();
-      let fileDownloaded = 0;
-      let lastEmitAt = 0;
-      try {
-        const res = await readWithStallTimeout(
-          fetchFn(url, { method: 'GET', signal: abortSignal }),
-          stallTimeoutMs,
-          abortSignal,
-        );
-        if (!res || !res.ok) {
-          throw new Error(`HTTP ${res?.status || 0} (${url})`);
-        }
+    // 多镜像源 + 单通道时先逐源快速尝试（避免坏镜像耗尽重试延时），全源失败后再对每个源执行最多 2 次短退避重试
+    const passes = !hasDualChannel && urls.length > 1
+      ? [
+          ...urls.map((u) => ({ url: u, maxAttempts: 1 })),
+          ...urls.map((u) => ({ url: u, maxAttempts: MAX_CHANNEL_RETRIES })),
+        ]
+      : urls.map((u) => ({ url: u, maxAttempts: 1 + MAX_CHANNEL_RETRIES }));
 
-        const headerLen = Number(res.headers?.get?.('content-length') || 0);
-        const fileExpectedLen = headerLen > 0 ? headerLen : expectedRawSize;
-        const effectiveTotal = Math.max(totalBytes, baseDownloaded + fileExpectedLen);
-
-        const hash = crypto.createHash('sha256');
-        const ws = fs.createWriteStream(partPath);
-        try {
-          if (res.body && typeof res.body.getReader === 'function') {
-            const reader = res.body.getReader();
-            for (;;) {
-              const { done, value } = await readWithStallTimeout(reader.read(), stallTimeoutMs, abortSignal);
-              if (done) break;
-              if (!value || value.byteLength === 0) continue;
-              const chunkBuf = Buffer.from(value.buffer, value.byteOffset, value.byteLength);
-              hash.update(chunkBuf);
-              if (!ws.write(chunkBuf)) {
-                await new Promise((r) => ws.once('drain', r));
-              }
-              fileDownloaded += chunkBuf.byteLength;
-              const now = Date.now();
-              if (now - lastEmitAt >= 90) {
-                lastEmitAt = now;
-                const dlTotal = baseDownloaded + fileDownloaded;
-                const pct = effectiveTotal > 0 ? Math.min(99, Math.round((dlTotal / effectiveTotal) * 100)) : 0;
-                emitProgress({
-                  status: 'downloading',
-                  percent: pct,
-                  downloadedBytes: dlTotal,
-                  totalBytes: effectiveTotal,
-                  currentFile: fileSpec.name,
-                  error: '',
-                });
-              }
-            }
-          } else if (typeof res.arrayBuffer === 'function') {
-            const ab = await readWithStallTimeout(res.arrayBuffer(), stallTimeoutMs, abortSignal);
-            const fullBuf = Buffer.from(ab);
-            hash.update(fullBuf);
-            ws.write(fullBuf);
-            fileDownloaded = fullBuf.byteLength;
-          } else {
-            throw new Error('响应流不可读');
-          }
-          await new Promise((resolve, reject) => {
-            ws.on('error', reject);
-            ws.end(resolve);
-          });
-        } catch (streamErr) {
-          try { ws.destroy(); } catch {}
-          throw streamErr;
-        }
-
+    for (const pass of passes) {
+      const { url, maxAttempts } = pass;
+      for (let attemptIdx = 0; attemptIdx < maxAttempts; attemptIdx += 1) {
         if (abortSignal.aborted) throw createAbortError();
-
-        const actualSha = hash.digest('hex').toLowerCase();
-        if (fileSpec.sha256 && actualSha !== String(fileSpec.sha256).toLowerCase()) {
-          throw new Error(`文件 ${fileSpec.name} SHA-256 校验不匹配（期望 ${fileSpec.sha256.slice(0, 12)}…，实际 ${actualSha.slice(0, 12)}…）`);
-        }
-
-        if (fileSpec.zstd) {
-          if (typeof zstdDecompress !== 'function') {
-            throw new Error('当前 Node 运行时不支持 zstdDecompressSync');
+        const activeFetch = fetchChain[Math.min(attemptIdx, fetchChain.length - 1)] || primaryFetch;
+        let fileDownloaded = 0;
+        let lastEmitAt = 0;
+        try {
+          const res = await readWithStallTimeout(
+            activeFetch(url, {
+              method: 'GET',
+              headers: { ...DOWNLOAD_REQUEST_HEADERS },
+              signal: abortSignal,
+            }),
+            stallTimeoutMs,
+            abortSignal,
+          );
+          if (!res || !res.ok) {
+            const httpErr = new Error(`HTTP ${res?.status || 0} (${url})`);
+            httpErr.httpStatus = Number(res?.status || 0);
+            throw httpErr;
           }
-          const compressedBuf = fs.readFileSync(partPath);
-          const decompressedBuf = Buffer.from(zstdDecompress(compressedBuf));
-          fs.writeFileSync(unpackPartPath, decompressedBuf);
-          fs.renameSync(unpackPartPath, targetPath);
-          try { fs.unlinkSync(partPath); } catch {}
-        } else {
-          fs.renameSync(partPath, targetPath);
-        }
 
-        const dlTotal = baseDownloaded + (fileExpectedLen || fileDownloaded);
-        const pct = effectiveTotal > 0 ? Math.min(99, Math.round((dlTotal / effectiveTotal) * 100)) : 0;
-        emitProgress({
-          status: 'downloading',
-          percent: pct,
-          downloadedBytes: dlTotal,
-          totalBytes: effectiveTotal,
-          currentFile: fileSpec.name,
-          error: '',
-        });
-        return fileExpectedLen || fileDownloaded;
-      } catch (err) {
-        try { if (fs.existsSync(partPath)) fs.unlinkSync(partPath); } catch {}
-        try { if (fs.existsSync(unpackPartPath)) fs.unlinkSync(unpackPartPath); } catch {}
-        if (isAbortError(err)) throw createAbortError();
-        lastAttemptErr = err;
+          const headerLen = Number(res.headers?.get?.('content-length') || 0);
+          const fileExpectedLen = headerLen > 0 ? headerLen : expectedRawSize;
+          const effectiveTotal = Math.max(totalBytes, baseDownloaded + fileExpectedLen);
+
+          const hash = crypto.createHash('sha256');
+          const ws = fs.createWriteStream(partPath);
+          try {
+            if (res.body && typeof res.body.getReader === 'function') {
+              const reader = res.body.getReader();
+              for (;;) {
+                const { done, value } = await readWithStallTimeout(reader.read(), stallTimeoutMs, abortSignal);
+                if (done) break;
+                if (!value || value.byteLength === 0) continue;
+                const chunkBuf = Buffer.from(value.buffer, value.byteOffset, value.byteLength);
+                hash.update(chunkBuf);
+                if (!ws.write(chunkBuf)) {
+                  await new Promise((r) => ws.once('drain', r));
+                }
+                fileDownloaded += chunkBuf.byteLength;
+                const now = Date.now();
+                if (now - lastEmitAt >= 90) {
+                  lastEmitAt = now;
+                  const dlTotal = baseDownloaded + fileDownloaded;
+                  const pct = effectiveTotal > 0 ? Math.min(99, Math.round((dlTotal / effectiveTotal) * 100)) : 0;
+                  emitProgress({
+                    status: 'downloading',
+                    percent: pct,
+                    downloadedBytes: dlTotal,
+                    totalBytes: effectiveTotal,
+                    currentFile: fileSpec.name,
+                    error: '',
+                  });
+                }
+              }
+            } else if (typeof res.arrayBuffer === 'function') {
+              const ab = await readWithStallTimeout(res.arrayBuffer(), stallTimeoutMs, abortSignal);
+              const fullBuf = Buffer.from(ab);
+              hash.update(fullBuf);
+              ws.write(fullBuf);
+              fileDownloaded = fullBuf.byteLength;
+            } else {
+              throw new Error('响应流不可读');
+            }
+            await new Promise((resolve, reject) => {
+              ws.on('error', reject);
+              ws.end(resolve);
+            });
+          } catch (streamErr) {
+            try { ws.destroy(); } catch {}
+            throw streamErr;
+          }
+
+          if (abortSignal.aborted) throw createAbortError();
+
+          const actualSha = hash.digest('hex').toLowerCase();
+          if (fileSpec.sha256 && actualSha !== String(fileSpec.sha256).toLowerCase()) {
+            const shaErr = new Error(`文件 ${fileSpec.name} SHA-256 校验不匹配（期望 ${fileSpec.sha256.slice(0, 12)}…，实际 ${actualSha.slice(0, 12)}…）`);
+            shaErr.code = 'SHA256_MISMATCH';
+            throw shaErr;
+          }
+
+          if (fileSpec.zstd) {
+            if (typeof zstdDecompress !== 'function') {
+              throw new Error('当前 Node 运行时不支持 zstdDecompressSync');
+            }
+            const compressedBuf = fs.readFileSync(partPath);
+            const decompressedBuf = Buffer.from(zstdDecompress(compressedBuf));
+            fs.writeFileSync(unpackPartPath, decompressedBuf);
+            fs.renameSync(unpackPartPath, targetPath);
+            try { fs.unlinkSync(partPath); } catch {}
+          } else {
+            fs.renameSync(partPath, targetPath);
+          }
+
+          const dlTotal = baseDownloaded + (fileExpectedLen || fileDownloaded);
+          const pct = effectiveTotal > 0 ? Math.min(99, Math.round((dlTotal / effectiveTotal) * 100)) : 0;
+          emitProgress({
+            status: 'downloading',
+            percent: pct,
+            downloadedBytes: dlTotal,
+            totalBytes: effectiveTotal,
+            currentFile: fileSpec.name,
+            error: '',
+          });
+          return fileExpectedLen || fileDownloaded;
+        } catch (err) {
+          try { if (fs.existsSync(partPath)) fs.unlinkSync(partPath); } catch {}
+          try { if (fs.existsSync(unpackPartPath)) fs.unlinkSync(unpackPartPath); } catch {}
+          if (isAbortError(err)) throw createAbortError();
+          lastAttemptErr = err;
+          if (attemptIdx + 1 < maxAttempts && isChannelRetryableDownloadError(err)) {
+            await abortableSleep(baseDelay * (attemptIdx + 1), abortSignal);
+            continue;
+          }
+          break;
+        }
       }
     }
 
@@ -750,8 +850,11 @@ function createLocalTranslatorEngine({
 module.exports = {
   PACK_FILES,
   STALL_TIMEOUT_MS,
+  DOWNLOAD_REQUEST_HEADERS,
+  MAX_CHANNEL_RETRIES,
   DEFAULT_TOTAL_DOWNLOAD_BYTES,
   DEFAULT_DISK_BYTES,
   resolvePackDir,
+  resolveDownloadFetchPair,
   createLocalTranslatorEngine,
 };

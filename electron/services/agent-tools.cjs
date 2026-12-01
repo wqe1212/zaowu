@@ -22,6 +22,7 @@ const ttsEngine = require('./tts-engine.cjs');
 const ffmpegComposer = require('./ffmpeg-composer.cjs');
 const bgmSynth = require('./bgm-synth.cjs');
 const mediaCapabilities = require('../../shared/media-capabilities.cjs');
+const { TOOL_CATEGORY_LABELS, getToolDisplayLabel } = require('../../shared/agent-tool-labels.cjs');
 
 const VALID_IMAGE_PURPOSES = new Set(['style_option', 'storyboard', 'poster', 'probe']);
 
@@ -60,27 +61,258 @@ function isPathInside(baseDir, targetPath) {
 
 /** 严格只读 Shell 白名单：整条命令禁止包含连接符、管道、重定向、命令替换及换行 */
 const SHELL_META_CHAR_RE = /(&&|\|\||[;|&`<>$\r\n])/;
-const READONLY_SHELL_PATTERNS = [
-  /^dir(?:\s+(?:\/[a-zA-Z0-9:-]+|[a-zA-Z0-9_.:/\\ -]+))*$/i,
-  /^ls(?:\s+(?:-[a-zA-Z0-9]+|[a-zA-Z0-9_.:/\\ -]+))*$/,
-  /^lsblk(?:\s+(?:-[a-zA-Z0-9]+|[a-zA-Z0-9_.:/-]+))*$/,
-  /^git\s+status(?:\s+(?:-s|-b|-u[a-z]*|--short|--branch|--porcelain))*$/,
-  /^git\s+log(?:\s+(?:--oneline|--stat|--decorate|--graph|-n\s*\d+|-\d+|[a-zA-Z0-9_./:-]+))*$/,
-  /^node\s+(?:-v|--version)$/,
-  /^python\s+(?:-V|--version)$/,
-  /^ffmpeg\s+-version$/i,
-  /^ffprobe(?:\s+(?:-[a-zA-Z0-9_]+|[a-zA-Z0-9_.:/\\ =-]+))*$/i,
-];
+
+function tokenizeShellArgs(rawCommand = '') {
+  const cmd = String(rawCommand || '');
+  const tokens = [];
+  let current = '';
+  let quote = '';
+  let hasToken = false;
+  for (let i = 0; i < cmd.length; i += 1) {
+    const ch = cmd[i];
+    if (quote) {
+      if (ch === quote) {
+        quote = '';
+      } else {
+        current += ch;
+      }
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      hasToken = true;
+      continue;
+    }
+    if (/\s/.test(ch)) {
+      if (hasToken) {
+        tokens.push(current);
+        current = '';
+        hasToken = false;
+      }
+      continue;
+    }
+    current += ch;
+    hasToken = true;
+  }
+  if (quote) return null;
+  if (hasToken) tokens.push(current);
+  return tokens;
+}
+
+function containsUnsafePathSyntax(raw = '') {
+  const s = String(raw || '').trim();
+  if (!s) return true;
+  if (s === '..' || /(?:^|[\/\\=:])\.\.(?:[\/\\]|$)/.test(s)) return true;
+  if (/^~|(?:^|[\/\\=])~(?:[\/\\]|$)/.test(s)) return true;
+  if (/%[^%]+%/.test(s)) return true;
+  if (/^(?:\\\\|\/\/)/.test(s)) return true;
+  if (/^(?:file|https?|ftp|rtsp|rtmp|concat|subfile|lavfi):/i.test(s)) return true;
+  return false;
+}
+
+function isForbiddenSystemOrRootPath(rawPath = '') {
+  const raw = String(rawPath || '').trim();
+  if (!raw) return true;
+  if (/^(?:\\\\|\/\/)/.test(raw)) return true;
+  const fwd = raw.replace(/\\/g, '/').replace(/\/+/g, '/');
+  const lower = fwd.toLowerCase().replace(/\/+$/, '');
+  if (!lower) return true;
+  if (/^[a-z]:$/i.test(lower) || /^\/+$/.test(fwd)) return true;
+  if (/^[a-z]:[^/\\]/i.test(fwd)) return true;
+  if (/^\/(?:etc|root|proc|sys|usr|bin|sbin|boot|dev|lib|lib64|opt|mnt|media|run|srv)(?:\/|$)/.test(lower)) {
+    return true;
+  }
+  if (/^[a-z]:\/(?:windows|program files(?: \(x86\))?|programdata|system volume information|recovery|\$recycle\.bin)(?:\/|$)/.test(lower)) {
+    return true;
+  }
+  // 禁止直接枚举系统级 home 或用户主目录根及一级子目录（如宽泛用户目录根）
+  if (/^(?:\/(?:home|users)|[a-z]:\/users)(?:\/[^/]+)?$/.test(lower)) {
+    return true;
+  }
+  return false;
+}
+
+function getManagedSandboxDirs(context = {}) {
+  const rawDirs = [context.workspaceDir, context.outputBaseDir]
+    .map((d) => String(d || '').trim())
+    .filter(Boolean);
+  const validDirs = [];
+  for (const dir of rawDirs) {
+    if (containsUnsafePathSyntax(dir) || isForbiddenSystemOrRootPath(dir)) continue;
+    const resolved = path.resolve(dir);
+    if (isForbiddenSystemOrRootPath(resolved)) continue;
+    if (!validDirs.includes(resolved)) validDirs.push(resolved);
+  }
+  return {
+    hasExplicitConfig: rawDirs.length > 0,
+    managedDirs: validDirs,
+  };
+}
+
+function isSafeSandboxPathArg(rawArg, context = {}) {
+  const raw = String(rawArg || '').trim();
+  if (containsUnsafePathSyntax(raw) || isForbiddenSystemOrRootPath(raw)) {
+    return false;
+  }
+  const { hasExplicitConfig, managedDirs } = getManagedSandboxDirs(context);
+  const isAbsInput = path.isAbsolute(raw) || /^[a-zA-Z]:[\\/]/.test(raw) || /^[\\/]/.test(raw);
+
+  if (hasExplicitConfig) {
+    if (managedDirs.length === 0) return false;
+    let baseCwd = managedDirs[0];
+    if (context.cwd) {
+      const resolvedCwd = path.resolve(String(context.cwd));
+      if (!isForbiddenSystemOrRootPath(resolvedCwd) && managedDirs.some((d) => isPathInside(d, resolvedCwd))) {
+        baseCwd = resolvedCwd;
+      } else {
+        return false;
+      }
+    }
+    const target = isAbsInput ? path.resolve(raw) : path.resolve(baseCwd, raw);
+    if (isForbiddenSystemOrRootPath(target)) return false;
+    return managedDirs.some((d) => isPathInside(d, target));
+  }
+
+  // 未显式传 outputBaseDir/workspaceDir 时（如纯静态/无上下文测试），绝不放行任何绝对路径，仅允许当前工作区内相对路径
+  if (isAbsInput) return false;
+  const fallbackBase = path.resolve(process.cwd());
+  const target = path.resolve(fallbackBase, raw);
+  if (isForbiddenSystemOrRootPath(target)) return false;
+  return isPathInside(fallbackBase, target);
+}
+
+const DIR_FLAG_RE = /^\/(?:[bcilnpqswx4]|a(?::?[-dhsral]+)?|o(?::?[-nesgd]+)?|t(?::?[caw])?)$/i;
+const LS_FLAG_RE = /^-(?:[a-zA-Z0-9]+|-(?:all|almost-all|human-readable|classify|reverse|time|size|recursive|directory|full-time|color(?:=[a-z]+)?))$/;
+const FFPROBE_NO_VALUE_FLAGS = new Set([
+  '-version',
+  '-hide_banner',
+  '-count_frames',
+  '-count_packets',
+  '-show_format',
+  '-show_streams',
+  '-show_frames',
+  '-show_packets',
+  '-show_error',
+  '-pretty',
+]);
+const FFPROBE_VALUE_FLAGS = new Set([
+  '-v',
+  '-loglevel',
+  '-select_streams',
+  '-show_entries',
+  '-of',
+  '-print_format',
+  '-f',
+  '-read_intervals',
+]);
 
 function isSafeReadOnlyCommand(rawCommand, context = {}) {
   const cmd = String(rawCommand || '').trim();
   if (!cmd || cmd.length > 300) return false;
   if (SHELL_META_CHAR_RE.test(cmd)) return false;
   if (/(?:^|[\s"'=])\.\.(?:[\s/\\]|$)/.test(cmd)) return false;
-  if (/(?:^|[\s"'])(?:\/etc\/|\/home\/|\/root\/|\/proc\/|\/sys\/|\/var\/|[a-z]:\\windows\\|[a-z]:\\users\\|~\/)/i.test(cmd)) return false;
-  if (/\bffprobe\b.*(?:-report\b|-o\b|--output\b)/i.test(cmd)) return false;
-  if (/\b(?:git\s+log\b.*--(?:output|exec|upload-pack)|--delete\b)/i.test(cmd)) return false;
-  return READONLY_SHELL_PATTERNS.some((re) => re.test(cmd));
+
+  const tokens = tokenizeShellArgs(cmd);
+  if (!tokens || tokens.length === 0) return false;
+  const exeRaw = tokens[0];
+  if (!exeRaw || /[\/\\]/.test(exeRaw)) return false;
+  const exe = exeRaw.toLowerCase().replace(/\.exe$/i, '');
+  const args = tokens.slice(1);
+
+  if (exe === 'node') {
+    return args.length === 1 && (args[0] === '-v' || args[0] === '--version');
+  }
+  if (exe === 'python') {
+    return args.length === 1 && (args[0] === '-V' || args[0] === '--version');
+  }
+  if (exe === 'ffmpeg') {
+    return args.length === 1 && args[0].toLowerCase() === '-version';
+  }
+  if (exe === 'lsblk') {
+    return args.every((a) => /^-[a-zA-Z0-9]+$/.test(a));
+  }
+  if (exe === 'git') {
+    const sub = String(args[0] || '');
+    const rest = args.slice(1);
+    if (sub === 'status') {
+      return rest.every((a) => /^(?:-s|-b|-u[a-z]*|--short|--branch|--porcelain)$/.test(a));
+    }
+    if (sub === 'log') {
+      for (let i = 0; i < rest.length; i += 1) {
+        const a = rest[i];
+        if (/^--(?:output|exec|upload-pack|ext-diff|textconv)|^--delete\b/i.test(a)) return false;
+        if (a === '-n') {
+          const next = rest[i + 1];
+          if (!next || !/^\d+$/.test(next)) return false;
+          i += 1;
+          continue;
+        }
+        if (/^(?:--oneline|--stat|--decorate|--graph|-\d+|--max-count=\d+)$/.test(a)) continue;
+        if (a === '--') continue;
+        if (a.startsWith('-')) return false;
+        if (/[\/\\.]/.test(a) || a.startsWith('~')) {
+          if (!isSafeSandboxPathArg(a, context)) return false;
+        } else if (!/^[a-zA-Z0-9_-]{1,64}$/.test(a)) {
+          return false;
+        }
+      }
+      return true;
+    }
+    return false;
+  }
+  if (exe === 'dir') {
+    for (const a of args) {
+      if (DIR_FLAG_RE.test(a)) continue;
+      if (a.startsWith('-')) return false;
+      if (!isSafeSandboxPathArg(a, context)) return false;
+    }
+    return true;
+  }
+  if (exe === 'ls') {
+    for (const a of args) {
+      if (LS_FLAG_RE.test(a)) continue;
+      if (a.startsWith('-')) return false;
+      if (!isSafeSandboxPathArg(a, context)) return false;
+    }
+    return true;
+  }
+  if (exe === 'ffprobe') {
+    if (args.length === 0) return false;
+    for (const a of args) {
+      if (/^(?:-report|-o|--output|-dump|-save)$/i.test(a) || /^(?:-o|--output)=/i.test(a)) {
+        return false;
+      }
+    }
+    for (let i = 0; i < args.length; i += 1) {
+      const a = args[i];
+      const lowerA = a.toLowerCase();
+      if (FFPROBE_NO_VALUE_FLAGS.has(lowerA)) continue;
+      if (FFPROBE_VALUE_FLAGS.has(lowerA)) {
+        const val = args[i + 1];
+        if (!val || val.startsWith('-') || containsUnsafePathSyntax(val) || /[\/\\]/.test(val)) {
+          return false;
+        }
+        i += 1;
+        continue;
+      }
+      if (lowerA === '-i') {
+        const inputPath = args[i + 1];
+        if (!inputPath || !isSafeSandboxPathArg(inputPath, context)) return false;
+        i += 1;
+        continue;
+      }
+      if (lowerA.startsWith('-i=')) {
+        const inputPath = a.slice(3);
+        if (!inputPath || !isSafeSandboxPathArg(inputPath, context)) return false;
+        continue;
+      }
+      if (a.startsWith('-')) return false;
+      if (!isSafeSandboxPathArg(a, context)) return false;
+    }
+    return true;
+  }
+
+  return false;
 }
 
 const PRIVATE_URL_RE = /^https?:\/\/(localhost|127\.|10\.|192\.168\.|169\.254\.|172\.(1[6-9]|2\d|3[01])\.|\[::1\]|0\.0\.0\.0)/i;
@@ -195,8 +427,13 @@ function classifyToolRisk(toolName, args = {}, context = {}) {
     if (/(rm\s+-rf|del\s+\/s|format\s+[a-z]:|rmdir\s+\/s|shutdown|reg\s+delete|remove-item.*-recurse|mkfs|dd\s+if=)/i.test(cmd)) {
       return { level: 'critical', reason: `检测到潜在高危破坏性系统命令：${cmd.slice(0, 120)}` };
     }
-    if (isSafeReadOnlyCommand(cmd, context)) {
-      return { level: 'safe', reason: '只读查询类命令行操作（已校验无命令拼接或重定向）' };
+    const rawCwd = String(args.cwd || context.cwd || '').trim();
+    if (rawCwd && !isSafeSandboxPathArg(rawCwd, context)) {
+      return { level: 'dangerous', reason: `将在受管工作区之外执行终端命令（cwd: ${rawCwd.slice(0, 100)}）` };
+    }
+    const shellCtx = rawCwd ? { ...context, cwd: rawCwd } : context;
+    if (isSafeReadOnlyCommand(cmd, shellCtx)) {
+      return { level: 'safe', reason: '受管目录内只读查询类命令行操作（已校验无路径越界或命令拼接）' };
     }
     return { level: 'dangerous', reason: `将在本机执行终端命令：${cmd.slice(0, 140)}` };
   }
@@ -916,6 +1153,10 @@ const AGENT_TOOLS_SCHEMA = [
         modelProviderId: { type: 'string' },
         prompt: { type: 'string' },
         cameraMove: { type: 'string' },
+        forceNewSubmit: {
+          type: 'boolean',
+          description: '仅在确认要放弃原上游任务并重新付费提交时设为 true；默认 false 会先续查已有 taskId，防止重复提交。',
+        },
       },
       required: ['nodeId'],
     },
@@ -1452,38 +1693,6 @@ const M2_NEW_TOOL_NAMES = new Set([
   'get_workflow_run_status',
   'read_workflow_run_outputs',
 ]);
-
-const TOOL_CATEGORY_LABELS = {
-  ask_user_choices: '动态澄清问答卡',
-  present_production_plan: '拍摄制作计划确认卡',
-  save_sop: '保存团队 SOP 表单',
-  publish_plan_steps: '任务规划',
-  inspect_workspace: '工作区盘点',
-  read_external_context: '外部资料抓取',
-  design_or_patch_sop: 'SOP 蓝图设计',
-  patch_workflow_nodes: '专家画布增量修改',
-  create_blank_sop: '新建 SOP',
-  render_text_creative_video: '大模型代码动效渲染',
-  record_web_video: '网页自动化录屏',
-  render_poster_png: '海报渲染导出',
-  execute_workflow_run: '工作流执行调度',
-  install_or_create_extension: '热扩展管理',
-  workspace_file_write: '沙盒与源码写入',
-  run_shell_command: '命令行工具',
-  infinite_list_boards_and_nodes: '无限画布盘点',
-  infinite_add_node: '无限画布建卡',
-  infinite_update_node: '无限画布改卡',
-  infinite_delete_node: '无限画布删卡',
-  infinite_connect_nodes: '无限画布连线',
-  infinite_generate_node: '无限画布生成',
-  infinite_read_node_result: '无限画布读产物',
-  get_workflow_run_status: '运行进度监控',
-  read_workflow_run_outputs: '节点产出全量读取',
-  generate_media: '模型生图/生视频直出',
-  synthesize_procedural_bgm: '程序化卡点 BGM 合成',
-  capture_app_screen_recording: '真实界面自动录屏与缩放聚焦',
-  compose_final_video_from_assets: '多轨音频与 FFmpeg 1080P 成片合成',
-};
 
 function getAgentToolsCatalog(permissionMode = 'auto', context = {}) {
   const ctxObj = typeof context === 'string' ? { chatMode: context } : (context || {});
@@ -2679,6 +2888,36 @@ function createAgentToolExecutor({
       };
     }
 
+    const summarizeInfiniteBoardForModel = (board) => {
+      if (!board || typeof board !== 'object') return null;
+      const nodes = Array.isArray(board.nodes) ? board.nodes : [];
+      const edges = Array.isArray(board.edges) ? board.edges : [];
+      return {
+        id: board.id || 'default-board',
+        title: board.title || '',
+        nodeCount: nodes.length,
+        edgeCount: edges.length,
+        nodes: nodes.map((n) => ({
+          id: n.id,
+          type: n.type,
+          title: n.data?.title || '',
+          status: n.data?.status || (n.data?.isBusy ? 'running' : 'idle'),
+          ratio: n.data?.ratio || '',
+          ...(Number(n.data?.actualWidth) > 0 && Number(n.data?.actualHeight) > 0
+            ? { actualWidth: Number(n.data.actualWidth), actualHeight: Number(n.data.actualHeight) }
+            : {}),
+          ...(n.data?.imagePath ? { imagePath: n.data.imagePath } : {}),
+          ...(n.data?.videoPath ? { videoPath: n.data.videoPath } : {}),
+        })),
+        edges: edges.map((e) => ({
+          id: e.id,
+          source: e.source,
+          target: e.target,
+          ...(e.label ? { label: e.label } : {}),
+        })),
+      };
+    };
+
     if (toolName === 'infinite_list_boards_and_nodes') {
       const env = await requireBus(toolName).dispatch('infinite.listBoards', {
         boardId: args.boardId || '',
@@ -2687,7 +2926,10 @@ function createAgentToolExecutor({
       const nodeCount = Array.isArray(data.activeBoard?.nodes) ? data.activeBoard.nodes.length : 0;
       return {
         summary: `已读取无限画布 ${Array.isArray(data.boards) ? data.boards.length : 0} 张（当前画布节点 ${nodeCount} 个）`,
-        data,
+        data: {
+          boards: Array.isArray(data.boards) ? data.boards : [],
+          activeBoard: summarizeInfiniteBoardForModel(data.activeBoard),
+        },
       };
     }
 
@@ -2702,7 +2944,20 @@ function createAgentToolExecutor({
       emitInfiniteFocus(targetBoardId, added?.id || '', added?.data?.title || added?.id || '新节点', '新增画布卡片', bTitle);
       return {
         summary: `已在无限画布新增卡片「${added?.data?.title || added?.id || '节点'}」`,
-        data: env?.data || { ok: true },
+        data: {
+          ok: true,
+          boardId: env?.data?.boardId || targetBoardId,
+          nodeId: added?.id || '',
+          type: added?.type || '',
+          title: added?.data?.title || '',
+          position: added?.position || null,
+          node: added ? {
+            id: added.id || '',
+            type: added.type || '',
+            title: added.data?.title || '',
+            position: added.position || null,
+          } : null,
+        },
       };
     }
 
@@ -2717,7 +2972,13 @@ function createAgentToolExecutor({
       emitInfiniteFocus(targetBoardId, args.nodeId, args.patch?.title || env?.data?.node?.data?.title || args.nodeId, '更新卡片配置/画面', bTitle);
       return {
         summary: `已更新无限画布节点「${args.nodeId}」`,
-        data: env?.data || { ok: true },
+        data: {
+          ok: true,
+          boardId: env?.data?.boardId || targetBoardId,
+          nodeId: args.nodeId,
+          title: env?.data?.node?.data?.title || args.patch?.title || '',
+          status: env?.data?.node?.data?.status || '',
+        },
       };
     }
 
@@ -2730,7 +2991,11 @@ function createAgentToolExecutor({
       }, { source: 'agent', sessionId });
       return {
         summary: `已删除无限画布节点「${args.nodeId}」`,
-        data: env?.data || { ok: true },
+        data: {
+          ok: true,
+          boardId: env?.data?.boardId || targetBoardId,
+          deletedNodeId: args.nodeId,
+        },
       };
     }
 
@@ -2743,10 +3008,19 @@ function createAgentToolExecutor({
         label: args.label || '',
       }, { source: 'agent', sessionId });
       const bTitle = env?.data?.board?.title || '';
+      const alreadyConnected = Boolean(env?.data?.alreadyConnected);
       emitInfiniteFocus(targetBoardId, args.targetNodeId, env?.data?.board?.nodes?.find((n) => n.id === args.targetNodeId)?.data?.title || args.targetNodeId, '串联上下游节点', bTitle);
       return {
-        summary: `已连接无限画布节点：${args.sourceNodeId} -> ${args.targetNodeId}`,
-        data: env?.data || { ok: true },
+        summary: alreadyConnected
+          ? `连接已存在，无需重复连线：${args.sourceNodeId} -> ${args.targetNodeId}`
+          : `已连接无限画布节点：${args.sourceNodeId} -> ${args.targetNodeId}`,
+        data: {
+          ok: true,
+          boardId: env?.data?.boardId || targetBoardId,
+          sourceNodeId: args.sourceNodeId,
+          targetNodeId: args.targetNodeId,
+          alreadyConnected,
+        },
       };
     }
 
@@ -2768,21 +3042,56 @@ function createAgentToolExecutor({
         modelProviderId: args.modelProviderId || '',
         prompt: args.prompt || '',
         cameraMove: args.cameraMove || '',
+        forceNewSubmit: args.forceNewSubmit === true,
+      }, {
+        source: 'agent',
+        sessionId,
+        abortSignal,
         onProgress: (prog) => onProgress?.({
           stage: prog?.stage || 'infinite_gen',
           progressText: prog?.message || '正在生成画布节点…',
-          progressPercent: prog?.progress ?? null,
+          progressPercent: prog?.progress ?? prog?.progressPercent ?? null,
         }),
-      }, { source: 'agent', sessionId });
+      });
       const d = env?.data || {};
+      const pendingRemote = d.pendingRemote === true || d.status === 'remote_pending';
       const outIsVideo = Boolean(d.videoPath) || hintIsVideo;
-      emitInfiniteFocus(targetBoardId, args.nodeId, d?.board?.nodes?.find((n) => n.id === args.nodeId)?.data?.title || args.nodeId, outIsVideo ? '视频片段已回传' : '画面已生成上卡', d?.board?.title || '');
+      const targetTitle = d?.board?.nodes?.find((n) => n.id === args.nodeId)?.data?.title || args.nodeId;
+      if (pendingRemote) {
+        emitInfiniteFocus(targetBoardId, args.nodeId, targetTitle, '上游排队中，画布后台自动跟踪', d?.board?.title || '');
+        const { board: _omitBoard, ...compactData } = d;
+        const queueText = d.queuePosition !== null && d.queuePosition !== undefined ? `排队第 ${d.queuePosition} 位，` : '';
+        const elapsedText = Number(d.elapsedSec) > 0 ? `已等待 ${Math.round(Number(d.elapsedSec))} 秒，` : '';
+        return {
+          summary: `任务已成功提交至上游并进入画布后台自动跟踪（${queueText}${elapsedText}任务号…${String(d.taskId || '').slice(-6)}），禁止重复提交；可稍后调用 infinite_read_node_result 或点画布「立即刷新状态」取回成品。`,
+          data: {
+            ...compactData,
+            ok: true,
+            pendingRemote: true,
+            status: 'remote_pending',
+            boardId: d.boardId || targetBoardId,
+            nodeId: args.nodeId,
+            taskId: d.taskId || '',
+            queuePosition: d.queuePosition ?? null,
+            elapsedSec: d.elapsedSec ?? 0,
+            message: d.message || '任务已成功提交至上游并进入画布后台自动跟踪，禁止重复提交。',
+          },
+        };
+      }
+      emitInfiniteFocus(targetBoardId, args.nodeId, targetTitle, outIsVideo ? '视频片段已回传' : '画面已生成上卡', d?.board?.title || '');
+      const { board: _omitBoard, ...compactData } = d;
       return {
         summary: outIsVideo
           ? `已生成无限画布视频产物：${path.basename(String(d.videoPath || 'clip.mp4'))}`
           : `已在无限画布生成 ${(d.variants || []).length} 版画稿`,
         mediaArtifact: d.videoPath ? { mp4Path: d.videoPath } : (d.variants?.[0]?.path ? { pngPath: d.variants[0].path } : undefined),
-        data: d,
+        data: {
+          ...compactData,
+          ok: true,
+          boardId: d.boardId || targetBoardId,
+          nodeId: args.nodeId,
+          status: 'done',
+        },
       };
     }
 
@@ -2791,9 +3100,13 @@ function createAgentToolExecutor({
         boardId: args.boardId || 'default-board',
         nodeId: args.nodeId || '',
       }, { source: 'agent', sessionId });
+      const rawData = env?.data || {};
+      const { board: _omitBoard, activeBoard: _omitActive, ...restRead } = rawData;
       return {
         summary: `已读取无限画布节点产出（${args.nodeId || '全画布汇总'}）`,
-        data: env?.data || {},
+        data: rawData.activeBoard
+          ? { ...restRead, activeBoard: summarizeInfiniteBoardForModel(rawData.activeBoard) }
+          : restRead,
       };
     }
 
@@ -2857,6 +3170,7 @@ module.exports = {
   summarizeToolIntent,
   M2_NEW_TOOL_NAMES,
   TOOL_CATEGORY_LABELS,
+  getToolDisplayLabel,
   getAgentToolsCatalog,
   createAgentToolExecutor,
 };

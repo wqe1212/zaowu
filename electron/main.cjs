@@ -824,6 +824,8 @@ function registerIpc() {
     renderHtmlToPng,
     sessionObj: session,
     BrowserWindow,
+    getMainWindow: () => mainWindow,
+    allowMediaPathsFromObject,
     getPublicAppState,
     onThemeOverlay: (payload) => applyThemeOverlay(payload),
     projectStore,

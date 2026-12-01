@@ -4,6 +4,70 @@ const {
   listCommandDescriptors,
 } = require('../../shared/command-registry.cjs');
 
+function isNonCloneableSignal(val) {
+  return Boolean(
+    val
+    && typeof val === 'object'
+    && typeof val.aborted === 'boolean'
+    && typeof val.addEventListener === 'function',
+  );
+}
+
+/**
+ * 递归剥离函数、Symbol、AbortSignal 等 Electron IPC 结构化克隆不支持的字段，保证 command:executed 广播零异常。
+ */
+function sanitizeCloneableValue(val, seen = new WeakSet()) {
+  if (val === null || val === undefined) return val;
+  const t = typeof val;
+  if (t === 'string' || t === 'number' || t === 'boolean') return val;
+  if (t === 'bigint') return Number(val);
+  if (t === 'function' || t === 'symbol') return undefined;
+  if (isNonCloneableSignal(val)) return undefined;
+  if (val instanceof Date) return new Date(val.getTime());
+  if (val instanceof RegExp) return new RegExp(val.source, val.flags);
+  if (Buffer.isBuffer(val)) return undefined;
+  if (val instanceof Error) {
+    return {
+      name: String(val.name || 'Error'),
+      message: String(val.message || ''),
+      ...(val.code ? { code: String(val.code) } : {}),
+    };
+  }
+  if (Array.isArray(val)) {
+    if (seen.has(val)) return [];
+    seen.add(val);
+    try {
+      const out = [];
+      for (const item of val) {
+        const cleaned = sanitizeCloneableValue(item, seen);
+        if (cleaned !== undefined) out.push(cleaned);
+      }
+      return out;
+    } finally {
+      seen.delete(val);
+    }
+  }
+  if (t === 'object') {
+    if (seen.has(val)) return undefined;
+    seen.add(val);
+    try {
+      const out = {};
+      const entries = val instanceof Map ? val.entries() : Object.entries(val);
+      for (const [k, v] of entries) {
+        if (typeof k === 'symbol') continue;
+        const cleaned = sanitizeCloneableValue(v, seen);
+        if (cleaned !== undefined) {
+          out[String(k)] = cleaned;
+        }
+      }
+      return out;
+    } finally {
+      seen.delete(val);
+    }
+  }
+  return undefined;
+}
+
 /**
  * 造物主进程统一命令总线（P-01 / E-03）：
  * 所有 UI / IPC / Agent 动作均通过 dispatch(commandId, args, context) 触发，
@@ -50,7 +114,7 @@ function createCommandBus({
       throw new Error(`命令 ${id} 缺少主进程处理器`);
     } else {
       // 纯渲染层意向命令（如 view.switch / view.openSettings），经总线广播同步到前端渲染器
-      data = { forwardedToRenderer: true, args: args || {} };
+      data = { forwardedToRenderer: true, args: sanitizeCloneableValue(args || {}) || {} };
     }
 
     const durationMs = Date.now() - startedAt;
@@ -66,15 +130,16 @@ function createCommandBus({
       sessionId,
       handledInMain,
       durationMs,
-      args: args || {},
-      data,
+      args: sanitizeCloneableValue(args || {}) || {},
+      data: sanitizeCloneableValue(data),
       timestamp: new Date().toISOString(),
     };
 
     try {
       onCommandExecuted(envelope);
-    } catch {
-      // 忽略广播回调异常，不影响命令本身返回值
+    } catch (err) {
+      const msg = String(err?.message || err || 'unknown error').slice(0, 240);
+      console.error(`[command-bus] broadcast failed for ${id}: ${msg}`);
     }
 
     return envelope;
@@ -91,4 +156,5 @@ function createCommandBus({
 
 module.exports = {
   createCommandBus,
+  sanitizeCloneableValue,
 };

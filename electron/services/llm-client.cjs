@@ -992,7 +992,13 @@ function buildProtocolPayloads({
   }
   if (protocol === 'openai_responses') {
     const textInput = Array.isArray(messages) && messages.length > 0
-      ? messages.map((m) => `${m.role === 'tool' ? `[Tool Result ${m.name || ''}]` : m.role}: ${m.content || JSON.stringify(m.toolCalls || '')}`).join('\n\n')
+      ? messages.map((m) => {
+          const roleTag = m.role === 'tool'
+            ? `[Tool Result ${m.name || ''}]`
+            : (m.role === 'user' ? '[User]' : `[${m.role}]`);
+          const bodyText = m.content || JSON.stringify(m.toolCalls || '');
+          return `${roleTag}\n${bodyText}`;
+        }).join('\n\n---\n\n')
       : (userPrompt || '');
     const base = {
       model,
@@ -1013,10 +1019,15 @@ function buildProtocolPayloads({
     return orderVariants([base], { ...base, stream: true });
   }
   if (protocol === 'gemini_native') {
-    const gemText = Array.isArray(messages) && messages.length > 0
-      ? messages.map((m) => `${m.role === 'tool' ? `[Tool Result ${m.name || ''}]` : m.role}: ${m.content || JSON.stringify(m.toolCalls || '')}`).join('\n\n')
-      : (userPrompt || '');
-    const parts = [{ text: gemText }];
+    const parts = Array.isArray(messages) && messages.length > 0
+      ? messages.map((m) => {
+          const roleTag = m.role === 'tool'
+            ? `[Tool Result ${m.name || ''}]`
+            : (m.role === 'user' ? '[User]' : `[${m.role}]`);
+          const bodyText = m.content || JSON.stringify(m.toolCalls || '');
+          return { text: `${roleTag}\n${bodyText}` };
+        })
+      : [{ text: userPrompt || '' }];
     if (Array.isArray(messages)) {
       const lastUser = [...messages].reverse().find((m) => m.role === 'user' && Array.isArray(m.images));
       if (lastUser?.images?.length) {

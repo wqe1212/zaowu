@@ -83,7 +83,10 @@ const api = {
   renameInfiniteBoard: (payload) => ipcRenderer.invoke('infinite:renameBoard', payload),
   deleteInfiniteBoard: (payload) => ipcRenderer.invoke('infinite:deleteBoard', payload),
   pickInfiniteImage: () => ipcRenderer.invoke('infinite:pickImage'),
+  probeInfiniteImage: (payload) => ipcRenderer.invoke('infinite:probeImage', payload),
   runInfiniteNode: (payload) => ipcRenderer.invoke('infinite:runNode', payload),
+  refreshInfiniteRemoteTask: (payload) => ipcRenderer.invoke('infinite:refreshRemoteTask', payload),
+  abandonInfiniteRemoteTask: (payload) => ipcRenderer.invoke('infinite:abandonRemoteTask', payload),
   cancelInfiniteNode: (payload) => ipcRenderer.invoke('infinite:cancelNode', payload),
   onInfiniteNodeProgress: (callback) => {
     const handler = (_event, payload) => callback(payload);

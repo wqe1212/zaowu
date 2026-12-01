@@ -7,6 +7,10 @@ import {
   resolveImageModelCapabilities,
   resolveVideoModelCapabilities,
 } from '../../../shared/media-capabilities.cjs';
+import {
+  formatRemoteWaitDuration,
+  shortRemoteTaskId,
+} from '../../../shared/infinite-recovery.cjs';
 
 export const CARD_TYPE_META = {
   text: { label: '文本', icon: 'type', desc: '剧本、设定、分镜描述', portVar: 'var(--p-text)' },
@@ -28,10 +32,40 @@ export function normalizeNodeKind(rawType) {
   return CARD_TYPE_META[rawType] ? rawType : 'image';
 }
 
-export function getCardDimensions(kind, ratio = '16:9') {
+export function getCardDimensions(kind, ratio = '16:9', actualWidth = 0, actualHeight = 0) {
   if (kind === 'text') return { w: 260, h: 184 };
   if (kind === 'audio') return { w: 280, h: 86 };
   if (kind === 'note') return { w: 230, h: 136 };
+  const aw = Number(actualWidth);
+  const ah = Number(actualHeight);
+  if (Number.isFinite(aw) && Number.isFinite(ah) && aw > 0 && ah > 0) {
+    const MIN_W = 170;
+    const MAX_W = 320;
+    const MIN_H = 140;
+    const MAX_H = 340;
+    const ar = aw / ah;
+    const TARGET_AREA = 51000;
+    let w = Math.sqrt(TARGET_AREA * ar);
+    let h = Math.sqrt(TARGET_AREA / ar);
+    if (w > MAX_W) {
+      h = (h * MAX_W) / w;
+      w = MAX_W;
+    } else if (w < MIN_W) {
+      h = (h * MIN_W) / w;
+      w = MIN_W;
+    }
+    if (h > MAX_H) {
+      w = (w * MAX_H) / h;
+      h = MAX_H;
+    } else if (h < MIN_H) {
+      w = (w * MIN_H) / h;
+      h = MIN_H;
+    }
+    return {
+      w: Math.round(Math.max(MIN_W, Math.min(MAX_W, w))),
+      h: Math.round(Math.max(MIN_H, Math.min(MAX_H, h))),
+    };
+  }
   if (ratio === '9:16') return { w: 170, h: 302 };
   if (ratio === '3:4') return { w: 196, h: 262 };
   if (ratio === '2:3') return { w: 180, h: 270 };
@@ -343,13 +377,36 @@ export default function CanvasCardNode({ id, data, selected }) {
   const kind = normalizeNodeKind(data.nodeType || data.kind);
   const isEn = data.uiLanguage === 'en-US';
   const meta = CARD_TYPE_META[kind] || CARD_TYPE_META.image;
-  const dims = getCardDimensions(kind, data.ratio || '16:9');
+  const selfWidth = Number(data.actualWidth || 0);
+  const selfHeight = Number(data.actualHeight || 0);
+  const isFollowUpstreamRatio = data.ratio === 'match_input' || data.ratio === 'adaptive';
+  const effWidth = (selfWidth > 0 && selfHeight > 0)
+    ? selfWidth
+    : (isFollowUpstreamRatio ? Number(data.upstreamWidth || 0) : 0);
+  const effHeight = (selfWidth > 0 && selfHeight > 0)
+    ? selfHeight
+    : (isFollowUpstreamRatio ? Number(data.upstreamHeight || 0) : 0);
+  const effRatio = (isFollowUpstreamRatio && !(selfWidth > 0 && selfHeight > 0) && data.upstreamRatio)
+    ? data.upstreamRatio
+    : (data.ratio || '16:9');
+  const dims = getCardDimensions(kind, effRatio, effWidth, effHeight);
   const [editingTitle, setEditingTitle] = useState(false);
   const [draftTitle, setDraftTitle] = useState(data.title || meta.label);
   const audioRef = useRef(null);
   const [audioPlaying, setAudioPlaying] = useState(false);
   const [errorExpanded, setErrorExpanded] = useState(false);
   const [copiedError, setCopiedError] = useState(false);
+  const remoteTask = (data.remoteTask && String(data.remoteTask.taskId || '').trim())
+    ? data.remoteTask
+    : null;
+  const [remoteTick, setRemoteTick] = useState(() => Date.now());
+
+  useEffect(() => {
+    if (!remoteTask) return undefined;
+    setRemoteTick(Date.now());
+    const timer = setInterval(() => setRemoteTick(Date.now()), 15000);
+    return () => clearInterval(timer);
+  }, [remoteTask?.taskId, remoteTask?.submittedAt]);
 
   useEffect(() => {
     setDraftTitle(data.title || meta.label);
@@ -377,13 +434,15 @@ export default function CanvasCardNode({ id, data, selected }) {
 
   const status = data.status === 'error'
     ? 'error'
-    : (data.isBusy || data.status === 'running' || data.status === 'queued')
-      ? 'busy'
-      : hasResult
-        ? 'done'
-        : data.prompt
-          ? 'prompted'
-          : 'empty';
+    : data.status === 'remote_pending'
+      ? 'remote_pending'
+      : (data.isBusy || data.status === 'running' || data.status === 'queued')
+        ? 'busy'
+        : hasResult
+          ? 'done'
+          : data.prompt
+            ? 'prompted'
+            : 'empty';
 
   const videoRouteInfo = kind === 'video'
     ? (data.effectiveVideoRoute || { route: 'motion', label: '本机动态运镜', missingExplicitModel: false })
@@ -396,7 +455,11 @@ export default function CanvasCardNode({ id, data, selected }) {
     if (data.locked) return '已锁定';
     const parts = [];
     if (data.ratio) {
-      parts.push(data.ratio === 'match_input' ? '原图比例' : (data.ratio === 'adaptive' ? '跟随首帧' : data.ratio));
+      if (data.ratio === 'match_input' && Number(data.actualWidth) > 0 && Number(data.actualHeight) > 0) {
+        parts.push(`${data.actualWidth}×${data.actualHeight}`);
+      } else {
+        parts.push(data.ratio === 'match_input' ? '原图比例' : (data.ratio === 'adaptive' ? '跟随首帧' : data.ratio));
+      }
     }
     if ((kind === 'image' || kind === 'character') && data.resolution) {
       parts.push(data.resolution);
@@ -496,27 +559,134 @@ export default function CanvasCardNode({ id, data, selected }) {
         </span>
       </div>
 
-      <div className={`zw-inf-body${selected ? ' is-sel' : ''}${status === 'error' ? ' is-err' : ''}`} style={{ height: dims.h }}>
+      <div className={`zw-inf-body${selected ? ' is-sel' : ''}${status === 'error' ? ' is-err' : ''}${status === 'remote_pending' ? ' is-remote-pending' : ''}`} style={{ height: dims.h }}>
         {kind === 'stage3d' ? (
           <Stage3DViewport data={data} mediaSrc={imgSrc} onOpenEditor={() => data.onOpenStage3D?.(id)} />
-        ) : status === 'busy' ? (
-          <div className="u-h100 u-flex u-col u-ac u-jc u-g8 u-surf2 u-p12 u-tc">
-            <ZwIcon name="loader-circle" size={20} className="zw-spin" />
-            <div className="u-fs12 u-c2">
-              {data.busyText || (kind === 'video' ? (isEn ? 'Generating video…' : '正在生成动态视频…') : (isEn ? 'Generating…' : '正在生成…'))}
+        ) : status === 'busy' ? (() => {
+          const rawBusyPct = typeof data.busyPercent === 'number' && Number.isFinite(data.busyPercent)
+            ? Math.max(0, Math.min(100, Math.round(data.busyPercent)))
+            : null;
+          const stageLabelMap = {
+            submitted: isEn ? 'Submitted' : '已提交',
+            local_queued: isEn ? 'Local Queue' : '本地排队',
+            queued: isEn ? 'Queued' : '排队中',
+            processing: isEn ? 'Generating' : '生成推理中',
+            downloading: isEn ? 'Downloading' : '拉取结果',
+            rendering: isEn ? 'Rendering' : '渲染处理中',
+            retrying: isEn ? 'Retrying' : '重试中',
+            prepare: isEn ? 'Preparing' : '准备轨道',
+            encode: isEn ? 'Encoding' : '视频编码中',
+            mux: isEn ? 'Muxing' : '混音合成中',
+          };
+          const stageLabel = stageLabelMap[data.busyStage] || '';
+          const defaultBusyText = kind === 'video'
+            ? (isEn ? 'Generating video…' : '正在生成动态视频…')
+            : (isEn ? 'Generating…' : '正在生成…');
+          return (
+            <div className="u-h100 u-flex u-col u-ac u-jc u-g8 u-surf2 u-p12 u-tc">
+              <div className="u-flex u-ac u-jc u-g6">
+                <ZwIcon name="loader-circle" size={18} className="zw-spin" />
+                {stageLabel && <span className="zw-inf-busy-stage">{stageLabel}</span>}
+                {rawBusyPct !== null && (
+                  <span className="zw-inf-busy-pct zw-mono zw-num">{rawBusyPct}%</span>
+                )}
+              </div>
+              <div className="u-fs12 u-c2 zw-inf-busy-msg">
+                {data.busyText || defaultBusyText}
+              </div>
+              <div
+                className={`zw-inf-busy-bar${rawBusyPct === null ? ' is-indeterminate' : ''}`}
+                role="progressbar"
+                aria-valuenow={rawBusyPct !== null ? rawBusyPct : undefined}
+                aria-valuemin={0}
+                aria-valuemax={100}
+              >
+                <div
+                  className="zw-inf-busy-bar-fill"
+                  style={rawBusyPct !== null ? { width: `${rawBusyPct}%` } : undefined}
+                />
+              </div>
+              <button
+                type="button"
+                className="zw-btn sm ghost nodrag"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  data.onCancelNode?.(id);
+                }}
+              >
+                {isEn ? 'Cancel' : '取消'}
+              </button>
             </div>
-            <button
-              type="button"
-              className="zw-btn sm ghost nodrag"
-              onClick={(e) => {
-                e.stopPropagation();
-                data.onCancelNode?.(id);
-              }}
-            >
-              {isEn ? 'Cancel' : '取消'}
-            </button>
-          </div>
-        ) : status === 'error' ? (
+          );
+        })() : status === 'remote_pending' ? (() => {
+          const rt = data.remoteTask || {};
+          const submittedMs = Number(rt.submittedAt) > 0 ? Number(rt.submittedAt) : Date.now();
+          const elapsedSec = Math.max(0, Math.floor((remoteTick - submittedMs) / 1000));
+          const queuePos = rt.queuePosition !== null && rt.queuePosition !== undefined ? Number(rt.queuePosition) : null;
+          const pct = typeof rt.progress === 'number' && Number.isFinite(rt.progress)
+            ? Math.max(0, Math.min(100, Math.round(rt.progress)))
+            : null;
+          const autoTrack = data.autoTrack !== false;
+          const taskTail = shortRemoteTaskId(rt);
+          return (
+            <div className="zw-inf-remote-box zw-msg-enter" role="status" aria-live="polite">
+              <div className="zw-inf-remote-head">
+                <ZwIcon name="calendar-clock" size={16} />
+                <b className="u-fs12">{isEn ? 'Still Queued / Rendering Upstream' : '上游仍在排队 / 渲染中'}</b>
+              </div>
+              <div className="zw-inf-remote-wait">
+                {isEn ? 'Waiting ' : '已等待 '}
+                <span className="zw-mono zw-num">{formatRemoteWaitDuration(elapsedSec, isEn)}</span>
+              </div>
+              {queuePos !== null && Number.isFinite(queuePos) && queuePos > 0 && (
+                <div className="zw-inf-remote-meta">
+                  {isEn ? 'Queue position: ' : '排队位次：第 '}{queuePos}{isEn ? '' : ' 位'}
+                </div>
+              )}
+              {pct !== null && (
+                <div className="zw-inf-remote-meta">
+                  {isEn ? 'Upstream progress: ' : '上游进度：'}{pct}%
+                </div>
+              )}
+              {taskTail && (
+                <div className="zw-inf-remote-meta zw-mono">
+                  {isEn ? 'Task: ' : '任务号：'}…{taskTail}
+                </div>
+              )}
+              <div className="zw-inf-remote-actions nodrag">
+                <button
+                  type="button"
+                  className="zw-btn sm"
+                  onClick={(e) => { e.stopPropagation(); data.onRefreshRemoteTask?.(id); }}
+                >
+                  {isEn ? 'Refresh Now' : '立即刷新状态'}
+                </button>
+                <button
+                  type="button"
+                  className={`zw-btn sm${autoTrack ? ' pri' : ''}`}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    data.onPatchData?.(id, { autoTrack: !autoTrack });
+                  }}
+                >
+                  {isEn ? `Auto Track: ${autoTrack ? 'On' : 'Off'}` : `后台自动跟踪（${autoTrack ? '开' : '关'}）`}
+                </button>
+                <button
+                  type="button"
+                  className="zw-btn sm ghost"
+                  onClick={(e) => { e.stopPropagation(); data.onAbandonRemoteTask?.(id); }}
+                >
+                  {isEn ? 'Cancel / Abandon' : '取消 / 放弃任务'}
+                </button>
+              </div>
+              <div className="zw-inf-remote-note">
+                {isEn
+                  ? 'No duplicate charge: reopening the app resumes tracking the same upstream task.'
+                  : '不会重复扣费：重启软件后会自动继续跟踪同一个上游任务。'}
+              </div>
+            </div>
+          );
+        })() : status === 'error' ? (
           <div className="zw-inf-err-box zw-msg-enter">
             <div className="zw-inf-err-head">
               <ZwIcon name="triangle-alert" size={16} />
@@ -648,8 +818,15 @@ export default function CanvasCardNode({ id, data, selected }) {
                   playsInline
                   preload="auto"
                   poster={imgSrc || undefined}
-                  className="nodrag u-w100 u-h100 u-cover u-block u-bg-media"
+                  className="nodrag u-w100 u-h100 u-block u-bg-media zw-inf-img-contain"
                   src={vidSrc}
+                  onLoadedMetadata={(e) => {
+                    const vw = Number(e.currentTarget?.videoWidth || 0);
+                    const vh = Number(e.currentTarget?.videoHeight || 0);
+                    if (vw > 0 && vh > 0 && (!Number(data.actualWidth) || !Number(data.actualHeight))) {
+                      data.onPatchData?.(id, { actualWidth: vw, actualHeight: vh });
+                    }
+                  }}
                 />
                 {(data.badgeText || videoRouteInfo?.label) && (
                   <span style={{ position: 'absolute', left: 8, top: 8, padding: '2px 7px', borderRadius: 6, background: 'var(--media-control-dim)', color: 'var(--text-inverse)', fontSize: 'var(--fs-11)', pointerEvents: 'none' }}>
@@ -658,8 +835,26 @@ export default function CanvasCardNode({ id, data, selected }) {
                 )}
               </div>
             ) : (
-              <div className="u-rel u-w100 u-h100">
-                <img src={imgSrc} alt={data.title || '画布画面'} className="u-w100 u-h100 u-cover u-block" />
+              <div
+                className="u-rel u-w100 u-h100 zw-inf-media-wrap"
+                title={isEn ? 'Double-click to view fullscreen' : '双击图片全屏查看'}
+                onDoubleClick={(e) => {
+                  e.stopPropagation();
+                  data.onOpenViewer?.(id);
+                }}
+              >
+                <img
+                  src={imgSrc}
+                  alt={data.title || '画布画面'}
+                  className="u-w100 u-h100 u-block zw-inf-img-contain"
+                  onLoad={(e) => {
+                    const nw = Number(e.currentTarget?.naturalWidth || 0);
+                    const nh = Number(e.currentTarget?.naturalHeight || 0);
+                    if (nw > 0 && nh > 0 && (!Number(data.actualWidth) || !Number(data.actualHeight))) {
+                      data.onPatchData?.(id, { actualWidth: nw, actualHeight: nh });
+                    }
+                  }}
+                />
                 {data.badgeText && (
                   <span style={{ position: 'absolute', left: 8, bottom: 8, padding: '2px 7px', borderRadius: 6, background: 'var(--media-control-dim)', color: 'var(--text-inverse)', fontSize: 'var(--fs-11)', pointerEvents: 'none' }}>
                     {data.badgeText}

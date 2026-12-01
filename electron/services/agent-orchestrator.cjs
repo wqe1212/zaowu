@@ -31,6 +31,7 @@ const {
   summarizeToolIntent,
   buildToolArgsPreview,
   TOOL_CATEGORY_LABELS,
+  getToolDisplayLabel,
   extractTailLines,
   getAgentToolsCatalog,
   createAgentToolExecutor,
@@ -206,6 +207,18 @@ function createTimelineCollector() {
         });
         continue;
       }
+      if (item.kind === 'user_steer') {
+        const steerTxt = String(item.text || '').trim();
+        if (steerTxt) {
+          out.push({
+            id: item.id,
+            kind: 'user_steer',
+            text: steerTxt,
+            ...(item.createdAt ? { createdAt: item.createdAt } : {}),
+          });
+        }
+        continue;
+      }
       const raw = String(item.text || '');
       const cleaned = item.kind === 'text' && typeof stripFn === 'function'
         ? stripFn(raw)
@@ -223,16 +236,87 @@ function createTimelineCollector() {
     return finalizeStaleTimeline(out, reason);
   };
 
+  const appendUserSteer = ({ id = '', text = '', createdAt = '' } = {}) => {
+    const cleanText = String(text || '').trim();
+    if (!cleanText) return null;
+    forceNextTextSegment = true;
+    seq += 1;
+    const item = {
+      id: String(id || '').trim() || `tl_steer_${Date.now().toString(36)}_${seq}`,
+      kind: 'user_steer',
+      text: cleanText,
+      createdAt: createdAt || new Date().toISOString(),
+    };
+    items.push(item);
+    return item;
+  };
+
   return {
     appendThinking,
     markNewTextSegment,
     appendText,
+    appendUserSteer,
     upsertToolStep,
     upsertGuidedCard,
     upsertSopEntry,
     upsertPlanBoard,
     finalize,
   };
+}
+
+const IDEMPOTENT_REPEAT_GUARD_TOOLS = new Set([
+  'infinite_list_boards_and_nodes',
+  'infinite_read_node_result',
+  'infinite_add_node',
+  'infinite_update_node',
+  'infinite_delete_node',
+  'infinite_connect_nodes',
+  'list_sops',
+  'get_workflow_run_status',
+]);
+
+const CANVAS_MUTATING_TOOLS = new Set([
+  'infinite_add_node',
+  'infinite_update_node',
+  'infinite_delete_node',
+  'infinite_connect_nodes',
+  'infinite_generate_node',
+]);
+
+const READ_SNAPSHOT_TOOLS = new Set([
+  'infinite_list_boards_and_nodes',
+  'infinite_read_node_result',
+  'get_workflow_run_status',
+]);
+
+function stableCanonicalJson(val) {
+  if (val === null || val === undefined) return 'null';
+  if (typeof val !== 'object') return JSON.stringify(val);
+  if (Array.isArray(val)) {
+    return `[${val.map((item) => stableCanonicalJson(item)).join(',')}]`;
+  }
+  const keys = Object.keys(val).sort();
+  return `{${keys.map((k) => `${JSON.stringify(k)}:${stableCanonicalJson(val[k])}`).join(',')}}`;
+}
+
+function buildToolFingerprint(toolName = '', args = {}) {
+  const cleanName = String(toolName || '').trim();
+  const safeArgs = args && typeof args === 'object' ? args : {};
+  if (cleanName === 'infinite_connect_nodes') {
+    return `${cleanName}::${stableCanonicalJson({
+      boardId: String(safeArgs.boardId || '').trim() || 'default-board',
+      sourceNodeId: String(safeArgs.sourceNodeId || '').trim(),
+      targetNodeId: String(safeArgs.targetNodeId || '').trim(),
+    })}`;
+  }
+  if (cleanName.startsWith('infinite_')) {
+    const normalized = {
+      ...safeArgs,
+      boardId: String(safeArgs.boardId || '').trim() || 'default-board',
+    };
+    return `${cleanName}::${stableCanonicalJson(normalized)}`;
+  }
+  return `${cleanName}::${stableCanonicalJson(safeArgs)}`;
 }
 
 function resolveToolFailureKey(toolName = '', args = {}) {
@@ -997,10 +1081,11 @@ function createAgentOrchestrator({
     return true;
   }
 
-  async function requestApproval({ sessionId, toolName, args, risk, abortSignal = null }) {
+  async function requestApproval({ sessionId, toolName, toolLabel = '', args, risk, abortSignal = null }) {
     if (abortSignal?.aborted) {
       throw new Error('已由用户中止当前执行。');
     }
+    const resolvedLabel = getToolDisplayLabel(toolName, toolLabel);
     const requestId = `perm_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
     let resolvePending;
     let rejectPending;
@@ -1022,6 +1107,7 @@ function createAgentOrchestrator({
       type: 'agent:permission_request',
       requestId,
       toolName,
+      toolLabel: resolvedLabel,
       args,
       risk,
     });
@@ -1560,6 +1646,14 @@ function createAgentOrchestrator({
       let finalCleanReply = '';
       let lastCleanVisible = '';
 
+      const succeededToolFingerprints = new Map();
+      let consecutiveAllDuplicateRounds = 0;
+
+      const hasPendingSteering = () => {
+        const q = steeringQueues.get(sessionId);
+        return Array.isArray(q) && q.length > 0;
+      };
+
       const drainSteering = () => {
         const q = steeringQueues.get(sessionId);
         if (!Array.isArray(q) || q.length === 0) return false;
@@ -1570,18 +1664,15 @@ function createAgentOrchestrator({
             role: 'user',
             content: `[创作者中途实时引导]：${sMsg}\n请立即结合此指示调整接下来的执行方向。`,
           });
-          const steerStep = {
-            id: `steer_${Date.now().toString(36)}_${toolSteps.length + 1}`,
-            tool: 'user_steer',
-            thoughtSummary: `已插入实时引导：${sMsg.slice(0, 48)}`,
-            riskLevel: 'safe',
-            status: 'done',
-            summary: '已即时写入本轮执行上下文',
-          };
-          toolSteps.push(steerStep);
-          tl.upsertToolStep(steerStep);
-          onAgentEvent({ sessionId, type: 'agent:tool_start', step: steerStep });
-          onAgentEvent({ sessionId, type: 'agent:tool_done', step: steerStep });
+          const steerItem = tl.appendUserSteer({ text: sMsg });
+          if (steerItem) {
+            onAgentEvent({
+              sessionId,
+              chatId: chatKey,
+              type: 'agent:user_steer',
+              steer: steerItem,
+            });
+          }
         }
         return true;
       };
@@ -1648,6 +1739,7 @@ function createAgentOrchestrator({
           const modeBlockedStep = {
             id: `${callId}_${toolSteps.length + 1}`,
             tool: toolName,
+            toolLabel: getToolDisplayLabel(toolName),
             thoughtSummary: blockMsg,
             riskLevel: 'safe',
             status: 'denied',
@@ -1680,7 +1772,8 @@ function createAgentOrchestrator({
           const cbStep = {
             id: `${callId}_${toolSteps.length + 1}`,
             tool: toolName,
-            thoughtSummary: `已触发连续失败保护，停止重复调用：${toolName}`,
+            toolLabel: getToolDisplayLabel(toolName),
+            thoughtSummary: `已触发连续失败保护，停止重复调用：${getToolDisplayLabel(toolName)}`,
             riskLevel: 'safe',
             status: 'error',
             summary: cbMsg,
@@ -1720,22 +1813,46 @@ function createAgentOrchestrator({
             }
             return {
               ok: true,
+              duplicateSkipped: true,
               attachedImages: [],
-              payload: { ok: true, alreadyPublished: true, message: msgDup },
+              payload: { ok: true, alreadyPublished: true, duplicateSkipped: true, message: msgDup },
             };
           }
           lastPlanSignature = sig;
         }
 
-        const risk = classifyToolRisk(toolName, args, { providerConfig, outputBaseDir, safeReadDirs });
+        // 本轮幂等工具指纹去重：禁止重复连线/重复读取同一未变化状态，阻断无效死循环
+        const toolFingerprint = IDEMPOTENT_REPEAT_GUARD_TOOLS.has(toolName)
+          ? buildToolFingerprint(toolName, args)
+          : '';
+        if (toolFingerprint && succeededToolFingerprints.has(toolFingerprint)) {
+          const dupMsg = `本轮已成功执行过完全相同的 ${toolName} 操作，严禁重复调用相同参数！请直接继续下一步创建/生成或总结交付结果。`;
+          if (viaMcp) {
+            mcpProgressLog.push({ toolName, argsHint: '', status: 'skipped_duplicate', summary: dupMsg });
+          }
+          return {
+            ok: true,
+            duplicateSkipped: true,
+            attachedImages: [],
+            payload: { ok: true, duplicateSkipped: true, alreadyDone: true, message: dupMsg },
+          };
+        }
+
+        const risk = classifyToolRisk(toolName, args, {
+          providerConfig,
+          outputBaseDir,
+          workspaceDir: outDir,
+          safeReadDirs,
+        });
         const permMode = sessionAllowAll ? 'allow_all' : (uiPrefs?.agentPrefs?.permissionMode || 'auto');
         const summaryMsg = thoughtSummary || summarizeToolIntent(toolName, args);
         const stepStartedAt = Date.now();
+        const resolvedToolLabel = getToolDisplayLabel(toolName);
 
         const stepRecord = {
           id: `${callId}_${toolSteps.length + 1}`,
           tool: toolName,
-          toolLabel: TOOL_CATEGORY_LABELS[toolName] || toolName,
+          toolLabel: resolvedToolLabel,
           thoughtSummary: summaryMsg,
           argsPreview: buildToolArgsPreview(toolName, args),
           command: toolName === 'run_shell_command' ? String(args.command || '').trim() : '',
@@ -1766,7 +1883,14 @@ function createAgentOrchestrator({
         if (shouldRequireApproval(permMode, risk)) {
           stepRecord.status = 'waiting_approval';
           tl.upsertToolStep(stepRecord);
-          const decision = await requestApproval({ sessionId, toolName, args, risk, abortSignal: abortController.signal });
+          const decision = await requestApproval({
+            sessionId,
+            toolName,
+            toolLabel: resolvedToolLabel,
+            args,
+            risk,
+            abortSignal: abortController.signal,
+          });
           if (decision === 'allow_session') sessionAllowAll = true;
           if (decision === 'deny') {
             stepRecord.status = 'denied';
@@ -1952,6 +2076,19 @@ function createAgentOrchestrator({
             collectedInputs = toolOut.extractedInputs;
           }
           onAgentEvent({ sessionId, type: 'agent:tool_done', step: stepRecord });
+          if (toolOut?.data?.ok !== false) {
+            if (toolFingerprint) {
+              succeededToolFingerprints.set(toolFingerprint, { toolName, at: Date.now() });
+            }
+            if (CANVAS_MUTATING_TOOLS.has(toolName)) {
+              for (const k of Array.from(succeededToolFingerprints.keys())) {
+                const fnPrefix = k.split('::')[0];
+                if (READ_SNAPSHOT_TOOLS.has(fnPrefix)) {
+                  succeededToolFingerprints.delete(k);
+                }
+              }
+            }
+          }
           if (activeChatMode === 'agent' && !PLAN_ALLOWED_TOOLS.has(toolName)) {
             executedAnyAgentWriteTool = true;
           }
@@ -2331,7 +2468,10 @@ function createAgentOrchestrator({
         });
 
         // 逐个执行本轮工具（复用共享 executeManagedTool，保持严谨顺序与安全分类器把关）
-        for (const call of calls) {
+        let duplicateCallsInRound = 0;
+        let roundSteerInterrupted = false;
+        for (let callIdx = 0; callIdx < calls.length; callIdx++) {
+          const call = calls[callIdx];
           if (abortController.signal.aborted) throw new Error('已由用户中止当前执行。');
 
           const toolName = call.name;
@@ -2369,6 +2509,9 @@ function createAgentOrchestrator({
             args: call.args || {},
             thoughtSummary: call.thoughtSummary || '',
           });
+          if (execRes.duplicateSkipped) {
+            duplicateCallsInRound += 1;
+          }
           messages.push({
             role: 'tool',
             toolCallId: call.id,
@@ -2378,10 +2521,76 @@ function createAgentOrchestrator({
               : serializeToolDataSafely(execRes.payload, 14000),
             ...(execRes.attachedImages.length > 0 ? { images: execRes.attachedImages } : {}),
           });
+
+          // 多工具串行间隙即时响应用户引导：为未执行的后续 toolCall 补齐占位响应并立刻转向下一轮推理
+          if (hasPendingSteering()) {
+            for (let remIdx = callIdx + 1; remIdx < calls.length; remIdx++) {
+              const remCall = calls[remIdx];
+              messages.push({
+                role: 'tool',
+                toolCallId: remCall.id,
+                name: remCall.name,
+                content: JSON.stringify({
+                  ok: false,
+                  interruptedByUserSteer: true,
+                  message: '创作者中途发送了实时引导指令，已优先中断后续待执行工具以响应新方向。',
+                }),
+              });
+            }
+            drainSteering();
+            roundSteerInterrupted = true;
+            break;
+          }
         }
 
-        // 若刚刚触发启动了主工作流，立刻优雅收尾交付，避免再浪费轮次
-        if (triggerWorkflowRun) {
+        if (calls.length > 0 && duplicateCallsInRound === calls.length) {
+          consecutiveAllDuplicateRounds += 1;
+        } else {
+          consecutiveAllDuplicateRounds = 0;
+        }
+
+        if (consecutiveAllDuplicateRounds >= 2 && !roundSteerInterrupted) {
+          const dedupReply = lastCleanVisible || `已完成本轮创作操作（共执行 ${toolSteps.length} 个步骤），画布节点与相关结果已同步更新。`;
+          if (!lastCleanVisible && dedupReply) {
+            tl.appendText(dedupReply, true);
+          }
+          onAgentEvent({
+            sessionId,
+            type: 'agent:phase_change',
+            phase: 'done',
+            statusText: '已阻断连续重复调用并自动收敛结果',
+            estimatedHint: '',
+          });
+          const finalizedTools = finalizeStaleToolSteps(toolSteps, 'done');
+          const finalizedPlan = finalizeStalePlan(collectedPlan, 'done');
+          return {
+            modeUsed: 'live',
+            modelUsed: finalModelUsed,
+            protocolLabel: finalProtocolLabel,
+            intent: (collectedPatchedSop || collectedBlueprint) ? 'build_workflow' : 'agent_task',
+            reply: dedupReply,
+            reasoning: collectedReasonings.join('\n\n').trim(),
+            planSteps: finalizedPlan,
+            toolSteps: finalizedTools,
+            timeline: tl.finalize(dedupReply, workflowRunner.stripProtocolMarkers, 'done'),
+            blueprint: collectedBlueprint,
+            patchedSop: collectedPatchedSop,
+            sopEntry: collectedSopEntry,
+            interactions: collectedInteractions,
+            mediaArtifact: collectedMedia,
+            extractedInputs: collectedInputs,
+            autoStart: triggerWorkflowRun,
+            memoryStats,
+            finalChatMode: activeChatMode,
+            suggestView: (collectedBlueprint || collectedPatchedSop) ? 'canvas' : (collectedMedia?.mp4Path ? 'infinite' : ''),
+            suggestLabel: '',
+            quickReplies: [],
+            loopConvergedByDedupe: true,
+          };
+        }
+
+        // 若刚刚触发启动了主工作流且未被实时引导打断，立刻优雅收尾交付，避免再浪费轮次
+        if (triggerWorkflowRun && !roundSteerInterrupted) {
           const runReply = `已按照最新素材与参数为你正式启动「${sop?.meta?.name || '当前工作流'}」，各环节正在自动推进，遇到人工确认节点时会实时提醒你拍板。`;
           tl.appendText(runReply, true);
           onAgentEvent({ sessionId, type: 'agent:phase_change', phase: 'done', statusText: '已为您启动工作流全链路运行', estimatedHint: '' });

@@ -342,6 +342,8 @@ async function runInfiniteImageDraw({
   signal = null,
   fetchImpl = globalThis.fetch,
   onProgress = null,
+  onTaskSubmitted = null,
+  maxAsyncBudgetMs = undefined,
 }) {
   const { signal: effSignal, cleanup } = registerNodeController(boardId, nodeId, abortSignal || signal || null);
   try {
@@ -463,6 +465,18 @@ async function runInfiniteImageDraw({
             returnMeta: true,
             fetchImpl,
             onProgress,
+            ...(Number(maxAsyncBudgetMs) > 0 ? { maxAsyncBudgetMs: Number(maxAsyncBudgetMs) } : {}),
+            onTaskSubmitted: typeof onTaskSubmitted === 'function'
+              ? (meta) => {
+                try {
+                  onTaskSubmitted({
+                    ...meta,
+                    completedVariants: variants.slice(),
+                    variantIndex: i,
+                  });
+                } catch {}
+              }
+              : null,
           });
           source = webTarget ? 'web_member_image' : 'remote_image';
           note = `${targetImageModel} · ${spec.styleName}`;
@@ -487,6 +501,8 @@ async function runInfiniteImageDraw({
           const wrapped = new Error(`${targetImageModel} 生图失败：${statusPrefix}${detail}`);
           if (err?.code) wrapped.code = err.code;
           if (err?.httpStatus) wrapped.httpStatus = err.httpStatus;
+          if (err?.pendingRemote !== undefined) wrapped.pendingRemote = Boolean(err.pendingRemote);
+          if (err?.remoteTask) wrapped.remoteTask = err.remoteTask;
           if (err?.isGatewayTimeout !== undefined) wrapped.isGatewayTimeout = Boolean(err.isGatewayTimeout);
           if (err?.retryable !== undefined) wrapped.retryable = Boolean(err.retryable);
           if (err?.refImageUnsupported || err?.code === 'REF_IMAGE_UNSUPPORTED') {
@@ -503,6 +519,15 @@ async function runInfiniteImageDraw({
       if (effSignal.aborted) throw createAbortError();
       const isPlaceholder = source === 'local_storyboard';
       if (!fs.existsSync(outPng)) {
+        if (typeof onProgress === 'function') {
+          try {
+            onProgress({
+              stage: 'rendering',
+              progress: null,
+              message: `正在渲染本地分镜构图（方案 ${spec.label}）…`,
+            });
+          } catch {}
+        }
         if (typeof renderHtmlToPng === 'function') {
           const html = buildVariantHtml({
             prompt: prompt || '生活日常情感镜头，细节真实自然',
@@ -526,6 +551,13 @@ async function runInfiniteImageDraw({
         }
       }
 
+      const probed = mediaGen.probeLocalImageDimensions(outPng);
+      const probedW = Number(probed?.width) || 0;
+      const probedH = Number(probed?.height) || 0;
+      const inferredRatio = probedW > 0 && probedH > 0
+        ? mediaCapabilities.closestStandardRatio(probedW, probedH)
+        : '';
+
       variants.push({
         shotNo: i + 1,
         label: `方案 ${spec.label}`,
@@ -534,18 +566,27 @@ async function runInfiniteImageDraw({
         source,
         note,
         promptUsed: combinedPrompt,
+        ...(probedW > 0 && probedH > 0 ? { actualWidth: probedW, actualHeight: probedH, ratio: inferredRatio } : {}),
         ...refMeta,
         ...(isPlaceholder ? { _placeholder: true, placeholderReason } : {}),
       });
     }
 
     const allPlaceholder = variants.length > 0 && variants.every((v) => v._placeholder === true);
+    const primaryDims = variants[0]?.actualWidth > 0 && variants[0]?.actualHeight > 0
+      ? {
+          actualWidth: variants[0].actualWidth,
+          actualHeight: variants[0].actualHeight,
+          inferredRatio: variants[0].ratio || '',
+        }
+      : {};
     return {
       variants,
       combinedPrompt,
       usedRefPath: padRefPath,
       refImagePaths: collectedRefPaths,
       modeUsed: effectiveMode || (effectiveRefsForGen.length > 0 ? imgCaps.defaultRefMode : 't2i'),
+      ...primaryDims,
       ...(allPlaceholder ? { _placeholder: true, placeholderReason: variants[0]?.placeholderReason || '本地分镜占位预演图' } : {}),
     };
   } finally {
@@ -790,6 +831,8 @@ async function runInfiniteVideoNode({
   signal = null,
   fetchImpl = globalThis.fetch,
   onProgress = null,
+  onTaskSubmitted = null,
+  maxAsyncBudgetMs = undefined,
 }) {
   const { signal: effSignal, cleanup } = registerNodeController(boardId, nodeId, abortSignal || signal || null);
   try {
@@ -837,6 +880,8 @@ async function runInfiniteVideoNode({
         abortSignal: effSignal,
         fetchImpl,
         onProgress,
+        onTaskSubmitted,
+        ...(Number(maxAsyncBudgetMs) > 0 ? { maxAsyncBudgetMs: Number(maxAsyncBudgetMs) } : {}),
       });
       return {
         videoPath: res.videoPath,
@@ -922,6 +967,15 @@ async function runInfiniteVideoNode({
     }
 
     // fallback / route === 'motion' / forceLocal
+    if (typeof onProgress === 'function') {
+      try {
+        onProgress({
+          stage: 'rendering',
+          progress: null,
+          message: '正在渲染本机动态运镜 MP4…',
+        });
+      } catch {}
+    }
     return await runInfiniteVideoClip({
       boardId,
       nodeId,

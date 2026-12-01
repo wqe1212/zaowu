@@ -8,6 +8,7 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const { redactForCollab } = require('../../shared/collab-sync-engine.cjs');
 
 function createCollabClient({ onEvent }) {
   let ws = null;
@@ -21,41 +22,19 @@ function createCollabClient({ onEvent }) {
     return h;
   }
 
-  function redactForCollab(value, depth = 0) {
-    if (depth > 8) return value;
-    if (typeof value === 'string') {
-      return value
-        .replace(/Bearer\s+[^\s"']+/gi, 'Bearer <KEY>')
-        .replace(/\b(?:sk-|AQ\.)[A-Za-z0-9._-]{8,}\b/g, '<KEY>')
-        .replace(/[A-Z]:\\Users\\[^\\]+|\/home\/[^/]+/g, '~');
-    }
-    if (Array.isArray(value)) return value.map((item) => redactForCollab(item, depth + 1));
-    if (value && typeof value === 'object') {
-      const out = {};
-      for (const [k, v] of Object.entries(value)) {
-        if (/^(apiKey|api_key|secret|token|accessToken|refreshToken|password|authorization)$/i.test(k)) {
-          out[k] = '<REDACTED>';
-        } else {
-          out[k] = redactForCollab(v, depth + 1);
-        }
-      }
-      return out;
-    }
-    return value;
-  }
-
   async function apiJson(apiPath, method = 'GET', body = null) {
     if (!connInfo?.baseUrl) throw new Error('尚未连接到团队房间或协同服务器。');
     const url = `${connInfo.baseUrl.replace(/\/+$/, '')}${apiPath}`;
+    const secrets = connInfo?.roomCode ? [connInfo.roomCode] : [];
     const res = await fetch(url, {
       method,
       headers: headers(),
-      body: body ? JSON.stringify(redactForCollab(body)) : undefined,
+      body: body ? JSON.stringify(redactForCollab(body, 0, secrets)) : undefined,
       signal: AbortSignal.timeout(15000),
     });
     const json = await res.json();
     if (!res.ok || json.error) {
-      throw new Error(json.error || `协同请求失败（HTTP ${res.status}）`);
+      throw new Error(redactForCollab(json.error || `协同请求失败（HTTP ${res.status}）`, 0, secrets));
     }
     if (json.snapshot) latestSnapshot = json.snapshot;
     return json;

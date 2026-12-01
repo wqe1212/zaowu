@@ -965,7 +965,12 @@ test('16. steerTurn 运行中途注入实时引导与 abortTurn 毫秒级强杀�
       fetchImpl: steerFetch,
     });
     assert.equal(capturedSteeredUserContent.includes('暗夜科技蓝调色'), true, '下一步必须携带中途注入的新引导指令');
-    assert.equal(steerRes.toolSteps.some((s) => s.tool === 'user_steer'), true);
+    assert.equal(steerRes.toolSteps.some((s) => s.tool === 'user_steer'), false, '实时引导不应混入工具执行折叠组');
+    assert.equal(
+      steerRes.timeline.some((it) => it && it.kind === 'user_steer' && it.text.includes('暗夜科技蓝调色')),
+      true,
+      '实时引导必须作为独立 timeline user_steer 条目保存',
+    );
 
     // 验证毫秒级强杀挂起子进程
     let stepStarted = 0;

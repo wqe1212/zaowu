@@ -82,7 +82,7 @@ const MESSAGES = {
     'thinking.showOriginal': '原文',
     'thinking.showTranslated': '译文',
     'thinking.placeholderPreview': '正在梳理思路',
-    'thinking.downloadPack': '下载离线包 (36MB)',
+    'thinking.downloadPack': '下载翻译语言包 (36MB)',
     'thinking.downloadingPack': '下载中 {percent}%…',
 
     'planBoard.defaultTitle': '任务执行计划',
@@ -307,7 +307,7 @@ const MESSAGES = {
     'thinking.showOriginal': 'Original',
     'thinking.showTranslated': 'Translated',
     'thinking.placeholderPreview': 'Organizing thoughts',
-    'thinking.downloadPack': 'Download Offline Pack (36MB)',
+    'thinking.downloadPack': 'Download Translation Pack (36MB)',
     'thinking.downloadingPack': 'Downloading {percent}%…',
 
     'planBoard.defaultTitle': 'Task Execution Plan',
@@ -415,7 +415,7 @@ const MESSAGES = {
     'settings.general.ffmpegTitle': 'Local FFmpeg Engine',
     'settings.general.ffmpegOk': 'Engine Ready',
     'settings.general.ffmpegMissing': 'FFmpeg Not Found',
-    'settings.general.pickFfmpeg': 'Select ffmpeg.exe',
+    'settings.general.pickFfmpeg': 'Select FFmpeg Executable',
     'settings.general.onboarding': 'Onboarding Wizard',
     'settings.general.onboardingDesc': 'Re-select workspace tier preset',
     'settings.general.reopenOnboarding': 'Reopen Onboarding',

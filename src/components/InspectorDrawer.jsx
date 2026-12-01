@@ -173,6 +173,12 @@ export default function InspectorDrawer({
     return `来自「${src.title}」的「${f ? f.label : fieldKey}」`;
   };
 
+  const sopInputFields = useMemo(
+    () => (Array.isArray(sop?.inputs) ? sop.inputs.filter((f) => f && String(f.key || '').trim()) : []),
+    [sop?.inputs],
+  );
+  const boundInputKeys = useMemo(() => extractBoundInputKeysForNode(node), [node]);
+
   if (!node) return null;
 
   const updateField = (field, value) => {
@@ -240,12 +246,6 @@ export default function InspectorDrawer({
     setCopiedKey(key);
     setTimeout(() => setCopiedKey(''), 1400);
   };
-
-  const sopInputFields = useMemo(
-    () => (Array.isArray(sop?.inputs) ? sop.inputs.filter((f) => f && String(f.key || '').trim()) : []),
-    [sop?.inputs],
-  );
-  const boundInputKeys = useMemo(() => extractBoundInputKeysForNode(node), [node]);
 
   const handleInsertInputVariable = (field) => {
     const cleanKey = String(field?.key || '').trim();

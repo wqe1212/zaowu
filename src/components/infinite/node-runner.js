@@ -120,6 +120,8 @@ export async function executeInfiniteCanvasNode({
     _placeholder: false,
     placeholderReason: '',
     busyText,
+    busyPercent: null,
+    busyStage: 'submitted',
   });
 
   try {
@@ -151,20 +153,38 @@ export async function executeInfiniteCanvasNode({
         forceLocal: Boolean(forceLocal),
       });
       if (!canCommit()) return;
+      if (res?.pendingRemote === true || res?.status === 'remote_pending') {
+        patchNodeData(nodeId, {
+          isBusy: false,
+          busyText: '',
+          busyPercent: null,
+          busyStage: '',
+          status: 'remote_pending',
+          errorText: '',
+          remoteTask: res?.remoteTask || target.data?.remoteTask || null,
+        });
+        return;
+      }
       const variants = res?.variants || [];
       if (count > 1 && variants.length > 1) {
         // I-14：一卡一结果，在右侧并排新建 N 张卡，原卡保持不变
-        patchNodeData(nodeId, { isBusy: false, status: 'prompted', busyText: '' });
+        patchNodeData(nodeId, { isBusy: false, status: 'prompted', busyText: '', busyPercent: null, busyStage: '', remoteTask: null });
         appendSideCards(
           target,
           variants.map((v, idx) => {
             const isPh = Boolean(v?._placeholder === true || v?.isPlaceholder === true || res?._placeholder === true);
+            const vw = Number(v?.actualWidth || res?.actualWidth || 0);
+            const vh = Number(v?.actualHeight || res?.actualHeight || 0);
+            const vRatio = (target.data?.ratio === 'match_input' && v?.ratio)
+              ? v.ratio
+              : (target.data?.ratio || '16:9');
             return {
               type: kind,
               edgeLabel: `方案 ${idx + 1}`,
               data: {
                 title: `${target.data?.title || '图片'} · ${v.label || `方案${idx + 1}`}`,
-                ratio: target.data?.ratio || '16:9',
+                ratio: vRatio,
+                ...(vw > 0 && vh > 0 ? { actualWidth: vw, actualHeight: vh } : {}),
                 resolution: effectiveResolution,
                 mode: effectiveMode,
                 prompt: combinedPrompt,
@@ -182,13 +202,23 @@ export async function executeInfiniteCanvasNode({
       } else {
         const firstVar = variants[0] || {};
         const isPh = Boolean(firstVar._placeholder === true || firstVar.isPlaceholder === true || res?._placeholder === true);
+        const aw = Number(firstVar.actualWidth || res?.actualWidth || 0);
+        const ah = Number(firstVar.actualHeight || res?.actualHeight || 0);
+        const nextRatio = (target.data?.ratio === 'match_input' && (firstVar.ratio || res?.inferredRatio))
+          ? (firstVar.ratio || res.inferredRatio)
+          : target.data?.ratio;
         patchNodeData(nodeId, {
           isBusy: false,
           busyText: '',
+          busyPercent: null,
+          busyStage: '',
           status: 'done',
+          remoteTask: null,
           imagePath: firstVar.path || '',
           variants,
           selectedVariantIndex: 0,
+          ...(nextRatio ? { ratio: nextRatio } : {}),
+          ...(aw > 0 && ah > 0 ? { actualWidth: aw, actualHeight: ah } : {}),
           _placeholder: isPh,
           placeholderReason: firstVar.placeholderReason || res?.placeholderReason || '',
           badgeText: isPh ? '高清分镜预演' : (nodeModel || slotModel || firstVar.note || ''),
@@ -236,6 +266,18 @@ export async function executeInfiniteCanvasNode({
         forceLocal: Boolean(forceLocal),
       });
       if (!canCommit()) return;
+      if (res?.pendingRemote === true || res?.status === 'remote_pending') {
+        patchNodeData(nodeId, {
+          isBusy: false,
+          busyText: '',
+          busyPercent: null,
+          busyStage: '',
+          status: 'remote_pending',
+          errorText: '',
+          remoteTask: res?.remoteTask || target.data?.remoteTask || null,
+        });
+        return;
+      }
       const routeBadge = route === 'motion'
         ? '本机动态运镜'
         : route === 'llm'
@@ -244,7 +286,10 @@ export async function executeInfiniteCanvasNode({
       patchNodeData(nodeId, {
         isBusy: false,
         busyText: '',
+        busyPercent: null,
+        busyStage: '',
         status: 'done',
+        remoteTask: null,
         videoPath: res.videoPath,
         durationSec: res.durationSec,
         _placeholder: Boolean(res?._placeholder === true || res?.isPlaceholder === true),
@@ -333,6 +378,7 @@ export async function executeInfiniteCanvasNode({
     let cleanErr = String(err?.message || '生成失败')
       .replace(/^Error invoking remote method '[^']+':\s*(Error:\s*)?/i, '')
       .trim();
+    const abortedLike = /取消|abort(?:ed)?/i.test(cleanErr);
     if (/<!doctype\s+html|<html[\s>]/i.test(cleanErr)) {
       const codeM = /\b(408|413|502|503|504)\b/.exec(cleanErr);
       const st = codeM ? Number(codeM[1]) : 504;
@@ -343,8 +389,11 @@ export async function executeInfiniteCanvasNode({
     patchNodeData(nodeId, {
       isBusy: false,
       busyText: '',
-      status: 'error',
-      errorText: cleanErr || '生成失败',
+      busyPercent: null,
+      busyStage: '',
+      status: abortedLike ? 'prompted' : 'error',
+      errorText: abortedLike ? '' : (cleanErr || '生成失败'),
+      ...(abortedLike ? { remoteTask: null } : {}),
     });
   }
 }

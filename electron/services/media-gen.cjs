@@ -50,8 +50,7 @@ function createAbortError(message = '用户已取消本次媒体生成任务。'
 function isAbortError(err, signal = null) {
   return Boolean(
     signal?.aborted
-    || err?.aborted
-    || err?.name === 'AbortError'
+    || err?.aborted === true
     || err?.code === 'ABORT_ERR',
   );
 }
@@ -88,6 +87,120 @@ function abortableSleep(ms, abortSignal = null) {
       abortSignal.addEventListener('abort', onAbort, { once: true });
     }
   });
+}
+
+/**
+ * 归一化各家生图/视频上游返回的异构进度字段，统一产出 0..100 整数或 null（绝不编造假百分比）。
+ * 兼容 0..1 小数、0..100 数值、"45%" 字符串、percentage/percent/progress_percent 及 completed_steps/total_steps、step/steps。
+ */
+function normalizeUpstreamProgress(json) {
+  if (!json || typeof json !== 'object') return null;
+
+  const parseProgressValue = (raw) => {
+    if (raw === null || raw === undefined || typeof raw === 'boolean') return null;
+    if (typeof raw === 'number') {
+      if (!Number.isFinite(raw) || raw < 0) return null;
+      if (raw > 0 && raw < 1) return Math.min(100, Math.round(raw * 100));
+      return Math.max(0, Math.min(100, Math.round(raw)));
+    }
+    if (typeof raw === 'string') {
+      const s = raw.trim();
+      if (!s) return null;
+      if (s.endsWith('%')) {
+        const num = Number(s.slice(0, -1).trim());
+        if (!Number.isFinite(num) || num < 0) return null;
+        return Math.max(0, Math.min(100, Math.round(num)));
+      }
+      const num = Number(s);
+      if (!Number.isFinite(num) || num < 0) return null;
+      if (num > 0 && num < 1) return Math.min(100, Math.round(num * 100));
+      return Math.max(0, Math.min(100, Math.round(num)));
+    }
+    return null;
+  };
+
+  const candidates = [
+    json,
+    json.data,
+    json.output,
+    json.result,
+    json.metrics,
+    json.task_metrics,
+    json.metadata,
+    typeof json.progress === 'object' ? json.progress : null,
+    typeof json.data?.progress === 'object' ? json.data.progress : null,
+  ].filter((obj) => obj && typeof obj === 'object');
+
+  const directKeys = ['progress', 'progress_percent', 'progressPercent', 'percentage', 'percent', 'completion'];
+  for (const obj of candidates) {
+    for (const k of directKeys) {
+      if (obj[k] !== undefined && obj[k] !== null && typeof obj[k] !== 'object') {
+        const parsed = parseProgressValue(obj[k]);
+        if (parsed !== null) return parsed;
+      }
+    }
+  }
+
+  const stepPairs = [
+    ['completed_steps', 'total_steps'],
+    ['completedSteps', 'totalSteps'],
+    ['current_step', 'total_steps'],
+    ['currentStep', 'totalSteps'],
+    ['step', 'steps'],
+    ['steps_completed', 'total_steps'],
+  ];
+  for (const obj of candidates) {
+    for (const [doneKey, totalKey] of stepPairs) {
+      const doneNum = Number(obj[doneKey]);
+      const totalNum = Number(obj[totalKey]);
+      if (Number.isFinite(doneNum) && Number.isFinite(totalNum) && totalNum > 0 && doneNum >= 0) {
+        return Math.max(0, Math.min(100, Math.round((doneNum / totalNum) * 100)));
+      }
+    }
+  }
+
+  return null;
+}
+
+const REMOTE_PENDING_STATES = new Set([
+  'queued', 'pending', 'submitted', 'processing', 'running', 'in_progress', 'created', 'waiting',
+]);
+
+function isRemotePendingStatus(status = '') {
+  return REMOTE_PENDING_STATES.has(String(status || '').trim().toLowerCase());
+}
+
+function createRemotePendingError(remoteTask = {}, message = '') {
+  const err = new Error(message || '上游任务仍在排队或渲染中，已转入后台跟踪。');
+  err.code = 'REMOTE_TASK_PENDING';
+  err.pendingRemote = true;
+  err.remoteTask = remoteTask;
+  return err;
+}
+
+function isRemotePendingError(err) {
+  return Boolean(err && (err.code === 'REMOTE_TASK_PENDING' || err.pendingRemote === true));
+}
+
+function normalizeRemoteTask(raw = {}) {
+  const task = (raw && typeof raw === 'object') ? { ...raw } : {};
+  const taskId = String(task.taskId || task.task_id || '').trim();
+  const pollUrls = Array.isArray(task.pollUrls)
+    ? task.pollUrls.map((u) => String(u || '').trim()).filter(Boolean)
+    : [];
+  const pollUrl = String(task.pollUrl || task.poll_url || pollUrls[0] || '').trim();
+  if (pollUrl && !pollUrls.includes(pollUrl)) pollUrls.unshift(pollUrl);
+  const cancelUrl = String(task.cancelUrl || task.cancel_url || '').trim();
+  return {
+    ...task,
+    kind: String(task.kind || 'image').toLowerCase() === 'video' ? 'video' : 'image',
+    taskId,
+    pollUrl: pollUrls[0] || pollUrl,
+    pollUrls: [...new Set(pollUrls)],
+    cancelUrl,
+    submittedAt: Number(task.submittedAt) > 0 ? Number(task.submittedAt) : Date.now(),
+    status: String(task.status || 'queued').toLowerCase(),
+  };
 }
 
 /**
@@ -267,13 +380,53 @@ function attachHttpErrorMeta(err, httpStatus = 0) {
   return err;
 }
 
-function sanitizeUpstreamErrorBody(rawText = '', httpStatus = 0, contentType = '') {
+function redactSecretText(text = '', apiKey = '') {
+  let out = String(text || '');
+  const cleanKey = String(apiKey || '').trim();
+  if (cleanKey.length >= 4) {
+    out = out.split(cleanKey).join('<KEY>');
+  }
+  return out
+    .replace(/Bearer\s+[^\s"']+/gi, 'Bearer <KEY>')
+    .replace(/\b(?:sk-|AQ\.)[A-Za-z0-9._-]{8,}/g, '<KEY>')
+    .replace(/\bAIza[0-9A-Za-z_-]{20,}/g, '<KEY>')
+    .replace(/\bgh[pousr]_[A-Za-z0-9_]{16,}/g, '<KEY>')
+    .replace(/([?&](?:key|api_key|apikey|token|access_token|secret|password)=)[^&\s"']+/gi, '$1<KEY>');
+}
+
+function sanitizeRequestUrl(rawUrl = '', apiKey = '') {
+  const raw = String(rawUrl || '').trim();
+  if (!raw) return '';
+  const cleanKey = String(apiKey || '').trim();
+  const sensitiveParamRe = /^(?:key|api_key|apikey|token|access_token|secret|password|auth|signature|sig|x-goog-api-key)$/i;
+  let out = raw;
+  try {
+    const isAbs = /^https?:\/\//i.test(raw);
+    const u = isAbs ? new URL(raw) : new URL(raw, 'http://placeholder.invalid');
+    for (const k of Array.from(u.searchParams.keys())) {
+      const v = u.searchParams.get(k) || '';
+      if (sensitiveParamRe.test(k) || (cleanKey.length >= 4 && v.includes(cleanKey))) {
+        u.searchParams.delete(k);
+      }
+    }
+    out = isAbs ? u.toString() : `${u.pathname}${u.search}${u.hash}`;
+  } catch {
+    out = raw
+      .replace(/([?&])(?:key|api_key|apikey|token|access_token|secret|password|auth|signature|sig|x-goog-api-key)=[^&#]*/gi, '$1')
+      .replace(/[?&]+$/, '')
+      .replace(/\?&/, '?');
+  }
+  return redactSecretText(out, apiKey);
+}
+
+function sanitizeUpstreamErrorBody(rawText = '', httpStatus = 0, contentType = '', options = {}) {
   const rawStr = String(rawText || '').trim();
   let status = Number(httpStatus) || 0;
-  const redact = (text) => String(text || '')
-    .replace(/Bearer\s+[^\s"']+/gi, 'Bearer <KEY>')
-    .replace(/\b(?:sk-|AQ\.)[A-Za-z0-9._-]{8,}\b/g, '<KEY>')
-    .replace(/([?&](?:key|api_key|token)=)[^&\s]+/gi, '$1<KEY>');
+  const opts = typeof options === 'string' ? { requestUrl: options } : (options || {});
+  const apiKey = String(opts.apiKey || '');
+  const safeUrl = sanitizeRequestUrl(opts.requestUrl || '', apiKey);
+  const urlHint = safeUrl ? `（请求地址：${safeUrl}）` : '';
+  const redact = (text) => redactSecretText(text, apiKey);
   const isHtmlContent = /text\/html/i.test(String(contentType || ''))
     || /<!doctype\s+html|<html[\s>]|<head[\s>]|<body[\s>]|<title[\s>]|<\/html>/i.test(rawStr);
 
@@ -291,7 +444,7 @@ function sanitizeUpstreamErrorBody(rawText = '', httpStatus = 0, contentType = '
       else if (/request\s*time[- ]?out/i.test(titleHint)) status = 408;
     }
     if (status === 404) {
-      return '上游接口不存在（HTTP 404）。请检查 Base URL 是否填写为该服务商的 OpenAI 兼容地址，以及当前模型是否支持此接口。';
+      return `上游接口不存在（HTTP 404）${urlHint}。请检查 Base URL 是否填写为该服务商的 OpenAI 兼容地址，以及当前模型是否支持此接口。`;
     }
     if (status === 403) {
       return '当前 Key 无权调用该接口（HTTP 403）：免费额度可能未开通，或该模型需要计费。请到服务商控制台开通计费或更换 Key。';
@@ -326,7 +479,7 @@ function sanitizeUpstreamErrorBody(rawText = '', httpStatus = 0, contentType = '
     .trim());
 
   if (status === 404) {
-    return '上游接口不存在（HTTP 404）。请检查 Base URL 是否填写为该服务商的 OpenAI 兼容地址，以及当前模型是否支持此接口。';
+    return `上游接口不存在（HTTP 404）${urlHint}。请检查 Base URL 是否填写为该服务商的 OpenAI 兼容地址，以及当前模型是否支持此接口。`;
   }
   if (status === 403 && /free tier|billing|quota|permission|API_KEY_SERVICE_BLOCKED|not available/i.test(compact)) {
     return '当前 Key 无权调用该接口（HTTP 403）：免费额度可能未开通，或该模型需要计费。请到服务商控制台开通计费或更换 Key。';
@@ -343,31 +496,52 @@ function sanitizeUpstreamErrorBody(rawText = '', httpStatus = 0, contentType = '
   return compact.length > 180 ? `${compact.slice(0, 177)}...` : compact;
 }
 
-async function readErrorBodyText(res) {
+async function readErrorBodyText(res, options = {}) {
+  const opts = typeof options === 'string' ? { requestUrl: options } : (options || {});
+  const requestUrl = opts.requestUrl || res?.url || '';
   try {
     const raw = await res.text();
     const contentType = typeof res?.headers?.get === 'function' ? (res.headers.get('content-type') || '') : '';
-    return sanitizeUpstreamErrorBody(raw, res?.status || 0, contentType);
+    return sanitizeUpstreamErrorBody(raw, res?.status || 0, contentType, { ...opts, requestUrl });
   } catch {
-    return sanitizeUpstreamErrorBody('', res?.status || 0, '');
+    return sanitizeUpstreamErrorBody('', res?.status || 0, '', { ...opts, requestUrl });
   }
 }
 
+/** 仅匹配确定未到达上游的底层连接/DNS 错误（禁止将 TimeoutError/timeout 判为可重试） */
 function isTransientNetworkError(err) {
+  if (!err) return false;
+  if (isTruncatedJsonError(err) || isPossibleBilledTimeout(err, null)) return false;
+  const code = String(err?.cause?.code || err?.code || '');
+  const msg = String(err?.message || '');
+  return Boolean(
+    /^(?:ECONNREFUSED|ENOTFOUND|EAI_AGAIN|EHOSTUNREACH|ENETUNREACH|ERR_INTERNET_DISCONNECTED|UND_ERR_CONNECT_TIMEOUT)$/i.test(code)
+    || /\b(?:ECONNREFUSED|ENOTFOUND|EAI_AGAIN|EHOSTUNREACH|ENETUNREACH|ERR_INTERNET_DISCONNECTED|UND_ERR_CONNECT_TIMEOUT)\b|getaddrinfo/i.test(msg),
+  );
+}
+
+/** 仅用于只读 GET 轮询与媒体下载的瞬态网络错误判断 */
+function isReadOnlyTransientNetworkError(err) {
+  if (!err) return false;
   const code = String(err?.cause?.code || err?.code || '');
   const name = String(err?.name || '');
   const msg = String(err?.message || '');
   return Boolean(
     err?.isTimeout === true
     || name === 'TimeoutError'
-    || /ECONNRESET|ETIMEDOUT|ECONNREFUSED|UND_ERR_SOCKET|UND_ERR_CONNECT_TIMEOUT|UND_ERR_HEADERS_TIMEOUT|UND_ERR_BODY_TIMEOUT|EPIPE|HEADER_TIMEOUT|STREAM_STALL|TRUNCATED_BODY/i.test(code)
-    || /fetch failed|socket hang up|ECONNRESET|ETIMEDOUT|UND_ERR_|network|timeout|timed out|terminated|premature close/i.test(msg),
+    || isTruncatedJsonError(err)
+    || /ECONNRESET|ETIMEDOUT|ECONNREFUSED|ENOTFOUND|EAI_AGAIN|EHOSTUNREACH|ENETUNREACH|UND_ERR_SOCKET|UND_ERR_CONNECT_TIMEOUT|UND_ERR_HEADERS_TIMEOUT|UND_ERR_BODY_TIMEOUT|EPIPE|HEADER_TIMEOUT|STREAM_STALL|TRUNCATED_BODY/i.test(code)
+    || /fetch failed|socket hang up|ECONNRESET|ETIMEDOUT|ECONNREFUSED|ENOTFOUND|UND_ERR_|network|timeout|timed out|terminated|premature close/i.test(msg),
   );
 }
 
 function isTruncatedJsonError(err) {
-  return String(err?.name || '') === 'SyntaxError'
-    || /unexpected end of json|json input|unterminated string/i.test(String(err?.message || ''));
+  const code = String(err?.code || '');
+  const name = String(err?.name || '');
+  const msg = String(err?.message || '');
+  return code === 'TRUNCATED_BODY'
+    || name === 'SyntaxError'
+    || /unexpected end of json|json input|unterminated string|unexpected token .* in json|json parse/i.test(msg);
 }
 
 function isTransientHttpStatus(status) {
@@ -376,16 +550,27 @@ function isTransientHttpStatus(status) {
 
 function isPossibleBilledTimeout(err, signal) {
   if (signal?.aborted) return false;
+  if (!err || err?.aborted === true || err?.code === 'ABORT_ERR') return false;
+  const code = String(err?.cause?.code || err?.code || '');
   const name = String(err?.name || '');
   const msg = String(err?.message || '');
-  return name === 'TimeoutError' || name === 'AbortError' || /aborted|timed out|timeout/i.test(msg);
+  return Boolean(
+    err?.isTimeout === true
+    || name === 'TimeoutError'
+    || name === 'AbortError'
+    || /ETIMEDOUT|UND_ERR_HEADERS_TIMEOUT|UND_ERR_BODY_TIMEOUT|HEADER_TIMEOUT|STREAM_STALL/i.test(code)
+    || /aborted|timed out|timeout|ETIMEDOUT|HEADERS_TIMEOUT|BODY_TIMEOUT/i.test(msg),
+  );
 }
 
 function billedTimeoutError() {
-  return attachHttpErrorMeta(
+  const err = attachHttpErrorMeta(
     new Error('上游响应超时或返回内容不完整，任务可能已受理并扣费。请先到服务商后台确认任务状态；确认未受理后再重试，避免重复扣费。'),
     0,
   );
+  err.code = 'BILLED_TIMEOUT_OR_TRUNCATED';
+  err.isBilledTimeout = true;
+  return err;
 }
 
 const MEDIA_RESILIENCE_DEFAULTS = {
@@ -722,7 +907,12 @@ function classifyMediaFailure(status = 0, errText = '', errObj = null) {
   if (errObj && isTransientNetworkError(errObj)) {
     return { kind: 'retryable', status: numStatus, code: 'TRANSIENT_NETWORK', retryable: true, notFound: false };
   }
-  if (numStatus === 0 && /ECONNRESET|ETIMEDOUT|ECONNREFUSED|UND_ERR_|socket hang up|fetch failed|network|timeout/i.test(text)) {
+  if (
+    numStatus === 0
+    && !isPossibleBilledTimeout(errObj, null)
+    && !isTruncatedJsonError(errObj)
+    && /\b(?:ECONNREFUSED|ENOTFOUND|EAI_AGAIN|EHOSTUNREACH|ENETUNREACH|ERR_INTERNET_DISCONNECTED|UND_ERR_CONNECT_TIMEOUT)\b|getaddrinfo/i.test(text)
+  ) {
     return { kind: 'retryable', status: 0, code: 'TRANSIENT_NETWORK', retryable: true, notFound: false };
   }
   return { kind: 'fatal', status: numStatus, code: numStatus > 0 ? `HTTP_${numStatus}` : 'MEDIA_ERROR', retryable: false, notFound: false };
@@ -888,7 +1078,7 @@ async function saveOpenAiImageResponse(json, outPngPath, fetchImpl, effSignal, o
         }
         if (isAbortError(err, effSignal)) throw createAbortError();
         lastDlErr = err;
-        if (attempt < 2 && isTransientNetworkError(err)) {
+        if (attempt < 2 && isReadOnlyTransientNetworkError(err)) {
           await abortableSleep(1500 * (attempt + 1), effSignal);
           continue;
         }
@@ -1006,6 +1196,7 @@ async function pollAsyncImageTask({
   apiPrefix = '',
   originBaseUrl = '',
   headers = {},
+  apiKey = '',
   fetchImpl = globalThis.fetch,
   effSignal = null,
   pollIntervalMs = 0,
@@ -1015,6 +1206,8 @@ async function pollAsyncImageTask({
   maxBodyTransferMs = MEDIA_RESILIENCE_DEFAULTS.maxBodyTransferMs,
   startedAtMs = Date.now(),
   onProgress = null,
+  onTaskSubmitted = null,
+  remoteTaskBase = {},
 }) {
   const taskId = String(
     submitJson?.task_id
@@ -1051,15 +1244,44 @@ async function pollAsyncImageTask({
 
   const initialPos = submitJson?.queue_position ?? submitJson?.queuePosition ?? submitJson?.data?.queue_position ?? null;
   const initialSt = String(submitJson?.status || submitJson?.task_status || submitJson?.state || 'queued').toLowerCase();
+  const initialPct = normalizeUpstreamProgress(submitJson);
+  const encTaskId = encodeURIComponent(taskId);
+  const explicitCancelUrl = resolveMaybeRelativeUrl(
+    submitJson?.cancel_url || submitJson?.data?.cancel_url || '',
+    originBaseUrl,
+  );
+  const remoteTask = normalizeRemoteTask({
+    ...remoteTaskBase,
+    kind: 'image',
+    taskId,
+    pollUrl: candidates[0],
+    pollUrls: candidates,
+    cancelUrl: explicitCancelUrl || (originBaseUrl ? `${String(originBaseUrl).replace(/\/+$/, '')}/v1/tasks/${encTaskId}` : ''),
+    submittedAt: startedAtMs,
+    status: initialSt,
+    queuePosition: initialPos,
+    progress: initialPct,
+  });
+  if (typeof onTaskSubmitted === 'function') {
+    try { onTaskSubmitted(remoteTask); } catch {}
+  }
+  let lastHeartbeat = {
+    status: initialSt || 'queued',
+    queuePosition: initialPos,
+    progress: initialPct,
+    elapsedSec: Math.max(0, Math.floor((Date.now() - startedAtMs) / 1000)),
+  };
   if (typeof onProgress === 'function') {
+    const initialStage = ['processing', 'running', 'in_progress'].includes(initialSt) ? 'processing' : 'queued';
+    const pctTxt = initialPct !== null ? ` (${initialPct}%)` : '';
     onProgress({
-      stage: ['processing', 'running', 'in_progress'].includes(initialSt) ? 'processing' : 'queued',
+      stage: initialStage,
       queuePosition: initialPos,
-      progress: submitJson?.progress ?? null,
+      progress: initialPct,
       elapsedSec: Math.max(0, Math.floor((Date.now() - startedAtMs) / 1000)),
       message: initialPos !== null && initialPos !== undefined
-        ? `上游排队中（第 ${initialPos} 位）…`
-        : '异步生图任务已提交，正在等待处理…',
+        ? `上游排队中（第 ${initialPos} 位）${pctTxt}…`
+        : `${initialStage === 'processing' ? '异步生图处理中' : '异步生图任务已提交，正在等待处理'}${pctTxt}…`,
     });
   }
 
@@ -1090,7 +1312,7 @@ async function pollAsyncImageTask({
           pollIdx += 1;
           continue;
         }
-        const errTxt = await readErrorBodyText(pRes);
+        const errTxt = await readErrorBodyText(pRes, { apiKey, requestUrl: candidates[pollIdx] });
         const cls = classifyMediaFailure(pRes.status, errTxt);
         if (cls.kind === 'retryable' && consecutivePollErrors < maxPollErrors) {
           consecutivePollErrors += 1;
@@ -1130,7 +1352,7 @@ async function pollAsyncImageTask({
         try { cleanup(); } catch {}
       }
       if (isAbortError(err, effSignal)) throw createAbortError();
-      if (isTransientNetworkError(err) && consecutivePollErrors < maxPollErrors) {
+      if (isReadOnlyTransientNetworkError(err) && consecutivePollErrors < maxPollErrors) {
         consecutivePollErrors += 1;
         if (typeof onProgress === 'function') {
           onProgress({
@@ -1170,21 +1392,43 @@ async function pollAsyncImageTask({
 
     const elapsedSec = Math.max(0, Math.floor((Date.now() - startedAtMs) / 1000));
     const qPos = pJson?.queue_position ?? pJson?.queuePosition ?? pJson?.data?.queue_position ?? null;
-    const progVal = pJson?.progress ?? pJson?.data?.progress ?? null;
+    const normPct = normalizeUpstreamProgress(pJson);
     const stage = ['queued', 'pending', 'submitted'].includes(st) ? 'queued' : 'processing';
+    if (!st || isRemotePendingStatus(st)) {
+      lastHeartbeat = {
+        status: st || 'queued',
+        queuePosition: qPos,
+        progress: normPct,
+        elapsedSec,
+      };
+    }
     if (typeof onProgress === 'function') {
       const posTxt = qPos !== null && qPos !== undefined ? `（第 ${qPos} 位）` : '';
-      const pctTxt = typeof progVal === 'number' ? ` (${Math.round(progVal)}%)` : '';
+      const pctTxt = normPct !== null ? ` (${normPct}%)` : '';
       onProgress({
         stage,
         queuePosition: qPos,
-        progress: typeof progVal === 'number' ? progVal : null,
+        progress: normPct,
         elapsedSec,
-        message: `${stage === 'queued' ? `上游排队中${posTxt}` : `模型推理中${pctTxt}`} · 已等 ${formatElapsedCompact(elapsedSec)}`,
+        message: `${stage === 'queued' ? `上游排队中${posTxt}${pctTxt}` : `模型推理中${pctTxt}`} · 已等 ${formatElapsedCompact(elapsedSec)}`,
       });
     }
   }
 
+  if (taskId) {
+    const pendingTask = normalizeRemoteTask({
+      ...remoteTask,
+      status: lastHeartbeat?.status || 'queued',
+      queuePosition: lastHeartbeat?.queuePosition ?? null,
+      progress: lastHeartbeat?.progress ?? null,
+      elapsedSec: lastHeartbeat?.elapsedSec || Math.max(0, Math.floor((Date.now() - startedAtMs) / 1000)),
+      lastCheckedAt: Date.now(),
+    });
+    throw createRemotePendingError(
+      pendingTask,
+      `上游生图任务仍在排队/渲染（已等待 ${Math.round(maxAsyncBudgetMs / 1000)}s），已转入画布后台跟踪`,
+    );
+  }
   throw attachHttpErrorMeta(new Error(`异步生图任务轮询超时（已等待 ${Math.round(maxAsyncBudgetMs / 1000)}s）`), 504);
 }
 
@@ -1217,6 +1461,7 @@ async function callImageGeneration({
   signal = null,
   returnMeta = false,
   onProgress = null,
+  onTaskSubmitted = null,
   syncTimeoutMs = MEDIA_RESILIENCE_DEFAULTS.imageSyncTimeoutMs,
   maxTransientRetries = MEDIA_RESILIENCE_DEFAULTS.maxTransientRetries,
   retryDelaysMs = MEDIA_RESILIENCE_DEFAULTS.retryDelaysMs,
@@ -1246,6 +1491,19 @@ async function callImageGeneration({
   const emitProgress = (prog) => {
     if (typeof onProgress !== 'function') return;
     try { onProgress(prog); } catch {}
+  };
+  const notifyTaskSubmitted = (meta = {}) => {
+    if (typeof onTaskSubmitted !== 'function') return;
+    try {
+      onTaskSubmitted({
+        ...meta,
+        kind: 'image',
+        model,
+        providerId: providerId || '',
+        baseUrl,
+        outPath: outPngPath,
+      });
+    } catch {}
   };
 
   const imgCaps = mediaCapabilities.resolveImageModelCapabilities(model, { baseUrl });
@@ -1326,6 +1584,7 @@ async function callImageGeneration({
     );
 
     let dsRetryCount = 0;
+    let dsJson = null;
     for (;;) {
       if (effSignal?.aborted) throw createAbortError();
       try {
@@ -1343,70 +1602,11 @@ async function callImageGeneration({
         });
 
         if (dsRes.ok) {
-          const dsJson = await dsRes.json();
-          let imgInfo = extractDashscopeImageInfo(dsJson);
-          const dsTaskId = dsJson?.output?.task_id || dsJson?.task_id || '';
-          if (!imgInfo && dsTaskId) {
-            const pollUrl = `${dsRoot}/api/v1/tasks/${encodeURIComponent(dsTaskId)}`;
-            const asyncDeadline = startedAtMs + Math.max(1000, Number(maxAsyncBudgetMs) || MEDIA_RESILIENCE_DEFAULTS.imageMaxAsyncBudgetMs);
-            let pollErrCount = 0;
-            while (Date.now() < asyncDeadline) {
-              const pWait = resolveDynamicPollIntervalMs(Date.now() - startedAtMs, pollIntervalMs);
-              await abortableSleep(Math.min(pWait, Math.max(10, asyncDeadline - Date.now())), effSignal);
-              let pRes;
-              try {
-                pRes = await fetchImpl(pollUrl, { headers: dsHeaders, signal: combineAbortSignal(25000, effSignal) });
-              } catch (pollErr) {
-                if (isAbortError(pollErr, effSignal)) throw createAbortError();
-                if (isTransientNetworkError(pollErr) && pollErrCount < MEDIA_RESILIENCE_DEFAULTS.maxPollTransientErrors) {
-                  pollErrCount += 1;
-                  continue;
-                }
-                throw pollErr;
-              }
-              if (!pRes.ok) {
-                if (isTransientHttpStatus(pRes.status) && pollErrCount < MEDIA_RESILIENCE_DEFAULTS.maxPollTransientErrors) {
-                  pollErrCount += 1;
-                  continue;
-                }
-                continue;
-              }
-              pollErrCount = 0;
-              const pJson = await pRes.json().catch(() => ({}));
-              imgInfo = extractDashscopeImageInfo(pJson);
-              if (imgInfo) break;
-              const st = String(pJson?.output?.task_status || '').toUpperCase();
-              if (st === 'FAILED' || st === 'CANCELED') {
-                throw new Error(`百炼多模态生图任务失败：${pJson?.message || st}`);
-              }
-              emitProgress({
-                stage: 'processing',
-                elapsedSec: Math.max(0, Math.floor((Date.now() - startedAtMs) / 1000)),
-                message: `模型处理中 · 已等 ${formatElapsedCompact((Date.now() - startedAtMs) / 1000)}`,
-              });
-            }
-          }
-          if (imgInfo) {
-            await saveDownloadedOrB64Image(imgInfo, outPngPath, fetchImpl, effSignal, originBaseUrl);
-            recordMediaUsage(userDataDir, { kind: 'image', providerId, model, imageCount: 1 });
-            return {
-              ok: true,
-              filePath: outPngPath,
-              path: outPngPath,
-              size: dsSize,
-              endpointUsed: dsEndpoint,
-              protocolFamily: 'dashscope_multimodal',
-              refImagePaths: validRefs,
-              refImageCount: validRefs.length,
-              refImageUsed: validRefs.length > 0,
-              refImageUnsupported: false,
-              refImageMessage: '',
-            };
-          }
-          throw new Error('百炼多模态接口未返回图像内容');
+          dsJson = await dsRes.json();
+          break;
         }
 
-        const dsErrText = await readErrorBodyText(dsRes);
+        const dsErrText = await readErrorBodyText(dsRes, { apiKey, requestUrl: dsEndpoint });
         const canFallbackOpenAi = !isDashscopeHost && !hasCompatibleMode && [404, 405, 501].includes(dsRes.status);
         if (canFallbackOpenAi) break;
 
@@ -1431,7 +1631,8 @@ async function callImageGeneration({
         );
       } catch (err) {
         if (isAbortError(err, effSignal)) throw createAbortError();
-        if (err?.httpStatus || err?.isGatewayTimeout || /百炼.*失败|百炼多模态|上游网关|上游服务|请求体积|上游请求超时/.test(String(err?.message || ''))) {
+        if (isTruncatedJsonError(err) || isPossibleBilledTimeout(err, effSignal)) throw billedTimeoutError();
+        if (err?.httpStatus || err?.isGatewayTimeout || err?.isBilledTimeout || /百炼.*失败|百炼多模态|上游网关|上游服务|请求体积|上游请求超时/.test(String(err?.message || ''))) {
           throw err;
         }
         const cls = classifyMediaFailure(0, err?.message || '', err);
@@ -1443,16 +1644,115 @@ async function callImageGeneration({
             attempt: dsRetryCount,
             maxRetries: safeMaxRetries,
             elapsedSec: Math.max(0, Math.floor((Date.now() - startedAtMs) / 1000)),
-            message: `连接超时/波动，第 ${dsRetryCount}/${safeMaxRetries} 次重试中…`,
+            message: `网络连接波动，第 ${dsRetryCount}/${safeMaxRetries} 次重试中…`,
           });
           await abortableSleep(delayMs, effSignal);
           continue;
         }
         if (isDashscopeHost || hasCompatibleMode || isDashscopeProvider || isDashscopePath) {
-          throw new Error(`百炼生图请求失败：${err?.message || '网络异常'}`);
+          throw new Error(`百炼生图请求失败：${redactSecretText(err?.message || '网络异常', apiKey)}`);
         }
         break;
       }
+    }
+
+    if (dsJson) {
+      let imgInfo = extractDashscopeImageInfo(dsJson);
+      const dsTaskId = dsJson?.output?.task_id || dsJson?.task_id || '';
+      if (!imgInfo && dsTaskId) {
+        const pollUrl = `${dsRoot}/api/v1/tasks/${encodeURIComponent(dsTaskId)}`;
+        const dsRemoteTask = normalizeRemoteTask({
+          kind: 'image',
+          taskId: String(dsTaskId),
+          pollUrl,
+          pollUrls: [pollUrl],
+          cancelUrl: originBaseUrl ? `${String(originBaseUrl).replace(/\/+$/, '')}/v1/tasks/${encodeURIComponent(dsTaskId)}` : '',
+          model,
+          providerId: providerId || '',
+          baseUrl,
+          outPath: outPngPath,
+          submittedAt: startedAtMs,
+          status: 'processing',
+        });
+        notifyTaskSubmitted(dsRemoteTask);
+        const asyncDeadline = startedAtMs + Math.max(1000, Number(maxAsyncBudgetMs) || MEDIA_RESILIENCE_DEFAULTS.imageMaxAsyncBudgetMs);
+        let pollErrCount = 0;
+        let lastStatus = 'PENDING';
+        let lastQueue = null;
+        let lastProgress = null;
+        while (Date.now() < asyncDeadline) {
+          const pWait = resolveDynamicPollIntervalMs(Date.now() - startedAtMs, pollIntervalMs);
+          await abortableSleep(Math.min(pWait, Math.max(10, asyncDeadline - Date.now())), effSignal);
+          let pRes;
+          try {
+            pRes = await fetchImpl(pollUrl, { headers: dsHeaders, signal: combineAbortSignal(25000, effSignal) });
+          } catch (pollErr) {
+            if (isAbortError(pollErr, effSignal)) throw createAbortError();
+            if (isReadOnlyTransientNetworkError(pollErr) && pollErrCount < MEDIA_RESILIENCE_DEFAULTS.maxPollTransientErrors) {
+              pollErrCount += 1;
+              continue;
+            }
+            throw pollErr;
+          }
+          if (!pRes.ok) {
+            if (isTransientHttpStatus(pRes.status) && pollErrCount < MEDIA_RESILIENCE_DEFAULTS.maxPollTransientErrors) {
+              pollErrCount += 1;
+              continue;
+            }
+            continue;
+          }
+          pollErrCount = 0;
+          const pJson = await pRes.json().catch(() => ({}));
+          imgInfo = extractDashscopeImageInfo(pJson);
+          if (imgInfo) break;
+          const st = String(pJson?.output?.task_status || '').toUpperCase();
+          lastStatus = st || 'PENDING';
+          lastQueue = pJson?.output?.queue_position ?? pJson?.output?.queuePosition ?? pJson?.queue_position ?? null;
+          lastProgress = normalizeUpstreamProgress(pJson);
+          if (st === 'FAILED' || st === 'CANCELED') {
+            throw new Error(`百炼多模态生图任务失败：${pJson?.message || st}`);
+          }
+          emitProgress({
+            stage: 'processing',
+            progress: lastProgress,
+            ...(lastQueue !== null && lastQueue !== undefined ? { queuePosition: lastQueue } : {}),
+            elapsedSec: Math.max(0, Math.floor((Date.now() - startedAtMs) / 1000)),
+            message: `模型处理中 · 已等 ${formatElapsedCompact((Date.now() - startedAtMs) / 1000)}`,
+          });
+        }
+        if (!imgInfo) {
+          const elapsedSec = Math.max(0, Math.floor((Date.now() - startedAtMs) / 1000));
+          throw createRemotePendingError(
+            normalizeRemoteTask({
+              ...dsRemoteTask,
+              status: String(lastStatus || 'PENDING').toLowerCase(),
+              queuePosition: lastQueue,
+              progress: lastProgress,
+              elapsedSec,
+              lastCheckedAt: Date.now(),
+            }),
+            `百炼异步生图仍在排队/渲染（已等待 ${elapsedSec}s），已转入画布后台跟踪`,
+          );
+        }
+      }
+      if (imgInfo) {
+        await saveDownloadedOrB64Image(imgInfo, outPngPath, fetchImpl, effSignal, originBaseUrl);
+        recordMediaUsage(userDataDir, { kind: 'image', providerId, model, imageCount: 1 });
+        return {
+          ok: true,
+          filePath: outPngPath,
+          path: outPngPath,
+          size: dsSize,
+          endpointUsed: dsEndpoint,
+          protocolFamily: 'dashscope_multimodal',
+          refImagePaths: validRefs,
+          refImageCount: validRefs.length,
+          refImageUsed: validRefs.length > 0,
+          refImageUnsupported: false,
+          refImageMessage: '',
+        };
+      }
+      throw new Error('百炼多模态接口未返回图像内容');
     }
   }
 
@@ -1473,14 +1773,55 @@ async function callImageGeneration({
       response_format: 'b64_json',
       watermark: false,
     };
-    const arkRes = await fetchImpl(genEndpoint, {
-      method: 'POST',
-      headers: arkImgHeaders,
-      body: JSON.stringify(arkBody),
-      signal: combineAbortSignal(safeSyncTimeoutMs, effSignal),
-    });
-    if (arkRes.ok) {
-      const arkJson = await arkRes.json();
+    let arkImgRetryCount = 0;
+    let arkJson = null;
+    for (;;) {
+      if (effSignal?.aborted) throw createAbortError();
+      try {
+        const arkRes = await fetchImpl(genEndpoint, {
+          method: 'POST',
+          headers: arkImgHeaders,
+          body: JSON.stringify(arkBody),
+          signal: combineAbortSignal(safeSyncTimeoutMs, effSignal),
+        });
+        if (arkRes.ok) {
+          arkJson = await arkRes.json();
+          break;
+        }
+        const arkErrText = await readErrorBodyText(arkRes, { apiKey, requestUrl: genEndpoint });
+        const cls = classifyMediaFailure(arkRes.status, arkErrText);
+        if (cls.kind === 'retryable' && arkImgRetryCount < safeMaxRetries && (Date.now() - startedAtMs) < safeSyncBudgetMs) {
+          const baseDelay = safeDelays[Math.min(arkImgRetryCount, safeDelays.length - 1)] || 4000;
+          const delayMs = parseRetryAfterMs(arkRes.headers, baseDelay);
+          arkImgRetryCount += 1;
+          await abortableSleep(delayMs, effSignal);
+          continue;
+        }
+        if (explicitRefMode || (![404, 405].includes(arkRes.status))) {
+          throw attachHttpErrorMeta(
+            makeRefUnsupportedError(
+              `参考图生图接口不支持或失败（HTTP ${arkRes.status}）${arkErrText ? `：${arkErrText}` : ''}`,
+              arkRes.status,
+            ),
+            arkRes.status,
+          );
+        }
+        break;
+      } catch (err) {
+        if (isAbortError(err, effSignal)) throw createAbortError();
+        if (isTruncatedJsonError(err) || isPossibleBilledTimeout(err, effSignal)) throw billedTimeoutError();
+        if (err?.code === 'REF_IMAGE_UNSUPPORTED' || err?.httpStatus || err?.isBilledTimeout) throw err;
+        const cls = classifyMediaFailure(0, err?.message || '', err);
+        if (cls.kind === 'retryable' && arkImgRetryCount < safeMaxRetries && (Date.now() - startedAtMs) < safeSyncBudgetMs) {
+          const delayMs = safeDelays[Math.min(arkImgRetryCount, safeDelays.length - 1)] || 4000;
+          arkImgRetryCount += 1;
+          await abortableSleep(delayMs, effSignal);
+          continue;
+        }
+        throw err;
+      }
+    }
+    if (arkJson) {
       await saveOpenAiImageResponse(arkJson, outPngPath, fetchImpl, effSignal, originBaseUrl);
       recordMediaUsage(userDataDir, { kind: 'image', providerId, model, imageCount: 1 });
       return {
@@ -1496,16 +1837,6 @@ async function callImageGeneration({
         refImageUnsupported: false,
         refImageMessage: '',
       };
-    }
-    const arkErrText = await readErrorBodyText(arkRes);
-    if (explicitRefMode || (![404, 405].includes(arkRes.status))) {
-      throw attachHttpErrorMeta(
-        makeRefUnsupportedError(
-          `参考图生图接口不支持或失败（HTTP ${arkRes.status}）${arkErrText ? `：${arkErrText}` : ''}`,
-          arkRes.status,
-        ),
-        arkRes.status,
-      );
     }
   }
 
@@ -1536,6 +1867,9 @@ async function callImageGeneration({
     };
 
     let editRetryCount = 0;
+    let editSubmitted = false;
+    let editSubmittedStatus = 0;
+    let editJson = null;
     for (;;) {
       if (effSignal?.aborted) throw createAbortError();
       try {
@@ -1558,45 +1892,12 @@ async function callImageGeneration({
           clearTimeout(editSlowTimer);
         }
         if (editRes.ok || editRes.status === 202) {
-          let editJson = await editRes.json();
-          if (isAsyncImagePendingResponse(editRes.status, editJson)) {
-            editJson = await pollAsyncImageTask({
-              submitJson: editJson,
-              usedEndpoint: editsEndpoint,
-              apiPrefix,
-              originBaseUrl,
-              headers: applyGatewayHeaders({ ...baseReqHeaders }, { baseUrl, customHeaders }),
-              fetchImpl,
-              effSignal,
-              pollIntervalMs,
-              maxAsyncBudgetMs,
-              pollHeaderTimeoutMs,
-              streamStallTimeoutMs,
-              startedAtMs,
-              onProgress: emitProgress,
-            });
-          }
-          await saveOpenAiImageResponse(editJson, outPngPath, fetchImpl, effSignal, originBaseUrl, {
-            onProgress: emitProgress,
-            startedAtMs,
-            downloadHeaderTimeoutMs,
-            streamStallTimeoutMs,
-          });
-          recordMediaUsage(userDataDir, { kind: 'image', providerId, model, imageCount: 1 });
-          return {
-            ok: true,
-            filePath: outPngPath,
-            path: outPngPath,
-            size: targetSize,
-            endpointUsed: editsEndpoint,
-            refImagePaths: validRefs,
-            refImageCount: validRefs.length,
-            refImageUsed: true,
-            refImageUnsupported: false,
-            refImageMessage: '',
-          };
+          editSubmittedStatus = editRes.status;
+          editJson = await editRes.json();
+          editSubmitted = true;
+          break;
         }
-        const editErrText = await readErrorBodyText(editRes);
+        const editErrText = await readErrorBodyText(editRes, { apiKey, requestUrl: editsEndpoint });
         const cls = classifyMediaFailure(editRes.status, editErrText);
         if (cls.code === 'CONTENT_POLICY' || [401, 402, 403, 413].includes(editRes.status)) {
           const fastErr = attachHttpErrorMeta(
@@ -1607,7 +1908,7 @@ async function callImageGeneration({
           throw fastErr;
         }
         if ([400, 404, 405, 415, 422, 501].includes(editRes.status)) {
-          const msg = `当前生图通道不支持参考图编辑接口（/images/edits 返回 HTTP ${editRes.status}${editErrText ? `：${editErrText.slice(0, 120)}` : ''}）`;
+          const msg = `当前生图通道不支持参考图编辑接口（/images/edits 返回 HTTP ${editRes.status}${editErrText ? `：${editErrText}` : ''}）`;
           if (explicitRefMode) {
             throw attachHttpErrorMeta(makeRefUnsupportedError(msg, editRes.status), editRes.status);
           }
@@ -1635,8 +1936,8 @@ async function callImageGeneration({
         );
       } catch (err) {
         if (isAbortError(err, effSignal)) throw createAbortError();
-        if (isTruncatedJsonError(err)) throw billedTimeoutError();
-        if (err?.code === 'REF_IMAGE_UNSUPPORTED' || err?.httpStatus || err?.isGatewayTimeout || /参考图生图接口失败|异步生图|生图任务失败|上游网关|上游服务|请求体积|上游请求超时/.test(String(err?.message || ''))) throw err;
+        if (isTruncatedJsonError(err) || isPossibleBilledTimeout(err, effSignal)) throw billedTimeoutError();
+        if (err?.code === 'REF_IMAGE_UNSUPPORTED' || err?.code === 'REMOTE_TASK_PENDING' || err?.pendingRemote === true || err?.httpStatus || err?.isGatewayTimeout || err?.isBilledTimeout || /参考图生图接口失败|异步生图|生图任务失败|上游网关|上游服务|请求体积|上游请求超时/.test(String(err?.message || ''))) throw err;
         const cls = classifyMediaFailure(0, err?.message || '', err);
         if (cls.kind === 'retryable' && editRetryCount < safeMaxRetries && (Date.now() - startedAtMs) < safeSyncBudgetMs) {
           const delayMs = safeDelays[Math.min(editRetryCount, safeDelays.length - 1)] || 4000;
@@ -1651,7 +1952,7 @@ async function callImageGeneration({
           await abortableSleep(delayMs, effSignal);
           continue;
         }
-        const msg = `当前生图通道暂不支持参考图编辑（${err?.message || '端点不可用'}）`;
+        const msg = `当前生图通道暂不支持参考图编辑（${redactSecretText(err?.message || '端点不可用', apiKey)}）`;
         if (explicitRefMode) {
           throw makeRefUnsupportedError(msg);
         }
@@ -1659,6 +1960,46 @@ async function callImageGeneration({
         refImageMessage = `${msg}，已降级为纯文本生图`;
         break;
       }
+    }
+    if (editSubmitted) {
+      if (isAsyncImagePendingResponse(editSubmittedStatus, editJson)) {
+        editJson = await pollAsyncImageTask({
+          submitJson: editJson,
+          usedEndpoint: editsEndpoint,
+          apiPrefix,
+          originBaseUrl,
+          headers: applyGatewayHeaders({ ...baseReqHeaders }, { baseUrl, customHeaders }),
+          apiKey,
+          fetchImpl,
+          effSignal,
+          pollIntervalMs,
+          maxAsyncBudgetMs,
+          pollHeaderTimeoutMs,
+          streamStallTimeoutMs,
+          startedAtMs,
+          onProgress: emitProgress,
+          onTaskSubmitted: notifyTaskSubmitted,
+        });
+      }
+      await saveOpenAiImageResponse(editJson, outPngPath, fetchImpl, effSignal, originBaseUrl, {
+        onProgress: emitProgress,
+        startedAtMs,
+        downloadHeaderTimeoutMs,
+        streamStallTimeoutMs,
+      });
+      recordMediaUsage(userDataDir, { kind: 'image', providerId, model, imageCount: 1 });
+      return {
+        ok: true,
+        filePath: outPngPath,
+        path: outPngPath,
+        size: targetSize,
+        endpointUsed: editsEndpoint,
+        refImagePaths: validRefs,
+        refImageCount: validRefs.length,
+        refImageUsed: true,
+        refImageUnsupported: false,
+        refImageMessage: '',
+      };
     }
   }
 
@@ -1673,6 +2014,7 @@ async function callImageGeneration({
   let paramDowngraded = false;
   let transientRetryCount = 0;
   let json = null;
+  let genSubmittedStatus = 0;
 
   for (;;) {
     if (effSignal?.aborted) throw createAbortError();
@@ -1703,27 +2045,11 @@ async function callImageGeneration({
         clearTimeout(genSlowTimer);
       }
       if (res.ok || res.status === 202) {
+        genSubmittedStatus = res.status;
         json = await res.json();
-        if (isAsyncImagePendingResponse(res.status, json)) {
-          json = await pollAsyncImageTask({
-            submitJson: json,
-            usedEndpoint: genEndpoint,
-            apiPrefix,
-            originBaseUrl,
-            headers: jsonHeaders,
-            fetchImpl,
-            effSignal,
-            pollIntervalMs,
-            maxAsyncBudgetMs,
-            pollHeaderTimeoutMs,
-            streamStallTimeoutMs,
-            startedAtMs,
-            onProgress: emitProgress,
-          });
-        }
         break;
       }
-      const errDetail = await readErrorBodyText(res);
+      const errDetail = await readErrorBodyText(res, { apiKey, requestUrl: genEndpoint });
       const cls = classifyMediaFailure(res.status, errDetail);
       const canDowngradeParams = !paramDowngraded
         && [400, 422].includes(res.status)
@@ -1762,8 +2088,8 @@ async function callImageGeneration({
       );
     } catch (err) {
       if (isAbortError(err, effSignal)) throw createAbortError();
-      if (isTruncatedJsonError(err)) throw billedTimeoutError();
-      if (err?.httpStatus || /生图接口失败|异步生图|生图任务失败/.test(String(err?.message || ''))) throw err;
+      if (isTruncatedJsonError(err) || isPossibleBilledTimeout(err, effSignal)) throw billedTimeoutError();
+      if (err?.code === 'REMOTE_TASK_PENDING' || err?.pendingRemote === true || err?.httpStatus || err?.isBilledTimeout || /生图接口失败|异步生图|生图任务失败/.test(String(err?.message || ''))) throw err;
       const cls = classifyMediaFailure(0, err?.message || '', err);
       if (cls.kind === 'retryable' && transientRetryCount < safeMaxRetries && (Date.now() - startedAtMs) < safeSyncBudgetMs) {
         const delayMs = safeDelays[Math.min(transientRetryCount, safeDelays.length - 1)] || 4000;
@@ -1780,6 +2106,26 @@ async function callImageGeneration({
       }
       throw err;
     }
+  }
+
+  if (isAsyncImagePendingResponse(genSubmittedStatus, json)) {
+    json = await pollAsyncImageTask({
+      submitJson: json,
+      usedEndpoint: genEndpoint,
+      apiPrefix,
+      originBaseUrl,
+      headers: jsonHeaders,
+      apiKey,
+      fetchImpl,
+      effSignal,
+      pollIntervalMs,
+      maxAsyncBudgetMs,
+      pollHeaderTimeoutMs,
+      streamStallTimeoutMs,
+      startedAtMs,
+      onProgress: emitProgress,
+      onTaskSubmitted: notifyTaskSubmitted,
+    });
   }
 
   await saveOpenAiImageResponse(json, outPngPath, fetchImpl, effSignal, originBaseUrl, {
@@ -2091,6 +2437,8 @@ async function generateSingleVideoSegment({
   downloadHeaderTimeoutMs = MEDIA_RESILIENCE_DEFAULTS.downloadHeaderTimeoutMs,
   streamStallTimeoutMs = MEDIA_RESILIENCE_DEFAULTS.streamStallTimeoutMs,
   onProgress = null,
+  onTaskSubmitted = null,
+  providerId = '',
   ffprobePath = '',
   effSignal = null,
   fetchImpl = globalThis.fetch,
@@ -2129,10 +2477,12 @@ async function generateSingleVideoSegment({
   const effRefPaths = explicitMode === 'ref2v' ? validRefs : [];
   const resolvedMode = explicitMode || (effLastPath ? 'i2v_first_last' : (effFirstPath ? 'i2v_first' : 't2v'));
 
+  const idempotencyKey = crypto.randomUUID();
   const baseReqHeaders = {
     'Content-Type': 'application/json',
     'User-Agent': 'ZaoWu-Studio/1.0 (Desktop; OpenAI-Compatible)',
     Prefer: 'respond-async',
+    'Idempotency-Key': idempotencyKey,
   };
   if (apiKey) baseReqHeaders.Authorization = `Bearer ${apiKey}`;
   const headers = applyGatewayHeaders(baseReqHeaders, { baseUrl, customHeaders });
@@ -2201,7 +2551,7 @@ async function generateSingleVideoSegment({
           usedEndpoint = arkEndpoint;
           break;
         }
-        const errTxt = await readErrorBodyText(res);
+        const errTxt = await readErrorBodyText(res, { apiKey, requestUrl: arkEndpoint });
         const canFallbackGeneric = !isArkHost && [404, 405, 501].includes(res.status);
         if (canFallbackGeneric) {
           attemptErrors.push({ endpoint: arkEndpoint, status: res.status, message: errTxt || `HTTP ${res.status}`, notFound: true });
@@ -2228,7 +2578,8 @@ async function generateSingleVideoSegment({
         );
       } catch (err) {
         if (isAbortError(err, effSignal)) throw createAbortError();
-        if (/方舟视频模型接口报错/.test(String(err?.message || ''))) throw err;
+        if (isTruncatedJsonError(err) || isPossibleBilledTimeout(err, effSignal)) throw billedTimeoutError();
+        if (err?.httpStatus || err?.isBilledTimeout || /方舟视频模型接口报错/.test(String(err?.message || ''))) throw err;
         const cls = classifyMediaFailure(0, err?.message || '', err);
         if (cls.kind === 'retryable' && arkRetryCount < safeMaxRetries) {
           const delayMs = safeDelays[Math.min(arkRetryCount, safeDelays.length - 1)] || 4000;
@@ -2238,13 +2589,13 @@ async function generateSingleVideoSegment({
             attempt: arkRetryCount,
             maxRetries: safeMaxRetries,
             elapsedSec: Math.max(0, Math.floor((Date.now() - startedAtMs) / 1000)),
-            message: `连接波动，第 ${arkRetryCount}/${safeMaxRetries} 次重试中…`,
+            message: `网络连接波动，第 ${arkRetryCount}/${safeMaxRetries} 次重试中…`,
           });
           await abortableSleep(delayMs, effSignal);
           continue;
         }
         if (isArkHost) throw err;
-        attemptErrors.push({ endpoint: arkEndpoint, status: 0, message: err?.message || '网络异常', notFound: false });
+        attemptErrors.push({ endpoint: arkEndpoint, status: 0, message: redactSecretText(err?.message || '网络异常', apiKey), notFound: false });
         break;
       }
     }
@@ -2309,7 +2660,7 @@ async function generateSingleVideoSegment({
           });
           lastStatus = res.status;
           if ([404, 405, 501].includes(res.status)) {
-            const notFoundTxt = await readErrorBodyText(res);
+            const notFoundTxt = await readErrorBodyText(res, { apiKey, requestUrl: endpoint });
             attemptErrors.push({
               endpoint,
               status: res.status,
@@ -2319,7 +2670,7 @@ async function generateSingleVideoSegment({
             break;
           }
           if (!res.ok && res.status !== 202) {
-            const errTxt = await readErrorBodyText(res);
+            const errTxt = await readErrorBodyText(res, { apiKey, requestUrl: endpoint });
             const cls = classifyMediaFailure(res.status, errTxt);
             const isResolutionError = [400, 422].includes(res.status) && /resolution|分辨率/i.test(errTxt);
             if (isResolutionError && resolutionRetryCount < 2 && resolutionQueue.length > 0) {
@@ -2390,8 +2741,8 @@ async function generateSingleVideoSegment({
           break;
         } catch (err) {
           if (isAbortError(err, effSignal)) throw createAbortError();
-          if (isTruncatedJsonError(err)) throw billedTimeoutError();
-          if (err?.httpStatus || /视频模型接口报错/.test(String(err?.message || ''))) throw err;
+          if (isTruncatedJsonError(err) || isPossibleBilledTimeout(err, effSignal)) throw billedTimeoutError();
+          if (err?.httpStatus || err?.isBilledTimeout || /视频模型接口报错/.test(String(err?.message || ''))) throw err;
           const cls = classifyMediaFailure(0, err?.message || '', err);
           if (cls.kind === 'retryable' && transientRetryCount < safeMaxRetries) {
             const delayMs = safeDelays[Math.min(transientRetryCount, safeDelays.length - 1)] || 4000;
@@ -2401,13 +2752,13 @@ async function generateSingleVideoSegment({
               attempt: transientRetryCount,
               maxRetries: safeMaxRetries,
               elapsedSec: Math.max(0, Math.floor((Date.now() - startedAtMs) / 1000)),
-              message: `连接超时/波动，第 ${transientRetryCount}/${safeMaxRetries} 次重试中…`,
+              message: `网络连接波动，第 ${transientRetryCount}/${safeMaxRetries} 次重试中…`,
             });
             await abortableSleep(delayMs, effSignal);
             continue;
           }
           const netErr = attachHttpErrorMeta(
-            new Error(`视频模型接口请求失败（${endpoint}）：${err?.message || '网络异常'}`),
+            new Error(`视频模型接口请求失败（${sanitizeRequestUrl(endpoint, apiKey)}）：${redactSecretText(err?.message || '网络异常', apiKey)}`),
             0,
           );
           attemptErrors.push({
@@ -2428,9 +2779,9 @@ async function generateSingleVideoSegment({
     if (substantialErr) {
       throw attachHttpErrorMeta(new Error(substantialErr.message), substantialErr.status);
     }
-    const triedPaths = attemptErrors.map((ae) => `${ae.endpoint}(${ae.status || 0})`).join('、');
+    const triedPaths = attemptErrors.map((ae) => `${sanitizeRequestUrl(ae.endpoint, apiKey)}(${ae.status || 0})`).join('、');
     throw attachHttpErrorMeta(
-      new Error(`视频直出端点不支持（HTTP ${lastStatus || 404}；已尝试：${triedPaths || usedEndpoint}）`),
+      new Error(`视频直出端点不支持（HTTP ${lastStatus || 404}；已尝试：${triedPaths || sanitizeRequestUrl(usedEndpoint, apiKey)}）`),
       lastStatus || 404,
     );
   }
@@ -2444,6 +2795,34 @@ async function generateSingleVideoSegment({
 
   if (!finalVideoUrl && taskId) {
     const pollUrls = buildVideoPollUrls(usedEndpoint, taskId, submitJson, apiPrefix, originClean);
+    const explicitCancelUrl = resolveMaybeRelativeUrl(
+      submitJson?.cancel_url || submitJson?.data?.cancel_url || '',
+      originClean,
+    );
+    const remoteTask = normalizeRemoteTask({
+      kind: 'video',
+      taskId,
+      pollUrl: pollUrls[0] || '',
+      pollUrls,
+      cancelUrl: explicitCancelUrl || `${originClean}/v1/tasks/${encodeURIComponent(taskId)}`,
+      model,
+      providerId: providerId || '',
+      baseUrl,
+      outPath: outMp4Path,
+      submittedAt: startedAtMs,
+      status: String(submitJson?.status || 'queued').toLowerCase(),
+      queuePosition: submitJson?.queue_position ?? submitJson?.queuePosition ?? null,
+      progress: normalizeUpstreamProgress(submitJson),
+    });
+    if (typeof onTaskSubmitted === 'function') {
+      try { onTaskSubmitted(remoteTask); } catch {}
+    }
+    let lastHeartbeat = {
+      status: remoteTask.status || 'queued',
+      queuePosition: remoteTask.queuePosition,
+      progress: remoteTask.progress,
+      elapsedSec: 0,
+    };
     let pollIdx = 0;
     let consecutiveNetErrors = 0;
     let completedEmptyWaitCount = 0;
@@ -2452,13 +2831,16 @@ async function generateSingleVideoSegment({
     const capAttempts = Number(maxPollAttempts) > 0 ? Number(maxPollAttempts) : 999999;
 
     const initPos = submitJson?.queue_position ?? submitJson?.queuePosition ?? submitJson?.data?.queue_position ?? null;
+    const initPct = normalizeUpstreamProgress(submitJson);
+    const initPctTxt = initPct !== null ? ` (${initPct}%)` : '';
     emitProgress({
       stage: 'queued',
       queuePosition: initPos,
+      progress: initPct,
       elapsedSec: Math.max(0, Math.floor((Date.now() - startedAtMs) / 1000)),
       message: initPos !== null && initPos !== undefined
-        ? `视频任务上游排队中（第 ${initPos} 位）…`
-        : '视频任务已提交，等待上游渲染…',
+        ? `视频任务上游排队中（第 ${initPos} 位）${initPctTxt}…`
+        : `视频任务已提交，等待上游渲染${initPctTxt}…`,
     });
 
     for (let attempt = 0; attempt < capAttempts && Date.now() < asyncDeadline; attempt++) {
@@ -2489,7 +2871,7 @@ async function generateSingleVideoSegment({
             }
             throw attachHttpErrorMeta(new Error('视频任务轮询端点不存在（HTTP 404）'), 404);
           }
-          const pollErrTxt = await readErrorBodyText(pRes);
+          const pollErrTxt = await readErrorBodyText(pRes, { apiKey, requestUrl: pollUrls[pollIdx] });
           const cls = classifyMediaFailure(pRes.status, pollErrTxt);
           if (cls.kind === 'retryable' && consecutiveNetErrors < maxPollErrs) {
             consecutiveNetErrors += 1;
@@ -2517,7 +2899,7 @@ async function generateSingleVideoSegment({
           try { cleanup(); } catch {}
         }
         if (isAbortError(err, effSignal)) throw createAbortError();
-        if (isTransientNetworkError(err) && consecutiveNetErrors < maxPollErrs) {
+        if (isReadOnlyTransientNetworkError(err) && consecutiveNetErrors < maxPollErrs) {
           consecutiveNetErrors += 1;
           emitProgress({
             stage: 'retrying',
@@ -2552,17 +2934,39 @@ async function generateSingleVideoSegment({
       }
       const elapsedSec = Math.max(0, Math.floor((Date.now() - startedAtMs) / 1000));
       const qPos = pJson?.queue_position ?? pJson?.queuePosition ?? pJson?.data?.queue_position ?? null;
-      const progVal = pJson?.progress ?? pJson?.data?.progress ?? null;
+      const normPct = normalizeUpstreamProgress(pJson);
+      if (!st || isRemotePendingStatus(st)) {
+        lastHeartbeat = {
+          status: st || 'queued',
+          queuePosition: qPos,
+          progress: normPct,
+          elapsedSec,
+        };
+      }
       const stage = ['queued', 'pending', 'submitted'].includes(st) ? 'queued' : 'processing';
       const posTxt = qPos !== null && qPos !== undefined ? `（第 ${qPos} 位）` : '';
-      const pctTxt = typeof progVal === 'number' ? ` (${Math.round(progVal)}%)` : '';
+      const pctTxt = normPct !== null ? ` (${normPct}%)` : '';
       emitProgress({
         stage,
         queuePosition: qPos,
-        progress: typeof progVal === 'number' ? progVal : null,
+        progress: normPct,
         elapsedSec,
-        message: `${stage === 'queued' ? `上游排队中${posTxt}` : `视频生成渲染中${pctTxt}`} · 已等 ${formatElapsedCompact(elapsedSec)}`,
+        message: `${stage === 'queued' ? `上游排队中${posTxt}${pctTxt}` : `视频生成渲染中${pctTxt}`} · 已等 ${formatElapsedCompact(elapsedSec)}`,
       });
+    }
+
+    if (!finalVideoUrl) {
+      throw createRemotePendingError(
+        normalizeRemoteTask({
+          ...remoteTask,
+          status: lastHeartbeat?.status || 'queued',
+          queuePosition: lastHeartbeat?.queuePosition ?? null,
+          progress: lastHeartbeat?.progress ?? null,
+          elapsedSec: lastHeartbeat?.elapsedSec || Math.max(0, Math.floor((Date.now() - startedAtMs) / 1000)),
+          lastCheckedAt: Date.now(),
+        }),
+        `上游视频任务仍在排队/渲染（已等待 ${Math.round(safeMaxAsyncBudgetMs / 1000)}s），已转入画布后台跟踪`,
+      );
     }
   }
 
@@ -2627,7 +3031,7 @@ async function generateSingleVideoSegment({
       }
       if (isAbortError(err, effSignal)) throw createAbortError();
       lastDlErr = err;
-      if (dlAttempt < 2 && isTransientNetworkError(err)) {
+      if (dlAttempt < 2 && isReadOnlyTransientNetworkError(err)) {
         emitProgress({
           stage: 'downloading',
           elapsedSec: Math.max(0, Math.floor((Date.now() - startedAtMs) / 1000)),
@@ -2648,6 +3052,325 @@ async function generateSingleVideoSegment({
 
   const actualDurationSec = await probeVideoDurationSec(ffprobePath, outMp4Path, effSignal);
   return { outMp4Path, taskId, actualDurationSec, videoModeUsed: resolvedMode };
+}
+
+function resolveRemoteProviderAuth(remoteTask = {}, providerConfig = {}) {
+  const isVideo = String(remoteTask?.kind || '').toLowerCase() === 'video';
+  const cfg = providerConfig && typeof providerConfig === 'object' ? providerConfig : {};
+  const baseUrl = String(
+    isVideo
+      ? (cfg.videoBaseUrl || cfg.baseUrl || remoteTask?.baseUrl || '')
+      : (cfg.imageBaseUrl || cfg.baseUrl || remoteTask?.baseUrl || ''),
+  ).trim();
+  const apiKey = isVideo
+    ? (cfg.videoApiKey !== undefined ? cfg.videoApiKey : (cfg.apiKey || ''))
+    : (cfg.imageApiKey !== undefined ? cfg.imageApiKey : (cfg.apiKey || ''));
+  const customHeaders = isVideo
+    ? (cfg.videoCustomHeaders !== undefined ? cfg.videoCustomHeaders : (cfg.customHeaders || ''))
+    : (cfg.imageCustomHeaders !== undefined ? cfg.imageCustomHeaders : (cfg.customHeaders || ''));
+  return { baseUrl, apiKey: apiKey || '', customHeaders: customHeaders || '' };
+}
+
+function buildRemoteReadHeaders({ baseUrl = '', apiKey = '', customHeaders = '' } = {}) {
+  const headers = { 'User-Agent': 'ZaoWu-Studio/1.0 (Desktop; OpenAI-Compatible)' };
+  if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
+  try {
+    return applyGatewayHeaders(headers, { baseUrl, customHeaders });
+  } catch {
+    return headers;
+  }
+}
+
+function sameOriginAs(targetUrl = '', baseUrl = '') {
+  try {
+    return new URL(String(targetUrl)).origin === new URL(String(baseUrl)).origin;
+  } catch {
+    return false;
+  }
+}
+
+function resolveRemoteOutputPath({ task, outPngPath = '', outMp4Path = '', outDir = '', boardId = '', nodeId = '' }) {
+  const isVideo = task.kind === 'video';
+  const explicit = isVideo ? outMp4Path : outPngPath;
+  if (explicit) return explicit;
+  if (task.outPath) return task.outPath;
+  const safeBoard = String(boardId || 'default-board').replace(/[^a-zA-Z0-9_-]/g, '_') || 'default-board';
+  const safeNode = String(nodeId || 'node').replace(/[^a-zA-Z0-9_-]/g, '_') || 'node';
+  const fileName = `${safeNode}_${String(task.taskId || Date.now()).replace(/[^a-zA-Z0-9_-]/g, '_')}${isVideo ? '.mp4' : '.png'}`;
+  return path.join(outDir || process.cwd(), 'assets', safeBoard, fileName);
+}
+
+/**
+ * 对已有 remoteTask 做单次只读续查（GET/下载），绝不重新 POST 提交。
+ * 返回 state: done / pending / failed / expired。
+ */
+async function pollRemoteMediaTaskOnce({
+  remoteTask = {},
+  providerConfig = {},
+  outDir = '',
+  outPngPath = '',
+  outMp4Path = '',
+  boardId = '',
+  nodeId = '',
+  onProgress = null,
+  fetchImpl = globalThis.fetch,
+  abortSignal = null,
+  ffprobePath = '',
+} = {}) {
+  const task = normalizeRemoteTask(remoteTask);
+  const isVideo = task.kind === 'video';
+  const urls = [...new Set([
+    ...(Array.isArray(task.pollUrls) ? task.pollUrls : []),
+    task.pollUrl,
+  ].map((u) => String(u || '').trim()).filter(Boolean))];
+  if (urls.length === 0) {
+    const error = new Error('远端任务缺少轮询地址，暂时无法自动续查；可放弃任务后重新生成。');
+    error.code = 'REMOTE_TASK_NO_POLL_URL';
+    return { state: 'failed', error };
+  }
+
+  const { baseUrl, apiKey, customHeaders } = resolveRemoteProviderAuth(task, providerConfig);
+  const headers = buildRemoteReadHeaders({ baseUrl, apiKey, customHeaders });
+  const originBase = (() => {
+    const raw = baseUrl || urls[0] || '';
+    try { return new URL(raw).origin; } catch { return String(raw).replace(/\/+$/, ''); }
+  })();
+  const outPath = resolveRemoteOutputPath({ task, outPngPath, outMp4Path, outDir, boardId, nodeId });
+  const startedElapsed = Math.max(0, Math.floor((Date.now() - (Number(task.submittedAt) || Date.now())) / 1000));
+  let sawUnsupported = 0;
+  let lastError = null;
+
+  const emit = (prog = {}) => {
+    if (typeof onProgress !== 'function') return;
+    try { onProgress(prog); } catch {}
+  };
+
+  for (const url of urls) {
+    if (abortSignal?.aborted) throw createAbortError();
+    let res;
+    try {
+      res = await fetchImpl(url, { method: 'GET', headers, signal: combineAbortSignal(30000, abortSignal) });
+    } catch (err) {
+      if (isAbortError(err, abortSignal)) throw createAbortError();
+      lastError = err;
+      continue;
+    }
+    if ([404, 405, 501].includes(res.status)) {
+      sawUnsupported += 1;
+      continue;
+    }
+    if (!res.ok) {
+      const errTxt = await readErrorBodyText(res, { apiKey, requestUrl: url });
+      if ([401, 402, 403].includes(res.status)) {
+        const error = new Error(`上游拒绝访问（HTTP ${res.status}）${errTxt ? `：${errTxt}` : ''}`);
+        error.httpStatus = res.status;
+        return { state: 'failed', error };
+      }
+      lastError = new Error(`上游状态查询失败（HTTP ${res.status}）${errTxt ? `：${errTxt}` : ''}`);
+      continue;
+    }
+
+    let json;
+    try {
+      json = await res.json();
+    } catch (err) {
+      lastError = err;
+      continue;
+    }
+
+    const st = String(
+      json?.status
+      || json?.task_status
+      || json?.state
+      || json?.output?.task_status
+      || json?.data?.status
+      || json?.data?.task_status
+      || json?.data?.state
+      || '',
+    ).toLowerCase();
+
+    if (['failed', 'error', 'cancelled', 'canceled'].includes(st)) {
+      const failMsg = json?.error?.message || json?.data?.error?.message || json?.data?.error || json?.detail || json?.message || st;
+      const error = new Error(`上游任务失败：${failMsg}`);
+      error.code = 'REMOTE_TASK_FAILED';
+      return { state: 'failed', error };
+    }
+
+    if (isVideo) {
+      const videoUrl = extractVideoUrlFromJson(json);
+      if (videoUrl) {
+        const resolvedUrl = resolveMaybeRelativeUrl(videoUrl, originBase);
+        emit({ stage: 'downloading', elapsedSec: startedElapsed, message: '上游视频已完成，正在拉取成片…' });
+        const dl = await fetchImpl(resolvedUrl, {
+          ...(sameOriginAs(resolvedUrl, originBase) ? { headers } : {}),
+          signal: combineAbortSignal(60000, abortSignal),
+        });
+        if (!dl.ok) {
+          lastError = new Error(`下载视频成片失败（HTTP ${dl.status}）`);
+          continue;
+        }
+        const buf = Buffer.from(await dl.arrayBuffer());
+        if (buf.length < 1024) {
+          lastError = new Error('上游返回的视频文件异常过小');
+          continue;
+        }
+        fs.mkdirSync(path.dirname(outPath), { recursive: true });
+        fs.writeFileSync(outPath, buf);
+        const actualDurationSec = await probeVideoDurationSec(ffprobePath, outPath, abortSignal);
+        return {
+          state: 'done',
+          videoPath: outPath,
+          durationSec: actualDurationSec,
+          ...(Number(json?.width) > 0 && Number(json?.height) > 0
+            ? { actualWidth: Number(json.width), actualHeight: Number(json.height) }
+            : {}),
+          remoteTask: { ...task, status: 'completed', lastCheckedAt: Date.now() },
+        };
+      }
+    } else {
+      const extracted = extractOpenAiImagePayload(json);
+      if (extracted) {
+        emit({ stage: 'downloading', elapsedSec: startedElapsed, message: '上游图片已完成，正在拉取成片…' });
+        await saveOpenAiImageResponse({ data: [extracted] }, outPath, fetchImpl, abortSignal, originBase, {});
+        const dims = probeLocalImageDimensions(outPath);
+        const actualWidth = Number(dims?.width) || 0;
+        const actualHeight = Number(dims?.height) || 0;
+        return {
+          state: 'done',
+          imagePath: outPath,
+          path: outPath,
+          ...(actualWidth > 0 && actualHeight > 0
+            ? {
+              actualWidth,
+              actualHeight,
+              inferredRatio: mediaCapabilities.closestStandardRatio(actualWidth, actualHeight),
+            }
+            : {}),
+          remoteTask: { ...task, status: 'completed', lastCheckedAt: Date.now() },
+        };
+      }
+      const dsInfo = extractDashscopeImageInfo(json);
+      if (dsInfo) {
+        emit({ stage: 'downloading', elapsedSec: startedElapsed, message: '上游图片已完成，正在拉取成片…' });
+        await saveDownloadedOrB64Image(dsInfo, outPath, fetchImpl, abortSignal, originBase);
+        const dims = probeLocalImageDimensions(outPath);
+        const actualWidth = Number(dims?.width) || 0;
+        const actualHeight = Number(dims?.height) || 0;
+        return {
+          state: 'done',
+          imagePath: outPath,
+          path: outPath,
+          ...(actualWidth > 0 && actualHeight > 0
+            ? {
+              actualWidth,
+              actualHeight,
+              inferredRatio: mediaCapabilities.closestStandardRatio(actualWidth, actualHeight),
+            }
+            : {}),
+          remoteTask: { ...task, status: 'completed', lastCheckedAt: Date.now() },
+        };
+      }
+    }
+
+    const queuePosition = json?.queue_position ?? json?.queuePosition ?? json?.data?.queue_position ?? null;
+    const progress = normalizeUpstreamProgress(json);
+    const nextTask = normalizeRemoteTask({
+      ...task,
+      status: st || 'processing',
+      queuePosition,
+      progress,
+      elapsedSec: Math.max(0, Math.floor((Date.now() - (Number(task.submittedAt) || Date.now())) / 1000)),
+      lastCheckedAt: Date.now(),
+    });
+    return { state: 'pending', remoteTask: nextTask };
+  }
+
+  if (sawUnsupported === urls.length) {
+    const error = new Error('上游任务已过期或查询地址不可用（HTTP 404）；请放弃该任务后重新生成。');
+    error.code = 'REMOTE_TASK_EXPIRED';
+    return { state: 'expired', error };
+  }
+  if (lastError) {
+    // 只读查询遇到网络波动时不判失败，保留凭证等待下一次低频续查。
+    return {
+      state: 'pending',
+      remoteTask: normalizeRemoteTask({
+        ...task,
+        elapsedSec: Math.max(0, Math.floor((Date.now() - (Number(task.submittedAt) || Date.now())) / 1000)),
+        lastCheckedAt: Date.now(),
+        lastQueryError: String(lastError?.message || '网络波动').slice(0, 200),
+      }),
+    };
+  }
+  return { state: 'pending', remoteTask: task };
+}
+
+/**
+ * 尝试取消上游任务：DELETE cancelUrl / pollUrl / {baseUrl}/v1/tasks/{taskId}。
+ * 404/405/501 或网络失败安全降级，绝不阻塞本地放弃操作。
+ */
+async function cancelRemoteMediaTask({
+  remoteTask = {},
+  providerConfig = {},
+  fetchImpl = globalThis.fetch,
+  abortSignal = null,
+} = {}) {
+  const task = normalizeRemoteTask(remoteTask);
+  const { baseUrl, apiKey, customHeaders } = resolveRemoteProviderAuth(task, providerConfig);
+  const headers = buildRemoteReadHeaders({ baseUrl, apiKey, customHeaders });
+  const enc = encodeURIComponent(task.taskId);
+  const fallbackOrigin = (() => {
+    const raw = String(baseUrl || '').trim();
+    if (!raw) return '';
+    try {
+      return new URL(raw).origin;
+    } catch {
+      return raw.replace(/\/+$/, '').replace(/\/v\d+(?:alpha\d*|beta\d*)?$/i, '');
+    }
+  })();
+  const candidates = [...new Set([
+    task.cancelUrl,
+    ...(Array.isArray(task.pollUrls) ? task.pollUrls : []),
+    task.pollUrl,
+    enc && fallbackOrigin ? `${fallbackOrigin}/v1/tasks/${enc}` : '',
+  ].map((u) => String(u || '').trim()).filter(Boolean))];
+  if (candidates.length === 0) {
+    return { supported: false, cancelled: false, note: '上游未提供取消地址，已在本地停止跟踪；上游任务可能仍会继续执行。' };
+  }
+
+  let sawUnsupported = 0;
+  let lastError = '';
+  for (const url of candidates) {
+    if (abortSignal?.aborted) break;
+    let res;
+    try {
+      res = await fetchImpl(url, { method: 'DELETE', headers, signal: combineAbortSignal(15000, abortSignal) });
+    } catch (err) {
+      lastError = String(err?.message || '网络异常');
+      continue;
+    }
+    if (res && res.ok) {
+      return { supported: true, cancelled: true, note: `已向上游发送取消请求（HTTP ${res.status}）。` };
+    }
+    if (res && [404, 405, 501].includes(res.status)) {
+      sawUnsupported += 1;
+      continue;
+    }
+    lastError = res ? `HTTP ${res.status}` : '空响应';
+  }
+
+  if (sawUnsupported === candidates.length) {
+    return {
+      supported: false,
+      cancelled: false,
+      note: '上游网关未开放任务取消接口（HTTP 404/405/501），已在本地放弃并停止跟踪；上游任务可能仍会继续执行。',
+    };
+  }
+  return {
+    supported: false,
+    cancelled: false,
+    note: `上游取消请求未成功（${lastError || '网络异常'}），已在本地放弃并停止跟踪；上游任务可能仍会继续执行。`,
+  };
 }
 
 /**
@@ -2679,6 +3402,7 @@ async function callVideoGeneration({
   downloadHeaderTimeoutMs = MEDIA_RESILIENCE_DEFAULTS.downloadHeaderTimeoutMs,
   streamStallTimeoutMs = MEDIA_RESILIENCE_DEFAULTS.streamStallTimeoutMs,
   onProgress = null,
+  onTaskSubmitted = null,
   ffmpegPath = '',
   ffprobePath = '',
   userDataDir = '',
@@ -2730,6 +3454,8 @@ async function callVideoGeneration({
     downloadHeaderTimeoutMs,
     streamStallTimeoutMs,
     onProgress,
+    onTaskSubmitted,
+    providerId,
     ffprobePath: effFfprobePath,
     effSignal,
     fetchImpl,
@@ -2753,16 +3479,30 @@ module.exports = {
   MEDIA_RESILIENCE_DEFAULTS,
   classifyMediaFailure,
   buildVideoPollUrls,
+  redactSecretText,
+  sanitizeRequestUrl,
   sanitizeUpstreamErrorBody,
   readErrorBodyText,
+  isPossibleBilledTimeout,
+  billedTimeoutError,
+  isTransientNetworkError,
+  isReadOnlyTransientNetworkError,
+  isTruncatedJsonError,
   attachHttpErrorMeta,
   scanAssetFolder,
+  normalizeUpstreamProgress,
   probeLocalImageDimensions,
   resolveImageSize,
   resolveStoryboardDimensions,
   normalizeRefImagePaths,
   callImageGeneration,
   callVideoGeneration,
+  pollRemoteMediaTaskOnce,
+  cancelRemoteMediaTask,
+  isRemotePendingError,
+  isRemotePendingStatus,
+  createRemotePendingError,
+  normalizeRemoteTask,
   buildStoryboardHtml,
   resolveShotVisuals,
 };

@@ -5,6 +5,7 @@ import ContextualHint from './ContextualHint.jsx';
 import { useI18n } from '../hooks/useI18n.js';
 import { ZwIcon } from './Icons.jsx';
 import { toMediaUrl } from '../utils/output-format.js';
+import { closestStandardRatio } from '../../shared/media-capabilities.cjs';
 import CanvasCardNode, {
   CARD_TYPE_META,
   normalizeNodeKind,
@@ -17,6 +18,7 @@ import CanvasCardNode, {
 } from './infinite/CardNode.jsx';
 import PromptToolbar from './infinite/PromptToolbar.jsx';
 import { executeInfiniteCanvasNode } from './infinite/node-runner.js';
+import { reconcileRestoredNodeData, hasLiveRunToken } from '../../shared/infinite-recovery.cjs';
 import {
   AssetsAndBoardsDrawer,
   FullscreenNodeViewer,
@@ -88,6 +90,7 @@ export default function InfiniteCanvasView({
   const cancelledIdsRef = useRef(new Set());
   const runTokenByNodeRef = useRef(new Map());
   const runTokenSeqRef = useRef(0);
+  const remoteTrackingRef = useRef(false);
   const followAgentRef = useRef(followAgent);
   followAgentRef.current = followAgent;
   const rfInstanceRef = useRef(rfInstance);
@@ -253,8 +256,65 @@ export default function InfiniteCanvasView({
       const cancelFn = window.zaowuAPI?.cancelInfiniteNode || window.zaowu?.cancelInfiniteNode;
       Promise.resolve(cancelFn?.({ boardId: bid, nodeId: nid })).catch(() => {});
     } catch {}
-    patchNodeData(nid, { isBusy: false, status: 'idle', busyText: '' });
+    patchNodeData(nid, {
+      isBusy: false,
+      status: 'idle',
+      busyText: '',
+      busyPercent: null,
+      busyStage: '',
+      remoteTask: null,
+    });
   }, [invalidateRunToken, patchNodeData]);
+
+  const handleRefreshRemoteTask = useCallback(async (nid) => {
+    const bid = boardMetaRef.current?.id || 'default-board';
+    if (!window.zaowuAPI?.refreshInfiniteRemoteTask) return;
+    try {
+      const res = await window.zaowuAPI.refreshInfiniteRemoteTask({ boardId: bid, nodeId: nid });
+      if (res?.node?.data) {
+        patchNodeData(nid, res.node.data);
+      } else if (res?.remoteTask) {
+        patchNodeData(nid, {
+          status: res.state === 'pending' ? 'remote_pending' : 'error',
+          isBusy: false,
+          remoteTask: res.state === 'pending' ? res.remoteTask : null,
+        });
+      }
+    } catch {
+      // 单次查询失败不改变上游凭证，保留 remote_pending 等待下一轮续查。
+    }
+  }, [patchNodeData]);
+
+  const handleAbandonRemoteTask = useCallback(async (nid) => {
+    const bid = boardMetaRef.current?.id || 'default-board';
+    if (!window.zaowuAPI?.abandonInfiniteRemoteTask) return;
+    try {
+      const res = await window.zaowuAPI.abandonInfiniteRemoteTask({ boardId: bid, nodeId: nid });
+      if (res?.node?.data) {
+        patchNodeData(nid, res.node.data);
+      } else {
+        patchNodeData(nid, {
+          status: 'prompted',
+          isBusy: false,
+          busyText: '',
+          busyPercent: null,
+          busyStage: '',
+          errorText: '',
+          remoteTask: null,
+        });
+      }
+    } catch {
+      patchNodeData(nid, {
+        status: 'prompted',
+        isBusy: false,
+        busyText: '',
+        busyPercent: null,
+        busyStage: '',
+        errorText: '',
+        remoteTask: null,
+      });
+    }
+  }, [patchNodeData]);
 
   const decorateNodeHandlers = useCallback((n) => {
     const k = normalizeNodeKind(n.type);
@@ -285,21 +345,64 @@ export default function InfiniteCanvasView({
         onPickLocalImage: async (nid) => {
           const picked = await window.zaowuAPI?.pickInfiniteImage?.();
           if (!picked?.canceled && picked?.path) {
-            patchNodeData(nid, { imagePath: picked.path, status: 'done', errorText: '', _placeholder: false });
+            const w = Number(picked.width || 0);
+            const h = Number(picked.height || 0);
+            const inferred = picked.ratio || (w > 0 && h > 0 ? closestStandardRatio(w, h) : '');
+            patchNodeData(nid, {
+              imagePath: picked.path,
+              status: 'done',
+              isBusy: false,
+              busyText: '',
+              busyPercent: null,
+              busyStage: '',
+              errorText: '',
+              _placeholder: false,
+              actualWidth: w > 0 ? w : 0,
+              actualHeight: h > 0 ? h : 0,
+              ...(inferred ? { ratio: inferred } : {}),
+            });
           }
         },
+        onOpenViewer: (nid) => setViewerNodeId(nid),
         onRunNode: (nid, opts) => runNodeRef.current?.(nid, opts),
         onRunLocalPreview: (nid) => runNodeRef.current?.(nid, { forceLocal: true }),
+        onRefreshRemoteTask: (nid) => handleRefreshRemoteTask(nid),
+        onAbandonRemoteTask: (nid) => handleAbandonRemoteTask(nid),
         onDeriveNextStep: (nid, actionKind) => deriveNextStepRef.current?.(nid, actionKind),
       },
     };
-  }, [patchNodeData, handleCancelNode]);
+  }, [patchNodeData, handleCancelNode, handleRefreshRemoteTask, handleAbandonRemoteTask]);
 
-  const hydrateBoard = useCallback((board, focusNodeId = '') => {
+  const hydrateBoard = useCallback((board, focusNodeId = '', { reconcileRestored = false } = {}) => {
     if (!board) return [];
-    setBoardMeta({ id: board.id, title: board.title || board.id });
+    const nextMeta = { id: board.id, title: board.title || board.id };
+    setBoardMeta(nextMeta);
+    boardMetaRef.current = nextMeta;
+    let repaired = false;
     const hydrated = (board.nodes || []).map((node) => {
-      const decorated = decorateNodeHandlers(node);
+      const localNode = nodesRef.current.find((n) => n && n.id === node.id) || null;
+      const hasLiveRun = hasLiveRunToken(
+        runTokenByNodeRef.current,
+        board.id,
+        node.id,
+        localNode?.data || node.data || {},
+      );
+      let nextData = node.data || {};
+      if (reconcileRestored && !hasLiveRun) {
+        const restored = reconcileRestoredNodeData(nextData);
+        if (restored.changed) {
+          repaired = true;
+          nextData = restored.data;
+        }
+      }
+      if (hasLiveRun && localNode?.data) {
+        // 运行期广播刷新：活跃卡片以内存态为准，避免磁盘滞后数据把 running 覆盖回 prompted。
+        nextData = { ...nextData, ...localNode.data };
+      }
+      const baseNode = hasLiveRun && localNode
+        ? { ...node, ...localNode, data: nextData }
+        : (nextData === node.data ? node : { ...node, data: nextData });
+      const decorated = decorateNodeHandlers(baseNode);
       if (!focusNodeId) return decorated;
       return {
         ...decorated,
@@ -317,8 +420,9 @@ export default function InfiniteCanvasView({
     edgesRef.current = loadedEdges;
     setNodes(hydrated);
     setEdges(loadedEdges);
+    if (repaired) scheduleSave(hydrated, loadedEdges);
     return hydrated;
-  }, [decorateNodeHandlers]);
+  }, [decorateNodeHandlers, scheduleSave]);
 
   const focusTimerRefs = useRef([]);
 
@@ -347,7 +451,7 @@ export default function InfiniteCanvasView({
     focusTimerRefs.current.push(setTimeout(() => applyCenter(200), 320));
   }, []);
 
-  const loadBoardById = useCallback(async (boardId, targetFocusNodeId = '') => {
+  const loadBoardById = useCallback(async (boardId, targetFocusNodeId = '', opts = {}) => {
     if (!hasElectron) return;
     flushSave();
     const [list, loaded] = await Promise.all([
@@ -356,7 +460,7 @@ export default function InfiniteCanvasView({
     ]);
     setBoardsList(Array.isArray(list) ? list : []);
     if (loaded) {
-      const hydrated = hydrateBoard(loaded);
+      const hydrated = hydrateBoard(loaded, '', opts);
       if (targetFocusNodeId) focusCanvasNode(targetFocusNodeId, hydrated);
     }
   }, [hasElectron, flushSave, hydrateBoard, focusCanvasNode]);
@@ -364,7 +468,7 @@ export default function InfiniteCanvasView({
   useEffect(() => {
     if (initBoardDoneRef.current) return;
     initBoardDoneRef.current = true;
-    loadBoardById('default-board');
+    loadBoardById('default-board', '', { reconcileRestored: true });
   }, [loadBoardById]);
 
   // 响应 Agent 画布跟随事件：跨画板自动切换 + 镜头聚焦目标节点 + 高亮脉冲框；回合结束或切出时立即清理焦点且不触发保存
@@ -390,7 +494,7 @@ export default function InfiniteCanvasView({
     const targetBid = agentFocus.boardId || '';
     const targetNid = agentFocus.nodeId || '';
     if (shouldPan && targetBid && targetBid !== boardMetaRef.current?.id) {
-      loadBoardById(targetBid, targetNid);
+      loadBoardById(targetBid, targetNid, { reconcileRestored: true });
       return;
     }
     setNodes((prev) => {
@@ -413,35 +517,34 @@ export default function InfiniteCanvasView({
   // 监听来自命令总线的无限画布同步更新 (P-01 / I-32 / M6.4 跨板切换 + 通用 infinite.* 实时刷新)
   useEffect(() => {
     if (!hasElectron || !window.zaowuAPI?.onCommandExecuted) return undefined;
-    return window.zaowuAPI.onCommandExecuted(async (env) => {
+    return window.zaowuAPI.onCommandExecuted((env) => {
       if (String(env.commandId || '').startsWith('infinite.')) {
         const isAgent = env.source === 'agent';
-        const focusSeqBefore = agentFocusSeqRef.current;
-        if (window.zaowuAPI?.listInfiniteBoards) {
-          const freshList = await window.zaowuAPI.listInfiniteBoards().catch(() => null);
-          if (Array.isArray(freshList)) setBoardsList(freshList);
-        }
         const b = env.data?.board;
         const isSameBoard = Boolean(b && b.id === boardMetaRef.current?.id);
         if (b && (isSameBoard || (isAgent && followAgentRef.current))) {
           if (isSameBoard) dropSave();
           else flushSave();
-          const clearedDuringAwait = (agentFocusSeqRef.current !== focusSeqBefore && !agentFocusNodeIdRef.current)
-            || !agentAssistingRef.current;
-          const focusNid = (isAgent && !clearedDuringAwait)
+          const isTurnActive = Boolean(agentAssistingRef.current);
+          const focusNid = (isAgent && isTurnActive)
             ? (env.data?.node?.id || env.args?.nodeId || env.args?.targetNodeId || '')
             : '';
-          if (isAgent && !clearedDuringAwait) agentFocusNodeIdRef.current = focusNid;
-          const hydrated = hydrateBoard(b, focusNid);
-          if (isAgent && !clearedDuringAwait && followAgentRef.current && focusNid) {
+          if (isAgent && isTurnActive) agentFocusNodeIdRef.current = focusNid;
+          const hydrated = hydrateBoard(b, focusNid, { reconcileRestored: false });
+          if (isAgent && isTurnActive && followAgentRef.current && focusNid) {
             focusCanvasNode(focusNid, hydrated);
           }
+        }
+        if (window.zaowuAPI?.listInfiniteBoards) {
+          window.zaowuAPI.listInfiniteBoards()
+            .then((freshList) => { if (Array.isArray(freshList)) setBoardsList(freshList); })
+            .catch(() => {});
         }
       }
     });
   }, [hasElectron, dropSave, flushSave, hydrateBoard, focusCanvasNode]);
 
-  // 订阅无限画布后台节点实时进度流（只更新对应运行中卡片 busyText，禁止触发 scheduleSave 防重度 I/O）
+  // 订阅无限画布后台节点实时进度流（同步 Agent 触发的 running 状态、阶段与真实百分比，不触发重度 save）
   useEffect(() => {
     if (!hasElectron || !window.zaowuAPI?.onInfiniteNodeProgress) return undefined;
     return window.zaowuAPI.onInfiniteNodeProgress((ev) => {
@@ -451,22 +554,114 @@ export default function InfiniteCanvasView({
       if (expectedBoardId && curBoardId && expectedBoardId !== curBoardId) return;
       const key = `${curBoardId || expectedBoardId || 'default-board'}::${ev.nodeId}`;
       if (ev.runToken && runTokenByNodeRef.current.get(key) !== ev.runToken) return;
-      const msg = String(ev.message || '').trim();
-      if (!msg) return;
+
+      const msg = String(ev.message || ev.progressText || '').trim();
+      const evStage = String(ev.stage || ev.phase || '').trim();
+      const rawPct = typeof ev.progress === 'number'
+        ? ev.progress
+        : (typeof ev.percent === 'number'
+          ? ev.percent
+          : (typeof ev.progressPercent === 'number' ? ev.progressPercent : null));
+      const hasPctField = ev.progress !== undefined || ev.percent !== undefined || ev.progressPercent !== undefined;
+      const evPct = rawPct !== null && Number.isFinite(rawPct)
+        ? Math.max(0, Math.min(100, Math.round(rawPct)))
+        : null;
+      const forceRunning = ev.status === 'running' || ev.isBusy === true;
+      const forcePending = ev.status === 'remote_pending';
+      const forceTerminal = ev.status === 'done' || ev.status === 'error' || ev.status === 'prompted';
+
+      if (!msg && !evStage && !hasPctField && !forceRunning && !forcePending && !forceTerminal) return;
+
       setNodes((prev) => {
         let changed = false;
         const next = prev.map((n) => {
           if (n.id !== ev.nodeId) return n;
-          if (!n.data?.isBusy && n.data?.status !== 'running' && n.data?.status !== 'queued') return n;
-          if (n.data?.busyText === msg) return n;
+          const isCurActive = Boolean(
+            n.data?.isBusy
+            || n.data?.status === 'running'
+            || n.data?.status === 'queued'
+            || n.data?.status === 'remote_pending',
+          );
+          if (!isCurActive && !forceRunning && !forcePending && !forceTerminal) return n;
+
+          const patch = {};
+          if (forcePending) {
+            patch.isBusy = false;
+            patch.status = 'remote_pending';
+            patch.busyText = '';
+            patch.busyPercent = null;
+            patch.busyStage = '';
+            patch.errorText = '';
+            if (ev.remoteTask) patch.remoteTask = ev.remoteTask;
+          } else if (forceRunning) {
+            patch.isBusy = true;
+            patch.status = 'running';
+            patch.errorText = '';
+            if (ev.remoteTask !== undefined) patch.remoteTask = ev.remoteTask;
+          } else if (forceTerminal) {
+            patch.isBusy = false;
+            patch.status = ev.status;
+            patch.busyPercent = null;
+            patch.busyStage = '';
+            patch.remoteTask = null;
+            if (ev.status === 'error' && msg) patch.errorText = msg;
+            patch.busyText = '';
+          }
+          if (!forceTerminal && !forcePending) {
+            if (msg) patch.busyText = msg;
+            if (evStage) patch.busyStage = evStage;
+            if (hasPctField) {
+              patch.busyPercent = evPct !== null
+                ? evPct
+                : (evStage === 'retrying' ? (n.data?.busyPercent ?? null) : null);
+            }
+          }
+
+          const diff = Object.keys(patch).some((k) => n.data?.[k] !== patch[k]);
+          if (!diff) return n;
           changed = true;
-          return { ...n, data: { ...n.data, busyText: msg } };
+          return { ...n, data: { ...n.data, ...patch } };
         });
         if (changed) nodesRef.current = next;
         return changed ? next : prev;
       });
     });
   }, [hasElectron]);
+
+  // 超长排队后台低频静默续查：串行逐个查询，避免多张卡同时请求上游造成雪崩。
+  useEffect(() => {
+    if (!hasElectron || !window.zaowuAPI?.refreshInfiniteRemoteTask) return undefined;
+    const timer = setInterval(async () => {
+      if (remoteTrackingRef.current) return;
+      const bid = boardMetaRef.current?.id || 'default-board';
+      const pending = nodesRef.current.filter((n) => (
+        n.data?.status === 'remote_pending'
+        && n.data?.remoteTask
+        && String(n.data.remoteTask.taskId || '').trim()
+        && n.data?.autoTrack !== false
+      ));
+      if (pending.length === 0) return;
+      remoteTrackingRef.current = true;
+      try {
+        for (const n of pending) {
+          if (boardMetaRef.current?.id !== bid) break;
+          try {
+            const res = await window.zaowuAPI.refreshInfiniteRemoteTask({ boardId: bid, nodeId: n.id });
+            if (res?.node?.data) {
+              patchNodeData(n.id, res.node.data);
+            } else if (res?.state === 'pending' && res.remoteTask) {
+              patchNodeData(n.id, { status: 'remote_pending', isBusy: false, remoteTask: res.remoteTask });
+            }
+          } catch {
+            // 单卡查询失败不影响其余卡片继续跟踪。
+          }
+        }
+      } finally {
+        remoteTrackingRef.current = false;
+      }
+    }, 27000);
+    return () => clearInterval(timer);
+  }, [hasElectron, patchNodeData]);
 
   const handleRenameBoardConfirm = async (targetBoardId, newName) => {
     const clean = String(newName || '').trim();
@@ -497,7 +692,7 @@ export default function InfiniteCanvasView({
     const res = await window.zaowuAPI.deleteInfiniteBoard({ boardId: targetBoardId });
     if (Array.isArray(res?.boards)) setBoardsList(res.boards);
     if (targetBoardId === boardMetaRef.current?.id && res?.nextBoard) {
-      hydrateBoard(res.nextBoard);
+      hydrateBoard(res.nextBoard, '', { reconcileRestored: true });
     }
   };
 
@@ -507,7 +702,12 @@ export default function InfiniteCanvasView({
     const liveSource = sourceNode ? nodesRef.current.find((n) => n.id === sourceNode.id) : null;
     if (sourceNode && !liveSource) return [];
     const basePos = liveSource?.position || sourceNode?.position || { x: 200, y: 120 };
-    const dims = getCardDimensions(normalizeNodeKind(liveSource?.type || sourceNode?.type), liveSource?.data?.ratio || sourceNode?.data?.ratio);
+    const dims = getCardDimensions(
+      normalizeNodeKind(liveSource?.type || sourceNode?.type),
+      liveSource?.data?.ratio || sourceNode?.data?.ratio,
+      liveSource?.data?.actualWidth || sourceNode?.data?.actualWidth || 0,
+      liveSource?.data?.actualHeight || sourceNode?.data?.actualHeight || 0,
+    );
     const createdNodes = [];
     const createdEdges = [];
     const existingIds = new Set(nodesRef.current.map((n) => n.id));
@@ -518,7 +718,7 @@ export default function InfiniteCanvasView({
       while (existingIds.has(nid)) nid += 'x';
       existingIds.add(nid);
       const spKind = normalizeNodeKind(sp.type || 'image');
-      const spDims = getCardDimensions(spKind, sp.data?.ratio || '16:9');
+      const spDims = getCardDimensions(spKind, sp.data?.ratio || '16:9', sp.data?.actualWidth || 0, sp.data?.actualHeight || 0);
       let pos = sp.position || {
         x: Math.round(basePos.x + dims.w + 80),
         y: Math.round(basePos.y + i * (spDims.h + 48)),
@@ -528,7 +728,7 @@ export default function InfiniteCanvasView({
           const nx = Number(n?.position?.x);
           const ny = Number(n?.position?.y);
           if (!Number.isFinite(nx) || !Number.isFinite(ny)) return false;
-          const nd = getCardDimensions(normalizeNodeKind(n.type), n.data?.ratio || '16:9');
+          const nd = getCardDimensions(normalizeNodeKind(n.type), n.data?.ratio || '16:9', n.data?.actualWidth || 0, n.data?.actualHeight || 0);
           return x < nx + nd.w + 24 && x + spDims.w + 24 > nx && y < ny + nd.h + 36 && y + spDims.h + 36 > ny;
         });
         for (let guard = 0; guard < 24 && collides(pos.x, pos.y); guard++) {
@@ -1006,9 +1206,18 @@ export default function InfiniteCanvasView({
             title: un.data?.title || '上游画面',
             path: pathVal,
             kind: normalizeNodeKind(un.type),
+            actualWidth: Number(un.data?.actualWidth || 0),
+            actualHeight: Number(un.data?.actualHeight || 0),
+            ratio: un.data?.ratio || '',
           };
         })
         .filter(Boolean);
+      const refDimNode = upstreamImages.find((u) => (u.actualWidth > 0 && u.actualHeight > 0) || u.ratio)
+        || upNodes.map((un) => un.data).find((d) => (Number(d?.actualWidth) > 0 && Number(d?.actualHeight) > 0) || d?.ratio)
+        || null;
+      const upstreamWidth = Number(refDimNode?.actualWidth || 0);
+      const upstreamHeight = Number(refDimNode?.actualHeight || 0);
+      const upstreamRatio = String(refDimNode?.ratio || '');
       const hasUpstreamVisual = upstreamImages.length > 0;
       const upstreamVideoCount = upNodes.filter((un) => {
         const uk = normalizeNodeKind(un.type);
@@ -1028,6 +1237,9 @@ export default function InfiniteCanvasView({
           ...n.data,
           hasUpstreamVisual,
           upstreamImages,
+          upstreamWidth,
+          upstreamHeight,
+          upstreamRatio,
           upstreamVideoCount,
           upstreamAudioCount,
           uiLanguage: uiPrefs?.language === 'en-US' ? 'en-US' : 'zh-CN',
@@ -1287,7 +1499,65 @@ export default function InfiniteCanvasView({
         language={uiPrefs?.language === 'en-US' ? 'en-US' : 'zh-CN'}
       />
 
-      <div className="zw-pbody" onMouseDown={clearSelection} style={{ backgroundImage: 'radial-gradient(var(--line-strong) 1px, transparent 1px)', backgroundSize: '20px 20px' }}>
+      <div
+        className="zw-pbody"
+        onMouseDown={clearSelection}
+        onDragOver={(e) => {
+          if (Array.from(e.dataTransfer?.types || []).includes('Files')) {
+            e.preventDefault();
+          }
+        }}
+        onDrop={async (e) => {
+          const imgFiles = Array.from(e.dataTransfer?.files || [])
+            .filter((f) => /\.(png|jpe?g|webp|bmp)$/i.test(String(f?.name || f?.path || '')));
+          if (imgFiles.length === 0) return;
+          e.preventDefault();
+          e.stopPropagation();
+          const dropBasePos = rfInstance?.screenToFlowPosition
+            ? rfInstance.screenToFlowPosition({ x: e.clientX, y: e.clientY })
+            : { x: 200, y: 160 };
+          const newCards = [];
+          for (let i = 0; i < imgFiles.length; i++) {
+            const f = imgFiles[i];
+            const filePath = String(f.path || '').trim();
+            if (!filePath) continue;
+            let aw = 0;
+            let ah = 0;
+            let ratio = '16:9';
+            if (window.zaowuAPI?.probeInfiniteImage) {
+              const info = await window.zaowuAPI.probeInfiniteImage({ filePath }).catch(() => null);
+              if (info?.ok) {
+                aw = Number(info.width || 0);
+                ah = Number(info.height || 0);
+                if (info.ratio) ratio = info.ratio;
+              }
+            }
+            const cleanName = String(f.name || '本地图片').replace(/\.[^.]+$/, '') || '本地图片';
+            newCards.push(decorateNodeHandlers({
+              id: `image_${Date.now().toString(36)}_${i}`,
+              type: 'image',
+              position: { x: Math.round(dropBasePos.x + i * 32), y: Math.round(dropBasePos.y + i * 32) },
+              data: {
+                title: cleanName,
+                imagePath: filePath,
+                ratio,
+                ...(aw > 0 && ah > 0 ? { actualWidth: aw, actualHeight: ah } : {}),
+                status: 'done',
+              },
+            }));
+          }
+          if (newCards.length > 0) {
+            setNodes((prev) => {
+              const next = [...prev, ...newCards];
+              nodesRef.current = next;
+              scheduleSave(next, edgesRef.current);
+              return next;
+            });
+            setSelectedId(newCards[0].id);
+          }
+        }}
+        style={{ backgroundImage: 'radial-gradient(var(--line-strong) 1px, transparent 1px)', backgroundSize: '20px 20px' }}
+      >
         <ContextualHint
           hintKey="m6-infinite-intro"
           text="双击空白处新增节点 · 双击卡片标题重命名 · 连线后可共享上游参考与风格"

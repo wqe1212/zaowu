@@ -26,11 +26,93 @@ function generateRandomRoomCode() {
   return (raw + crypto.randomBytes(4).toString('hex').toUpperCase()).slice(0, 8);
 }
 
-function isRoomCodeEqual(expected, provided) {
-  const a = Buffer.from(String(expected || ''), 'utf8');
-  const b = Buffer.from(String(provided || ''), 'utf8');
-  if (a.length === 0 || b.length === 0 || a.length !== b.length) return false;
-  return crypto.timingSafeEqual(a, b);
+function hashRoomCode(code, saltHex = '') {
+  const clean = String(code || '').trim();
+  if (!clean) return { hash: '', salt: '' };
+  const salt = saltHex || crypto.randomBytes(16).toString('hex');
+  const hash = crypto.scryptSync(clean, salt, 32).toString('hex');
+  return { hash, salt };
+}
+
+function verifyRoomCodeHash(providedCode, expectedHash, salt) {
+  const clean = String(providedCode || '').trim();
+  const hashHex = String(expectedHash || '').trim();
+  const saltStr = String(salt || '').trim();
+  if (!clean || !hashHex || !saltStr) return false;
+  try {
+    const derived = crypto.scryptSync(clean, saltStr, 32);
+    const expectedBuf = Buffer.from(hashHex, 'hex');
+    if (derived.length === 0 || derived.length !== expectedBuf.length) return false;
+    return crypto.timingSafeEqual(derived, expectedBuf);
+  } catch {
+    return false;
+  }
+}
+
+function redactCollabString(text, extraSecrets = []) {
+  let out = String(text || '');
+  for (const sec of Array.isArray(extraSecrets) ? extraSecrets : []) {
+    const clean = String(sec || '').trim();
+    if (clean.length >= 4) {
+      out = out.split(clean).join('<KEY>');
+    }
+  }
+  return out
+    .replace(/Bearer\s+[^\s"']+/gi, 'Bearer <KEY>')
+    .replace(/\b(?:sk-|AQ\.)[A-Za-z0-9._-]{8,}/g, '<KEY>')
+    .replace(/\bAIza[0-9A-Za-z_-]{20,}/g, '<KEY>')
+    .replace(/\bgh[pousr]_[A-Za-z0-9_]{16,}/g, '<KEY>')
+    .replace(/([?&](?:key|api_key|apikey|token|access_token|secret|password)=)[^&\s"']+/gi, '$1<KEY>')
+    .replace(/[a-z]:[\\/]Users[\\/][^\\/\s"'`]+/gi, '~')
+    .replace(/\/(?:Users|home)[\\/][^\\/\s"'`]+/gi, '~')
+    .replace(/(^|[^a-zA-Z0-9_])([a-zA-Z]:[\\/][^\s"'`<>|]+)/g, (_, pfx, absPath) => {
+      const base = path.win32.basename(absPath.replace(/[\\/]+$/, ''));
+      return `${pfx}${base ? `<LOCAL_PATH>/${base}` : '<LOCAL_PATH>'}`;
+    });
+}
+
+function redactForCollab(value, depth = 0, extraSecrets = []) {
+  if (depth > 8) return value;
+  if (typeof value === 'string') {
+    return redactCollabString(value, extraSecrets);
+  }
+  if (Array.isArray(value)) {
+    return value.map((item) => redactForCollab(item, depth + 1, extraSecrets));
+  }
+  if (value && typeof value === 'object') {
+    const out = {};
+    for (const [k, v] of Object.entries(value)) {
+      if (/^(apiKey|api_key|secret|token|accessToken|refreshToken|password|authorization|roomCode|roomCodeHash|roomCodeSalt)$/i.test(k)) {
+        out[k] = '<REDACTED>';
+      } else {
+        out[k] = redactForCollab(v, depth + 1, extraSecrets);
+      }
+    }
+    return out;
+  }
+  return value;
+}
+
+function mergeCollabReviewedOutput(originalOutput, editedOutput) {
+  if (!editedOutput || typeof editedOutput !== 'object') return originalOutput;
+  if (!originalOutput || typeof originalOutput !== 'object') return editedOutput;
+  if (Array.isArray(editedOutput)) {
+    if (!Array.isArray(originalOutput) || originalOutput.length !== editedOutput.length) return editedOutput;
+    return editedOutput.map((item, idx) => mergeCollabReviewedOutput(originalOutput[idx], item));
+  }
+  const merged = { ...originalOutput };
+  for (const [k, v] of Object.entries(editedOutput)) {
+    const origVal = originalOutput[k];
+    if (typeof v === 'string' && typeof origVal === 'string') {
+      const looksRedacted = v.includes('<KEY>') || v.includes('<REDACTED>') || v.includes('<LOCAL_PATH>') || /(?:^|[\s/\\])~(?:[\\/]|$)/.test(v);
+      merged[k] = looksRedacted ? origVal : v;
+    } else if (v && typeof v === 'object' && origVal && typeof origVal === 'object') {
+      merged[k] = mergeCollabReviewedOutput(origVal, v);
+    } else {
+      merged[k] = v;
+    }
+  }
+  return merged;
 }
 
 function createCollabEngine({ dataDir, roomCode = '', roomName = '造物团队协作空间' }) {
@@ -39,10 +121,14 @@ function createCollabEngine({ dataDir, roomCode = '', roomName = '造物团队�
   fs.mkdirSync(assetsDir, { recursive: true });
   const statePath = path.join(dataDir, 'collab-state.json');
 
+  let runtimeRoomCode = '';
+  let needsInitialPersist = false;
+
   function loadInitialState() {
     const cleanInputCode = String(roomCode || '').trim();
     const base = {
-      roomCode: cleanInputCode,
+      roomCodeHash: '',
+      roomCodeSalt: '',
       roomName: String(roomName || '造物团队协作空间').trim(),
       roles: [...DEFAULT_ROLES],
       sharedSops: [],
@@ -52,15 +138,55 @@ function createCollabEngine({ dataDir, roomCode = '', roomName = '造物团队�
     };
     try {
       if (!fs.existsSync(statePath)) {
-        if (!base.roomCode) base.roomCode = generateRandomRoomCode();
+        runtimeRoomCode = cleanInputCode || generateRandomRoomCode();
+        const hashed = hashRoomCode(runtimeRoomCode);
+        base.roomCodeHash = hashed.hash;
+        base.roomCodeSalt = hashed.salt;
+        needsInitialPersist = true;
         return base;
       }
       const parsed = JSON.parse(fs.readFileSync(statePath, 'utf8'));
-      const resolvedCode = cleanInputCode || String(parsed.roomCode || '').trim() || generateRandomRoomCode();
+      const legacyPlainCode = String(parsed.roomCode || '').trim();
+      const existingHash = String(parsed.roomCodeHash || '').trim();
+      const existingSalt = String(parsed.roomCodeSalt || '').trim();
+
+      let finalHash = existingHash;
+      let finalSalt = existingSalt;
+
+      if (cleanInputCode) {
+        runtimeRoomCode = cleanInputCode;
+        if (!existingHash || !existingSalt || !verifyRoomCodeHash(cleanInputCode, existingHash, existingSalt)) {
+          const hashed = hashRoomCode(cleanInputCode);
+          finalHash = hashed.hash;
+          finalSalt = hashed.salt;
+          needsInitialPersist = true;
+        }
+      } else if (existingHash && existingSalt) {
+        runtimeRoomCode = '';
+      } else if (legacyPlainCode) {
+        runtimeRoomCode = legacyPlainCode;
+        const hashed = hashRoomCode(legacyPlainCode);
+        finalHash = hashed.hash;
+        finalSalt = hashed.salt;
+        needsInitialPersist = true;
+      } else {
+        runtimeRoomCode = generateRandomRoomCode();
+        const hashed = hashRoomCode(runtimeRoomCode);
+        finalHash = hashed.hash;
+        finalSalt = hashed.salt;
+        needsInitialPersist = true;
+      }
+
+      if (Object.prototype.hasOwnProperty.call(parsed, 'roomCode')) {
+        needsInitialPersist = true;
+      }
+
+      const { roomCode: _ignoredLegacyCode, ...safeParsed } = parsed;
       return {
         ...base,
-        ...parsed,
-        roomCode: resolvedCode,
+        ...safeParsed,
+        roomCodeHash: finalHash,
+        roomCodeSalt: finalSalt,
         roles: Array.isArray(parsed.roles) && parsed.roles.length ? parsed.roles : base.roles,
         sharedSops: Array.isArray(parsed.sharedSops) ? parsed.sharedSops : [],
         tasks: Array.isArray(parsed.tasks) ? parsed.tasks : [],
@@ -68,7 +194,11 @@ function createCollabEngine({ dataDir, roomCode = '', roomName = '造物团队�
         assets: parsed.assets && typeof parsed.assets === 'object' ? parsed.assets : {},
       };
     } catch {
-      if (!base.roomCode) base.roomCode = generateRandomRoomCode();
+      runtimeRoomCode = cleanInputCode || generateRandomRoomCode();
+      const hashed = hashRoomCode(runtimeRoomCode);
+      base.roomCodeHash = hashed.hash;
+      base.roomCodeSalt = hashed.salt;
+      needsInitialPersist = true;
       return base;
     }
   }
@@ -80,7 +210,8 @@ function createCollabEngine({ dataDir, roomCode = '', roomName = '造物团队�
 
   function persist() {
     fs.writeFileSync(statePath, JSON.stringify({
-      roomCode: state.roomCode,
+      roomCodeHash: state.roomCodeHash,
+      roomCodeSalt: state.roomCodeSalt,
       roomName: state.roomName,
       roles: state.roles,
       sharedSops: state.sharedSops,
@@ -88,6 +219,10 @@ function createCollabEngine({ dataDir, roomCode = '', roomName = '造物团队�
       runs: state.runs.slice(-60),
       assets: state.assets,
     }, null, 2), 'utf8');
+  }
+
+  if (needsInitialPersist) {
+    persist();
   }
 
   function getSnapshot() {
@@ -102,7 +237,7 @@ function createCollabEngine({ dataDir, roomCode = '', roomName = '造物团队�
   }
 
   function getRoomCode() {
-    return state.roomCode;
+    return runtimeRoomCode;
   }
 
   function broadcast(payload) {
@@ -160,7 +295,7 @@ function createCollabEngine({ dataDir, roomCode = '', roomName = '造物团队�
   function allowedCorsOrigin(req) {
     const origin = String(req?.headers?.origin || '').trim();
     if (!origin) return '';
-    if (origin === 'null' || /^file:\/\//i.test(origin)) return origin;
+    if (/^file:\/\//i.test(origin)) return origin;
     if (/^https?:\/\/(?:localhost|127\.0\.0\.1|\[::1\]|10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|172\.(?:1[6-9]|2\d|3[01])\.\d+\.\d+)(?::\d+)?$/i.test(origin)) {
       return origin;
     }
@@ -173,7 +308,7 @@ function createCollabEngine({ dataDir, roomCode = '', roomName = '造物团队�
     const prev = roomCodeFailures.get(ip);
     if (prev?.lockedUntil && prev.lockedUntil > now) return false;
     const code = req.headers['x-zaowu-room-code'] || urlObj.searchParams.get('roomCode') || '';
-    const ok = isRoomCodeEqual(state.roomCode, String(code).trim());
+    const ok = verifyRoomCodeHash(String(code).trim(), state.roomCodeHash, state.roomCodeSalt);
     if (ok) {
       roomCodeFailures.delete(ip);
       return true;
@@ -413,7 +548,7 @@ function createCollabEngine({ dataDir, roomCode = '', roomName = '造物团队�
   wss.on('connection', (ws, req) => {
     const urlObj = new URL(req.url || '/ws', 'http://127.0.0.1');
     const code = urlObj.searchParams.get('roomCode') || '';
-    if (!isRoomCodeEqual(state.roomCode, code.trim())) {
+    if (!verifyRoomCodeHash(code.trim(), state.roomCodeHash, state.roomCodeSalt)) {
       ws.close(4003, 'Invalid room code');
       return;
     }
@@ -463,5 +598,9 @@ function createCollabEngine({ dataDir, roomCode = '', roomName = '造物团队�
 
 module.exports = {
   DEFAULT_ROLES,
+  hashRoomCode,
+  verifyRoomCodeHash,
+  redactForCollab,
+  mergeCollabReviewedOutput,
   createCollabEngine,
 };

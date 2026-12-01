@@ -1,4 +1,9 @@
 'use strict';
+const mediaGen = require('../services/media-gen.cjs');
+const mediaCapabilities = require('../../shared/media-capabilities.cjs');
+const { providerQueue, resolveProviderEndpoint, shouldQueueRemoteVideo } = require('../services/provider-queue.cjs');
+const { createRemoteTaskService } = require('../services/remote-task-service.cjs');
+
 /**
  * 根据节点选择的模型与 modelProviderId，同步路由目标服务商的 baseUrl / apiKey / customHeaders / apiProtocol。
  */
@@ -94,6 +99,12 @@ function registerInfiniteIpc(ctx) {
   } = ctx;
 
   const activeInfiniteNodes = new Map();
+  const remoteTaskService = createRemoteTaskService({
+    infiniteBoardRepo,
+    getBoardsDir: getInfiniteBoardsDir,
+    allowMediaPathsFromObject,
+    allowMediaRoot,
+  });
 
   function makeNodeKey(boardId = 'default-board', nodeId = '') {
     return `${String(boardId || 'default-board')}::${String(nodeId || '')}`;
@@ -222,8 +233,31 @@ function registerInfiniteIpc(ctx) {
       properties: ['openFile'],
     });
     if (res.canceled || !res.filePaths.length) return { canceled: true, path: '' };
-    if (allowMediaRoot) allowMediaRoot(res.filePaths[0]);
-    return { canceled: false, path: res.filePaths[0] };
+    const pickedPath = res.filePaths[0];
+    if (allowMediaRoot) allowMediaRoot(pickedPath);
+    const dims = mediaGen.probeLocalImageDimensions(pickedPath);
+    const ratio = dims ? mediaCapabilities.closestStandardRatio(dims.width, dims.height) : '';
+    return {
+      canceled: false,
+      path: pickedPath,
+      width: dims?.width || 0,
+      height: dims?.height || 0,
+      ratio,
+    };
+  });
+
+  ipcMain.handle('infinite:probeImage', (_event, { filePath = '' } = {}) => {
+    const p = String(filePath || '').trim();
+    if (!p || !fs.existsSync(p)) return { ok: false, width: 0, height: 0, ratio: '' };
+    const dims = mediaGen.probeLocalImageDimensions(p);
+    if (!dims) return { ok: false, width: 0, height: 0, ratio: '' };
+    if (allowMediaRoot) allowMediaRoot(p);
+    return {
+      ok: true,
+      width: dims.width,
+      height: dims.height,
+      ratio: mediaCapabilities.closestStandardRatio(dims.width, dims.height),
+    };
   });
 
   ipcMain.handle('infinite:saveSnapshot', (_event, payload = {}) => {
@@ -263,6 +297,66 @@ function registerInfiniteIpc(ctx) {
     return { ok: true, cancelled, boardId, nodeId: cleanNodeId };
   });
 
+  function sendInfiniteProgress(boardId = 'default-board', nodeId = '', payload = {}) {
+    const win = typeof getMainWindow === 'function' ? getMainWindow() : null;
+    if (!win || (typeof win.isDestroyed === 'function' && win.isDestroyed())) return;
+    try {
+      win.webContents?.send?.('infinite:node_progress', { boardId, nodeId, ...payload });
+    } catch {}
+  }
+
+  function resolveRemoteProviderForNode(rt = {}, node = {}) {
+    const kind = String(rt.kind || '').toLowerCase() === 'video' ? 'video' : 'image';
+    return resolveProviderConfigForNode(ctx, {
+      kind,
+      model: rt.model || node?.data?.model || '',
+      modelProviderId: rt.providerId || node?.data?.modelProviderId || '',
+    });
+  }
+
+  ipcMain.handle('infinite:refreshRemoteTask', async (_event, { boardId = 'default-board', nodeId = '' } = {}) => {
+    const cleanNodeId = String(nodeId || '').trim();
+    const board = infiniteBoardRepo.loadBoard(getInfiniteBoardsDir(), boardId);
+    const node = (board.nodes || []).find((n) => n.id === cleanNodeId) || null;
+    if (!node) throw new Error(`未找到画布节点 ${cleanNodeId}`);
+    const rt = node.data?.remoteTask;
+    if (!rt || !String(rt.taskId || '').trim()) {
+      return { ok: false, state: 'none', boardId, nodeId: cleanNodeId, board, node };
+    }
+    const providerConfig = resolveRemoteProviderForNode(rt, node);
+    const res = await remoteTaskService.refreshRemoteTask({
+      boardId,
+      nodeId: cleanNodeId,
+      providerConfig,
+      outDir: getInfiniteBoardsDir(),
+      ffprobePath: typeof getFfmpegInfo === 'function' ? (getFfmpegInfo()?.ffprobePath || '') : '',
+      emit: (payload) => sendInfiniteProgress(boardId, cleanNodeId, payload),
+    });
+    if (res?.board && allowMediaPathsFromObject) {
+      try { allowMediaPathsFromObject(res.board); } catch {}
+    }
+    return res;
+  });
+
+  ipcMain.handle('infinite:abandonRemoteTask', async (_event, { boardId = 'default-board', nodeId = '' } = {}) => {
+    const cleanNodeId = String(nodeId || '').trim();
+    const board = infiniteBoardRepo.loadBoard(getInfiniteBoardsDir(), boardId);
+    const node = (board.nodes || []).find((n) => n.id === cleanNodeId) || null;
+    if (!node) throw new Error(`未找到画布节点 ${cleanNodeId}`);
+    const rt = node.data?.remoteTask;
+    const providerConfig = rt ? resolveRemoteProviderForNode(rt, node) : {};
+    const res = await remoteTaskService.abandonRemoteTask({
+      boardId,
+      nodeId: cleanNodeId,
+      providerConfig,
+      emit: (payload) => sendInfiniteProgress(boardId, cleanNodeId, payload),
+    });
+    if (res?.board && allowMediaPathsFromObject) {
+      try { allowMediaPathsFromObject(res.board); } catch {}
+    }
+    return res;
+  });
+
   ipcMain.handle('infinite:runNode', async (_event, payload = {}) => {
     const kind = String(payload.nodeType || 'image');
     const boardId = String(payload.boardId || 'default-board');
@@ -279,6 +373,57 @@ function registerInfiniteIpc(ctx) {
       modelProviderId: nodeProviderId,
     });
     const ffmpegInfo = getFfmpegInfo();
+
+    const forceNewSubmit = payload.forceNewSubmit === true;
+    const existingKey = makeNodeKey(boardId, nodeId);
+    const runningController = activeInfiniteNodes.get(existingKey);
+    if (runningController) {
+      try { runningController.abort(new Error('同卡片新任务启动，自动取消旧任务。')); } catch {}
+      activeInfiniteNodes.delete(existingKey);
+    }
+    if (!forceNewSubmit && nodeId) {
+      const existingBoard = infiniteBoardRepo.loadBoard(outDir, boardId);
+      const existingNode = (existingBoard.nodes || []).find((n) => n.id === nodeId) || null;
+      const existingRt = existingNode?.data?.remoteTask;
+      if (existingRt && String(existingRt.taskId || '').trim()) {
+        const refreshed = await remoteTaskService.refreshRemoteTask({
+          boardId,
+          nodeId,
+          providerConfig: resolveRemoteProviderForNode(existingRt, existingNode),
+          outDir,
+          ffprobePath: ffmpegInfo?.ffprobePath || '',
+          emit: (p) => sendInfiniteProgress(boardId, nodeId, p),
+        });
+        if (refreshed.state === 'done') {
+          return {
+            ...refreshed,
+            ok: true,
+            pendingRemote: false,
+            status: 'done',
+            boardId,
+            nodeId,
+            alreadyCommitted: true,
+          };
+        }
+        if (refreshed.state === 'pending') {
+          const rt = refreshed.remoteTask || existingRt;
+          return {
+            ok: true,
+            pendingRemote: true,
+            status: 'remote_pending',
+            boardId,
+            nodeId,
+            taskId: rt.taskId,
+            queuePosition: rt.queuePosition ?? null,
+            elapsedSec: rt.elapsedSec ?? 0,
+            progress: rt.progress ?? null,
+            remoteTask: rt,
+            board: refreshed.board,
+            message: '该节点已有上游任务正在排队/渲染，已续查原任务，未重复提交。',
+          };
+        }
+      }
+    }
 
     const key = makeNodeKey(boardId, nodeId);
     const prevController = activeInfiniteNodes.get(key);
@@ -304,6 +449,44 @@ function registerInfiniteIpc(ctx) {
       } catch {}
     };
 
+    const handleTaskSubmitted = (meta = {}) => {
+      const rt = mediaGen.normalizeRemoteTask(meta);
+      if (!rt.taskId) return;
+      try {
+        remoteTaskService.commitNode(boardId, nodeId, { remoteTask: rt });
+      } catch {}
+      emitNodeProgress({
+        status: 'running',
+        isBusy: true,
+        stage: 'submitted',
+        progress: rt.progress ?? null,
+        ...(rt.queuePosition !== undefined ? { queuePosition: rt.queuePosition } : {}),
+        message: `上游任务已受理（任务号 ${String(rt.taskId).slice(-6)}），正在排队 / 渲染…`,
+        remoteTask: rt,
+      });
+    };
+
+    const queueTarget = resolveProviderEndpoint({
+      kind: kind === 'video' ? 'video' : 'image',
+      providerConfig,
+    });
+    const runWithLocalQueue = (shouldQueue, runFn) => {
+      if (!shouldQueue) return runFn();
+      return providerQueue.run({
+        providerKey: queueTarget.providerKey,
+        maxConcurrency: queueTarget.maxConcurrency,
+        signal: controller.signal,
+        onQueued: ({ ahead }) => emitNodeProgress({
+          status: 'running',
+          isBusy: true,
+          stage: 'local_queued',
+          progress: null,
+          message: `本地排队等待发往上游（前方 ${ahead} 个任务）…`,
+        }),
+        taskFn: runFn,
+      });
+    };
+
     try {
       let result;
       if (kind === 'text') {
@@ -323,18 +506,27 @@ function registerInfiniteIpc(ctx) {
           abortSignal: controller.signal,
         });
       } else if (kind === 'video') {
-        result = await infiniteRunner.runInfiniteVideoNode({
-          ...payload,
-          outDir,
+        const shouldQueueVideo = shouldQueueRemoteVideo({
+          route: payload.route,
+          forceLocal: payload.forceLocal,
           providerConfig,
-          ffmpegInfo,
-          renderHtmlToPng,
-          captureAnimationFrames,
-          sessionObj: session,
-          BrowserWindow,
-          abortSignal: controller.signal,
-          onProgress: emitNodeProgress,
         });
+        result = await runWithLocalQueue(
+          shouldQueueVideo,
+          () => infiniteRunner.runInfiniteVideoNode({
+            ...payload,
+            outDir,
+            providerConfig,
+            ffmpegInfo,
+            renderHtmlToPng,
+            captureAnimationFrames,
+            sessionObj: session,
+            BrowserWindow,
+            abortSignal: controller.signal,
+            onProgress: emitNodeProgress,
+            onTaskSubmitted: handleTaskSubmitted,
+          }),
+        );
       } else if (kind === 'compose') {
         result = await infiniteRunner.runInfiniteComposeGen({
           ...payload,
@@ -344,19 +536,63 @@ function registerInfiniteIpc(ctx) {
           onProgress: emitNodeProgress,
         });
       } else {
-        result = await infiniteRunner.runInfiniteImageDraw({
-          ...payload,
-          outDir,
-          providerConfig,
-          renderHtmlToPng,
-          sessionObj: session,
-          BrowserWindow,
-          abortSignal: controller.signal,
-          onProgress: emitNodeProgress,
-        });
+        result = await runWithLocalQueue(
+          !payload.forceLocal,
+          () => infiniteRunner.runInfiniteImageDraw({
+            ...payload,
+            outDir,
+            providerConfig,
+            renderHtmlToPng,
+            sessionObj: session,
+            BrowserWindow,
+            abortSignal: controller.signal,
+            onProgress: emitNodeProgress,
+            onTaskSubmitted: handleTaskSubmitted,
+          }),
+        );
       }
       if (result && allowMediaPathsFromObject) allowMediaPathsFromObject(result);
       return result;
+    } catch (err) {
+      if (mediaGen.isRemotePendingError(err) || err?.pendingRemote === true) {
+        const rt = mediaGen.normalizeRemoteTask(err.remoteTask || {});
+        try {
+          const saved = remoteTaskService.commitNode(boardId, nodeId, {
+            status: 'remote_pending',
+            isBusy: false,
+            busyText: '',
+            busyPercent: null,
+            busyStage: '',
+            errorText: '',
+            remoteTask: rt,
+          });
+          emitNodeProgress({
+            status: 'remote_pending',
+            isBusy: false,
+            stage: 'remote_pending',
+            progress: rt.progress ?? null,
+            ...(rt.queuePosition !== undefined ? { queuePosition: rt.queuePosition } : {}),
+            ...(rt.elapsedSec !== undefined ? { elapsedSec: rt.elapsedSec } : {}),
+            message: '上游仍在排队 / 渲染中，画布会在后台低频自动跟踪',
+            remoteTask: rt,
+          });
+          return {
+            ok: true,
+            pendingRemote: true,
+            status: 'remote_pending',
+            boardId,
+            nodeId,
+            taskId: rt.taskId,
+            queuePosition: rt.queuePosition ?? null,
+            elapsedSec: rt.elapsedSec || 0,
+            progress: rt.progress ?? null,
+            remoteTask: rt,
+            board: saved.board,
+            message: '任务已成功提交至上游并进入画布后台自动跟踪，禁止重复提交。',
+          };
+        } catch {}
+      }
+      throw err;
     } finally {
       if (activeInfiniteNodes.get(key) === controller) activeInfiniteNodes.delete(key);
       if (nodeId && activeInfiniteNodes.get(nodeId) === controller) activeInfiniteNodes.delete(nodeId);

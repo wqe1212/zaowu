@@ -401,14 +401,14 @@ export default function GeneralPage({
             {isEn ? (
               <>
                 <div>1. To keep the installer lightweight, ZaoWu does not bundle third-party binaries.</div>
-                <div>2. Download Windows static release essentials from FFmpeg official releases and extract <span className="zw-code">ffmpeg.exe</span>.</div>
-                <div>3. Place <span className="zw-code">ffmpeg.exe</span> in the recommended folder above or click &quot;Select ffmpeg.exe&quot; to bind it.</div>
+                <div>2. Download static release essentials from FFmpeg official releases and extract the <span className="zw-code">ffmpeg</span> executable.</div>
+                <div>3. Place it in the recommended folder above or click &quot;{t('settings.general.pickFfmpeg')}&quot; to bind it.</div>
               </>
             ) : (
               <>
                 <div>1. 为保持安装包精简，造物不内置也不自动下载第三方二进制程序。</div>
-                <div>2. 请自行前往 FFmpeg 官方发布页下载 Windows 静态构建压缩包（release essentials），解压获取 <span className="zw-code">ffmpeg.exe</span>。</div>
-                <div>3. 将 <span className="zw-code">ffmpeg.exe</span> 放入上方推荐路径（软件启动会自动探测），或直接点击「选择 ffmpeg.exe」手动绑定。</div>
+                <div>2. 请自行前往 FFmpeg 官方发布页下载静态构建压缩包，解压获取 <span className="zw-code">ffmpeg</span> 可执行文件。</div>
+                <div>3. 将其放入上方推荐路径（软件启动会自动探测），或直接点击「{t('settings.general.pickFfmpeg')}」手动绑定。</div>
               </>
             )}
           </div>

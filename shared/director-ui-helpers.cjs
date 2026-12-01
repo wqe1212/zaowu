@@ -460,6 +460,47 @@ function appendTimelineText(timeline = [], delta = '', newSegment = false) {
   return next;
 }
 
+function appendTimelineUserSteer(timeline = [], entry = {}) {
+  const rawObj = typeof entry === 'string'
+    ? { text: entry }
+    : (entry && typeof entry === 'object' ? entry : {});
+  const cleanText = String(rawObj.text || '').trim();
+  if (!cleanText) return timeline;
+  const next = Array.isArray(timeline) ? timeline.slice() : [];
+  const entryId = String(rawObj.id || '').trim();
+  const createdAt = rawObj.createdAt || new Date().toISOString();
+  if (entryId) {
+    const idxById = next.findIndex((it) => it && it.kind === 'user_steer' && it.id === entryId);
+    if (idxById >= 0) {
+      next[idxById] = { ...next[idxById], text: cleanText, createdAt };
+      return next;
+    }
+  }
+  const existingOptIdx = next.findIndex((it) => (
+    it
+    && it.kind === 'user_steer'
+    && String(it.text || '').trim() === cleanText
+    && it.optimistic === true
+  ));
+  if (existingOptIdx >= 0) {
+    next[existingOptIdx] = {
+      id: entryId || next[existingOptIdx].id,
+      kind: 'user_steer',
+      text: cleanText,
+      createdAt,
+    };
+    return next;
+  }
+  next.push({
+    id: entryId || `tl_steer_${Date.now().toString(36)}_${next.length + 1}`,
+    kind: 'user_steer',
+    text: cleanText,
+    createdAt,
+    ...(rawObj.optimistic ? { optimistic: true } : {}),
+  });
+  return next;
+}
+
 function upsertTimelineToolStep(timeline = [], step) {
   if (!step || !step.id) return timeline;
   const next = Array.isArray(timeline) ? timeline.slice() : [];
@@ -610,6 +651,17 @@ function buildFallbackTimeline({ liveTimeline = [], reasoning = '', toolSteps = 
             kind: 'sop_entry',
             sopEntry: { ...item.sopEntry },
           };
+        }
+        if (item.kind === 'user_steer') {
+          const sTxt = String(item.text || '').trim();
+          return sTxt
+            ? {
+                id: item.id,
+                kind: 'user_steer',
+                text: sTxt,
+                ...(item.createdAt ? { createdAt: item.createdAt } : {}),
+              }
+            : null;
         }
         const txt = String(item.text || '').trim();
         return txt ? { id: item.id, kind: item.kind, text: txt } : null;
@@ -780,6 +832,7 @@ module.exports = {
   formatProductionPlanCompactSummary,
   appendTimelineThinking,
   appendTimelineText,
+  appendTimelineUserSteer,
   upsertTimelineToolStep,
   upsertTimelinePlanBoard,
   resolveCardStateUpdate,

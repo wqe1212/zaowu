@@ -105,6 +105,11 @@ export function DirectorAskChoicesCard({
     askDraftCache.set(interactionId, { selections, customText });
   }, [interactionId, card?.status, selections, customText]);
 
+  const hasAnySelection = useMemo(
+    () => questions.some((q) => Array.isArray(selections[q.id]) && selections[q.id].length > 0),
+    [questions, selections],
+  );
+
   if (!card) return null;
 
   const status = card.status || 'pending';
@@ -129,10 +134,6 @@ export function DirectorAskChoicesCard({
     });
   };
 
-  const hasAnySelection = useMemo(
-    () => questions.some((q) => Array.isArray(selections[q.id]) && selections[q.id].length > 0),
-    [questions, selections],
-  );
   const canSubmit = isPending && !disabled && !submitting && (hasAnySelection || customText.trim().length > 0);
 
   const handleConfirm = async () => {

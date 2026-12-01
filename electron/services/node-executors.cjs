@@ -569,17 +569,28 @@ async function assistDirectorBrief({
       const missingKeys = keyFieldKeys.filter((k) => !String(nextInputs[k] || '').trim());
       if (missingKeys.length > 0 && parsed.readyToShoot !== false) {
         const labels = missingKeys.map((k) => inputDefs.find((f) => f.key === k)?.label || k).join('、');
-        const firstDef = inputDefs.find((f) => f.key === missingKeys[0]);
-        const options = (Array.isArray(firstDef?.options) ? firstDef.options : []).slice(0, 3);
+        const firstKey = missingKeys[0];
+        const firstDef = inputDefs.find((f) => f.key === firstKey);
+        const presetOptions = (Array.isArray(firstDef?.options) ? firstDef.options : []).slice(0, 3);
+        let fallbackQuickReplies = [];
+        if (presetOptions.length > 0) {
+          fallbackQuickReplies = presetOptions;
+        } else if (firstKey === 'durationSec') {
+          fallbackQuickReplies = ['30 秒，温暖克制日常感（推荐）', '60 秒，强细节故事代入感', '15 秒，直接点题高节奏'];
+        } else if (firstKey === 'audience') {
+          fallbackQuickReplies = ['年轻上班族与城市家庭', '高校学生与青年群体', '中老年及家人群体'];
+        }
+        const firstLabel = firstDef?.label || firstKey;
+        const promptReply = fallbackQuickReplies.length > 0
+          ? `开拍前还差 ${labels} 没确认。先补「${firstLabel}」这一项，我就能按完整参数生成计划卡：`
+          : `开拍前还差 ${labels} 没确认。请直接补充说明「${firstLabel}」，确认后我就能生成计划卡：`;
         return {
           modeUsed: 'live',
           modelUsed: res.modelUsed,
           protocolLabel,
-          reply: `开拍前还差 ${labels} 没确认。先补这一项，我就能按完整参数生成计划卡：`,
+          reply: promptReply,
           extractedInputs: nextInputs,
-          quickReplies: options.length > 0
-            ? options
-            : ['30 秒，温暖克制日常感（推荐）', '60 秒，强细节故事代入感', '15 秒，直接点题高节奏'],
+          quickReplies: fallbackQuickReplies,
           readyToShoot: false,
         };
       }

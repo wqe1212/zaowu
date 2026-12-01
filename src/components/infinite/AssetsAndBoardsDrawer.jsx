@@ -1,4 +1,4 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { usePresence } from '../../hooks/usePresence.js';
 import { useI18n } from '../../hooks/useI18n.js';
 import { toMediaUrl } from '../../utils/output-format.js';
@@ -197,6 +197,24 @@ export function FullscreenNodeViewer({
   if (viewerNode) lastViewerRef.current = viewerNode;
   const activeViewer = viewerNode || lastViewerRef.current;
 
+  const [zoom, setZoom] = useState(1);
+  const [actualPixelMode, setActualPixelMode] = useState(false);
+  const [pan, setPan] = useState({ x: 0, y: 0 });
+  const [isDragging, setIsDragging] = useState(false);
+  const [naturalSize, setNaturalSize] = useState({ w: 0, h: 0 });
+  const dragStartRef = useRef(null);
+  const viewerStageRef = useRef(null);
+
+  useEffect(() => {
+    setZoom(1);
+    setActualPixelMode(false);
+    setPan({ x: 0, y: 0 });
+    setIsDragging(false);
+    const aw = Number(viewerNode?.data?.actualWidth || 0);
+    const ah = Number(viewerNode?.data?.actualHeight || 0);
+    setNaturalSize(aw > 0 && ah > 0 ? { w: aw, h: ah } : { w: 0, h: 0 });
+  }, [viewerNode?.id, viewerNode?.data?.imagePath, viewerNode?.data?.actualWidth, viewerNode?.data?.actualHeight]);
+
   useEffect(() => {
     if (!viewerNode) return undefined;
     const onKeyDown = (e) => {
@@ -209,16 +227,101 @@ export function FullscreenNodeViewer({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [viewerNode, onClose]);
 
+  const imageFile = activeViewer ? getResultImage(activeViewer.data) : '';
+  const isImagePreview = Boolean(
+    activeViewer
+    && !activeViewer.data?.videoPath
+    && !activeViewer.data?.audioPath
+    && imageFile,
+  );
+  const clampZoomVal = (z) => Math.max(0.5, Math.min(3, Math.round(z * 100) / 100));
+  const handleStepZoom = useCallback((delta) => {
+    setActualPixelMode(false);
+    setZoom((prev) => {
+      const next = clampZoomVal(prev + delta);
+      if (next <= 1) setPan({ x: 0, y: 0 });
+      return next;
+    });
+  }, []);
+
+  useEffect(() => {
+    const el = viewerStageRef.current;
+    if (!el || !isImagePreview || !viewerPresence.mounted) return undefined;
+    const onNativeWheel = (e) => {
+      e.preventDefault();
+      const delta = e.deltaY < 0 ? 0.2 : -0.2;
+      handleStepZoom(delta);
+    };
+    el.addEventListener('wheel', onNativeWheel, { passive: false });
+    return () => el.removeEventListener('wheel', onNativeWheel);
+  }, [isImagePreview, viewerPresence.mounted, handleStepZoom]);
+
   if (!viewerPresence.mounted || !activeViewer) return null;
 
   const dl = resolveNodeDownloadable(activeViewer);
+  const canPan = isImagePreview && (actualPixelMode || zoom > 1);
+  const displayW = naturalSize.w || Number(activeViewer.data?.actualWidth || 0);
+  const displayH = naturalSize.h || Number(activeViewer.data?.actualHeight || 0);
+
+  const handleResetFit = () => {
+    setActualPixelMode(false);
+    setZoom(1);
+    setPan({ x: 0, y: 0 });
+  };
+  const handleEnableActual = () => {
+    setActualPixelMode(true);
+    setZoom(1);
+    setPan({ x: 0, y: 0 });
+  };
 
   return (
     <div className="zw-ov" data-state={viewerPresence.state} onClick={onClose}>
       <div className="zw-big" data-state={viewerPresence.state} style={{ width: 'min(1280px, 95vw)', height: 'min(820px, 92vh)' }} onClick={(e) => e.stopPropagation()}>
         <div className="zw-big-h">
           <b>{activeViewer.data?.title || (isEn ? 'Output Preview' : '产物查看')}</b>
+          {isImagePreview && displayW > 0 && displayH > 0 && (
+            <span className="zw-mono zw-num zw-viewer-dims">{displayW} × {displayH}</span>
+          )}
           <span className="sp" />
+          {isImagePreview && (
+            <div className="zw-viewer-controls">
+              <button
+                type="button"
+                className="zw-btn sm ghost"
+                aria-label={isEn ? 'Zoom Out' : '缩小'}
+                disabled={!actualPixelMode && zoom <= 0.5}
+                onClick={() => handleStepZoom(-0.25)}
+              >
+                <ZwIcon name="zoom-out" size={13} />
+              </button>
+              <span className="zw-mono zw-num zw-viewer-zoom-val">
+                {actualPixelMode ? '1:1' : `${Math.round(zoom * 100)}%`}
+              </span>
+              <button
+                type="button"
+                className="zw-btn sm ghost"
+                aria-label={isEn ? 'Zoom In' : '放大'}
+                disabled={!actualPixelMode && zoom >= 3}
+                onClick={() => handleStepZoom(0.25)}
+              >
+                <ZwIcon name="zoom-in" size={13} />
+              </button>
+              <button
+                type="button"
+                className={`zw-btn sm ${!actualPixelMode && zoom === 1 ? 'acc' : 'ghost'}`}
+                onClick={handleResetFit}
+              >
+                {isEn ? 'Fit' : '适应屏幕'}
+              </button>
+              <button
+                type="button"
+                className={`zw-btn sm ${actualPixelMode ? 'acc' : 'ghost'}`}
+                onClick={handleEnableActual}
+              >
+                {isEn ? '1:1' : '1:1 原图'}
+              </button>
+            </div>
+          )}
           {dl.canDownload && onDownloadNode && (
             <button
               type="button"
@@ -243,13 +346,57 @@ export function FullscreenNodeViewer({
             <ZwIcon name="x" size={18} />
           </button>
         </div>
-        <div className="u-f1 u-minh0 u-grid u-pc u-bg-media u-p16">
+        <div
+          ref={viewerStageRef}
+          className={`zw-viewer-stage${canPan ? ' can-pan' : ''}${isDragging ? ' is-dragging' : ''}`}
+          onMouseDown={canPan ? (e) => {
+            if (e.button !== 0) return;
+            e.preventDefault();
+            setIsDragging(true);
+            dragStartRef.current = { x: e.clientX, y: e.clientY, panX: pan.x, panY: pan.y };
+          } : undefined}
+          onMouseMove={canPan ? (e) => {
+            if (!isDragging || !dragStartRef.current) return;
+            const dx = e.clientX - dragStartRef.current.x;
+            const dy = e.clientY - dragStartRef.current.y;
+            setPan({ x: dragStartRef.current.panX + dx, y: dragStartRef.current.panY + dy });
+          } : undefined}
+          onMouseUp={() => { setIsDragging(false); dragStartRef.current = null; }}
+          onMouseLeave={() => { setIsDragging(false); dragStartRef.current = null; }}
+        >
           {activeViewer.data?.videoPath ? (
             <video controls autoPlay src={`${toMediaUrl(activeViewer.data.videoPath)}`} className="u-mw100 u-mh100 u-r8" />
           ) : activeViewer.data?.audioPath ? (
             <audio controls autoPlay src={`${toMediaUrl(activeViewer.data.audioPath)}`} />
-          ) : getResultImage(activeViewer.data) ? (
-            <img src={toMediaUrl(getResultImage(activeViewer.data))} alt={isEn ? 'Fullscreen Preview' : '全屏预览'} className="u-mw100 u-mh100 u-r8" />
+          ) : imageFile ? (
+            <img
+              src={toMediaUrl(imageFile)}
+              alt={isEn ? 'Fullscreen Preview' : '全屏预览'}
+              draggable={false}
+              className={`zw-viewer-img${actualPixelMode ? ' is-actual' : ''}`}
+              style={actualPixelMode
+                ? {
+                    width: displayW > 0 ? displayW : 'auto',
+                    height: displayH > 0 ? displayH : 'auto',
+                    transform: `translate3d(${pan.x}px, ${pan.y}px, 0)`,
+                  }
+                : {
+                    transform: `translate3d(${pan.x}px, ${pan.y}px, 0) scale(${zoom})`,
+                  }}
+              onDoubleClick={(e) => {
+                e.stopPropagation();
+                if (actualPixelMode || zoom !== 1) handleResetFit();
+                else {
+                  setActualPixelMode(false);
+                  setZoom(2);
+                }
+              }}
+              onLoad={(e) => {
+                const nw = Number(e.currentTarget?.naturalWidth || 0);
+                const nh = Number(e.currentTarget?.naturalHeight || 0);
+                if (nw > 0 && nh > 0) setNaturalSize({ w: nw, h: nh });
+              }}
+            />
           ) : (
             <div style={{ background: 'var(--surface)', color: 'var(--text)', padding: 24, borderRadius: 12, maxWidth: 680, maxHeight: '100%', overflow: 'auto', whiteSpace: 'pre-wrap' }}>
               {activeViewer.data?.textResult || ''}

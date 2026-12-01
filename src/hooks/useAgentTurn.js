@@ -5,6 +5,7 @@ import {
   formatAskResolvedSummary,
   appendTimelineThinking,
   appendTimelineText,
+  appendTimelineUserSteer,
   upsertTimelineToolStep,
   upsertTimelinePlanBoard,
   upsertTimelineGuidedCard,
@@ -192,6 +193,13 @@ function applyStreamEventToAgentState(cur, ev) {
       ...cur,
       liveTools: nextTools,
       liveTimeline: upsertTimelineToolStep(cur.liveTimeline, mergedStep),
+    };
+  }
+  if (ev.type === 'agent:user_steer') {
+    const steerObj = ev.steer || { id: ev.id, text: ev.text, createdAt: ev.createdAt };
+    return {
+      ...cur,
+      liveTimeline: appendTimelineUserSteer(cur.liveTimeline, steerObj),
     };
   }
   if (ev.type === 'agent:plan_update' && ev.plan) {
@@ -626,7 +634,14 @@ export function useAgentTurn({
         attachments: curAtts,
         currentInputs: originInputs,
         directorSkillIds: originDirectorSkillIds,
-        history: nextMessagesBefore.slice(0, -1).map((m) => ({ role: m.role, text: m.text })),
+        history: nextMessagesBefore.slice(0, -1).flatMap((m) => {
+          const baseItem = { role: m.role, text: m.text };
+          if (m.role !== 'assistant' || !Array.isArray(m.timeline)) return [baseItem];
+          const steers = m.timeline
+            .filter((it) => it && it.kind === 'user_steer' && String(it.text || '').trim())
+            .map((it) => ({ role: 'user', text: `[创作者中途实时引导]：${String(it.text).trim()}` }));
+          return steers.length > 0 ? [...steers, baseItem] : [baseItem];
+        }),
         summaryMemo: updatedSessBefore.summaryMemo || '',
         summaryUpToCount: updatedSessBefore.summaryUpToCount || 0,
         forceFallback,
@@ -698,7 +713,19 @@ export function useAgentTurn({
             planSteps: finalPlanSteps,
             reply: finalReply,
           });
-      const archivedTimeline = finalizeStaleTimeline(baseTimeline, finalizeReason);
+      // 若流式末尾仍有尚未进入后端 res.timeline 的本地引导气泡，自动补留，确保流式与落盘 100% 一致
+      const pendingOptSteers = (Array.isArray(finalLive.liveTimeline) ? finalLive.liveTimeline : [])
+        .filter((it) => it && it.kind === 'user_steer' && it.optimistic === true)
+        .filter((it) => !baseTimeline.some((b) => b && b.kind === 'user_steer' && String(b.text || '').trim() === String(it.text || '').trim()));
+      let mergedTimeline = baseTimeline.slice();
+      for (const optItem of pendingOptSteers) {
+        mergedTimeline = appendTimelineUserSteer(mergedTimeline, {
+          id: optItem.id,
+          text: optItem.text,
+          createdAt: optItem.createdAt,
+        });
+      }
+      const archivedTimeline = finalizeStaleTimeline(mergedTimeline, finalizeReason);
       const archivedGuidedCards = normalizeArchivedGuidedCards(res?.interactions, finalLive.liveGuidedCards);
 
       const assistantMsg = {
@@ -1026,26 +1053,16 @@ export function useAgentTurn({
       return;
     }
 
-    const steerUserMsg = {
-      role: 'user',
-      text: `[实时引导] ${clean}`,
-      createdAt: new Date().toISOString(),
-    };
-    await appendMessagesToTargetSession(chatId, [steerUserMsg]);
-    const steerStep = {
-      id: `steer_ui_${Date.now().toString(36)}`,
-      tool: 'user_steer',
-      thoughtSummary: `已插入实时引导：${clean.slice(0, 44)}`,
-      status: 'done',
-      summary: '已写入本轮下一步上下文',
-    };
+    const steerCreatedAt = new Date().toISOString();
+    const steerUiId = `steer_ui_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
     updateChatAgentState(chatId, (prev) => ({
       ...prev,
-      liveTools: [
-        ...(prev.liveTools || []),
-        steerStep,
-      ],
-      liveTimeline: upsertTimelineToolStep(prev.liveTimeline, steerStep),
+      liveTimeline: appendTimelineUserSteer(prev.liveTimeline, {
+        id: steerUiId,
+        text: clean,
+        createdAt: steerCreatedAt,
+        optimistic: true,
+      }),
     }));
     if (hasElectron && window.zaowuAPI?.steerAgentTurn) {
       await window.zaowuAPI.steerAgentTurn({ sessionId: sid, message: clean }).catch(() => {});

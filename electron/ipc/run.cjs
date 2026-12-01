@@ -3,6 +3,7 @@
  * 主进程 IPC 通道域：run（单次工作流运行 U201/U202/CV13/CV38 与批量出片队列 U401）
  */
 const batchRunner = require('../services/batch-runner.cjs');
+const { redactForCollab, mergeCollabReviewedOutput } = require('../../shared/collab-sync-engine.cjs');
 
 function registerRunIpc(ctx) {
   const {
@@ -238,7 +239,7 @@ function registerRunIpc(ctx) {
             trackedStates[ev.nodeId] = ev.type === 'node:running' ? 'running'
               : ev.type === 'node:waiting_review' ? 'waiting_review'
                 : ev.type === 'node:done' ? 'done' : 'error';
-            collabClient.syncRunProgress({
+            collabClient.syncRunProgress(redactForCollab({
               runId: finalRunId,
               sopId: sop.meta?.id || '',
               sopName: sop.meta?.name || '创作工单',
@@ -246,21 +247,24 @@ function registerRunIpc(ctx) {
               activeNodeId: ev.nodeId,
               activeNodeTitle: ev.nodeTitle || '',
               nodeStates: trackedStates,
-            }).catch(() => {});
+            })).catch(() => {});
           }
           if (ev.type === 'node:waiting_review' && reviewPolicy !== 'auto') {
             const reviewToken = ++reviewSeq;
             const curNode = (sop.nodes || []).find((n) => n.id === ev.nodeId);
             const targetRole = curNode?.roleLabel || '编导审核';
-            collabClient.dispatchTaskAndAwait({
+            collabClient.dispatchTaskAndAwait(redactForCollab({
               runId: finalRunId,
               sopName: sop.meta?.name || '创作工单',
               nodeId: ev.nodeId,
               nodeTitle: ev.nodeTitle || curNode?.title || '审核卡点',
               requiredRole: targetRole,
               payload: ev.output || {},
-            }).then((completedTask) => {
-              if (sessionRef && reviewToken === reviewSeq) sessionRef.resumeReview(completedTask.editedOutput || ev.output, ev.nodeId);
+            })).then((completedTask) => {
+              if (sessionRef && reviewToken === reviewSeq) {
+                const safeOutput = mergeCollabReviewedOutput(ev.output, completedTask?.editedOutput);
+                sessionRef.resumeReview(safeOutput, ev.nodeId);
+              }
             }).catch((err) => {
               if (sessionRef && reviewToken === reviewSeq && /退回/.test(err?.message || '')) {
                 sessionRef.cancel();
@@ -277,14 +281,14 @@ function registerRunIpc(ctx) {
                   if (up?.asset?.assetId) finalAssetId = up.asset.assetId;
                 }
               } catch {}
-              await collabClient.syncRunProgress({
+              await collabClient.syncRunProgress(redactForCollab({
                 runId: finalRunId,
                 sopId: sop.meta?.id || '',
                 sopName: sop.meta?.name || '创作工单',
                 status: 'completed',
                 nodeStates: trackedStates,
                 finalAssetId,
-              });
+              }));
             })().catch(() => {});
           }
         }

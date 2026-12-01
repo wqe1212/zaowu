@@ -1,6 +1,10 @@
 const path = require('path');
 const { patchSopIncrementally } = require('../../shared/sop-patch.cjs');
+const mediaCapabilities = require('../../shared/media-capabilities.cjs');
 const cliBridge = require('./cli-subscription-bridge.cjs');
+const mediaGen = require('./media-gen.cjs');
+const { providerQueue, resolveProviderEndpoint } = require('./provider-queue.cjs');
+const { createRemoteTaskService } = require('./remote-task-service.cjs');
 
 function findInfiniteUpstream(board, targetId) {
   const edges = Array.isArray(board?.edges) ? board.edges : [];
@@ -165,6 +169,8 @@ function createM2CommandHandlers({
   renderHtmlToPng,
   sessionObj = null,
   BrowserWindow = null,
+  getMainWindow = null,
+  allowMediaPathsFromObject = null,
   getPublicAppState,
   onThemeOverlay = () => {},
   projectStore,
@@ -189,6 +195,12 @@ function createM2CommandHandlers({
     if (customDir) dirs.push(customDir);
     return sopRepo.listWorkflows(dirs);
   };
+
+  const remoteTaskService = createRemoteTaskService({
+    infiniteBoardRepo,
+    getBoardsDir: getInfiniteBoardsDir,
+    allowMediaPathsFromObject,
+  });
 
   return {
     // ───────── 项目管理 ─────────
@@ -442,17 +454,24 @@ function createM2CommandHandlers({
         throw new Error('不能把节点连向自身');
       }
       const dup = (board.edges || []).find((e) => e.source === sourceNodeId && e.target === targetNodeId);
+      let createdEdge = null;
       if (!dup) {
-        const edge = {
+        createdEdge = {
           id: `ie_${sourceNodeId}_${targetNodeId}_${Date.now().toString(36)}`,
           source: sourceNodeId,
           target: targetNodeId,
           label: String(label || ''),
         };
-        board.edges = [...(board.edges || []), edge];
+        board.edges = [...(board.edges || []), createdEdge];
       }
       const saved = infiniteBoardRepo.saveBoard(boardsDir, board);
-      return { ok: true, boardId: saved.id, board: saved };
+      return {
+        ok: true,
+        alreadyConnected: Boolean(dup),
+        edge: dup || createdEdge,
+        boardId: saved.id,
+        board: saved,
+      };
     },
     'infinite.generateNode': async ({
       boardId = 'default-board',
@@ -470,21 +489,87 @@ function createM2CommandHandlers({
       model = '',
       modelProviderId = '',
       forceLocal = false,
+      forceNewSubmit = false,
+      maxAsyncBudgetMs = undefined,
       onProgress = null,
       fetchImpl = undefined,
-    } = {}) => {
+      abortSignal = null,
+    } = {}, context = {}) => {
       const boardsDir = getInfiniteBoardsDir();
       const board = infiniteBoardRepo.loadBoard(boardsDir, boardId);
       const idx = (board.nodes || []).findIndex((n) => n.id === nodeId);
       if (idx < 0) throw new Error(`未找到目标画布节点 ${nodeId}`);
       const target = board.nodes[idx];
       const up = findInfiniteUpstream(board, nodeId);
+      if (typeof allowMediaPathsFromObject === 'function') {
+        try {
+          allowMediaPathsFromObject(target);
+          allowMediaPathsFromObject(up);
+        } catch {}
+      }
+
+      const effOnProgress = typeof context?.onProgress === 'function'
+        ? context.onProgress
+        : (typeof onProgress === 'function' ? onProgress : null);
+      const effAbortSignal = context?.abortSignal || abortSignal || null;
+
+      const sendWindowProgress = (payload = {}) => {
+        const win = typeof getMainWindow === 'function' ? getMainWindow() : null;
+        if (!win || (typeof win.isDestroyed === 'function' && win.isDestroyed())) return;
+        try {
+          win.webContents?.send?.('infinite:node_progress', {
+            boardId,
+            nodeId,
+            ...payload,
+          });
+        } catch {}
+      };
+
+      const emitNodeProgress = (prog = {}) => {
+        const raw = typeof prog === 'string'
+          ? { message: prog }
+          : (prog && typeof prog === 'object' ? prog : {});
+        const normPct = typeof raw.progress === 'number'
+          ? raw.progress
+          : (typeof raw.percent === 'number'
+            ? raw.percent
+            : (typeof raw.progressPercent === 'number' ? raw.progressPercent : null));
+        const normStage = String(raw.stage || raw.phase || 'processing').trim();
+        const normMsg = String(raw.message || raw.progressText || '').trim();
+        sendWindowProgress({
+          status: 'running',
+          isBusy: true,
+          stage: normStage,
+          progress: normPct,
+          ...(raw.queuePosition !== undefined ? { queuePosition: raw.queuePosition } : {}),
+          ...(raw.elapsedSec !== undefined ? { elapsedSec: raw.elapsedSec } : {}),
+          message: normMsg,
+        });
+        if (typeof effOnProgress === 'function') {
+          try {
+            effOnProgress({
+              stage: normStage,
+              progress: normPct,
+              ...(raw.queuePosition !== undefined ? { queuePosition: raw.queuePosition } : {}),
+              ...(raw.elapsedSec !== undefined ? { elapsedSec: raw.elapsedSec } : {}),
+              message: normMsg,
+              progressText: normMsg,
+              progressPercent: normPct,
+            });
+          } catch {}
+        }
+      };
+
       const commitNode = (dataPatch) => {
         const fresh = infiniteBoardRepo.loadBoard(boardsDir, boardId);
         const i = (fresh.nodes || []).findIndex((n) => n.id === nodeId);
         if (i < 0) throw new Error(`目标画布节点 ${nodeId} 已被删除，生成结果未写入`);
         fresh.nodes[i] = { ...fresh.nodes[i], data: { ...(fresh.nodes[i].data || {}), ...dataPatch } };
-        return infiniteBoardRepo.saveBoard(boardsDir, fresh);
+        const saved = infiniteBoardRepo.saveBoard(boardsDir, fresh);
+        if (typeof allowMediaPathsFromObject === 'function') {
+          try { allowMediaPathsFromObject(saved); } catch {}
+        }
+        return saved;
       };
       const resolvedMode = mode || (target.type === 'video' || target.type === 'infVideoGen'
         ? 'video'
@@ -528,134 +613,406 @@ function createM2CommandHandlers({
         return base;
       };
 
-      if (resolvedMode === 'text') {
-        const res = await infiniteRunner.runInfiniteTextGen({
-          prompt: effectivePrompt || target.data?.content || '',
-          refTexts: up.notes,
-          providerConfig: getRuntimeProvider ? getRuntimeProvider() : {},
-        });
-        const saved = commitNode({ status: 'done', textResult: res.text, modelUsed: res.modelUsed });
-        return { ...res, boardId: saved.id, nodeId, board: saved };
-      }
-
-      if (resolvedMode === 'audio') {
-        const res = await infiniteRunner.runInfiniteAudioGen({
+      const existingRemoteTask = target.data?.remoteTask;
+      if (!forceNewSubmit && existingRemoteTask && String(existingRemoteTask.taskId || '').trim()) {
+        const refreshKind = resolvedMode === 'video' ? 'video' : 'image';
+        const refreshed = await remoteTaskService.refreshRemoteTask({
           boardId: board.id,
           nodeId,
-          text: effectivePrompt || up.notes.join('；'),
+          providerConfig: buildNodeProviderCfg(refreshKind),
           outDir: boardsDir,
-          providerConfig: getRuntimeProvider ? getRuntimeProvider() : {},
-          ffmpegInfo: getFfmpegInfo ? getFfmpegInfo() : { ok: false },
+          ffprobePath: getFfmpegInfo ? (getFfmpegInfo()?.ffprobePath || '') : '',
+          ...(fetchImpl ? { fetchImpl } : {}),
+          emit: (payload) => sendWindowProgress(payload),
         });
-        const saved = commitNode({ status: 'done', audioPath: res.audioPath, durationSec: res.durationSec, engineUsed: res.engineUsed });
-        return { ...res, boardId: saved.id, nodeId, board: saved };
-      }
-
-      if (resolvedMode === 'compose') {
-        const res = await infiniteRunner.runInfiniteComposeGen({
-          boardId: board.id,
-          nodeId,
-          videoPaths: up.videoPaths,
-          audioPaths: up.audioPaths,
-          outDir: boardsDir,
-          ffmpegInfo: getFfmpegInfo ? getFfmpegInfo() : { ok: false },
-        });
-        const saved = commitNode({ status: 'done', videoPath: res.videoPath });
-        return { ...res, boardId: saved.id, nodeId, board: saved };
-      }
-
-      if (resolvedMode === 'video') {
-        let orderedImgs = up.refImagePaths.length > 0
-          ? [...up.refImagePaths]
-          : (up.selectedGenImage ? [up.selectedGenImage] : []);
-        if (target.data?.swapFrames && orderedImgs.length >= 2) {
-          orderedImgs = [orderedImgs[1], orderedImgs[0], ...orderedImgs.slice(2)];
+        if (refreshed.state === 'done') {
+          return {
+            ...refreshed,
+            ok: true,
+            pendingRemote: false,
+            status: 'done',
+            boardId: board.id,
+            nodeId,
+            board: refreshed.board,
+            alreadyCommitted: true,
+          };
         }
-        const firstFramePath = orderedImgs[0] || up.stage3d?.snapshotPath || '';
-        const lastFramePath = (effectiveGenMode === 'i2v_first_last' && orderedImgs.length >= 2) ? orderedImgs[1] : '';
-        const providerCfg = buildNodeProviderCfg('video');
-        const resolvedVideoRoute = String(
-          route || target.data?.route || ((effectiveModel || effectiveGenMode) ? 'model' : 'motion'),
-        ).trim() || 'motion';
-        const res = await infiniteRunner.runInfiniteVideoNode({
+        if (refreshed.state === 'pending') {
+          const rt = refreshed.remoteTask || existingRemoteTask;
+          return {
+            ok: true,
+            pendingRemote: true,
+            status: 'remote_pending',
+            boardId: board.id,
+            nodeId,
+            taskId: rt.taskId || existingRemoteTask.taskId,
+            queuePosition: rt.queuePosition ?? null,
+            elapsedSec: rt.elapsedSec ?? 0,
+            progress: rt.progress ?? null,
+            model: rt.model || effectiveModel,
+            remoteTask: rt,
+            message: '该节点已有上游任务正在排队/渲染，已续查原任务，未重复提交。',
+            board: refreshed.board,
+          };
+        }
+        // failed / expired 已由服务清理 remoteTask，继续允许用户重新提交。
+      }
+
+      const handleTaskSubmitted = (meta = {}) => {
+        try {
+          const rt = mediaGen.normalizeRemoteTask(meta);
+          if (!rt.taskId) return;
+          commitNode({ remoteTask: rt });
+          sendWindowProgress({
+            status: 'running',
+            isBusy: true,
+            stage: 'submitted',
+            progress: rt.progress ?? null,
+            ...(rt.queuePosition !== undefined ? { queuePosition: rt.queuePosition } : {}),
+            ...(rt.elapsedSec !== undefined ? { elapsedSec: rt.elapsedSec } : {}),
+            message: `上游任务已受理（任务号 ${String(rt.taskId).slice(-6)}），正在排队 / 渲染…`,
+            remoteTask: rt,
+          });
+        } catch {}
+      };
+
+      const useMediaQueue = (kind, providerCfg, runFn) => {
+        const targetInfo = resolveProviderEndpoint({ kind, providerConfig: providerCfg });
+        return providerQueue.run({
+          providerKey: targetInfo.providerKey,
+          maxConcurrency: targetInfo.maxConcurrency,
+          signal: effAbortSignal,
+          onQueued: ({ ahead }) => {
+            const text = `本地排队等待发往上游（前方 ${ahead} 个任务）…`;
+            try {
+              commitNode({
+                status: 'running',
+                isBusy: true,
+                busyText: text,
+                busyPercent: null,
+                busyStage: 'local_queued',
+                errorText: '',
+              });
+            } catch {}
+            sendWindowProgress({
+              status: 'running',
+              isBusy: true,
+              stage: 'local_queued',
+              progress: null,
+              message: text,
+            });
+          },
+          taskFn: runFn,
+        });
+      };
+
+      const initBusyText = resolvedMode === 'video'
+        ? '已提交视频生成任务…'
+        : resolvedMode === 'audio'
+          ? '正在生成语音配音…'
+          : resolvedMode === 'compose'
+            ? '正在拼接合成成片…'
+            : resolvedMode === 'text'
+              ? '正在生成文案脚本…'
+              : '已提交生成任务…';
+
+      commitNode({
+        status: 'running',
+        isBusy: true,
+        busyText: initBusyText,
+        busyPercent: null,
+        busyStage: 'submitted',
+        errorText: '',
+        remoteTask: null,
+      });
+      sendWindowProgress({
+        status: 'running',
+        isBusy: true,
+        stage: 'submitted',
+        progress: null,
+        message: initBusyText,
+      });
+
+      try {
+        if (resolvedMode === 'text') {
+          const res = await infiniteRunner.runInfiniteTextGen({
+            prompt: effectivePrompt || target.data?.content || '',
+            refTexts: up.notes,
+            providerConfig: getRuntimeProvider ? getRuntimeProvider() : {},
+            ...(effAbortSignal ? { abortSignal: effAbortSignal } : {}),
+          });
+          const saved = commitNode({
+            status: 'done',
+            isBusy: false,
+            busyText: '',
+            busyPercent: null,
+            busyStage: '',
+            errorText: '',
+            textResult: res.text,
+            modelUsed: res.modelUsed,
+          });
+          return { ...res, boardId: saved.id, nodeId, board: saved };
+        }
+
+        if (resolvedMode === 'audio') {
+          const res = await infiniteRunner.runInfiniteAudioGen({
+            boardId: board.id,
+            nodeId,
+            text: effectivePrompt || up.notes.join('；'),
+            outDir: boardsDir,
+            providerConfig: getRuntimeProvider ? getRuntimeProvider() : {},
+            ffmpegInfo: getFfmpegInfo ? getFfmpegInfo() : { ok: false },
+            ...(effAbortSignal ? { abortSignal: effAbortSignal } : {}),
+          });
+          if (typeof allowMediaPathsFromObject === 'function') {
+            try { allowMediaPathsFromObject(res); } catch {}
+          }
+          const saved = commitNode({
+            status: 'done',
+            isBusy: false,
+            busyText: '',
+            busyPercent: null,
+            busyStage: '',
+            errorText: '',
+            audioPath: res.audioPath,
+            durationSec: res.durationSec,
+            engineUsed: res.engineUsed,
+          });
+          return { ...res, boardId: saved.id, nodeId, board: saved };
+        }
+
+        if (resolvedMode === 'compose') {
+          const res = await infiniteRunner.runInfiniteComposeGen({
+            boardId: board.id,
+            nodeId,
+            videoPaths: up.videoPaths,
+            audioPaths: up.audioPaths,
+            aspectRatio: effectiveRatio,
+            outDir: boardsDir,
+            ffmpegInfo: getFfmpegInfo ? getFfmpegInfo() : { ok: false },
+            ...(effAbortSignal ? { abortSignal: effAbortSignal } : {}),
+            onProgress: emitNodeProgress,
+          });
+          if (typeof allowMediaPathsFromObject === 'function') {
+            try { allowMediaPathsFromObject(res); } catch {}
+          }
+          const saved = commitNode({
+            status: 'done',
+            isBusy: false,
+            busyText: '',
+            busyPercent: null,
+            busyStage: '',
+            errorText: '',
+            remoteTask: null,
+            videoPath: res.videoPath,
+          });
+          return { ...res, boardId: saved.id, nodeId, board: saved };
+        }
+
+        if (resolvedMode === 'video') {
+          let orderedImgs = up.refImagePaths.length > 0
+            ? [...up.refImagePaths]
+            : (up.selectedGenImage ? [up.selectedGenImage] : []);
+          if (target.data?.swapFrames && orderedImgs.length >= 2) {
+            orderedImgs = [orderedImgs[1], orderedImgs[0], ...orderedImgs.slice(2)];
+          }
+          const firstFramePath = orderedImgs[0] || up.stage3d?.snapshotPath || '';
+          const lastFramePath = (effectiveGenMode === 'i2v_first_last' && orderedImgs.length >= 2) ? orderedImgs[1] : '';
+          const providerCfg = buildNodeProviderCfg('video');
+          const resolvedVideoRoute = String(
+            route || target.data?.route || ((effectiveModel || effectiveGenMode) ? 'model' : 'motion'),
+          ).trim() || 'motion';
+          const runVideoOnce = () => infiniteRunner.runInfiniteVideoNode({
+            boardId: board.id,
+            nodeId,
+            route: resolvedVideoRoute,
+            videoMode: effectiveGenMode,
+            sourceImagePath: firstFramePath,
+            firstFramePath,
+            lastFramePath,
+            refImagePaths: orderedImgs,
+            cameraMove: cameraMove || up.stage3d?.cameraMove || '缓慢前推（Dolly In）',
+            prompt: [effectivePrompt, ...up.notes].filter(Boolean).join('；'),
+            aspectRatio: effectiveRatio,
+            resolution: effectiveResolution || '720p',
+            duration: effectiveDuration,
+            generateAudio: effectiveGenerateAudio,
+            modelProviderId: effectiveProviderId,
+            forceLocal: Boolean(forceLocal),
+            outDir: boardsDir,
+            providerConfig: providerCfg,
+            ffmpegInfo: getFfmpegInfo ? getFfmpegInfo() : { ok: false },
+            renderHtmlToPng,
+            sessionObj,
+            BrowserWindow,
+            ...(effAbortSignal ? { abortSignal: effAbortSignal } : {}),
+            onProgress: emitNodeProgress,
+            onTaskSubmitted: handleTaskSubmitted,
+            ...(fetchImpl ? { fetchImpl } : {}),
+            ...(Number(maxAsyncBudgetMs) > 0 ? { maxAsyncBudgetMs: Number(maxAsyncBudgetMs) } : {}),
+          });
+          const res = (resolvedVideoRoute === 'model' && !forceLocal)
+            ? await useMediaQueue('video', providerCfg, runVideoOnce)
+            : await runVideoOnce();
+          if (typeof allowMediaPathsFromObject === 'function') {
+            try { allowMediaPathsFromObject(res); } catch {}
+          }
+          const saved = commitNode({
+            status: 'done',
+            isBusy: false,
+            busyText: '',
+            busyPercent: null,
+            busyStage: '',
+            errorText: '',
+            remoteTask: null,
+            videoPath: res.videoPath,
+            durationSec: res.durationSec,
+            badgeText: res.badgeText || '',
+            ratio: effectiveRatio,
+            resolution: effectiveResolution || target.data?.resolution || '720p',
+            mode: effectiveGenMode || target.data?.mode || '',
+            model: effectiveModel || target.data?.model || '',
+            modelProviderId: effectiveProviderId || target.data?.modelProviderId || '',
+            generateAudio: effectiveGenerateAudio,
+            route: resolvedVideoRoute,
+          });
+          return { ...res, boardId: saved.id, nodeId, board: saved };
+        }
+
+        const combinedPrompt = [effectivePrompt, ...up.notes].filter(Boolean).join('；');
+        const imgProviderCfg = buildNodeProviderCfg('image');
+        const runImageOnce = () => infiniteRunner.runInfiniteImageDraw({
           boardId: board.id,
           nodeId,
-          route: resolvedVideoRoute,
-          videoMode: effectiveGenMode,
-          sourceImagePath: firstFramePath,
-          firstFramePath,
-          lastFramePath,
-          refImagePaths: orderedImgs,
-          cameraMove: cameraMove || up.stage3d?.cameraMove || '缓慢前推（Dolly In）',
-          prompt: [effectivePrompt, ...up.notes].filter(Boolean).join('；'),
+          prompt: combinedPrompt,
+          mode: effectiveGenMode,
+          refImagePaths: up.refImagePaths,
+          stage3d: up.stage3d,
+          count: Number(count) > 0 ? Number(count) : 2,
           aspectRatio: effectiveRatio,
-          resolution: effectiveResolution || '720p',
-          duration: effectiveDuration,
-          generateAudio: effectiveGenerateAudio,
+          resolution: effectiveResolution,
           modelProviderId: effectiveProviderId,
           forceLocal: Boolean(forceLocal),
           outDir: boardsDir,
-          providerConfig: providerCfg,
-          ffmpegInfo: getFfmpegInfo ? getFfmpegInfo() : { ok: false },
+          providerConfig: imgProviderCfg,
           renderHtmlToPng,
           sessionObj,
           BrowserWindow,
-          onProgress,
+          ...(effAbortSignal ? { abortSignal: effAbortSignal } : {}),
+          onProgress: emitNodeProgress,
+          onTaskSubmitted: handleTaskSubmitted,
           ...(fetchImpl ? { fetchImpl } : {}),
+          ...(Number(maxAsyncBudgetMs) > 0 ? { maxAsyncBudgetMs: Number(maxAsyncBudgetMs) } : {}),
         });
+        const hasRemoteImageTarget = Boolean(
+          !forceLocal
+          && (effectiveModel || imgProviderCfg.imageModel)
+          && (imgProviderCfg.imageBaseUrl || imgProviderCfg.baseUrl || cliBridge.parseWebSessionTarget(imgProviderCfg.imageBaseUrl || imgProviderCfg.baseUrl, effectiveModel || imgProviderCfg.imageModel)),
+        );
+        const res = hasRemoteImageTarget
+          ? await useMediaQueue('image', imgProviderCfg, runImageOnce)
+          : await runImageOnce();
+        if (typeof allowMediaPathsFromObject === 'function') {
+          try { allowMediaPathsFromObject(res); } catch {}
+        }
+        const firstImgPath = res.variants?.[0]?.path || target.data?.imagePath || '';
+        const probedDims = (Number(res.actualWidth) > 0 && Number(res.actualHeight) > 0)
+          ? { width: Number(res.actualWidth), height: Number(res.actualHeight) }
+          : (firstImgPath ? mediaGen.probeLocalImageDimensions(firstImgPath) : null);
+        const actualWidth = Number(probedDims?.width) || 0;
+        const actualHeight = Number(probedDims?.height) || 0;
+        const persistedRatio = (effectiveRatio === 'match_input' && actualWidth > 0 && actualHeight > 0)
+          ? mediaCapabilities.closestStandardRatio(actualWidth, actualHeight)
+          : effectiveRatio;
         const saved = commitNode({
           status: 'done',
+          prompt: combinedPrompt || target.data?.prompt || '',
           isBusy: false,
-          videoPath: res.videoPath,
-          durationSec: res.durationSec,
-          badgeText: res.badgeText || '',
-          ratio: effectiveRatio,
-          resolution: effectiveResolution || target.data?.resolution || '720p',
+          busyText: '',
+          busyPercent: null,
+          busyStage: '',
+          errorText: '',
+          remoteTask: null,
+          imagePath: firstImgPath,
+          variants: res.variants || [],
+          selectedVariantIndex: 0,
+          ratio: persistedRatio,
+          ...(actualWidth > 0 && actualHeight > 0 ? { actualWidth, actualHeight } : {}),
+          resolution: effectiveResolution || target.data?.resolution || '',
           mode: effectiveGenMode || target.data?.mode || '',
           model: effectiveModel || target.data?.model || '',
           modelProviderId: effectiveProviderId || target.data?.modelProviderId || '',
-          generateAudio: effectiveGenerateAudio,
-          route: resolvedVideoRoute,
         });
-        return { ...res, boardId: saved.id, nodeId, board: saved };
+        return {
+          ...res,
+          ...(actualWidth > 0 && actualHeight > 0 ? { actualWidth, actualHeight } : {}),
+          boardId: saved.id,
+          nodeId,
+          board: saved,
+        };
+      } catch (err) {
+        const pendingRemote = mediaGen.isRemotePendingError(err) || err?.pendingRemote === true;
+        const isAbort = Boolean(err?.aborted || err?.name === 'AbortError' || err?.code === 'ABORT_ERR' || effAbortSignal?.aborted);
+        const cleanErr = String(err?.message || '生成失败').trim();
+        if (pendingRemote && !isAbort) {
+          const rt = mediaGen.normalizeRemoteTask(err.remoteTask || target.data?.remoteTask || {});
+          try {
+            const saved = commitNode({
+              status: 'remote_pending',
+              isBusy: false,
+              busyText: '',
+              busyPercent: null,
+              busyStage: '',
+              errorText: '',
+              remoteTask: rt,
+            });
+            sendWindowProgress({
+              status: 'remote_pending',
+              isBusy: false,
+              stage: 'remote_pending',
+              progress: rt.progress ?? null,
+              ...(rt.queuePosition !== undefined ? { queuePosition: rt.queuePosition } : {}),
+              ...(rt.elapsedSec !== undefined ? { elapsedSec: rt.elapsedSec } : {}),
+              message: '上游仍在排队 / 渲染中，画布会在后台低频自动跟踪',
+              remoteTask: rt,
+            });
+            return {
+              ok: true,
+              pendingRemote: true,
+              status: 'remote_pending',
+              boardId: board.id,
+              nodeId,
+              taskId: rt.taskId,
+              queuePosition: rt.queuePosition ?? null,
+              elapsedSec: rt.elapsedSec || 0,
+              progress: rt.progress ?? null,
+              model: rt.model || effectiveModel,
+              remoteTask: rt,
+              message: '任务已成功提交至上游并进入画布后台自动跟踪，禁止重复提交。',
+              board: saved,
+            };
+          } catch {}
+        }
+        try {
+          commitNode({
+            status: isAbort ? 'prompted' : 'error',
+            isBusy: false,
+            busyText: '',
+            busyPercent: null,
+            busyStage: '',
+            errorText: isAbort ? '' : cleanErr,
+            remoteTask: null,
+          });
+        } catch {}
+        sendWindowProgress({
+          status: isAbort ? 'prompted' : 'error',
+          isBusy: false,
+          stage: isAbort ? 'cancelled' : 'error',
+          progress: null,
+          message: isAbort ? '' : cleanErr,
+        });
+        throw err;
       }
-
-      const combinedPrompt = [effectivePrompt, ...up.notes].filter(Boolean).join('；');
-      const imgProviderCfg = buildNodeProviderCfg('image');
-      const res = await infiniteRunner.runInfiniteImageDraw({
-        boardId: board.id,
-        nodeId,
-        prompt: combinedPrompt,
-        mode: effectiveGenMode,
-        refImagePaths: up.refImagePaths,
-        stage3d: up.stage3d,
-        count: Number(count) > 0 ? Number(count) : 2,
-        aspectRatio: effectiveRatio,
-        resolution: effectiveResolution,
-        modelProviderId: effectiveProviderId,
-        forceLocal: Boolean(forceLocal),
-        outDir: boardsDir,
-        providerConfig: imgProviderCfg,
-        renderHtmlToPng,
-        sessionObj,
-        BrowserWindow,
-        onProgress,
-        ...(fetchImpl ? { fetchImpl } : {}),
-      });
-      const saved = commitNode({
-        status: 'done',
-        prompt: combinedPrompt || target.data?.prompt || '',
-        isBusy: false,
-        imagePath: res.variants?.[0]?.path || target.data?.imagePath || '',
-        variants: res.variants || [],
-        selectedVariantIndex: 0,
-        ratio: effectiveRatio,
-        resolution: effectiveResolution || target.data?.resolution || '',
-        mode: effectiveGenMode || target.data?.mode || '',
-        model: effectiveModel || target.data?.model || '',
-        modelProviderId: effectiveProviderId || target.data?.modelProviderId || '',
-      });
-      return { ...res, boardId: saved.id, nodeId, board: saved };
     },
     'infinite.readNodeResult': ({ boardId = 'default-board', nodeId = '' } = {}) => {
       const board = infiniteBoardRepo.loadBoard(getInfiniteBoardsDir(), boardId);

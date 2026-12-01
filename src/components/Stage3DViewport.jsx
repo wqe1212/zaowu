@@ -671,7 +671,14 @@ export function Stage3DModal({ open, data, onCaptureSnapshot, onClose }) {
   const sceneUndoRef = useRef([]);
 
   useEffect(() => {
+    if (!open) return undefined;
     const onUndo = (e) => {
+      if (!open) return;
+      const target = e.target;
+      const tag = target?.tagName || '';
+      if (/^(?:INPUT|TEXTAREA|SELECT)$/i.test(tag) || target?.isContentEditable || target?.closest?.('[contenteditable="true"]')) {
+        return;
+      }
       if (!(e.ctrlKey || e.metaKey) || e.shiftKey || String(e.key).toLowerCase() !== 'z') return;
       const prev = sceneUndoRef.current.pop();
       if (!prev) return;
@@ -682,7 +689,7 @@ export function Stage3DModal({ open, data, onCaptureSnapshot, onClose }) {
     };
     window.addEventListener('keydown', onUndo, true);
     return () => window.removeEventListener('keydown', onUndo, true);
-  }, []);
+  }, [open]);
 
   const selectedItem = sceneItems.find((it) => it.id === selectedId) || null;
   const activeCamPose = useMemo(() => interpolateKeyframes(keyframes, timelineRatio), [keyframes, timelineRatio]);
@@ -723,6 +730,8 @@ export function Stage3DModal({ open, data, onCaptureSnapshot, onClose }) {
       } else if ((e.key === 'Delete' || e.key === 'Backspace') && selectedId) {
         setSceneItems((prev) => {
           if (prev.length <= 1) return prev;
+          sceneUndoRef.current.push(prev);
+          if (sceneUndoRef.current.length > 50) sceneUndoRef.current.shift();
           const next = prev.filter((it) => it.id !== selectedId);
           setSelectedId(next[0]?.id || '');
           return next;
@@ -736,6 +745,7 @@ export function Stage3DModal({ open, data, onCaptureSnapshot, onClose }) {
   // 同步外部数据
   useEffect(() => {
     if (!open) return;
+    sceneUndoRef.current = [];
     setSceneItems(Array.isArray(data?.sceneItems) && data.sceneItems.length > 0 ? data.sceneItems : DEFAULT_SCENE_ITEMS);
     setKeyframes(Array.isArray(data?.keyframes) && data.keyframes.length >= 2 ? data.keyframes : DEFAULT_KEYFRAMES);
     setFocalMm(data?.focalMm || 35);

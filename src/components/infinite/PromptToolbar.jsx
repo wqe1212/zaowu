@@ -567,7 +567,12 @@ export default function PromptToolbar({
                 className="zw-sel xs"
                 aria-label="画幅比例"
                 value={effectiveImgRatio}
-                onChange={(e) => onPatchNodeData(activeNode.id, { ratio: e.target.value })}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  onPatchNodeData(activeNode.id, val === 'match_input'
+                    ? { ratio: val }
+                    : { ratio: val, actualWidth: 0, actualHeight: 0 });
+                }}
               >
                 {IMAGE_ASPECT_RATIO_OPTIONS.filter((opt) => imgCaps.aspectRatios.includes(opt.value)).map((opt) => (
                   <option key={opt.value} value={opt.value}>{opt.label}</option>

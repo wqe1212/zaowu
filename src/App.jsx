@@ -149,7 +149,7 @@ export default function App() {
   }, []);
   const { uiPrefs, slots, slotsRef, blocks, themePrefs, ideLayout, updateUiPrefs, handleToggleTheme } = useAppearance({ appState, setAppState, hasElectron, showToast });
   const { language, t } = useI18n(uiPrefs?.language);
-  const { sidebarOpen, setSidebarOpen, openLeft, setOpenLeft, openRight, setOpenRight, maxPanel, setMaxPanel, activeCanvasTarget, setActiveCanvasTarget, panelPx, stageRef, toggleLeftCanvas, toggleRightCanvas, stageClass, expertActive, infiniteActive } = useShellLayout({ blocks, updateUiPrefs });
+  const { sidebarOpen, setSidebarOpen, openLeft, setOpenLeft, openRight, setOpenRight, maxPanel, setMaxPanel, activeCanvasTarget, setActiveCanvasTarget, panelPx, isResizing, startSplitDrag, resetSplitRatio, stageRef, toggleLeftCanvas, toggleRightCanvas, stageClass, expertActive, infiniteActive } = useShellLayout({ blocks, updateUiPrefs });
 
   const {
     workflowItems, setWorkflowItems, workflowItemsRef, activePath, setActivePath, activeSop, setActiveSop, activeSopRef,
@@ -654,7 +654,11 @@ export default function App() {
           )}
         </header>
 
-        <div ref={stageRef} className={stageClass} style={{ '--panel-px': `${panelPx}px` }}>
+        <div
+          ref={stageRef}
+          className={stageClass}
+          style={{ '--panel-px': `${panelPx}px`, '--panel-basis': `${panelPx}px` }}
+        >
           <div className="zw-slot zw-slot-l" aria-hidden={!openLeft && maxPanel !== 'L'}>
             <div className="zw-panel">
               <ExpertCanvasPanel
@@ -688,6 +692,18 @@ export default function App() {
               />
             </div>
           </div>
+
+          {openLeft && !maxPanel && (
+            <div
+              className={`zw-splitter${isResizing ? ' is-dragging' : ''}`}
+              role="separator"
+              aria-orientation="vertical"
+              aria-label={language === 'en-US' ? 'Resize expert canvas split' : '左右拖拽调整专家画布与对话区比例，双击复位'}
+              title={language === 'en-US' ? 'Drag to resize · Double-click to reset' : '拖拽调整分栏宽度 · 双击复位'}
+              onPointerDown={(e) => startSplitDrag(e, 'L')}
+              onDoubleClick={resetSplitRatio}
+            />
+          )}
 
           <DirectorPanel
             sop={activeSop} appState={appState} runState={runState} inputs={sopInputs} uiPrefs={uiPrefs}
@@ -723,6 +739,18 @@ export default function App() {
             onApplyBlueprint={handleApplyBlueprint} onApplyPatchedSop={handleApplyPatchedSop}
             registerFocusHandler={(fn) => { directorFocusRef.current = fn; }}
           />
+
+          {openRight && !maxPanel && (
+            <div
+              className={`zw-splitter${isResizing ? ' is-dragging' : ''}`}
+              role="separator"
+              aria-orientation="vertical"
+              aria-label={language === 'en-US' ? 'Resize infinite canvas split' : '左右拖拽调整对话区与无限画布比例，双击复位'}
+              title={language === 'en-US' ? 'Drag to resize · Double-click to reset' : '拖拽调整分栏宽度 · 双击复位'}
+              onPointerDown={(e) => startSplitDrag(e, 'R')}
+              onDoubleClick={resetSplitRatio}
+            />
+          )}
 
           <div className="zw-slot zw-slot-r" aria-hidden={!openRight && maxPanel !== 'R'}>
             <div className="zw-panel">

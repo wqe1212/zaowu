@@ -31,6 +31,7 @@ import {
   filterSlashCommands,
   parseSlashCommand,
 } from '../../shared/director-ui-helpers.cjs';
+import { getToolDisplayLabel } from '../../shared/agent-tool-labels.cjs';
 
 const HERO_PRESETS = [
   {
@@ -472,8 +473,10 @@ function ToolGroupCard({ steps = [], activeStreaming = false, t: tProp }) {
         {shouldCompactMiddle && (
           <span className="fold-preview">
             {(runningSteps[0] || finishedSteps[finishedSteps.length - 1])?.thoughtSummary
-              || (runningSteps[0] || finishedSteps[finishedSteps.length - 1])?.tool
-              || ''}
+              || getToolDisplayLabel(
+                (runningSteps[0] || finishedSteps[finishedSteps.length - 1])?.tool,
+                (runningSteps[0] || finishedSteps[finishedSteps.length - 1])?.toolLabel,
+              )}
           </span>
         )}
       </div>
@@ -485,13 +488,16 @@ function ToolGroupCard({ steps = [], activeStreaming = false, t: tProp }) {
           : null;
         const previewCmd = st.command || st.argsPreview || '';
         const tailText = Array.isArray(st.outputTail) ? st.outputTail.join('\n').trim() : String(st.outputTail || '').trim();
+        const stepLabel = getToolDisplayLabel(st.tool, st.toolLabel);
         return (
           <div key={st.id || `live_${idx}`} className="zw-tl-tool-live is-expanded" data-testid="tool-step-live">
             <div className="zw-tl-tool-live-row">
               <ZwIcon name="loader-circle" size={13} className="zw-spin" />
-              <b>{st.thoughtSummary || st.toolLabel || st.tool}</b>
-              {st.tool && <code className="zw-tool-code">{st.toolLabel || st.tool}</code>}
-              <span className="zw-mono u-fs11 u-c3 u-ml-a">{renderStatusBadge(st)}</span>
+              <b>{st.thoughtSummary || stepLabel}</b>
+              {st.tool && <code className="zw-tool-code">{stepLabel}</code>}
+              <span className="zw-mono u-fs11 u-c3 u-ml-a">
+                {pct !== null ? `${pct}% · ${renderStatusBadge(st)}` : renderStatusBadge(st)}
+              </span>
             </div>
             {previewCmd && (
               <div className="zw-tl-tool-cmd zw-mono" title={previewCmd}>{previewCmd}</div>
@@ -499,9 +505,13 @@ function ToolGroupCard({ steps = [], activeStreaming = false, t: tProp }) {
             {st.progressText && (
               <div className="zw-tl-tool-prog">{st.progressText}</div>
             )}
-            {pct !== null && (
+            {pct !== null ? (
               <div className="zw-tl-tool-bar" role="progressbar" aria-valuenow={pct} aria-valuemin={0} aria-valuemax={100}>
                 <div className="zw-tl-tool-bar-fill" style={{ width: `${pct}%` }} />
+              </div>
+            ) : (
+              <div className="zw-tl-tool-bar is-indeterminate">
+                <div className="zw-tl-tool-bar-fill" />
               </div>
             )}
             {tailText && (
@@ -540,8 +550,8 @@ function ToolGroupCard({ steps = [], activeStreaming = false, t: tProp }) {
                     <span className={`zw-tl-tool-ic ${statusClass}`}>
                       <ZwIcon name={iconName} size={13} />
                     </span>
-                    <span className="zw-tl-tool-title">{st.thoughtSummary || st.toolLabel || st.tool}</span>
-                    {st.tool && <code className="zw-tool-code">{st.toolLabel || st.tool}</code>}
+                    <span className="zw-tl-tool-title">{st.thoughtSummary || getToolDisplayLabel(st.tool, st.toolLabel)}</span>
+                    {st.tool && <code className="zw-tool-code">{getToolDisplayLabel(st.tool, st.toolLabel)}</code>}
                     <span className="zw-tl-tool-meta zw-mono">{renderStatusBadge(st)}</span>
                   </div>
                   {previewCmd && (
@@ -748,7 +758,12 @@ export default function DirectorPanel({
   const permMode = uiPrefs?.agentPrefs?.permissionMode || 'auto';
 
   const [probedThinkingMap, setProbedThinkingMap] = useState({});
+  const [permArgsExpanded, setPermArgsExpanded] = useState(false);
   const probingThinkingKeysRef = useRef(new Set());
+
+  useEffect(() => {
+    setPermArgsExpanded(false);
+  }, [pendingPerm?.requestId]);
 
   const activeLlmBinding = useMemo(() => {
     const b = slotBindings.llm || {};
@@ -1853,6 +1868,18 @@ export default function DirectorPanel({
                   />
                 );
               }
+              if (it.kind === 'user_steer') {
+                const steerText = sanitizeUiText(it.text || '');
+                if (!steerText.trim()) return null;
+                return (
+                  <div className="zw-tl-steer" data-testid="timeline-user-steer">
+                    <div className="zw-tl-steer-bubble">
+                      <span className="zw-tl-steer-tag">{language === 'en-US' ? 'Live Steer' : '中途引导'}</span>
+                      <div className="zw-tl-steer-text">{steerText}</div>
+                    </div>
+                  </div>
+                );
+              }
               if (it.kind === 'text') {
                 const cleanText = stripIpcErrorText(sanitizeUiText(it.text || ''));
                 if (!cleanText.trim()) return null;
@@ -2444,36 +2471,58 @@ export default function DirectorPanel({
                   )}
 
                   {/* 安全权限审批内联卡片 (C-15 / C-16) */}
-                  {pendingPerm && (
-                    <div className="zw-perm">
-                      <div className="zw-perm-h">
-                        <ZwIcon name="shield-alert" size={15} />
-                        <b>安全权限审批（{PERMISSION_LABELS[permMode] || permMode} · 需要确认）</b>
-                      </div>
-                      <div className="zw-perm-b">
-                        <div>工具：<span className="zw-mono">{pendingPerm.toolName}</span></div>
-                        <div className="u-fs12 u-c3">
-                          风险说明：{pendingPerm.risk?.reason || '该操作可能读写本地工作区外文件或产生调用费用'}
+                  {pendingPerm && (() => {
+                    const permToolLabel = getToolDisplayLabel(pendingPerm.toolName, pendingPerm.toolLabel);
+                    const permArgsText = pendingPerm.args
+                      ? (typeof pendingPerm.args === 'string'
+                        ? pendingPerm.args
+                        : JSON.stringify(pendingPerm.args, null, 2))
+                      : '';
+                    const hasLongPermArgs = Boolean(
+                      permArgsText && (permArgsText.length > 160 || permArgsText.split('\n').length > 4),
+                    );
+                    return (
+                      <div className="zw-perm" data-testid="permission-approval-card">
+                        <div className="zw-perm-h">
+                          <ZwIcon name="shield-alert" size={15} />
+                          <b>安全权限审批（{PERMISSION_LABELS[permMode] || permMode} · 需要确认）</b>
                         </div>
-                        {pendingPerm.args && (
-                          <pre style={{ margin: '4px 0 0', fontSize: 'var(--fs-11)', fontFamily: 'var(--zw-font-mono)', background: 'var(--bg)', padding: 8, borderRadius: 8, overflow: 'auto', maxHeight: 110 }}>
-                            {JSON.stringify(pendingPerm.args, null, 2)}
-                          </pre>
-                        )}
+                        <div className="zw-perm-b">
+                          <div>工具：<span className="zw-perm-tool">{permToolLabel}</span></div>
+                          <div className="u-fs12 u-c3">
+                            风险说明：{pendingPerm.risk?.reason || '该操作可能读写本地工作区外文件或产生调用费用'}
+                          </div>
+                          {permArgsText && (
+                            <div className="zw-perm-args-wrap">
+                              <pre className={`zw-perm-args${permArgsExpanded ? ' is-expanded' : ''}`}>
+                                {permArgsText}
+                              </pre>
+                              {hasLongPermArgs && (
+                                <button
+                                  type="button"
+                                  className="zw-perm-args-toggle"
+                                  onClick={() => setPermArgsExpanded((v) => !v)}
+                                >
+                                  {permArgsExpanded ? '收起参数' : '展开完整参数'}
+                                </button>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                        <div className="zw-perm-f">
+                          <button type="button" className="zw-btn sm ghost danger" onClick={() => onResolvePermission?.(pendingPerm.requestId, 'deny')}>
+                            拒绝
+                          </button>
+                          <button type="button" className="zw-btn sm" onClick={() => onResolvePermission?.(pendingPerm.requestId, 'allow_session')}>
+                            本轮均自动放行
+                          </button>
+                          <button type="button" className="zw-btn sm pri" onClick={() => onResolvePermission?.(pendingPerm.requestId, 'allow_once')}>
+                            允许本次
+                          </button>
+                        </div>
                       </div>
-                      <div className="zw-perm-f">
-                        <button type="button" className="zw-btn sm ghost danger" onClick={() => onResolvePermission?.(pendingPerm.requestId, 'deny')}>
-                          拒绝
-                        </button>
-                        <button type="button" className="zw-btn sm" onClick={() => onResolvePermission?.(pendingPerm.requestId, 'allow_session')}>
-                          本轮均自动放行
-                        </button>
-                        <button type="button" className="zw-btn sm pri" onClick={() => onResolvePermission?.(pendingPerm.requestId, 'allow_once')}>
-                          允许本次
-                        </button>
-                      </div>
-                    </div>
-                  )}
+                    );
+                  })()}
 
                   {waitTelemetry && waitTelemetry.state === 'stalled_retrying' && (
                     <div className="zw-wait-telemetry is-retrying">
