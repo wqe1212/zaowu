@@ -29,6 +29,10 @@
 > - **Windows 首次运行提示**：本项目为独立开源构建，暂未购买商业 EV 代码签名证书。若 Windows Defender SmartScreen 弹出提示，点击 **「更多信息」→「仍要运行」** 即可，也可直接克隆源码本地构建运行（Apache-2.0 全透明可审计）。
 > - **模型与算力边界**：造物为纯本地桌面工作台（BYOK 自带密钥），不附带免费云端算力；支持自由接入 OpenAI 兼容接口、Anthropic、Gemini、阿里云百炼 DashScope 及本地 Ollama，并内置纯文本动效 + 本机 FFmpeg 低成本直出 1080P。
 
+> **早鸟公测捉虫征集（欢迎直接来挑刺与提建议）**
+> - 本项目当前正处于快速迭代打磨期（`v0.0.04` 刚完成一波真实生图/视频链路热修），**难免仍有未发现的 Bug 或交互卡点**；如果你在使用中遇到任何报错、卡顿、配置困惑或觉得「哪里用起来很劝退」，请不用客气、直接告诉我们（大白话一句话即可）：
+> - [提交 Bug / 报错反馈](https://github.com/wqe1212/zaowu/issues/new?template=01-bug-report.yml) · [提产品建议与体验吐槽](https://github.com/wqe1212/zaowu/issues/new?template=02-ux-feedback.yml) · [加入早鸟体验讨论区 (#1)](https://github.com/wqe1212/zaowu/discussions/1) · [参与兼容性实测征集 (#3)](https://github.com/wqe1212/zaowu/issues/3)
+
 | 默认浅色纸感「造物 Agent」首页 | 三档工作台按需展开 |
 | :---: | :---: |
 | ![造物 Agent 浅色纸感首屏](./docs/assets/02-zaowu-home-paper-ui.png) | ![造物三档工作台模式选择](./docs/assets/01-zaowu-mode-selector.png) |
@@ -161,7 +165,7 @@ git clone https://github.com/wqe1212/zaowu.git
 cd zaowu
 
 npm install
-npm test        # 运行全量自动化单元测试（265 项用例，含安全、计费幂等与设计门禁）
+npm test        # 运行全量自动化单元测试（271 项用例，含安全、计费幂等与设计门禁）
 npm run dev     # 启动 Vite 渲染层 + Electron 桌面端开发窗口
 ```
 
@@ -220,7 +224,7 @@ zaowu/
 ├─ src/                       # React 19 前端工作台、双画布、3D 导演台与 12 页设置中心
 ├─ workflows/                 # 8 套明文开源 .sop.json 工作流模板
 ├─ zaowu-server/              # 企业私有协同服务端（Node.js + Docker Compose）
-├─ test/                      # 全量 Node 原生单元测试与安全/设计门禁套件（265 项用例）
+├─ test/                      # 全量 Node 原生单元测试与安全/设计门禁套件（271 项用例）
 ├─ scripts/                   # 开发启动、打包后处理与桌面冒烟脚本
 ├─ AGENTS.md                  # 面向 AI 协作开发的全局哲学与工程准则
 ├─ GEMINI.md                  # 面向 Antigravity / Gemini 的项目最高准绳

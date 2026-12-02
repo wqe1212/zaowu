@@ -1,0 +1,29 @@
+name: 体验吐槽与改进建议 / UX Feedback & Suggestion
+description: 觉得哪里难懂、被劝退、操作反直觉，或希望增加什么功能/工作流模板，直接告诉我们
+title: "[Feedback]: "
+labels: ["enhancement", "feedback"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        我们非常欢迎真实的“劝退点吐槽”——越直白越好，哪怕只是一句话反馈，对早期打磨都极有价值。
+  - type: dropdown
+    id: feedback_type
+    attributes:
+      label: 反馈类型 / Type
+      options:
+        - 上手门槛高 / 界面让人困惑或被劝退
+        - 交互繁琐 / 按钮或流程不符合直觉
+        - 希望新增功能或模型协议支持
+        - 希望新增 .sop.json 工作流模板
+        - 文档 / 提示文案不清楚
+    validations:
+      required: true
+  - type: textarea
+    id: detail
+    attributes:
+      label: 你的建议或吐槽 / Your Feedback
+      description: 你当时想完成什么任务？哪个地方最让你想关掉软件，或希望改成什么样？
+      placeholder: 例如：第一次打开不知道怎么配置模型，希望能直接带一个一分钟图文引导...
+    validations:
+      required: true

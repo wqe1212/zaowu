@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: 早鸟体验交流与上手求助 / Early Tester Discussions
+    url: https://github.com/wqe1212/zaowu/discussions
+    about: 不确定是不是 Bug，或者想随便吐槽、问模型配置、看已知限制，欢迎来讨论区直接聊。

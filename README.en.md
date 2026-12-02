@@ -29,6 +29,10 @@ An open-source, local-first desktop studio for multi-agent content creation and 
 > - **SmartScreen Notice**: As an independent Apache-2.0 project without a paid EV code-signing certificate yet, Windows SmartScreen may prompt on first launch—click **"More info → Run anyway"**, or inspect and build from source directly.
 > - **Bring Your Own Key (BYOK)**: ZaoWu is 100% local-first and open-source; no bundled cloud credits are included. Connect OpenAI-compatible APIs, Anthropic, Gemini, Alibaba DashScope, or local Ollama, and render 1080p locally via FFmpeg.
 
+> **Early Testing & Feedback Call (Help Us Catch Bugs)**
+> - ZaoWu is under rapid iteration (`v0.0.04` just landed real-world image/video pipeline fixes), so rough edges and bugs may still surface. If you hit any crash, confusing UI flow, or provider hiccup, please let us know in plain words:
+> - [Report a Bug](https://github.com/wqe1212/zaowu/issues/new?template=01-bug-report.yml) · [Share UX Feedback / Ideas](https://github.com/wqe1212/zaowu/issues/new?template=02-ux-feedback.yml) · [Join Early-Tester Discussion (#1)](https://github.com/wqe1212/zaowu/discussions/1) · [Provider & Ollama Test Call (#3)](https://github.com/wqe1212/zaowu/issues/3)
+
 | Calm Conversation-First Agent Home | Progressive Workspace Presets |
 | :---: | :---: |
 | ![ZaoWu Agent Paper-Light Home](./docs/assets/02-zaowu-home-paper-ui.png) | ![ZaoWu Workspace Mode Selector](./docs/assets/01-zaowu-mode-selector.png) |
@@ -161,7 +165,7 @@ git clone https://github.com/wqe1212/zaowu.git
 cd zaowu
 
 npm install
-npm test        # Run all 265 automated tests, including billing-safety, security & design gates
+npm test        # Run all 271 automated tests, including billing-safety, security & design gates
 npm run dev     # Launch Vite renderer + Electron desktop window
 ```
 
@@ -219,7 +223,7 @@ zaowu/
 ├─ src/                       # React 19 desktop studio, dual canvases, 3D stage & 12-page settings
 ├─ workflows/                 # 8 built-in plain-text .sop.json workflows
 ├─ zaowu-server/              # Optional self-hosted team sync server (Node.js / Docker)
-├─ test/                      # 265 automated node:test cases covering security, design gates & runtime
+├─ test/                      # 271 automated node:test cases covering security, design gates & runtime
 ├─ scripts/                   # Dev launcher, post-pack hooks & desktop smoke tests
 ├─ AGENTS.md                  # Global product philosophy & engineering standards for AI agents
 ├─ GEMINI.md                  # Primary workspace rules auto-loaded by Antigravity / Gemini

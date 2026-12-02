@@ -1,0 +1,54 @@
+name: Bug 反馈与卡点报告 / Bug Report
+description: 软件报错、崩溃、卡死、生图/出片异常或界面异常时点这里（写大白话就行）
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢帮我们捉虫。不用写专业术语，用大白话告诉我们你在哪一步卡住了就好。
+        注意：截图或粘贴日志前，请务必隐去你的 API Key 等个人密钥。
+  - type: dropdown
+    id: version
+    attributes:
+      label: 当前使用的版本 / Version
+      options:
+        - v0.0.04 (Setup 安装版)
+        - v0.0.04 (Portable 便携版)
+        - 源码运行 (npm run dev)
+        - 更早版本 (v0.0.01 - v0.0.03)
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: 问题发生在哪个环节 / Area
+      options:
+        - 安装启动 / Windows SmartScreen / 自动更新
+        - 设置与模型中心 (OpenAI / Gemini / 百炼 / Ollama)
+        - 造物 Agent 对话与工具调用
+        - 参考图上传 / 生图 / 生视频长排队
+        - 专家画布 (.sop.json) / 审校打回 / 员工表单
+        - 无限画布 / 下载导出 / 3D 导演台 / FFmpeg 1080P 合成
+        - 其他界面或体验问题
+    validations:
+      required: true
+  - type: textarea
+    id: what_happened
+    attributes:
+      label: 发生了什么 / What happened
+      description: 简述你点了什么操作、本来期待怎样、实际出了什么错或哪里让你觉得卡死/崩溃
+      placeholder: 例如：我在模型中心配好 Ollama 后发一句话让它出片，进度条走到第2步报连接失败...
+    validations:
+      required: true
+  - type: textarea
+    id: env
+    attributes:
+      label: 系统与模型信息（选填）/ Environment (Optional)
+      description: 例如 Windows 10 / 11、使用的模型服务商或本地 Ollama 模型名、是否本机已装 FFmpeg
+      placeholder: Windows 11, 阿里云百炼 / Ollama qwen2.5:14b...
+  - type: textarea
+    id: logs
+    attributes:
+      label: 报错截图或日志文本（选填，请隐去密钥）/ Screenshots or Logs
+      description: 可直接把图片拖拽到这里，或粘贴报错文案
