@@ -18,7 +18,20 @@
 [![Platform](https://img.shields.io/badge/Platform-Windows-52525B.svg)](./package.json)
 [![Workflows](https://img.shields.io/badge/Built--in_SOPs-8_Whitebox_JSON-D9774F.svg)](./workflows)
 
+<br />
+
+![造物 ZaoWu v0.0.03 核心工作流演示](./docs/assets/zaowu-v0.0.03-readme-demo.gif)
+
 </div>
+
+> **下载与运行说明（Windows x64 · BYOK）**
+> - **直接下载**：前往 [Releases v0.0.03](https://github.com/wqe1212/zaowu/releases/tag/v0.0.03) 获取标准安装版（Setup）或免安装便携版（Portable），内置应用内自动更新。
+> - **Windows 首次运行提示**：本项目为独立开源构建，暂未购买商业 EV 代码签名证书。若 Windows Defender SmartScreen 弹出提示，点击 **「更多信息」→「仍要运行」** 即可，也可直接克隆源码本地构建运行（Apache-2.0 全透明可审计）。
+> - **模型与算力边界**：造物为纯本地桌面工作台（BYOK 自带密钥），不附带免费云端算力；支持自由接入 OpenAI 兼容接口、Anthropic、Gemini、阿里云百炼 DashScope 及本地 Ollama，并内置纯文本动效 + 本机 FFmpeg 低成本直出 1080P。
+
+| 默认浅色纸感「造物 Agent」首页 | 三档工作台按需展开 |
+| :---: | :---: |
+| ![造物 Agent 浅色纸感首屏](./docs/assets/02-zaowu-home-paper-ui.png) | ![造物三档工作台模式选择](./docs/assets/01-zaowu-mode-selector.png) |
 
 ---
 
@@ -62,8 +75,8 @@
 - **双视图与批量生产**：编导在「专家画布」精细打磨，团队成员可一键切至「员工 SOP 表单」填核心参数直接按标出片；配合批量队列（Batch Queue）与社区 SOP 市场实现多版本工业化生产。
 
 ### 3. 无限画布 · 3D（视觉抽卡与双视图运镜导演台）
-- **无界视觉工作板与全模态一键下载**：在同一画布自由串联参考图、文本便签、多版 AI 视觉抽卡对比、视频分镜与音频配音，支持从专家画布钻取精调后一键回传定稿；**卡片鼠标右键、底部悬浮条、全屏灯箱与资产库均支持一键「下载到本地」与「打开所在文件夹」**，覆盖图片 / 视频 / 音频 / 文本全模态导出。导出支持本地产物安全拷贝、内嵌 `data:` URI 解码与受控 `http/https` 拉取，统一经过目录白名单、文件魔数校验、体积上限与 `.part` 原子落盘，并在成功 / 取消 / 失败时给出中英双语反馈。
-- **通用异步媒体协议与弱网流式韧性**：原生支持 RFC 7240 `Prefer: respond-async` / `202` 异步轮询与上游 `poll_url` / `status_url`，采用响应头与流式无数据停滞分离超时机制并实时回报下载进度，弱网大图/大视频不断流、硬错误（`401/402/403/413` 与内容安全拦截）零重试秒报。
+- **无界视觉工作板与全模态一键下载**：在同一画布自由串联参考图、文本便签、多版 AI 视觉抽卡对比、视频分镜与音频配音，支持从专家画布钻取精调后一键回传定稿；**卡片鼠标右键、底部悬浮条、全屏灯箱（支持 50%–300% 缩放与原图拖拽）与资产库均支持一键「下载到本地」与「打开所在文件夹」**，覆盖图片 / 视频 / 音频 / 文本全模态导出。导出支持本地产物安全拷贝、内嵌 `data:` URI 解码与受控 `http/https` 拉取，统一经过目录白名单、文件魔数校验、体积上限与 `.part` 原子落盘，并在成功 / 取消 / 失败时给出中英双语反馈。
+- **计费防重扣、超长排队续查与并发队列（v0.0.03）**：原生支持 RFC 7240 `Prefer: respond-async` / `202` 异步轮询、付费 POST 与只读轮询彻底隔离及 `Idempotency-Key` 防重扣；超长排队落盘 `remote_pending`，冷重启或切板自动低频续查；按服务商内置并发队列限流，弱网大图/大视频不断流、硬错误（`401/402/403/413` 与内容安全拦截）零重试秒报。
 - **双视图 3D 导演工作台（Three.js）**：左侧 2D 俯视轨道画板手绘推拉摇移与关键帧轨迹，右侧 3D 实时场景交互拖拽机位、角色/道具与灯光造型，一键导出首尾关键帧与 3D 运镜预演 MP4。
 
 ---
@@ -122,7 +135,7 @@ flowchart TB
 
 ## 五、核心工程特性与安全边界
 
-- **多协议模型中心（Model Hub）**：原生兼容 `OpenAI Chat`、`OpenAI Responses`、`Anthropic Messages`、`Google Gemini`、本地 `Ollama` 及 NewAPI/OneAPI、火山方舟、硅基流动、DeepSeek 等聚合网关，支持自定义 Path 与 JSON Headers；提供「强脑 `llm` + 快手 `workerLlm` + 视觉/视频/语音」分槽调度，大文件提纯交由轻量工兵，大幅节省 Token 成本。
+- **多协议模型中心（Model Hub）**：原生兼容 `OpenAI Chat`、`OpenAI Responses`、`Anthropic Messages`、`Google Gemini`、阿里云百炼 `DashScope`、本地 `Ollama` 及 NewAPI/OneAPI、火山方舟、硅基流动、DeepSeek 等聚合网关，支持自定义 Path 与 JSON Headers；提供「强脑 `llm` + 快手 `workerLlm` + 视觉/视频/语音」分槽调度，大文件提纯交由轻量工兵，大幅节省 Token 成本。
 - **零视频 API 成本 1080P 成片**：内置 `text-creative-engine` 与自动探测的本地 FFmpeg（`ffmpeg-finder` / `ffmpeg-composer`），支持由纯文本大模型驱动 HTML5/SVG 帧步进动效并由无头 Chromium 渲染合成 1080P MP4、高清 PNG 海报及离屏网页自动滚动录屏（`record_web_video`）。
 - **12 页完整设置中心 & 热扩展插件**：覆盖常规、离线主题外观、布局魔方（CubeWidget）、模型中心、Agent 偏好、创作者全局规则、热扩展插件（`magic_widget` / `agent_skill` / `ingest_adapter` / `render_skill`）、飞书/外部集成、快捷键、团队协同与高级选项。
 - **团队与企业私有协同（`zaowu-server`）**：桌面端「局域网主机模式」与开源私有服务端 `zaowu-server` 共享 100% 同构实时协同协议，支持自定义岗位权限、共享 SOP 发布、审批待办实时推送与成片资产互传。
@@ -130,7 +143,7 @@ flowchart TB
   - API Key 与飞书等外部凭证严格经操作系统 `safeStorage` 加密存储，无系统加密器时拒绝明文落盘，错误日志自动脱敏；
   - 内置只读命令行严格白名单防注入、工作区沙盒防同前缀路径穿越；
   - 默认 `auto` 自动安全检查（只读与常规规划自动跑，写盘/终端/外接付费模型前弹窗请示），另可选 `ask` 或 `allow_all`（极危操作始终强拦截）。
-- **严苛设计合规门禁**：内嵌离线 `Inter` 与 `Geist Mono` 字体（零外网字体请求），`test/m1-security-design.test.cjs` 强校验组件零硬编码色值、全仓代码零 Emoji 与唯一品牌标识「开物」。
+- **严苛设计合规门禁**：内嵌离线 `Inter` 与 `Geist Mono` 字体（零外网字体请求），`test/m1-security-design.test.cjs` 强校验组件零硬编码色值、全仓代码零 Emoji 与唯一品牌标识「开物」，配合全仓 React Hooks 顺序静态门禁清零运行时白屏。
 
 ---
 
@@ -148,7 +161,7 @@ git clone https://github.com/wqe1212/zaowu.git
 cd zaowu
 
 npm install
-npm test        # 运行全部 37 个 Node 原生测试套件（219 项自动化用例，含安全与设计门禁）
+npm test        # 运行全量自动化单元测试（265 项用例，含安全、计费幂等与设计门禁）
 npm run dev     # 启动 Vite 渲染层 + Electron 桌面端开发窗口
 ```
 
@@ -196,6 +209,7 @@ docker compose up -d
 ```text
 zaowu/
 ├─ docs/
+│  ├─ assets/                 # README 演示动图与实机界面展示图
 │  ├─ product-philosophy.md   # 造物产品哲学与理念（核心 Slogan 与三大铁律）
 │  ├─ BRAND-PHILOSOPHY.md     # 造物品牌定位与首要产品哲学宪章（最高设计准则）
 │  ├─ user-manual.md          # 用户入门与全功能操作手册
@@ -206,7 +220,7 @@ zaowu/
 ├─ src/                       # React 19 前端工作台、双画布、3D 导演台与 12 页设置中心
 ├─ workflows/                 # 8 套明文开源 .sop.json 工作流模板
 ├─ zaowu-server/              # 企业私有协同服务端（Node.js + Docker Compose）
-├─ test/                      # 37 个 Node 原生单元测试与安全/设计门禁套件（219 项用例）
+├─ test/                      # 全量 Node 原生单元测试与安全/设计门禁套件（265 项用例）
 ├─ scripts/                   # 开发启动、打包后处理与桌面冒烟脚本
 ├─ AGENTS.md                  # 面向 AI 协作开发的全局哲学与工程准则
 ├─ GEMINI.md                  # 面向 Antigravity / Gemini 的项目最高准绳
