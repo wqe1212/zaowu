@@ -2,7 +2,7 @@
   "name": "zaowu",
   "productName": "造物 ZaoWu",
   "version": "0.0.3",
-  "description": "开源的多智能体无限创作画布与企业 SOP 自动化引擎（由公益影像档案馆发起）",
+  "description": "开源本地桌面多智能体内容创作工作台与白盒 SOP 自动化引擎",
   "license": "Apache-2.0",
   "author": "ZaoWu Contributors",
   "main": "electron/main.cjs",
@@ -23,7 +23,7 @@
     "ws": "^8.23.0"
   },
   "devDependencies": {
-    "@vitejs/plugin-react": "^6.3.0",
+    "@vitejs/plugin-react": "^6.3.1",
     "@xyflow/react": "^13.0.2",
     "electron": "^41.3.0",
     "electron-builder": "^26.18.0",
