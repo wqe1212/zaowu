@@ -18,7 +18,20 @@ An open-source, local-first desktop studio for multi-agent content creation and 
 [![Platform](https://img.shields.io/badge/Platform-Windows-52525B.svg)](./package.json)
 [![Workflows](https://img.shields.io/badge/Built--in_SOPs-8_Whitebox_JSON-D9774F.svg)](./workflows)
 
+<br />
+
+![ZaoWu v0.0.03 Studio Demo](./docs/assets/zaowu-v0.0.03-readme-demo.gif)
+
 </div>
+
+> **Quick Notes (Windows x64 · BYOK)**
+> - **Download**: Grab the Setup or Portable build from [Releases v0.0.04](https://github.com/wqe1212/zaowu/releases/tag/v0.0.04) (includes in-app auto-updates).
+> - **SmartScreen Notice**: As an independent Apache-2.0 project without a paid EV code-signing certificate yet, Windows SmartScreen may prompt on first launch—click **"More info → Run anyway"**, or inspect and build from source directly.
+> - **Bring Your Own Key (BYOK)**: ZaoWu is 100% local-first and open-source; no bundled cloud credits are included. Connect OpenAI-compatible APIs, Anthropic, Gemini, Alibaba DashScope, or local Ollama, and render 1080p locally via FFmpeg.
+
+| Calm Conversation-First Agent Home | Progressive Workspace Presets |
+| :---: | :---: |
+| ![ZaoWu Agent Paper-Light Home](./docs/assets/02-zaowu-home-paper-ui.png) | ![ZaoWu Workspace Mode Selector](./docs/assets/01-zaowu-mode-selector.png) |
 
 ---
 
@@ -62,8 +75,8 @@ Switch seamlessly across three workspaces from the frameless top bar while shari
 - **Dual Views & Batch Output**: Directors design and tune pipelines on the Expert Canvas; teammates switch to **Employee SOP Form Mode** (`EmployeeFormView`) to trigger standardized production with minimal inputs, backed by a **Batch Queue** and GitHub-backed SOP Marketplace.
 
 ### 3. Infinite Canvas & 3D Stage (Visual Exploration & Camera Previz)
-- **Unbounded Visual Board & One-Click Downloads**: Connect reference imagery, notes, visual draws, video shots, and audio freely—drill in from the Expert Canvas and sync approved assets back. **Right-click any card (or use the floating toolbar, fullscreen viewer, or assets drawer) to Download File or Show in Folder** across image, video, audio, and text cards. Exports accept local artifacts, embedded `data:` URIs, and controlled `http/https` sources, guarded by workspace allowlists, magic-byte validation, size caps, and atomic `.part` writes, with bilingual success / cancel / failure feedback.
-- **Generic Async Media Polling & Slow-Network Resilience**: Native RFC 7240 `Prefer: respond-async` / `202` polling with upstream `poll_url` / `status_url`, split header/stall streaming timeouts with live download progress, and zero-retry fast failure on hard errors (`401/402/403/413` and content-policy rejections).
+- **Unbounded Visual Board & One-Click Downloads**: Connect reference imagery, notes, visual draws, video shots, and audio freely—drill in from the Expert Canvas and sync approved assets back. **Right-click any card (or use the floating toolbar, 50%–300% zoomable fullscreen lightbox, or assets drawer) to Download File or Show in Folder** across image, video, audio, and text cards. Exports accept local artifacts, embedded `data:` URIs, and controlled `http/https` sources, guarded by workspace allowlists, magic-byte validation, size caps, and atomic `.part` writes, with bilingual success / cancel / failure feedback.
+- **Billing Safety, Long-Queue Recovery & Concurrency Queues (v0.0.03)**: Isolates paid POST submissions from read-only polling with `Idempotency-Key` protection; persists long queues as `remote_pending` to resume automatically after cold restarts; enforces per-provider concurrency limits; and fails fast without retries on hard errors (`401/402/403/413` and content-policy rejections).
 - **Dual-View 3D Director Stage (Three.js)**: Sketch camera tracks and keyframes on a 2D top-down stage on the left while adjusting live 3D cameras, actors/props, and lighting on the right, then export start/end keyframes and 3D camera previz videos.
 
 ---
@@ -122,7 +135,7 @@ All 8 production workflows ship as readable `.sop.json` templates—free, uncrip
 
 ## 5. Key Engineering Capabilities & Security Guardrails
 
-- **Multi-Protocol Model Hub**: Supports `OpenAI Chat`, `OpenAI Responses`, `Anthropic Messages`, `Google Gemini`, local `Ollama`, and major gateways (OneAPI/NewAPI, Volcengine Ark, SiliconFlow, DeepSeek) with custom paths and JSON headers. Split workloads across a primary planner (`llm`), a lightweight summary worker (`workerLlm`), and optional image/video/audio slots to keep token spend lean.
+- **Multi-Protocol Model Hub**: Supports `OpenAI Chat`, `OpenAI Responses`, `Anthropic Messages`, `Google Gemini`, Alibaba `DashScope`, local `Ollama`, and major gateways (OneAPI/NewAPI, Volcengine Ark, SiliconFlow, DeepSeek) with custom paths and JSON headers. Split workloads across a primary planner (`llm`), a lightweight summary worker (`workerLlm`), and optional image/video/audio slots to keep token spend lean.
 - **Zero-Video-API 1080p Rendering**: Even without external video generation APIs, `text-creative-engine` pairs LLM-authored frame-stepped HTML5/SVG motion with headless Chromium and auto-detected local FFmpeg (`ffmpeg-finder` / `ffmpeg-composer`) to render crisp 1080p MP4s, high-res PNG posters, and automated scrolling website demo captures (`record_web_video`).
 - **12-Page Settings Center & Hot Extensions**: Configure general prefs, offline light/dark themes, Layout Cube widgets, Model Hub, Agent behavior, global Creator Rules, local hot-loadable extensions (`magic_widget` / `agent_skill` / `ingest_adapter` / `render_skill`), Feishu/web integrations, shortcuts, team collaboration, and advanced flags.
 - **Self-Hosted Team Collaboration (`zaowu-server`)**: Shares a 100% isomorphic real-time protocol with desktop LAN host mode for custom team roles, shared SOP publishing, review task dispatch, and media/CSV asset sync.
@@ -130,7 +143,7 @@ All 8 production workflows ship as readable `.sop.json` templates—free, uncrip
   - API keys and integration secrets are encrypted via Electron `safeStorage` (plaintext persistence is rejected when OS encryption is unavailable; error traces are automatically redacted);
   - Read-only shell command allowlist blocks chaining/redirection injection; workspace writes enforce sandbox boundary checks;
   - Three authorization policies: `auto` (default—safe reads auto-run, writes/shell/paid generation ask first), `ask`, and `allow_all` (critical commands always require approval).
-- **Strict Automated Design Gates**: Ships offline `Inter` and `Geist Mono` fonts with zero external font requests; `test/m1-security-design.test.cjs` enforces tokenized colors (zero hardcoded Hex/RGB in UI source) and zero decorative emojis across `src/`, `electron/`, `shared/`, and `workflows/`.
+- **Strict Automated Design Gates**: Ships offline `Inter` and `Geist Mono` fonts with zero external font requests; `test/m1-security-design.test.cjs` enforces tokenized colors (zero hardcoded Hex/RGB in UI source) and zero decorative emojis across `src/`, `electron/`, `shared/`, and `workflows/`, backed by a repo-wide React Hooks order gate.
 
 ---
 
@@ -148,7 +161,7 @@ git clone https://github.com/wqe1212/zaowu.git
 cd zaowu
 
 npm install
-npm test        # Run all 37 native Node test suites (219 automated tests, including security & design gates)
+npm test        # Run all 265 automated tests, including billing-safety, security & design gates
 npm run dev     # Launch Vite renderer + Electron desktop window
 ```
 
@@ -196,6 +209,7 @@ docker compose up -d
 ```text
 zaowu/
 ├─ docs/
+│  ├─ assets/                 # README demo GIF & clean desktop UI screenshots
 │  ├─ BRAND-PHILOSOPHY.md     # First-principle brand positioning & product philosophy charter
 │  ├─ user-manual.md          # Complete user guide (Chinese)
 │  ├─ commands-reference.md   # Command bus, Agent tool risk tiers & sharded storage spec
@@ -205,7 +219,7 @@ zaowu/
 ├─ src/                       # React 19 desktop studio, dual canvases, 3D stage & 12-page settings
 ├─ workflows/                 # 8 built-in plain-text .sop.json workflows
 ├─ zaowu-server/              # Optional self-hosted team sync server (Node.js / Docker)
-├─ test/                      # 37 native node:test suites (219 automated tests) covering security, design gates & runtime
+├─ test/                      # 265 automated node:test cases covering security, design gates & runtime
 ├─ scripts/                   # Dev launcher, post-pack hooks & desktop smoke tests
 ├─ AGENTS.md                  # Global product philosophy & engineering standards for AI agents
 ├─ GEMINI.md                  # Primary workspace rules auto-loaded by Antigravity / Gemini
