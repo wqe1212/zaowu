@@ -14,9 +14,7 @@ import {
   findNodeModelOptionValue,
 } from './CardNode.jsx';
 import {
-  IMAGE_MODE_LABELS,
   IMAGE_ASPECT_RATIO_OPTIONS,
-  REF_IMAGE_ROLE_OPTIONS,
   VIDEO_MODE_LABELS,
   VIDEO_ASPECT_RATIO_OPTIONS,
   resolveImageModelCapabilities,
@@ -146,7 +144,6 @@ export default function PromptToolbar({
   const effectiveImgResolution = imgCaps
     ? (imgCaps.resolutions.includes(rawImgRes) ? rawImgRes : (imgCaps.defaultResolution || imgCaps.resolutions[0] || '1K'))
     : '1K';
-  const refRoles = activeNode.data?.refRoles && typeof activeNode.data.refRoles === 'object' ? activeNode.data.refRoles : {};
   const firstRefCapableOpt = isImageKind
     ? activeModelOptions.find((opt) => resolveImageModelCapabilities(opt.id).maxRefImages > 0)
     : null;
@@ -235,7 +232,7 @@ export default function PromptToolbar({
       onPatchNodeData(activeNode.id, {
         refImages: nextRefs,
         ...(isImageKind && imgCaps?.maxRefImages > 0 && effectiveImgMode === 't2i'
-          ? { mode: imgCaps.defaultRefMode || 'image_edit' }
+          ? { mode: imgCaps.modes.includes('i2i_ref') ? 'i2i_ref' : (imgCaps.defaultRefMode || 'image_edit') }
           : {}),
       });
     }
@@ -392,40 +389,28 @@ export default function PromptToolbar({
         {/* 生图节点参考图缩略图条 + 角色标签 + 不支持提示胶囊 */}
         {isImageKind && combinedRefItems.length > 0 && (
           <div className="zw-inf-refstrip" aria-label="已连入参考图">
-            {combinedRefItems.slice(0, Math.max(1, imgCaps?.maxRefImages || 10)).map((item, idx) => {
-              const roleKey = item.path;
-              const roleVal = refRoles[roleKey] || (idx === 0 && effectiveImgMode === 'image_edit' ? 'edit_source' : 'character');
-              return (
-                <div key={`${item.nodeId}_${idx}`} className="zw-inf-refchip">
-                  <img src={toMediaUrl(item.path)} alt={item.title || `参考图 ${idx + 1}`} />
-                  <select
-                    className="zw-sel xs"
-                    aria-label={`参考图 ${idx + 1} 角色`}
-                    value={roleVal}
-                    onChange={(e) => {
-                      onPatchNodeData(activeNode.id, {
-                        refRoles: { ...refRoles, [roleKey]: e.target.value },
-                      });
-                    }}
+            {combinedRefItems.slice(0, Math.max(1, imgCaps?.maxRefImages || 10)).map((item, idx) => (
+              <div key={`${item.nodeId}_${idx}`} className="zw-inf-refchip">
+                <img src={toMediaUrl(item.path)} alt={item.title || `参考图 ${idx + 1}`} />
+                <span className="zw-badge acc" title={`第 ${idx + 1} 张参考图（自动参与参考图生图/编辑）`}>
+                  图{idx + 1}
+                </span>
+                {item.origin === 'local' && (
+                  <button
+                    type="button"
+                    className="zw-ib"
+                    style={{ width: 18, height: 18 }}
+                    title="移除此参考图"
+                    onClick={() => handleRemoveLocalRef(item.localIdx)}
                   >
-                    {REF_IMAGE_ROLE_OPTIONS.map((ro) => (
-                      <option key={ro.value} value={ro.value}>{ro.label}</option>
-                    ))}
-                  </select>
-                  {item.origin === 'local' && (
-                    <button
-                      type="button"
-                      className="zw-ib"
-                      style={{ width: 18, height: 18 }}
-                      title="移除此参考图"
-                      onClick={() => handleRemoveLocalRef(item.localIdx)}
-                    >
-                      <ZwIcon name="x" size={10} />
-                    </button>
-                  )}
-                </div>
-              );
-            })}
+                    <ZwIcon name="x" size={10} />
+                  </button>
+                )}
+              </div>
+            ))}
+            <span className="zw-badge" title="无需手动选择上游模式：有参考图自动参考图生图/编辑，无参考图自动文生图">
+              自动参考图模式 · {combinedRefItems.length} 张
+            </span>
           </div>
         )}
 
@@ -546,23 +531,6 @@ export default function PromptToolbar({
           {/* 生图节点：功能模式 + 比例 + 分辨率 + 张数 */}
           {isImageKind && imgCaps && (
             <>
-              <select
-                className="zw-sel xs"
-                aria-label="功能模式"
-                title="按当前所选生图模型动态显示支持的功能模式"
-                value={effectiveImgMode}
-                onChange={(e) => onPatchNodeData(activeNode.id, { mode: e.target.value })}
-              >
-                {['t2i', 'i2i_ref', 'image_edit', ...(imgCaps.modes.includes('inpaint_outpaint') ? ['inpaint_outpaint'] : [])].map((mKey) => {
-                  const supported = imgCaps.modes.includes(mKey);
-                  return (
-                    <option key={mKey} value={mKey} disabled={!supported}>
-                      {IMAGE_MODE_LABELS[mKey] || mKey}{supported ? '' : '（不支持）'}
-                    </option>
-                  );
-                })}
-              </select>
-
               <select
                 className="zw-sel xs"
                 aria-label="画幅比例"

@@ -492,6 +492,22 @@ function classifyAgentError(err, { hasFallbackModel = false } = {}) {
     ? ['switch_fallback_model', 'open_model_hub']
     : ['open_model_hub', 'switch_fallback_model'];
 
+  const isCancelled = err?.name === 'AbortError'
+    || err?.aborted === true
+    || /已由用户中止|用户已取消|已取消该|AbortError|aborted/i.test(errMsg);
+  if (isCancelled) {
+    return {
+      errorCode: 'USER_CANCELLED',
+      errorCategory: 'cancelled',
+      errorTitle: '已取消当前生成任务',
+      errorDetail: errMsg || '用户已手动取消当前生成任务，不会重复调用模型。',
+      rawError,
+      fastStopped: true,
+      hasFallbackModel: false,
+      suggestedActions: [],
+    };
+  }
+
   if (err && typeof err === 'object' && KNOWN_AGENT_ERROR_CODES.has(err.errorCode) && err.errorTitle) {
     return {
       errorCode: err.errorCode,

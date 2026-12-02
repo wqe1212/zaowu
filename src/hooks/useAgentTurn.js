@@ -777,7 +777,9 @@ export function useAgentTurn({
         return;
       }
       const errMsgStr = stripIpcErrorPrefix(err?.message || String(err || '')) || '请求异常';
-      const isAborted = err?.name === 'AbortError' || /已由用户中止|aborted/i.test(errMsgStr);
+      const isAborted = err?.name === 'AbortError'
+        || err?.aborted === true
+        || /已由用户中止|用户已取消|已取消该|AbortError|aborted/i.test(errMsgStr);
       const catchReason = isAborted ? 'aborted' : 'error';
       const flushedSnapshot = flushStreamBuffer();
       const finalLive = flushedSnapshot[targetChatId] || agentStatesRef.current[targetChatId] || EMPTY_AGENT_STATE;

@@ -44,12 +44,6 @@ const IMAGE_ASPECT_RATIO_OPTIONS = [
 
 const IMAGE_RESOLUTION_OPTIONS = ['1K', '2K', '4K'];
 
-const REF_IMAGE_ROLE_OPTIONS = [
-  { value: 'edit_source', label: '待编辑原图' },
-  { value: 'character', label: '人物参考' },
-  { value: 'style', label: '风格参考' },
-];
-
 const VIDEO_MODE_LABELS = {
   t2v: '文生视频',
   i2v_first: '首帧生视频',
@@ -76,7 +70,7 @@ const VIDEO_ASPECT_RATIO_OPTIONS = [
 ];
 
 const VIDEO_RESOLUTION_OPTIONS = ['480p', '720p', '1080p'];
-const VIDEO_DURATION_OPTIONS = ['auto', 4, 5, 6, 8, 10];
+const VIDEO_DURATION_OPTIONS = ['auto', 4, 5, 6, 7, 8, 10, 15];
 
 const PIXEL_TABLE = {
   '1K': {
@@ -465,7 +459,7 @@ function resolveVideoModelCapabilities(modelId = '', providerInfo = {}) {
       modelId: rawId,
       family: 'generic',
       modes: ['t2v', 'i2v_first', 'i2v_first_last'],
-      durations: ['auto', 4, 5, 8, 10],
+      durations: ['auto', 4, 5, 6, 7, 8, 10, 15],
       resolutions: ['480p', '720p', '1080p'],
       aspectRatios: [...VIDEO_ASPECT_RATIOS],
       supportsAudio: false,
@@ -491,7 +485,6 @@ module.exports = {
   IMAGE_ASPECT_RATIOS,
   IMAGE_ASPECT_RATIO_OPTIONS,
   IMAGE_RESOLUTION_OPTIONS,
-  REF_IMAGE_ROLE_OPTIONS,
   VIDEO_MODE_LABELS,
   VIDEO_MODE_OPTIONS,
   VIDEO_ASPECT_RATIOS,

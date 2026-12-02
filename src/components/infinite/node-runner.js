@@ -128,9 +128,14 @@ export async function executeInfiniteCanvasNode({
     if (kind === 'image' || kind === 'character') {
       const imgCaps = resolveImageModelCapabilities(activeModelId, effectiveProviderObj);
       const rawMode = String(target.data?.mode || '').trim();
-      const effectiveMode = imgCaps.modes.includes(rawMode)
+      const autoRefMode = (allRefImages.length > 0 && imgCaps.maxRefImages > 0)
+        ? (imgCaps.modes.includes('i2i_ref')
+          ? 'i2i_ref'
+          : (imgCaps.defaultRefMode && imgCaps.defaultRefMode !== 't2i' ? imgCaps.defaultRefMode : 'image_edit'))
+        : 't2i';
+      const effectiveMode = (rawMode === 'inpaint_outpaint' && allRefImages.length > 0)
         ? rawMode
-        : (allRefImages.length > 0 && imgCaps.maxRefImages > 0 ? imgCaps.defaultRefMode : imgCaps.defaultMode);
+        : autoRefMode;
       const rawRes = String(target.data?.resolution || '').trim();
       const effectiveResolution = imgCaps.resolutions.includes(rawRes)
         ? rawRes

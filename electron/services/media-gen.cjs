@@ -508,10 +508,46 @@ async function readErrorBodyText(res, options = {}) {
   }
 }
 
+/** 明确的 TLS/建连前瞬态错误：请求尚未到达上游，可安全重试。 */
+function isPreConnectTransientError(err) {
+  if (!err) return false;
+  const code = String(err?.cause?.code || err?.code || '');
+  const msg = String(err?.message || '');
+  const causeMsg = String(err?.cause?.message || '');
+  return Boolean(
+    /^(?:ERR_SSL_TLSV1_UNRECOGNIZED_NAME|ERR_TLS_HANDSHAKE_TIMEOUT|EPROTO|ECONNABORTED|ERR_SOCKET_CLOSED|UND_ERR_CONNECT_TIMEOUT|ENETUNREACH|EHOSTUNREACH|ECONNREFUSED|ENOTFOUND|EAI_AGAIN)$/i.test(code)
+    || /ERR_SSL_TLSV1_UNRECOGNIZED_NAME|ERR_TLS_HANDSHAKE_TIMEOUT|\bEPROTO\b|\bECONNABORTED\b|UND_ERR_CONNECT_TIMEOUT/i.test(`${msg} ${causeMsg}`),
+  );
+}
+
+function formatNetworkErrorDetail(err) {
+  const code = String(err?.cause?.code || err?.code || '');
+  const labels = {
+    ERR_SSL_TLSV1_UNRECOGNIZED_NAME: 'TLS 握手未完成（证书/SNI 未被识别）',
+    ERR_TLS_HANDSHAKE_TIMEOUT: 'TLS 握手中超时',
+    EPROTO: 'TLS/协议握手错误',
+    ECONNABORTED: '连接在建立阶段被中断',
+    ERR_SOCKET_CLOSED: '连接在建立阶段被关闭',
+    UND_ERR_CONNECT_TIMEOUT: '建立连接超时',
+    ENOTFOUND: '域名解析失败',
+    EAI_AGAIN: 'DNS 暂时不可用',
+    ECONNREFUSED: '目标拒绝连接',
+    EHOSTUNREACH: '目标主机不可达',
+    ENETUNREACH: '网络不可达',
+  };
+  if (code && labels[code]) return `${labels[code]}（${code}）`;
+  const msg = redactSecretText(String(err?.message || '网络连接失败'));
+  if (/^fetch failed$/i.test(msg.trim())) {
+    return code ? `网络连接失败（${code}）` : '网络连接失败（底层连接未建立）';
+  }
+  return msg;
+}
+
 /** 仅匹配确定未到达上游的底层连接/DNS 错误（禁止将 TimeoutError/timeout 判为可重试） */
 function isTransientNetworkError(err) {
   if (!err) return false;
   if (isTruncatedJsonError(err) || isPossibleBilledTimeout(err, null)) return false;
+  if (isPreConnectTransientError(err)) return true;
   const code = String(err?.cause?.code || err?.code || '');
   const msg = String(err?.message || '');
   return Boolean(
@@ -551,6 +587,7 @@ function isTransientHttpStatus(status) {
 function isPossibleBilledTimeout(err, signal) {
   if (signal?.aborted) return false;
   if (!err || err?.aborted === true || err?.code === 'ABORT_ERR') return false;
+  if (isPreConnectTransientError(err)) return false;
   const code = String(err?.cause?.code || err?.code || '');
   const name = String(err?.name || '');
   const msg = String(err?.message || '');
@@ -579,8 +616,8 @@ const MEDIA_RESILIENCE_DEFAULTS = {
   imageMaxAsyncBudgetMs: 480000,
   videoSubmitTimeoutMs: 90000,
   videoMaxAsyncBudgetMs: 900000,
-  pollHeaderTimeoutMs: 30000,
-  downloadHeaderTimeoutMs: 45000,
+  pollHeaderTimeoutMs: 45000,
+  downloadHeaderTimeoutMs: 60000,
   streamStallTimeoutMs: 45000,
   maxBodyTransferMs: 600000,
   maxTransientRetries: 3,
@@ -1031,18 +1068,30 @@ async function saveOpenAiImageResponse(json, outPngPath, fetchImpl, effSignal, o
       downloadHeaderTimeoutMs = MEDIA_RESILIENCE_DEFAULTS.downloadHeaderTimeoutMs,
       streamStallTimeoutMs = MEDIA_RESILIENCE_DEFAULTS.streamStallTimeoutMs,
       maxBodyTransferMs = MEDIA_RESILIENCE_DEFAULTS.maxBodyTransferMs,
+      headers: downloadHeaders = null,
     } = dlOpts || {};
+    const sameOrigin = (() => {
+      try {
+        return new URL(resolvedUrl).origin === new URL(originBaseUrl).origin;
+      } catch {
+        return false;
+      }
+    })();
+    const downloadInit = (sameOrigin && downloadHeaders && typeof downloadHeaders === 'object')
+      ? { headers: downloadHeaders }
+      : {};
     let lastDlErr = null;
-    for (let attempt = 0; attempt < 3; attempt++) {
+    const maxDownloadAttempts = 5;
+    for (let attempt = 0; attempt < maxDownloadAttempts; attempt++) {
       let cleanup = null;
       try {
-        const fetched = await fetchWithHeaderTimeout(fetchImpl, resolvedUrl, {}, downloadHeaderTimeoutMs, effSignal);
+        const fetched = await fetchWithHeaderTimeout(fetchImpl, resolvedUrl, downloadInit, downloadHeaderTimeoutMs, effSignal);
         const imgRes = fetched.res;
         cleanup = fetched.cleanup;
         if (!imgRes.ok) {
           cleanup();
           cleanup = null;
-          if (attempt < 2 && isTransientHttpStatus(imgRes.status)) {
+          if (attempt < maxDownloadAttempts - 1 && isTransientHttpStatus(imgRes.status)) {
             await abortableSleep(1500 * (attempt + 1), effSignal);
             continue;
           }
@@ -1078,7 +1127,7 @@ async function saveOpenAiImageResponse(json, outPngPath, fetchImpl, effSignal, o
         }
         if (isAbortError(err, effSignal)) throw createAbortError();
         lastDlErr = err;
-        if (attempt < 2 && isReadOnlyTransientNetworkError(err)) {
+        if (attempt < maxDownloadAttempts - 1 && isReadOnlyTransientNetworkError(err)) {
           await abortableSleep(1500 * (attempt + 1), effSignal);
           continue;
         }
@@ -1107,10 +1156,131 @@ function scanAssetFolder(folderPath) {
   }
 }
 
-function fileToImageDataUrl(filePath) {
-  const buf = fs.readFileSync(filePath);
-  const mime = inferImageMime(filePath);
-  return `data:${mime};base64,${buf.toString('base64')}`;
+/** 允许测试或宿主注入 nativeImage 适配器；生产环境自动尝试 Electron 主进程原生模块。 */
+let nativeImageAdapter = null;
+function setNativeImageAdapter(adapter) {
+  nativeImageAdapter = typeof adapter === 'function' ? adapter : null;
+}
+
+function getNativeImageApi() {
+  if (nativeImageAdapter) {
+    try { return nativeImageAdapter(); } catch { return null; }
+  }
+  try {
+    const electron = require('electron');
+    return electron && electron.nativeImage ? electron.nativeImage : null;
+  } catch {
+    return null;
+  }
+}
+
+function imageHasTransparency(image) {
+  try {
+    const bitmap = image.toBitmap();
+    for (let i = 3; i < bitmap.length; i += 4) {
+      if (bitmap[i] < 250) return true;
+    }
+  } catch {}
+  return false;
+}
+
+/**
+ * 通用参考图/首帧上传预处理：单图 >900KB 或长边 >1536px 时等比压缩，
+ * 优先使用 Electron nativeImage（零新增依赖）；无 Electron 环境安全回退原图。
+ * 仅 inpaint_outpaint 或含透明通道的图保留 PNG，其余编码 JPEG q=86 并压到 ≤600KB。
+ */
+function prepareImageForUpload(filePath, {
+  mode = '',
+  maxBytes = 900 * 1024,
+  maxSide = 1280,
+  targetBytes = 200 * 1024,
+} = {}) {
+  const cleanPath = String(filePath || '').trim();
+  const fallback = () => {
+    try {
+      const buf = fs.readFileSync(cleanPath);
+      const mime = inferImageMime(cleanPath);
+      return {
+        dataUrl: `data:${mime};base64,${buf.toString('base64')}`,
+        mime,
+        buffer: buf,
+        compressed: false,
+        originalBytes: buf.length,
+        compressedBytes: buf.length,
+      };
+    } catch {
+      return { dataUrl: '', mime: '', buffer: Buffer.alloc(0), compressed: false, originalBytes: 0, compressedBytes: 0 };
+    }
+  };
+  if (!cleanPath || !fs.existsSync(cleanPath)) return fallback();
+
+  let originalBytes = 0;
+  try { originalBytes = fs.statSync(cleanPath).size; } catch {}
+  const dims = probeLocalImageDimensions(cleanPath);
+  const longSide = dims ? Math.max(Number(dims.width) || 0, Number(dims.height) || 0) : 0;
+  const needsCompress = originalBytes > maxBytes || longSide > maxSide;
+  if (!needsCompress) return fallback();
+
+  const api = getNativeImageApi();
+  if (!api || typeof api.createFromPath !== 'function') return fallback();
+
+  try {
+    const image = api.createFromPath(cleanPath);
+    if (!image || (typeof image.isEmpty === 'function' && image.isEmpty())) return fallback();
+    const size = typeof image.getSize === 'function' ? image.getSize() : { width: longSide, height: longSide };
+    const srcW = Math.max(1, Number(size.width) || 1);
+    const srcH = Math.max(1, Number(size.height) || 1);
+    const keepPng = String(mode || '') === 'inpaint_outpaint' || imageHasTransparency(image);
+    let scale = Math.min(1, maxSide / Math.max(srcW, srcH));
+    let outW = Math.max(1, Math.round(srcW * scale));
+    let outH = Math.max(1, Math.round(srcH * scale));
+    let best = null;
+
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      const resized = (outW === srcW && outH === srcH)
+        ? image
+        : image.resize({ width: outW, height: outH, quality: 'good' });
+      if (keepPng) {
+        const png = resized.toPNG();
+        if (png && png.length > 0) {
+          best = { buffer: png, mime: 'image/png', width: outW, height: outH };
+          if (png.length <= targetBytes) break;
+        }
+      } else {
+        for (const quality of [86, 80, 72, 64]) {
+          const jpeg = resized.toJPEG(quality);
+          if (jpeg && jpeg.length > 0) {
+            best = { buffer: jpeg, mime: 'image/jpeg', width: outW, height: outH };
+            if (jpeg.length <= targetBytes) break;
+          }
+        }
+        if (best && best.buffer.length <= targetBytes) break;
+      }
+      scale *= 0.85;
+      outW = Math.max(1, Math.round(outW * scale));
+      outH = Math.max(1, Math.round(outH * scale));
+    }
+
+    if (!best || best.buffer.length === 0) return fallback();
+    return {
+      dataUrl: `data:${best.mime};base64,${best.buffer.toString('base64')}`,
+      mime: best.mime,
+      buffer: best.buffer,
+      compressed: true,
+      originalBytes,
+      compressedBytes: best.buffer.length,
+      originalWidth: srcW,
+      originalHeight: srcH,
+      width: best.width,
+      height: best.height,
+    };
+  } catch {
+    return fallback();
+  }
+}
+
+function fileToImageDataUrl(filePath, options = {}) {
+  return prepareImageForUpload(filePath, options).dataUrl;
 }
 
 function deriveDashscopeRoot(baseUrl) {
@@ -1509,6 +1679,7 @@ async function callImageGeneration({
   const imgCaps = mediaCapabilities.resolveImageModelCapabilities(model, { baseUrl });
   const explicitMode = String(mode || '').trim();
   const explicitRefMode = explicitMode === 'i2i_ref' || explicitMode === 'image_edit' || explicitMode === 'inpaint_outpaint';
+  const strictEditProtocol = explicitMode === 'image_edit' || explicitMode === 'inpaint_outpaint';
   const maxRefLimit = Math.max(1, Number(imgCaps.maxRefImages) || 10);
   const validRefs = explicitMode === 't2i' ? [] : normalizeRefImagePaths(refImagePaths, maxRefLimit);
 
@@ -1842,6 +2013,8 @@ async function callImageGeneration({
 
   let refImageUnsupported = false;
   let refImageMessage = '';
+  let jsonRefFallback = false;
+  let jsonRefImages = null;
 
   // 分支 3：OpenAI 兼容渠道；存在本地参考图时优先尝试 /images/edits（multipart/form-data，支持 Prefer: respond-async 与 202 轮询）
   if (validRefs.length > 0) {
@@ -1850,18 +2023,22 @@ async function callImageGeneration({
       if (k.toLowerCase() === 'content-type') delete editHeaders[k];
     }
 
+    let editUseResponseFormat = true;
+    let editFormatDowngraded = false;
     const buildEditForm = () => {
       const form = new FormData();
       form.append('model', String(model || ''));
       form.append('prompt', String(prompt || ''));
       form.append('n', '1');
       form.append('size', targetSize);
-      form.append('response_format', 'b64_json');
+      if (editUseResponseFormat) form.append('response_format', 'url');
       validRefs.forEach((refPath, idx) => {
-        const buf = fs.readFileSync(refPath);
-        const mime = inferImageMime(refPath);
-        const fileName = path.basename(refPath) || `ref-${idx + 1}.png`;
-        form.append(validRefs.length > 1 ? 'image[]' : 'image', new Blob([buf], { type: mime }), fileName);
+        const prepared = prepareImageForUpload(refPath, { mode: explicitMode });
+        if (!prepared.buffer || prepared.buffer.length === 0) return;
+        const ext = prepared.mime === 'image/jpeg' ? '.jpg' : '.png';
+        const baseName = path.basename(refPath, path.extname(refPath)) || `ref-${idx + 1}`;
+        const fileName = `${baseName}${ext}`;
+        form.append(validRefs.length > 1 ? 'image[]' : 'image', new Blob([prepared.buffer], { type: prepared.mime }), fileName);
       });
       return form;
     };
@@ -1907,14 +2084,33 @@ async function callImageGeneration({
           fastErr.errorCode = cls.code;
           throw fastErr;
         }
+        if ([400, 422].includes(editRes.status) && editUseResponseFormat && !editFormatDowngraded && /response_format|format/i.test(editErrText)) {
+          editFormatDowngraded = true;
+          editUseResponseFormat = false;
+          continue;
+        }
         if ([400, 404, 405, 415, 422, 501].includes(editRes.status)) {
           const msg = `当前生图通道不支持参考图编辑接口（/images/edits 返回 HTTP ${editRes.status}${editErrText ? `：${editErrText}` : ''}）`;
-          if (explicitRefMode) {
-            throw attachHttpErrorMeta(makeRefUnsupportedError(msg, editRes.status), editRes.status);
+          const canJsonFallback = !strictEditProtocol;
+          if (canJsonFallback) {
+            jsonRefFallback = true;
+            jsonRefImages = validRefs
+              .map((p) => prepareImageForUpload(p, { mode: explicitMode }).dataUrl)
+              .filter(Boolean);
+            if (jsonRefImages.length === 0) {
+              throw attachHttpErrorMeta(makeRefUnsupportedError('参考图预处理失败，无法以 JSON image_url 方式重试', editRes.status), editRes.status);
+            }
+            break;
           }
-          refImageUnsupported = true;
-          refImageMessage = `${msg}，已降级为纯文本生图`;
-          break;
+          throw attachHttpErrorMeta(makeRefUnsupportedError(msg, editRes.status), editRes.status);
+        }
+        // 中继/网关 502-504 常见于 multipart 体积或桥接断开：非显式编辑模式直接走 JSON image_url 兜底，不再反复撞同一路径。
+        if ([502, 503, 504].includes(editRes.status) && !strictEditProtocol) {
+          jsonRefFallback = true;
+          jsonRefImages = validRefs
+            .map((p) => prepareImageForUpload(p, { mode: explicitMode }).dataUrl)
+            .filter(Boolean);
+          if (jsonRefImages.length > 0) break;
         }
         if (cls.kind === 'retryable' && editRetryCount < safeMaxRetries && (Date.now() - startedAtMs) < safeSyncBudgetMs) {
           const baseDelay = safeDelays[Math.min(editRetryCount, safeDelays.length - 1)] || 4000;
@@ -1953,11 +2149,17 @@ async function callImageGeneration({
           continue;
         }
         const msg = `当前生图通道暂不支持参考图编辑（${redactSecretText(err?.message || '端点不可用', apiKey)}）`;
-        if (explicitRefMode) {
+        // 网络/TLS 层错误（请求未到达上游）绝不误报成「不支持参考图」。
+        if (isTransientNetworkError(err) || isReadOnlyTransientNetworkError(err) || /fetch failed|TLS|EPROTO|socket hang up|ECONNABORTED/i.test(String(err?.message || ''))) {
+          throw attachHttpErrorMeta(new Error(`参考图生图接口请求失败：${formatNetworkErrorDetail(err)}`), 0);
+        }
+        if (strictEditProtocol) {
           throw makeRefUnsupportedError(msg);
         }
-        refImageUnsupported = true;
-        refImageMessage = `${msg}，已降级为纯文本生图`;
+        jsonRefFallback = true;
+        jsonRefImages = validRefs
+          .map((p) => prepareImageForUpload(p, { mode: explicitMode }).dataUrl)
+          .filter(Boolean);
         break;
       }
     }
@@ -1986,6 +2188,7 @@ async function callImageGeneration({
         startedAtMs,
         downloadHeaderTimeoutMs,
         streamStallTimeoutMs,
+        headers: editHeaders,
       });
       recordMediaUsage(userDataDir, { kind: 'image', providerId, model, imageCount: 1 });
       return {
@@ -2023,7 +2226,10 @@ async function callImageGeneration({
       prompt,
       n: 1,
       size: reqSize,
-      ...(includeResponseFormat ? { response_format: 'b64_json' } : {}),
+      ...(jsonRefImages && jsonRefImages.length > 0
+        ? { image_url: jsonRefImages.length > 1 ? jsonRefImages : jsonRefImages[0] }
+        : {}),
+      ...(includeResponseFormat ? { response_format: 'url' } : {}),
     };
     try {
       let res;
@@ -2082,6 +2288,12 @@ async function callImageGeneration({
         await abortableSleep(delayMs, effSignal);
         continue;
       }
+      if (jsonRefImages && jsonRefImages.length > 0 && [400, 404, 405, 415, 422, 501].includes(res.status)) {
+        throw attachHttpErrorMeta(
+          makeRefUnsupportedError(`参考图 JSON image_url 协议也不被当前渠道支持（HTTP ${res.status}${errDetail ? `：${errDetail}` : ''}）`, res.status),
+          res.status,
+        );
+      }
       throw attachHttpErrorMeta(
         new Error(`生图接口失败（HTTP ${res.status}）${errDetail ? `：${errDetail}` : ''}`),
         res.status,
@@ -2133,6 +2345,7 @@ async function callImageGeneration({
     startedAtMs,
     downloadHeaderTimeoutMs,
     streamStallTimeoutMs,
+    headers: jsonHeaders,
   });
   recordMediaUsage(userDataDir, { kind: 'image', providerId, model, imageCount: 1 });
 
@@ -2145,9 +2358,9 @@ async function callImageGeneration({
       endpointUsed: genEndpoint,
       refImagePaths: validRefs,
       refImageCount: validRefs.length,
-      refImageUsed: false,
+      refImageUsed: validRefs.length > 0,
       refImageUnsupported,
-      refImageMessage,
+      refImageMessage: refImageMessage || (jsonRefFallback ? '已通过 JSON image_url 参考图协议提交' : ''),
     };
   }
   return outPngPath;
@@ -3492,6 +3705,10 @@ module.exports = {
   scanAssetFolder,
   normalizeUpstreamProgress,
   probeLocalImageDimensions,
+  prepareImageForUpload,
+  setNativeImageAdapter,
+  isPreConnectTransientError,
+  formatNetworkErrorDetail,
   resolveImageSize,
   resolveStoryboardDimensions,
   normalizeRefImagePaths,

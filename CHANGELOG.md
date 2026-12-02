@@ -2,6 +2,35 @@
 
 本文件记录 **造物 ZaoWu** 的重要版本变更。
 
+## v0.0.04 (包内 SemVer: 0.0.4) — 2026-12-02（生图/视频链路稳定性与极简交互修复版）
+
+基于 AMD 192G 真机链路实测的生图/生视频稳定性与交互热修。**已有 v0.0.01–v0.0.03 用户建议升级。**
+
+### 上传压缩与下载稳定性
+- 新增通用参考图/首尾帧自适应压缩：优先 Electron `nativeImage` 零依赖处理，单图 >900KB 或长边 >1536px 时等比缩放并编码为高质量 JPEG，将 3MB 级原图压缩至约 165KB，解决大图打爆网关 WebSocket 中继导致的 HTTP 504 断连；无 Electron 环境安全回退原图。
+- OpenAI 兼容生图默认优先 `response_format: 'url'`，遇 400/422 自动移除兼容回退；同源下载透传 `Authorization` 与自定义请求头，第三方 CDN 绝不携带凭据；下载重试提升至 5 次，轮询/下载头超时分别调整为 45s / 60s。
+
+### 协议兼容与网络容错
+- `/v1/images/edits` 返回 404/405/415/501（以及 502/503/504 中继断连）时，自动回退 `POST /v1/images/generations` JSON 携带 `image_url`，仍保留参考图，绝不静默降级为无图纯文生图；显式图片编辑模式继续明确报 `REF_IMAGE_UNSUPPORTED`。
+- `isTransientNetworkError` 纳入 TLS 握手/建连前瞬态错误（如 `ERR_SSL_TLSV1_UNRECOGNIZED_NAME`、`ERR_TLS_HANDSHAKE_TIMEOUT`、`EPROTO`、`ECONNABORTED`、`UND_ERR_CONNECT_TIMEOUT`）；已发请求后的 `HEADERS_TIMEOUT` / `BODY_TIMEOUT` / `TRUNCATED_BODY` 仍保持 0 重试，避免重复扣费。
+- `fetch failed` 统一提取 `err.cause?.code` 输出可读中文诊断；参考图生图网络重试耗尽不再误报“不支持参考图编辑”。
+
+### 极简交互
+- 彻底移除后端从未读取的「待编辑原图 / 人物参考 / 风格参考」假下拉框，参考图区域仅保留缩略图、`图1` / `图2` 编号徽标与移除按钮。
+- 彻底移除「文生图 / 参考图生图 / 图片编辑」模式盲选下拉框，改为连图自动参考图生图/编辑、无图自动文生图，并以只读胶囊显示参考图数量；继续兼容旧节点与 Agent 入参。
+- 视频时长选项放宽至 `auto / 4 / 5 / 6 / 7 / 8 / 10 / 15` 秒。
+
+### Agent 取消与状态
+- 修复跨 IPC 后 `AbortError: 用户已取消该画布节点的生成任务` 被误判为 `LLM_ERROR` 并建议切换大模型的问题；单节点取消且整轮未中止时返回结构化取消态，不再炸穿整轮对话。
+
+### 工程与验证
+- 新增 `test/v003-image-pipeline-and-cancel.test.cjs` 回归测试，覆盖压缩、`response_format` 回退、JSON 参考图回退、TLS 重试、取消分类与极简 UI 合约。
+- 全量 `271` 项测试通过（0 失败、0 跳过，挂本机 FFmpeg 8.1）；全仓 React Hooks 顺序门禁通过；`npm run build` 通过；`npm audit --omit=dev` 0 漏洞。
+- `package.json` / `package-lock.json` 版本对齐 `0.0.4`。
+
+### 已知限制
+- 安装包未附商业代码签名，Windows 首次运行仍需在 SmartScreen 点「更多信息」→「仍要运行」。
+
 ## v0.0.03 (包内 SemVer: 0.0.3) — 2026-12-01（功能与稳定性版）
 
 在 v0.0.02 基础上完成两轮安全/体验返工、两轮源码复验与 6 大真机全路径/逆路径压测。**已有 v0.0.01 / v0.0.02 用户建议升级。**

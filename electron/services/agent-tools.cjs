@@ -3028,31 +3028,53 @@ function createAgentToolExecutor({
       const targetBoardId = args.boardId || 'default-board';
       const hintIsVideo = args.mode === 'video';
       emitInfiniteFocus(targetBoardId, args.nodeId, args.nodeId, hintIsVideo ? '正在生成视频片段' : '正在生成高清画面');
-      const env = await requireBus(toolName).dispatch('infinite.generateNode', {
-        boardId: targetBoardId,
-        nodeId: args.nodeId,
-        mode: args.mode || '',
-        generationMode: args.generationMode || '',
-        ratio: args.ratio || '',
-        resolution: args.resolution || '',
-        duration: args.duration,
-        generateAudio: args.generateAudio,
-        route: args.route || '',
-        model: args.model || '',
-        modelProviderId: args.modelProviderId || '',
-        prompt: args.prompt || '',
-        cameraMove: args.cameraMove || '',
-        forceNewSubmit: args.forceNewSubmit === true,
-      }, {
-        source: 'agent',
-        sessionId,
-        abortSignal,
-        onProgress: (prog) => onProgress?.({
-          stage: prog?.stage || 'infinite_gen',
-          progressText: prog?.message || '正在生成画布节点…',
-          progressPercent: prog?.progress ?? prog?.progressPercent ?? null,
-        }),
-      });
+      let env;
+      try {
+        env = await requireBus(toolName).dispatch('infinite.generateNode', {
+          boardId: targetBoardId,
+          nodeId: args.nodeId,
+          mode: args.mode || '',
+          generationMode: args.generationMode || '',
+          ratio: args.ratio || '',
+          resolution: args.resolution || '',
+          duration: args.duration,
+          generateAudio: args.generateAudio,
+          route: args.route || '',
+          model: args.model || '',
+          modelProviderId: args.modelProviderId || '',
+          prompt: args.prompt || '',
+          cameraMove: args.cameraMove || '',
+          forceNewSubmit: args.forceNewSubmit === true,
+        }, {
+          source: 'agent',
+          sessionId,
+          abortSignal,
+          onProgress: (prog) => onProgress?.({
+            stage: prog?.stage || 'infinite_gen',
+            progressText: prog?.message || '正在生成画布节点…',
+            progressPercent: prog?.progress ?? prog?.progressPercent ?? null,
+          }),
+        });
+      } catch (err) {
+        const cancelMsg = String(err?.message || '');
+        const isNodeCancelled = err?.name === 'AbortError'
+          || err?.aborted === true
+          || /用户已取消|已取消该|取消该画布节点|AbortError|aborted/i.test(cancelMsg);
+        if (isNodeCancelled && !abortSignal?.aborted) {
+          emitInfiniteFocus(targetBoardId, args.nodeId, args.nodeId, '用户已取消生成', '');
+          return {
+            summary: '用户已手动取消该画布节点的生成任务',
+            data: {
+              ok: false,
+              cancelled: true,
+              boardId: targetBoardId,
+              nodeId: args.nodeId,
+              message: cancelMsg || '用户已手动取消该画布节点的生成任务',
+            },
+          };
+        }
+        throw err;
+      }
       const d = env?.data || {};
       const pendingRemote = d.pendingRemote === true || d.status === 'remote_pending';
       const outIsVideo = Boolean(d.videoPath) || hintIsVideo;

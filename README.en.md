@@ -8,7 +8,7 @@
 Finish complex creative production in minutes, with pro-grade controls that stay out of your way until you need them.  
 An open-source, local-first desktop studio for multi-agent content creation and white-box SOP automation (Windows · Apache-2.0).
 
-**Current release: v0.0.03** (package SemVer `0.0.3`, feature and stability release · Windows x64)
+**Current release: v0.0.04** (package SemVer `0.0.4`, image/video pipeline stability and interaction fixes · Windows x64)
 
 [简体中文](./README.md) · **English** · [Brand Philosophy Charter](./docs/BRAND-PHILOSOPHY.md) · [User Manual (ZH)](./docs/user-manual.md) · [Commands & Storage Spec (ZH)](./docs/commands-reference.md)
 

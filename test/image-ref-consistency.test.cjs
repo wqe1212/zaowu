@@ -133,7 +133,8 @@ test('2. CV06 + U302：上游参考图与 3D 机位截图作为 refImagePaths �
     assert.equal(drawRes.variants[0].refImageUsed, true);
     assert.equal(Boolean(drawRes.variants[0]._placeholder), false);
 
-    // 2b) /images/edits 返回 404 时平滑降级 /images/generations 且明确标示 refImageUnsupported
+    // 2b) /images/edits 返回 404 时自动回退 /images/generations JSON image_url，仍携带参考图（不静默降级无图）
+    let genBody = null;
     const fallbackRes = await mediaGen.callImageGeneration({
       baseUrl: 'https://mock-no-edits.local',
       apiKey: 'sk-ref-test',
@@ -142,10 +143,11 @@ test('2. CV06 + U302：上游参考图与 3D 机位截图作为 refImagePaths �
       aspectRatio: '1:1',
       refImagePaths: [refCardImg],
       outPngPath: path.join(tmp, 'fallback.png'),
-      fetchImpl: async (url) => {
+      fetchImpl: async (url, init = {}) => {
         if (String(url).includes('/images/edits')) {
           return { ok: false, status: 404, json: async () => ({}) };
         }
+        genBody = JSON.parse(init.body || '{}');
         return {
           ok: true,
           status: 200,
@@ -154,9 +156,9 @@ test('2. CV06 + U302：上游参考图与 3D 机位截图作为 refImagePaths �
       },
     });
     assert.equal(fallbackRes.ok, true);
-    assert.equal(fallbackRes.refImageUsed, false);
-    assert.equal(fallbackRes.refImageUnsupported, true);
-    assert.equal(fallbackRes.refImageMessage.includes('不支持参考图'), true);
+    assert.equal(fallbackRes.refImageUsed, true);
+    assert.equal(fallbackRes.refImageUnsupported, false);
+    assert.ok(String(genBody?.image_url || '').startsWith('data:image/'), '回退 generations 必须携带 image_url 参考图');
   } finally {
     await new Promise((r) => setTimeout(r, 150));
     try { fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 6, retryDelay: 80 }); } catch {}
