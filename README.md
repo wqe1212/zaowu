@@ -3,35 +3,19 @@
 # 造物 · ZaoWu
 
 **把流程交还造物，把时间还给创意。**  
-*流程归造物，创意归你。*
+*Desktop multi-agent studio for image and video creation, with plain-text workflow files and human review loops.*
 
-几分钟收束繁琐执行，高阶精控按需展开。  
-不抢占你的注意力，只让真正的好作品更快成形。
+**v0.0.04** · Windows x64 · Apache-2.0
 
-**当前版本：v0.0.04**（包内 SemVer `0.0.4`，生图/视频链路稳定性与极简交互修复版 · Windows x64）
+[**下载 v0.0.04（Setup / Portable）**](https://github.com/wqe1212/zaowu/releases/tag/v0.0.04) · [English](./README.en.md) · [产品哲学](./docs/product-philosophy.md) · [用户手册](./docs/user-manual.md)
 
-**简体中文** · [English](./README.en.md) · [产品哲学与理念](./docs/product-philosophy.md) · [品牌定位宪章](./docs/BRAND-PHILOSOPHY.md) · [用户手册](./docs/user-manual.md) · [命令与存储规范](./docs/commands-reference.md)
-
-[![License](https://img.shields.io/badge/License-Apache_2.0-2C6E69.svg)](./LICENSE)
-[![Electron](https://img.shields.io/badge/Electron-41-18181B.svg)](./package.json)
-[![React](https://img.shields.io/badge/React-19-2C6E69.svg)](./package.json)
-[![Platform](https://img.shields.io/badge/Platform-Windows-52525B.svg)](./package.json)
-[![Workflows](https://img.shields.io/badge/Built--in_SOPs-8_Whitebox_JSON-D9774F.svg)](./workflows)
-
-<br />
-
-![造物 ZaoWu v0.0.03 核心工作流演示](./docs/assets/zaowu-v0.0.03-readme-demo.gif)
+![造物 ZaoWu 核心工作流演示（v0.0.03 录制）](./docs/assets/zaowu-v0.0.03-readme-demo.gif)
 
 </div>
 
-> **下载与运行说明（Windows x64 · BYOK）**
-> - **直接下载**：前往 [Releases v0.0.04](https://github.com/wqe1212/zaowu/releases/tag/v0.0.04) 获取标准安装版（Setup）或免安装便携版（Portable），内置应用内自动更新。
-> - **Windows 首次运行提示**：本项目为独立开源构建，暂未购买商业 EV 代码签名证书。若 Windows Defender SmartScreen 弹出提示，点击 **「更多信息」→「仍要运行」** 即可，也可直接克隆源码本地构建运行（Apache-2.0 全透明可审计）。
-> - **模型与算力边界**：造物为纯本地桌面工作台（BYOK 自带密钥），不附带免费云端算力；支持自由接入 OpenAI 兼容接口、Anthropic、Gemini、阿里云百炼 DashScope 及本地 Ollama，并内置纯文本动效 + 本机 FFmpeg 低成本直出 1080P。
+> **首次运行**：SmartScreen 提示时点「更多信息 → 仍要运行」；也可克隆源码本地构建。造物为本地优先、BYOK，不附带云端算力，支持 OpenAI 兼容接口 / Anthropic / Gemini / 阿里云百炼 / 本地 Ollama，内置 FFmpeg 直出 1080P。
 
-> **早鸟公测捉虫征集（欢迎直接来挑刺与提建议）**
-> - 本项目当前正处于快速迭代打磨期（`v0.0.04` 刚完成一波真实生图/视频链路热修），**难免仍有未发现的 Bug 或交互卡点**；如果你在使用中遇到任何报错、卡顿、配置困惑或觉得「哪里用起来很劝退」，请不用客气、直接告诉我们（大白话一句话即可）：
-> - [提交 Bug / 报错反馈](https://github.com/wqe1212/zaowu/issues/new?template=01-bug-report.yml) · [提产品建议与体验吐槽](https://github.com/wqe1212/zaowu/issues/new?template=02-ux-feedback.yml) · [加入早鸟体验讨论区 (#1)](https://github.com/wqe1212/zaowu/discussions/1) · [参与兼容性实测征集 (#3)](https://github.com/wqe1212/zaowu/issues/3)
+> **早鸟捉虫**：[报 Bug](https://github.com/wqe1212/zaowu/issues/new?template=01-bug-report.yml) · [提体验建议](https://github.com/wqe1212/zaowu/issues/new?template=02-ux-feedback.yml) · [讨论区 #1](https://github.com/wqe1212/zaowu/discussions/1) · [兼容性实测 #3](https://github.com/wqe1212/zaowu/issues/3)
 
 | 默认浅色纸感「造物 Agent」首页 | 三档工作台按需展开 |
 | :---: | :---: |

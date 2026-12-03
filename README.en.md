@@ -1,37 +1,21 @@
 <div align="center">
 
-# ZaoWu (造物)
+# ZaoWu
 
 **Hand the workflow to ZaoWu. Keep the time for ideas.**  
-*Workflow to ZaoWu. Creativity to you.*
+Desktop multi-agent studio for image and video creation, with plain-text workflow files and human review loops.
 
-Finish complex creative production in minutes, with pro-grade controls that stay out of your way until you need them.  
-An open-source, local-first desktop studio for multi-agent content creation and white-box SOP automation (Windows · Apache-2.0).
+**v0.0.04** · Windows x64 · Apache-2.0
 
-**Current release: v0.0.04** (package SemVer `0.0.4`, image/video pipeline stability and interaction fixes · Windows x64)
+[**Download v0.0.04 (Setup / Portable)**](https://github.com/wqe1212/zaowu/releases/tag/v0.0.04) · [简体中文](./README.md) · [Brand Philosophy](./docs/BRAND-PHILOSOPHY.md) · [User Manual (ZH)](./docs/user-manual.md)
 
-[简体中文](./README.md) · **English** · [Brand Philosophy Charter](./docs/BRAND-PHILOSOPHY.md) · [User Manual (ZH)](./docs/user-manual.md) · [Commands & Storage Spec (ZH)](./docs/commands-reference.md)
-
-[![License](https://img.shields.io/badge/License-Apache_2.0-2C6E69.svg)](./LICENSE)
-[![Electron](https://img.shields.io/badge/Electron-41-18181B.svg)](./package.json)
-[![React](https://img.shields.io/badge/React-19-2C6E69.svg)](./package.json)
-[![Platform](https://img.shields.io/badge/Platform-Windows-52525B.svg)](./package.json)
-[![Workflows](https://img.shields.io/badge/Built--in_SOPs-8_Whitebox_JSON-D9774F.svg)](./workflows)
-
-<br />
-
-![ZaoWu v0.0.03 Studio Demo](./docs/assets/zaowu-v0.0.03-readme-demo.gif)
+![ZaoWu workflow demo (recorded on v0.0.03)](./docs/assets/zaowu-v0.0.03-readme-demo.gif)
 
 </div>
 
-> **Quick Notes (Windows x64 · BYOK)**
-> - **Download**: Grab the Setup or Portable build from [Releases v0.0.04](https://github.com/wqe1212/zaowu/releases/tag/v0.0.04) (includes in-app auto-updates).
-> - **SmartScreen Notice**: As an independent Apache-2.0 project without a paid EV code-signing certificate yet, Windows SmartScreen may prompt on first launch—click **"More info → Run anyway"**, or inspect and build from source directly.
-> - **Bring Your Own Key (BYOK)**: ZaoWu is 100% local-first and open-source; no bundled cloud credits are included. Connect OpenAI-compatible APIs, Anthropic, Gemini, Alibaba DashScope, or local Ollama, and render 1080p locally via FFmpeg.
+> **First run**: If SmartScreen prompts, click "More info → Run anyway"; or build from source. ZaoWu is local-first and BYOK—no bundled cloud credits. Connect OpenAI-compatible APIs, Anthropic, Gemini, Alibaba DashScope, or local Ollama, and render 1080p locally via FFmpeg.
 
-> **Early Testing & Feedback Call (Help Us Catch Bugs)**
-> - ZaoWu is under rapid iteration (`v0.0.04` just landed real-world image/video pipeline fixes), so rough edges and bugs may still surface. If you hit any crash, confusing UI flow, or provider hiccup, please let us know in plain words:
-> - [Report a Bug](https://github.com/wqe1212/zaowu/issues/new?template=01-bug-report.yml) · [Share UX Feedback / Ideas](https://github.com/wqe1212/zaowu/issues/new?template=02-ux-feedback.yml) · [Join Early-Tester Discussion (#1)](https://github.com/wqe1212/zaowu/discussions/1) · [Provider & Ollama Test Call (#3)](https://github.com/wqe1212/zaowu/issues/3)
+> **Early testing**: [Report a bug](https://github.com/wqe1212/zaowu/issues/new?template=01-bug-report.yml) · [Share UX feedback](https://github.com/wqe1212/zaowu/issues/new?template=02-ux-feedback.yml) · [Discussion #1](https://github.com/wqe1212/zaowu/discussions/1) · [Provider test call #3](https://github.com/wqe1212/zaowu/issues/3)
 
 | Calm Conversation-First Agent Home | Progressive Workspace Presets |
 | :---: | :---: |
