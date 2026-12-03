@@ -188,7 +188,7 @@ test('REMOTE-03: pollRemoteMediaTaskOnce 单次只读续查拉回成品，0 重�
         taskId: 'img_done_001',
         pollUrl: server.pollUrl,
         pollUrls: [server.pollUrl],
-        submittedAt: Date.now() - 3725000,
+        submittedAt: Date.now() - 300000,
         outPath: outPng,
       },
       providerConfig: {},
@@ -285,7 +285,7 @@ test('REMOTE-05: 重启恢复——有 remoteTask 转 remote_pending，无凭证
     status: 'running',
     isBusy: true,
     busyText: '正在生成…',
-    remoteTask: { taskId: 'img_restart_1', submittedAt: Date.now() - 3725000 },
+    remoteTask: { taskId: 'img_restart_1', submittedAt: Date.now() - 300000 },
   });
   assert.equal(recovered.changed, true);
   assert.equal(recovered.reason, 'remote_pending');
@@ -314,8 +314,8 @@ test('REMOTE-05: 重启恢复——有 remoteTask 转 remote_pending，无凭证
   assert.equal(canvasCode.includes('reconcileRestoredNodeData'), true);
   assert.equal(canvasCode.includes('refreshInfiniteRemoteTask') && canvasCode.includes('27000'), true);
   assert.equal(cardCode.includes("status === 'remote_pending'"), true);
-  assert.equal(cardCode.includes('立即刷新状态') && cardCode.includes('取消 / 放弃任务'), true);
-  assert.equal(cardCode.includes('后台自动跟踪'), true);
+  assert.equal(cardCode.includes('刷新状态') && cardCode.includes('取消'), true);
+  assert.equal(cardCode.includes('后台自动跟踪'), false);
 });
 
 test('REMOTE-06: 同服务商并发限流——单卡网关默认 1 并发，本地排队可秒取消，槽位释放后自动唤醒', async () => {
@@ -645,7 +645,7 @@ test('REMOTE-13: 并发上限 2 时直取槽位不误报本地排队，视频 au
   assert.deepEqual(await Promise.all([p1, p2, p3]), ['a', 'b', 'c']);
 
   const ipcCode = fs.readFileSync(path.join(ROOT, 'electron/ipc/infinite.cjs'), 'utf8');
-  assert.equal(ipcCode.includes('shouldQueueRemoteVideo({'), true);
+  assert.equal(ipcCode.includes('shouldQueueProviderRequest({'), true);
   assert.equal(ipcCode.includes('providerConfig,'), true);
 });
 

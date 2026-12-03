@@ -638,7 +638,6 @@ export default function InfiniteCanvasView({
         n.data?.status === 'remote_pending'
         && n.data?.remoteTask
         && String(n.data.remoteTask.taskId || '').trim()
-        && n.data?.autoTrack !== false
       ));
       if (pending.length === 0) return;
       remoteTrackingRef.current = true;

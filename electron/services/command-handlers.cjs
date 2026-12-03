@@ -3,7 +3,7 @@ const { patchSopIncrementally } = require('../../shared/sop-patch.cjs');
 const mediaCapabilities = require('../../shared/media-capabilities.cjs');
 const cliBridge = require('./cli-subscription-bridge.cjs');
 const mediaGen = require('./media-gen.cjs');
-const { providerQueue, resolveProviderEndpoint } = require('./provider-queue.cjs');
+const { providerQueue, resolveProviderEndpoint, shouldQueueProviderRequest } = require('./provider-queue.cjs');
 const { createRemoteTaskService } = require('./remote-task-service.cjs');
 
 function findInfiniteUpstream(board, targetId) {
@@ -683,7 +683,7 @@ function createM2CommandHandlers({
           maxConcurrency: targetInfo.maxConcurrency,
           signal: effAbortSignal,
           onQueued: ({ ahead }) => {
-            const text = `本地排队等待发往上游（前方 ${ahead} 个任务）…`;
+            const text = `本机单卡排队中（前方 ${ahead} 个任务）…`;
             try {
               commitNode({
                 status: 'running',
@@ -851,7 +851,7 @@ function createM2CommandHandlers({
             ...(fetchImpl ? { fetchImpl } : {}),
             ...(Number(maxAsyncBudgetMs) > 0 ? { maxAsyncBudgetMs: Number(maxAsyncBudgetMs) } : {}),
           });
-          const res = (resolvedVideoRoute === 'model' && !forceLocal)
+          const res = (resolvedVideoRoute === 'model' && !forceLocal && shouldQueueProviderRequest({ kind: 'video', providerConfig: providerCfg }))
             ? await useMediaQueue('video', providerCfg, runVideoOnce)
             : await runVideoOnce();
           if (typeof allowMediaPathsFromObject === 'function') {
@@ -909,7 +909,7 @@ function createM2CommandHandlers({
           && (effectiveModel || imgProviderCfg.imageModel)
           && (imgProviderCfg.imageBaseUrl || imgProviderCfg.baseUrl || cliBridge.parseWebSessionTarget(imgProviderCfg.imageBaseUrl || imgProviderCfg.baseUrl, effectiveModel || imgProviderCfg.imageModel)),
         );
-        const res = hasRemoteImageTarget
+        const res = (hasRemoteImageTarget && shouldQueueProviderRequest({ kind: 'image', providerConfig: imgProviderCfg }))
           ? await useMediaQueue('image', imgProviderCfg, runImageOnce)
           : await runImageOnce();
         if (typeof allowMediaPathsFromObject === 'function') {
@@ -953,7 +953,17 @@ function createM2CommandHandlers({
       } catch (err) {
         const pendingRemote = mediaGen.isRemotePendingError(err) || err?.pendingRemote === true;
         const isAbort = Boolean(err?.aborted || err?.name === 'AbortError' || err?.code === 'ABORT_ERR' || effAbortSignal?.aborted);
-        const cleanErr = String(err?.message || '生成失败').trim();
+        let upstreamHost = '';
+        try {
+          const cfgForErr = buildNodeProviderCfg(resolvedMode === 'video' ? 'video' : 'image');
+          const raw = cfgForErr?.videoBaseUrl || cfgForErr?.imageBaseUrl || cfgForErr?.baseUrl || '';
+          upstreamHost = raw ? new URL(raw).host : '';
+        } catch {}
+        const rawErrText = String(err?.message || '生成失败').trim();
+        const errStatus = Number(err?.httpStatus || err?.status || 0);
+        const cleanErr = (!upstreamHost || rawErrText.includes(upstreamHost))
+          ? rawErrText
+          : `${rawErrText}（渠道：${upstreamHost}${errStatus > 0 ? ` · HTTP ${errStatus}` : ''}）`;
         if (pendingRemote && !isAbort) {
           const rt = mediaGen.normalizeRemoteTask(err.remoteTask || target.data?.remoteTask || {});
           try {
@@ -973,7 +983,7 @@ function createM2CommandHandlers({
               progress: rt.progress ?? null,
               ...(rt.queuePosition !== undefined ? { queuePosition: rt.queuePosition } : {}),
               ...(rt.elapsedSec !== undefined ? { elapsedSec: rt.elapsedSec } : {}),
-              message: '上游仍在排队 / 渲染中，画布会在后台低频自动跟踪',
+              message: '上游处理中，已自动继续跟踪。',
               remoteTask: rt,
             });
             return {
@@ -988,7 +998,7 @@ function createM2CommandHandlers({
               progress: rt.progress ?? null,
               model: rt.model || effectiveModel,
               remoteTask: rt,
-              message: '任务已成功提交至上游并进入画布后台自动跟踪，禁止重复提交。',
+              message: '任务已提交，正在等待上游返回。',
               board: saved,
             };
           } catch {}

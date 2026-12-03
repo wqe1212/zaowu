@@ -1,7 +1,7 @@
 'use strict';
 const mediaGen = require('../services/media-gen.cjs');
 const mediaCapabilities = require('../../shared/media-capabilities.cjs');
-const { providerQueue, resolveProviderEndpoint, shouldQueueRemoteVideo } = require('../services/provider-queue.cjs');
+const { providerQueue, resolveProviderEndpoint, shouldQueueRemoteVideo, shouldQueueProviderRequest } = require('../services/provider-queue.cjs');
 const { createRemoteTaskService } = require('../services/remote-task-service.cjs');
 
 /**
@@ -389,7 +389,7 @@ function registerInfiniteIpc(ctx) {
         const refreshed = await remoteTaskService.refreshRemoteTask({
           boardId,
           nodeId,
-          providerConfig: resolveRemoteProviderForNode(existingRt, existingNode),
+          providerConfig: providerConfig,
           outDir,
           ffprobePath: ffmpegInfo?.ffprobePath || '',
           emit: (p) => sendInfiniteProgress(boardId, nodeId, p),
@@ -419,7 +419,7 @@ function registerInfiniteIpc(ctx) {
             progress: rt.progress ?? null,
             remoteTask: rt,
             board: refreshed.board,
-            message: '该节点已有上游任务正在排队/渲染，已续查原任务，未重复提交。',
+            message: '上游处理中，正在续查原任务，未重复提交。',
           };
         }
       }
@@ -481,7 +481,7 @@ function registerInfiniteIpc(ctx) {
           isBusy: true,
           stage: 'local_queued',
           progress: null,
-          message: `本地排队等待发往上游（前方 ${ahead} 个任务）…`,
+          message: `本机单卡排队中（前方 ${ahead} 个任务）…`,
         }),
         taskFn: runFn,
       });
@@ -506,10 +506,10 @@ function registerInfiniteIpc(ctx) {
           abortSignal: controller.signal,
         });
       } else if (kind === 'video') {
-        const shouldQueueVideo = shouldQueueRemoteVideo({
-          route: payload.route,
-          forceLocal: payload.forceLocal,
+        const shouldQueueVideo = shouldQueueProviderRequest({
+          kind: 'video',
           providerConfig,
+          forceLocal: payload.forceLocal,
         });
         result = await runWithLocalQueue(
           shouldQueueVideo,
@@ -537,7 +537,11 @@ function registerInfiniteIpc(ctx) {
         });
       } else {
         result = await runWithLocalQueue(
-          !payload.forceLocal,
+          shouldQueueProviderRequest({
+            kind: 'image',
+            providerConfig,
+            forceLocal: payload.forceLocal,
+          }),
           () => infiniteRunner.runInfiniteImageDraw({
             ...payload,
             outDir,
@@ -573,7 +577,7 @@ function registerInfiniteIpc(ctx) {
             progress: rt.progress ?? null,
             ...(rt.queuePosition !== undefined ? { queuePosition: rt.queuePosition } : {}),
             ...(rt.elapsedSec !== undefined ? { elapsedSec: rt.elapsedSec } : {}),
-            message: '上游仍在排队 / 渲染中，画布会在后台低频自动跟踪',
+            message: '上游处理中，已自动继续跟踪。',
             remoteTask: rt,
           });
           return {
@@ -588,9 +592,22 @@ function registerInfiniteIpc(ctx) {
             progress: rt.progress ?? null,
             remoteTask: rt,
             board: saved.board,
-            message: '任务已成功提交至上游并进入画布后台自动跟踪，禁止重复提交。',
+            message: '任务已提交，正在等待上游返回。',
           };
         } catch {}
+      }
+      let upstreamHost = '';
+      try {
+        upstreamHost = mediaGen.originOfUrl(mediaGen.providerBaseUrlFor(kind === 'video' ? 'video' : 'image', providerConfig)).replace(/^https?:\/\//, '');
+      } catch {}
+      const rawErrText = String(err?.message || '生成失败').trim();
+      if (upstreamHost && !rawErrText.includes(upstreamHost)) {
+        const errStatus = Number(err?.httpStatus || err?.status || 0);
+        const wrapped = new Error(`${rawErrText}（渠道：${upstreamHost}${errStatus > 0 ? ` · HTTP ${errStatus}` : ''}）`);
+        wrapped.code = err?.code;
+        wrapped.httpStatus = err?.httpStatus;
+        wrapped.aborted = err?.aborted;
+        throw wrapped;
       }
       throw err;
     } finally {

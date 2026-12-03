@@ -63,6 +63,36 @@ function createRemoteTaskService({
       return { ok: false, state: 'none', boardId, nodeId, node };
     }
 
+    if (mediaGen.isRemoteTaskExpired(remoteTask)) {
+      const errText = mediaGen.remoteTaskExpiredMessage(remoteTask);
+      const { board, node: savedNode } = commitNode(boardId, nodeId, {
+        status: 'error',
+        isBusy: false,
+        busyText: '',
+        busyPercent: null,
+        busyStage: '',
+        errorText: errText,
+        remoteTask: null,
+      });
+      emitProgress(emit, { status: 'error', isBusy: false, stage: 'expired', progress: null, message: errText });
+      return { ok: false, state: 'expired', boardId, nodeId, board, node: savedNode, error: errText, remoteTask: null };
+    }
+
+    if (mediaGen.isRemoteTaskProviderMismatch(remoteTask, providerConfig, remoteTask.kind)) {
+      const errText = '检测到渠道 / 模型已切换，旧上游任务已自动作废，正在按当前渠道重新提交。';
+      const { board, node: savedNode } = commitNode(boardId, nodeId, {
+        status: 'prompted',
+        isBusy: false,
+        busyText: '',
+        busyPercent: null,
+        busyStage: '',
+        errorText: '',
+        remoteTask: null,
+      });
+      emitProgress(emit, { status: 'prompted', isBusy: false, stage: 'stale', progress: null, message: errText });
+      return { ok: false, state: 'stale', boardId, nodeId, board, node: savedNode, error: errText, remoteTask: null };
+    }
+
     const res = await mediaGen.pollRemoteMediaTaskOnce({
       remoteTask,
       providerConfig,

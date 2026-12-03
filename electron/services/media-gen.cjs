@@ -611,20 +611,99 @@ function billedTimeoutError() {
 }
 
 const MEDIA_RESILIENCE_DEFAULTS = {
-  imageSyncTimeoutMs: 300000,
-  imageMaxSyncBudgetMs: 360000,
-  imageMaxAsyncBudgetMs: 480000,
+  imageSyncTimeoutMs: 1800000,
+  imageMaxSyncBudgetMs: 1800000,
+  imageMaxAsyncBudgetMs: 1800000,
   videoSubmitTimeoutMs: 90000,
-  videoMaxAsyncBudgetMs: 900000,
+  videoMaxAsyncBudgetMs: 7200000,
   pollHeaderTimeoutMs: 45000,
   downloadHeaderTimeoutMs: 60000,
   streamStallTimeoutMs: 45000,
   maxBodyTransferMs: 600000,
   maxTransientRetries: 3,
   retryDelaysMs: [4000, 8000, 15000],
-  maxPollTransientErrors: 10,
+  maxPollTransientErrors: 3,
   pollDelaysMs: { under60s: 3000, under180s: 5000, over180s: 8000 },
 };
+
+/** 老板口径：生图最多等 30 分钟，视频最多等 2 小时；超过即判定过期并清理 remoteTask。 */
+const MEDIA_TASK_TTL_MS = { image: 1800000, video: 7200000 };
+const MEDIA_TASK_TTL_LABEL = { image: '30 分钟', video: '2 小时' };
+
+function mediaTaskTtlMs(kind = 'image') {
+  return String(kind || '').toLowerCase() === 'video' ? MEDIA_TASK_TTL_MS.video : MEDIA_TASK_TTL_MS.image;
+}
+
+function mediaTaskTtlLabel(kind = 'image') {
+  return String(kind || '').toLowerCase() === 'video' ? MEDIA_TASK_TTL_LABEL.video : MEDIA_TASK_TTL_LABEL.image;
+}
+
+function isRemoteTaskExpired(task = {}, now = Date.now()) {
+  const submittedAt = Number(task && task.submittedAt) || 0;
+  if (!submittedAt) return false;
+  return now - submittedAt > mediaTaskTtlMs(task && task.kind);
+}
+
+function remoteTaskExpiredMessage(task = {}) {
+  const kind = String(task && task.kind || 'image').toLowerCase() === 'video' ? '视频' : '生图';
+  return `${kind}任务已超过最长等待上限（${mediaTaskTtlLabel(task && task.kind)}），已自动清理旧任务，请重新生成。`;
+}
+
+function originOfUrl(raw = '') {
+  const s = String(raw || '').trim();
+  if (!s) return '';
+  try { return new URL(s).origin; } catch { return s.replace(/\/+$/, ''); }
+}
+
+function providerBaseUrlFor(kind = 'image', providerConfig = {}) {
+  const cfg = providerConfig && typeof providerConfig === 'object' ? providerConfig : {};
+  return String(
+    String(kind).toLowerCase() === 'video'
+      ? (cfg.videoBaseUrl || cfg.baseUrl || '')
+      : (cfg.imageBaseUrl || cfg.baseUrl || ''),
+  ).trim();
+}
+
+function providerModelFor(kind = 'image', providerConfig = {}) {
+  const cfg = providerConfig && typeof providerConfig === 'object' ? providerConfig : {};
+  return String(
+    String(kind).toLowerCase() === 'video'
+      ? (cfg.videoModel || cfg.model || '')
+      : (cfg.imageModel || cfg.model || ''),
+  ).trim();
+}
+
+function providerIdFor(kind = 'image', providerConfig = {}) {
+  const cfg = providerConfig && typeof providerConfig === 'object' ? providerConfig : {};
+  return String(
+    String(kind).toLowerCase() === 'video'
+      ? (cfg.videoProviderId || cfg.providerId || '')
+      : (cfg.imageProviderId || cfg.providerId || ''),
+  ).trim();
+}
+
+/**
+ * 渠道 / 模型变更检测：pollUrl 的 origin、providerId、model 任一与当前绑定不一致，
+ * 旧 remoteTask 即作废，绝不继续续查旧渠道的僵尸任务。
+ */
+function isRemoteTaskProviderMismatch(task = {}, providerConfig = {}, kindOverride = '') {
+  if (!task || !String(task.taskId || '').trim()) return false;
+  const kind = String(kindOverride || task.kind || 'image').toLowerCase();
+  const baseUrl = providerBaseUrlFor(kind, providerConfig);
+  const nextOrigin = originOfUrl(baseUrl);
+  const taskOrigin = originOfUrl(task.pollUrl || (Array.isArray(task.pollUrls) ? task.pollUrls[0] : ''));
+  if (nextOrigin && taskOrigin && nextOrigin !== taskOrigin) return true;
+
+  const nextProviderId = providerIdFor(kind, providerConfig);
+  const taskProviderId = String(task.providerId || '').trim();
+  if (nextProviderId && taskProviderId && nextProviderId.toLowerCase() !== taskProviderId.toLowerCase()) return true;
+
+  const nextModel = providerModelFor(kind, providerConfig);
+  const taskModel = String(task.model || '').trim();
+  if (nextModel && taskModel && nextModel.toLowerCase() !== taskModel.toLowerCase()) return true;
+
+  return false;
+}
 
 function formatBytesCompact(bytes = 0) {
   const n = Math.max(0, Number(bytes) || 0);
@@ -3342,6 +3421,12 @@ async function pollRemoteMediaTaskOnce({
     return { state: 'failed', error };
   }
 
+  if (isRemoteTaskExpired(task)) {
+    const error = new Error(remoteTaskExpiredMessage(task));
+    error.code = 'REMOTE_TASK_EXPIRED';
+    return { state: 'expired', error };
+  }
+
   const { baseUrl, apiKey, customHeaders } = resolveRemoteProviderAuth(task, providerConfig);
   const headers = buildRemoteReadHeaders({ baseUrl, apiKey, customHeaders });
   const originBase = (() => {
@@ -3352,6 +3437,7 @@ async function pollRemoteMediaTaskOnce({
   const startedElapsed = Math.max(0, Math.floor((Date.now() - (Number(task.submittedAt) || Date.now())) / 1000));
   let sawUnsupported = 0;
   let lastError = null;
+  let lastErrorUrl = '';
 
   const emit = (prog = {}) => {
     if (typeof onProgress !== 'function') return;
@@ -3366,6 +3452,7 @@ async function pollRemoteMediaTaskOnce({
     } catch (err) {
       if (isAbortError(err, abortSignal)) throw createAbortError();
       lastError = err;
+      lastErrorUrl = url;
       continue;
     }
     if ([404, 405, 501].includes(res.status)) {
@@ -3374,12 +3461,19 @@ async function pollRemoteMediaTaskOnce({
     }
     if (!res.ok) {
       const errTxt = await readErrorBodyText(res, { apiKey, requestUrl: url });
-      if ([401, 402, 403].includes(res.status)) {
-        const error = new Error(`上游拒绝访问（HTTP ${res.status}）${errTxt ? `：${errTxt}` : ''}`);
+      if ([502, 503, 504].includes(res.status)) {
+        const error = new Error(`上游网关错误（HTTP ${res.status} · ${originOfUrl(url)}）${errTxt ? `：${errTxt}` : ''}`);
+        error.code = 'REMOTE_TASK_UPSTREAM_GATEWAY';
         error.httpStatus = res.status;
         return { state: 'failed', error };
       }
-      lastError = new Error(`上游状态查询失败（HTTP ${res.status}）${errTxt ? `：${errTxt}` : ''}`);
+      if ([401, 402, 403].includes(res.status)) {
+        const error = new Error(`上游拒绝访问（HTTP ${res.status} · ${originOfUrl(url)}）${errTxt ? `：${errTxt}` : ''}`);
+        error.httpStatus = res.status;
+        return { state: 'failed', error };
+      }
+      lastError = new Error(`上游状态查询失败（HTTP ${res.status} · ${originOfUrl(url)}）${errTxt ? `：${errTxt}` : ''}`);
+      lastErrorUrl = url;
       continue;
     }
 
@@ -3494,6 +3588,7 @@ async function pollRemoteMediaTaskOnce({
       progress,
       elapsedSec: Math.max(0, Math.floor((Date.now() - (Number(task.submittedAt) || Date.now())) / 1000)),
       lastCheckedAt: Date.now(),
+      consecutiveErrors: 0,
     });
     return { state: 'pending', remoteTask: nextTask };
   }
@@ -3504,14 +3599,22 @@ async function pollRemoteMediaTaskOnce({
     return { state: 'expired', error };
   }
   if (lastError) {
-    // 只读查询遇到网络波动时不判失败，保留凭证等待下一次低频续查。
+    const errCount = (Number(task.consecutiveErrors) || 0) + 1;
+    const origin = originOfUrl(lastErrorUrl || task.pollUrl || urls[0] || '');
+    const detail = String(lastError?.message || '网络错误').slice(0, 160);
+    if (errCount >= MEDIA_RESILIENCE_DEFAULTS.maxPollTransientErrors) {
+      const error = new Error(`查询上游状态连续失败 ${errCount} 次（${origin || '未知渠道'}）：${detail}`);
+      error.code = 'REMOTE_TASK_QUERY_FAILED';
+      return { state: 'failed', error };
+    }
     return {
       state: 'pending',
       remoteTask: normalizeRemoteTask({
         ...task,
         elapsedSec: Math.max(0, Math.floor((Date.now() - (Number(task.submittedAt) || Date.now())) / 1000)),
         lastCheckedAt: Date.now(),
-        lastQueryError: String(lastError?.message || '网络波动').slice(0, 200),
+        consecutiveErrors: errCount,
+        lastQueryError: `${origin ? origin + ' · ' : ''}${detail}`.slice(0, 240),
       }),
     };
   }
@@ -3690,6 +3793,13 @@ async function callVideoGeneration({
 
 module.exports = {
   MEDIA_RESILIENCE_DEFAULTS,
+  MEDIA_TASK_TTL_MS,
+  mediaTaskTtlMs,
+  mediaTaskTtlLabel,
+  isRemoteTaskExpired,
+  remoteTaskExpiredMessage,
+  isRemoteTaskProviderMismatch,
+  originOfUrl,
   classifyMediaFailure,
   buildVideoPollUrls,
   redactSecretText,

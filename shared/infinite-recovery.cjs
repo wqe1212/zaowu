@@ -5,6 +5,15 @@
  */
 
 const BUSY_STATUSES = new Set(['running', 'queued']);
+const MEDIA_TASK_TTL_MS = { image: 1800000, video: 7200000 };
+
+function remoteTaskTtlMs(kind = 'image') {
+  return String(kind || '').toLowerCase() === 'video' ? MEDIA_TASK_TTL_MS.video : MEDIA_TASK_TTL_MS.image;
+}
+
+function remoteTaskTtlLabel(kind = 'image') {
+  return String(kind || '').toLowerCase() === 'video' ? '2 小时' : '30 分钟';
+}
 
 function hasPendingRemoteTask(nodeData = {}) {
   const task = nodeData?.remoteTask;
@@ -29,13 +38,37 @@ function hasLiveRunToken(runTokenMap, boardId = 'default-board', nodeId = '', no
  * - 遗留 isBusy 但没有任何上游凭证：清掉僵尸转圈，恢复 prompted；
  * - 正常节点原样返回。
  */
-function reconcileRestoredNodeData(nodeData = {}) {
+function reconcileRestoredNodeData(nodeData = {}, { now = Date.now() } = {}) {
   const raw = (nodeData && typeof nodeData === 'object') ? { ...nodeData } : {};
+  const isRemotePending = String(raw.status || '') === 'remote_pending';
   const looksBusy = raw.isBusy === true || BUSY_STATUSES.has(String(raw.status || ''));
-  if (!looksBusy) {
+  if (!looksBusy && !isRemotePending) {
     return { changed: false, reason: '', data: raw };
   }
   if (hasPendingRemoteTask(raw)) {
+    const task = raw.remoteTask || {};
+    const submittedAt = Number(task.submittedAt) || 0;
+    const expired = submittedAt > 0 && (now - submittedAt) > remoteTaskTtlMs(task.kind);
+    if (expired) {
+      const kindLabel = String(task.kind || 'image').toLowerCase() === 'video' ? '视频' : '生图';
+      return {
+        changed: true,
+        reason: 'remote_expired',
+        data: {
+          ...raw,
+          status: 'error',
+          isBusy: false,
+          busyText: '',
+          busyPercent: null,
+          busyStage: '',
+          errorText: `${kindLabel}任务已超过最长等待上限（${remoteTaskTtlLabel(task.kind)}），已自动清理旧任务，请重新生成。`,
+          remoteTask: null,
+        },
+      };
+    }
+    if (isRemotePending && !looksBusy) {
+      return { changed: false, reason: '', data: raw };
+    }
     return {
       changed: true,
       reason: 'remote_pending',
@@ -65,17 +98,19 @@ function reconcileRestoredNodeData(nodeData = {}) {
   };
 }
 
-function reconcileRestoredBoard(board = {}) {
+function reconcileRestoredBoard(board = {}, opts = {}) {
   const nodes = Array.isArray(board?.nodes) ? board.nodes : [];
   let recoveredCount = 0;
   let zombieCount = 0;
+  let expiredCount = 0;
   let changed = false;
   const nextNodes = nodes.map((node) => {
     if (!node || typeof node !== 'object') return node;
-    const res = reconcileRestoredNodeData(node.data || {});
+    const res = reconcileRestoredNodeData(node.data || {}, opts);
     if (!res.changed) return node;
     changed = true;
     if (res.reason === 'remote_pending') recoveredCount += 1;
+    else if (res.reason === 'remote_expired') expiredCount += 1;
     else zombieCount += 1;
     return { ...node, data: res.data };
   });
@@ -83,6 +118,7 @@ function reconcileRestoredBoard(board = {}) {
     changed,
     recoveredCount,
     zombieCount,
+    expiredCount,
     board: changed ? { ...board, nodes: nextNodes } : board,
   };
 }
@@ -115,6 +151,8 @@ module.exports = {
   hasLiveRunToken,
   reconcileRestoredNodeData,
   reconcileRestoredBoard,
+  remoteTaskTtlMs,
+  remoteTaskTtlLabel,
   formatRemoteWaitDuration,
   shortRemoteTaskId,
 };

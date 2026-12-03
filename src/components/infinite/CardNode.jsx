@@ -626,63 +626,41 @@ export default function CanvasCardNode({ id, data, selected }) {
           const pct = typeof rt.progress === 'number' && Number.isFinite(rt.progress)
             ? Math.max(0, Math.min(100, Math.round(rt.progress)))
             : null;
-          const autoTrack = data.autoTrack !== false;
           const taskTail = shortRemoteTaskId(rt);
           return (
-            <div className="zw-inf-remote-box zw-msg-enter" role="status" aria-live="polite">
-              <div className="zw-inf-remote-head">
-                <ZwIcon name="calendar-clock" size={16} />
-                <b className="u-fs12">{isEn ? 'Still Queued / Rendering Upstream' : '上游仍在排队 / 渲染中'}</b>
+            <div className="u-h100 u-flex u-col u-ac u-jc u-g8 u-surf2 u-p12 u-tc">
+              <div className="u-flex u-ac u-jc u-g6">
+                <ZwIcon name="loader-circle" size={18} className="zw-spin" />
+                <span className="zw-inf-busy-stage">{isEn ? 'Processing' : '生成中'}</span>
+                {pct !== null && (
+                  <span className="zw-inf-busy-pct zw-mono zw-num">{pct}%</span>
+                )}
               </div>
-              <div className="zw-inf-remote-wait">
+              <div className="u-fs12 u-c2 zw-inf-busy-msg">
                 {isEn ? 'Waiting ' : '已等待 '}
                 <span className="zw-mono zw-num">{formatRemoteWaitDuration(elapsedSec, isEn)}</span>
+                {queuePos !== null && Number.isFinite(queuePos) && queuePos > 0
+                  ? (isEn ? ` · Queue #${queuePos}` : ` · 排队第 ${queuePos} 位`)
+                  : ''}
               </div>
-              {queuePos !== null && Number.isFinite(queuePos) && queuePos > 0 && (
-                <div className="zw-inf-remote-meta">
-                  {isEn ? 'Queue position: ' : '排队位次：第 '}{queuePos}{isEn ? '' : ' 位'}
-                </div>
-              )}
-              {pct !== null && (
-                <div className="zw-inf-remote-meta">
-                  {isEn ? 'Upstream progress: ' : '上游进度：'}{pct}%
-                </div>
-              )}
               {taskTail && (
-                <div className="zw-inf-remote-meta zw-mono">
-                  {isEn ? 'Task: ' : '任务号：'}…{taskTail}
-                </div>
+                <div className="u-fs10 u-c3 zw-mono">{isEn ? 'Task' : '任务'} …{taskTail}</div>
               )}
-              <div className="zw-inf-remote-actions nodrag">
+              <div className="u-flex u-g6 nodrag">
                 <button
                   type="button"
-                  className="zw-btn sm"
+                  className="zw-btn sm ghost"
                   onClick={(e) => { e.stopPropagation(); data.onRefreshRemoteTask?.(id); }}
                 >
-                  {isEn ? 'Refresh Now' : '立即刷新状态'}
-                </button>
-                <button
-                  type="button"
-                  className={`zw-btn sm${autoTrack ? ' pri' : ''}`}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    data.onPatchData?.(id, { autoTrack: !autoTrack });
-                  }}
-                >
-                  {isEn ? `Auto Track: ${autoTrack ? 'On' : 'Off'}` : `后台自动跟踪（${autoTrack ? '开' : '关'}）`}
+                  {isEn ? 'Refresh' : '刷新状态'}
                 </button>
                 <button
                   type="button"
                   className="zw-btn sm ghost"
                   onClick={(e) => { e.stopPropagation(); data.onAbandonRemoteTask?.(id); }}
                 >
-                  {isEn ? 'Cancel / Abandon' : '取消 / 放弃任务'}
+                  {isEn ? 'Cancel' : '取消'}
                 </button>
-              </div>
-              <div className="zw-inf-remote-note">
-                {isEn
-                  ? 'No duplicate charge: reopening the app resumes tracking the same upstream task.'
-                  : '不会重复扣费：重启软件后会自动继续跟踪同一个上游任务。'}
               </div>
             </div>
           );

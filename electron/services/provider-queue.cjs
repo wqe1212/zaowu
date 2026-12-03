@@ -80,6 +80,23 @@ function shouldQueueRemoteVideo({ route = '', forceLocal = false, providerConfig
   return false;
 }
 
+/** 只有本机 / 内网 / 隧道 / 裸 IP / ComfyUI 端口才使用本地串行队列；公网 OpenAI 兼容站直接并发。 */
+function isLocalGatewayBaseUrl(baseUrl = '') {
+  const host = parseHostname(baseUrl);
+  if (!host) return false;
+  const port = parsePort(baseUrl);
+  const literalIp = /^\d{1,3}(\.\d{1,3}){3}$/.test(host);
+  return isLocalOrTunnelBaseUrl(baseUrl) || literalIp || port === '7860' || port === '8188';
+}
+
+function shouldQueueProviderRequest({ kind = 'image', providerConfig = {}, forceLocal = false } = {}) {
+  if (forceLocal) return false;
+  const cfg = providerConfig && typeof providerConfig === 'object' ? providerConfig : {};
+  if (Number(cfg.maxConcurrency) === 1) return true;
+  const target = resolveProviderEndpoint({ kind, providerConfig: cfg });
+  return isLocalGatewayBaseUrl(target.baseUrl);
+}
+
 function resolveProviderEndpoint({ kind = 'image', providerConfig = {}, env = process.env } = {}) {
   const cfg = providerConfig && typeof providerConfig === 'object' ? providerConfig : {};
   const isVideo = String(kind) === 'video';
@@ -224,6 +241,8 @@ const providerQueue = createProviderQueue();
 
 module.exports = {
   isLocalOrTunnelBaseUrl,
+  isLocalGatewayBaseUrl,
+  shouldQueueProviderRequest,
   normalizeProviderKey,
   resolveProviderMaxConcurrency,
   resolveProviderEndpoint,
