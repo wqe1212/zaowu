@@ -5,15 +5,20 @@
 **Hand the workflow to ZaoWu. Keep the time for ideas.**  
 Desktop multi-agent studio for image and video creation, with plain-text workflow files and human review loops.
 
-**v0.0.04** · Windows x64 · Apache-2.0
+**v0.0.05** · Windows x64 · Apache-2.0
 
-[**Download v0.0.04 (Setup / Portable)**](https://github.com/wqe1212/zaowu/releases/tag/v0.0.04) · [简体中文](./README.md) · [Brand Philosophy](./docs/BRAND-PHILOSOPHY.md) · [User Manual (ZH)](./docs/user-manual.md)
+[**Download v0.0.05 (Setup / Portable)**](https://github.com/wqe1212/zaowu/releases/tag/v0.0.05) · [简体中文](./README.md) · [Brand Philosophy](./docs/BRAND-PHILOSOPHY.md) · [User Manual (ZH)](./docs/user-manual.md) · [Changelog](./CHANGELOG.md)
+
+> **What makes ZaoWu different: plain-text expert workflows with human review loops.**  
+> You define the SOP in readable, editable, versionable plain text—who delivers what, which step needs a human sign-off, and which node a rejection returns to. Then multiple models, the infinite canvas, and local FFmpeg rendering run along the same deterministic pipeline. It is not a black-box slot machine, and it does not make you learn a node graph first.
 
 ![ZaoWu workflow demo (recorded on v0.0.03)](./docs/assets/zaowu-v0.0.03-readme-demo.gif)
 
 </div>
 
 > **First run**: If SmartScreen prompts, click "More info → Run anyway"; or build from source. ZaoWu is local-first and BYOK—no bundled cloud credits. Connect OpenAI-compatible APIs, Anthropic, Gemini, Alibaba DashScope, or local Ollama, and render 1080p locally via FFmpeg.
+
+> **v0.0.05 fixes**: Image jobs time out after 30 minutes and video jobs after 2 hours, then close into a clear retryable failure; public OpenAI-compatible endpoints no longer fall into a local serial queue; changing provider, host, or model invalidates the old remote task; after 502/503/504 or exhausted retries, the error names the provider host, HTTP status, and upstream message; the waiting card is now just spinner + elapsed time + cancel/refresh.
 
 > **Early testing**: [Report a bug](https://github.com/wqe1212/zaowu/issues/new?template=01-bug-report.yml) · [Share UX feedback](https://github.com/wqe1212/zaowu/issues/new?template=02-ux-feedback.yml) · [Discussion #1](https://github.com/wqe1212/zaowu/discussions/1) · [Provider test call #3](https://github.com/wqe1212/zaowu/issues/3)
 
@@ -149,7 +154,7 @@ git clone https://github.com/wqe1212/zaowu.git
 cd zaowu
 
 npm install
-npm test        # Run all 271 automated tests, including billing-safety, security & design gates
+npm test        # Run all 277 automated tests, including billing-safety, security & design gates
 npm run dev     # Launch Vite renderer + Electron desktop window
 ```
 
@@ -207,7 +212,7 @@ zaowu/
 ├─ src/                       # React 19 desktop studio, dual canvases, 3D stage & 12-page settings
 ├─ workflows/                 # 8 built-in plain-text .sop.json workflows
 ├─ zaowu-server/              # Optional self-hosted team sync server (Node.js / Docker)
-├─ test/                      # 271 automated node:test cases covering security, design gates & runtime
+├─ test/                      # 277 automated node:test cases covering security, design gates & runtime
 ├─ scripts/                   # Dev launcher, post-pack hooks & desktop smoke tests
 ├─ AGENTS.md                  # Global product philosophy & engineering standards for AI agents
 ├─ GEMINI.md                  # Primary workspace rules auto-loaded by Antigravity / Gemini

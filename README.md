@@ -5,15 +5,20 @@
 **把流程交还造物，把时间还给创意。**  
 *Desktop multi-agent studio for image and video creation, with plain-text workflow files and human review loops.*
 
-**v0.0.04** · Windows x64 · Apache-2.0
+**v0.0.05** · Windows x64 · Apache-2.0
 
-[**下载 v0.0.04（Setup / Portable）**](https://github.com/wqe1212/zaowu/releases/tag/v0.0.04) · [English](./README.en.md) · [产品哲学](./docs/product-philosophy.md) · [用户手册](./docs/user-manual.md)
+[**下载 v0.0.05（Setup / Portable）**](https://github.com/wqe1212/zaowu/releases/tag/v0.0.05) · [English](./README.en.md) · [产品哲学](./docs/product-philosophy.md) · [用户手册](./docs/user-manual.md) · [更新日志](./CHANGELOG.md)
+
+> **核心差异化：专家工作流编排（Plain-text Expert Workflows + Human Review Loops）。**  
+> 先把人类专家能读懂、能直接改、能版本管理的明文 SOP 定清楚——每个岗位交付什么、哪一步必须人工审核、驳回后回到哪一节点；再让多模型、无限画布与本地 FFmpeg 导出沿同一条确定性产线执行。不是黑盒抽卡，也不是先学一遍节点连线。
 
 ![造物 ZaoWu 核心工作流演示（v0.0.03 录制）](./docs/assets/zaowu-v0.0.03-readme-demo.gif)
 
 </div>
 
 > **首次运行**：SmartScreen 提示时点「更多信息 → 仍要运行」；也可克隆源码本地构建。造物为本地优先、BYOK，不附带云端算力，支持 OpenAI 兼容接口 / Anthropic / Gemini / 阿里云百炼 / 本地 Ollama，内置 FFmpeg 直出 1080P。
+
+> **v0.0.05 修复摘要**：生图最长等待 30 分钟、视频 2 小时，超时自动清理为可重试的失败态并写明原因；公网 OpenAI 兼容站不再走本地串行假排队；切换渠道、域名或模型时旧远程任务自动作废；502/503/504 与断线重试耗尽后直接给出渠道域名、HTTP 状态与上游原话；等待卡片收敛为「转圈 + 已耗时 + 取消 / 刷新」。
 
 > **早鸟捉虫**：[报 Bug](https://github.com/wqe1212/zaowu/issues/new?template=01-bug-report.yml) · [提体验建议](https://github.com/wqe1212/zaowu/issues/new?template=02-ux-feedback.yml) · [讨论区 #1](https://github.com/wqe1212/zaowu/discussions/1) · [兼容性实测 #3](https://github.com/wqe1212/zaowu/issues/3)
 
@@ -149,7 +154,7 @@ git clone https://github.com/wqe1212/zaowu.git
 cd zaowu
 
 npm install
-npm test        # 运行全量自动化单元测试（271 项用例，含安全、计费幂等与设计门禁）
+npm test        # 运行全量自动化单元测试（277 项用例，含安全、计费幂等与设计门禁）
 npm run dev     # 启动 Vite 渲染层 + Electron 桌面端开发窗口
 ```
 
@@ -208,7 +213,7 @@ zaowu/
 ├─ src/                       # React 19 前端工作台、双画布、3D 导演台与 12 页设置中心
 ├─ workflows/                 # 8 套明文开源 .sop.json 工作流模板
 ├─ zaowu-server/              # 企业私有协同服务端（Node.js + Docker Compose）
-├─ test/                      # 全量 Node 原生单元测试与安全/设计门禁套件（271 项用例）
+├─ test/                      # 全量 Node 原生单元测试与安全/设计门禁套件（277 项用例）
 ├─ scripts/                   # 开发启动、打包后处理与桌面冒烟脚本
 ├─ AGENTS.md                  # 面向 AI 协作开发的全局哲学与工程准则
 ├─ GEMINI.md                  # 面向 Antigravity / Gemini 的项目最高准绳
