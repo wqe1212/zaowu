@@ -22,6 +22,15 @@ const ttsEngine = require('./tts-engine.cjs');
 const ffmpegComposer = require('./ffmpeg-composer.cjs');
 const bgmSynth = require('./bgm-synth.cjs');
 const mediaCapabilities = require('../../shared/media-capabilities.cjs');
+const {
+  DEFAULT_AUDIO_MODE,
+  normalizeAudioMode,
+  normalizeVoiceCast,
+  normalizeVoiceCastEntry,
+  applyVoiceCastToShots,
+  resolveVoiceForShot,
+  voiceCastRoleKey,
+} = require('../../shared/voice-cast.cjs');
 const { TOOL_CATEGORY_LABELS, getToolDisplayLabel } = require('../../shared/agent-tool-labels.cjs');
 
 const VALID_IMAGE_PURPOSES = new Set(['style_option', 'storyboard', 'poster', 'probe']);
@@ -332,6 +341,8 @@ function classifyToolRisk(toolName, args = {}, context = {}) {
     'infinite_read_node_result',
     'get_workflow_run_status',
     'read_workflow_run_outputs',
+    'tts_list_cast',
+    'tts_upsert_cast_voice',
   ].includes(toolName)) {
     return { level: 'safe', reason: '纯只读读取、运行状态监控、规划拆解、交互确认或受管 SOP 表单保存，无高危磁盘风险' };
   }
@@ -383,6 +394,15 @@ function classifyToolRisk(toolName, args = {}, context = {}) {
     || toolName === 'compose_final_video_from_assets'
   ) {
     return { level: 'safe', reason: '纯本机 Chromium + FFmpeg + 音频合成引擎本地渲染封装，不消耗外部付费额度' };
+  }
+  if (toolName === 'tts_preview_voice' || toolName === 'tts_synthesize_shot') {
+    const protocol = String(context.providerConfig?.ttsProtocol || '').trim().toLowerCase();
+    const ttsModel = String(context.providerConfig?.ttsModel || '').trim().toLowerCase();
+    const explicitFree = protocol === 'edge_tts_free'
+      || (!protocol && (ttsModel === 'edge-tts-free' || ttsModel === 'windows-tts-native' || !ttsModel));
+    return explicitFree
+      ? { level: 'safe', reason: '使用显式免费 Edge TTS 或本机 Windows 语音合成，不消耗外部付费额度' }
+      : { level: 'elevated', reason: '将调用用户已配置的 BYOK TTS 服务商合成语音，可能产生外部接口费用' };
   }
   if (toolName === 'generate_media' || toolName === 'generate_media_with_member') {
     const kind = args.kind === 'video' ? 'video' : 'image';
@@ -1331,6 +1351,95 @@ const AGENT_TOOLS_SCHEMA = [
       required: ['shots'],
     },
   },
+  {
+    name: 'tts_list_cast',
+    description: '读取项目或无限画布的角色音色表 voiceCast 与音频模式 audioMode，供 Agent 在配音前核对每个角色的声线绑定',
+    parameters: {
+      type: 'object',
+      properties: {
+        projectId: { type: 'string', description: '项目 ID（可选，缺省时按 sessionId / boardId 反查）' },
+        boardId: { type: 'string', description: '无限画布 ID（可选，项目无音色表时回退读取画布音色表）' },
+        sessionId: { type: 'string', description: '当前会话 ID（可选，用于反查所属项目）' },
+      },
+    },
+  },
+  {
+    name: 'tts_upsert_cast_voice',
+    description: '新增或更新角色音色绑定：按 roleName 或 id 命中已有角色，写入项目/画布 voiceCast，可同时设置 audioMode',
+    parameters: {
+      type: 'object',
+      properties: {
+        projectId: { type: 'string' },
+        boardId: { type: 'string' },
+        id: { type: 'string', description: '已有角色音色项 ID（可选）' },
+        roleName: { type: 'string', description: '角色名，如 旁白 / 男主 / 女主 / 反派' },
+        providerId: { type: 'string', description: 'TTS 服务商 ID（可选，记录角色绑定来源）' },
+        modelId: { type: 'string', description: 'TTS 模型 ID（可选）' },
+        voiceId: { type: 'string', description: '音色 ID / reference_id / voice_id' },
+        speed: { type: 'number', description: '语速，0.5~2，默认 1' },
+        emotion: { type: 'string', description: '情绪（MiniMax 等协议支持）' },
+        sampleText: { type: 'string', description: '试听样音文本（可选）' },
+        notes: { type: 'string', description: '角色声线备注（可选）' },
+        audioMode: { type: 'string', enum: ['tts_override', 'keep_native', 'mix_native_bgm'], description: '可选，同时更新项目/画布音频策略' },
+      },
+      required: ['roleName', 'voiceId'],
+    },
+  },
+  {
+    name: 'tts_preview_voice',
+    description: '用当前绑定 TTS 服务商为指定角色生成短试听音频，返回真实音频路径、时长与引擎信息，供创作者试听拍板',
+    parameters: {
+      type: 'object',
+      properties: {
+        projectId: { type: 'string' },
+        boardId: { type: 'string' },
+        roleName: { type: 'string', description: '角色名（从 voiceCast 自动取音色与语速）' },
+        voiceId: { type: 'string', description: '直接指定音色 ID（可选，优先级高于角色表）' },
+        providerId: { type: 'string' },
+        modelId: { type: 'string' },
+        speed: { type: 'number' },
+        emotion: { type: 'string' },
+        text: { type: 'string', description: '试听文本（缺省用角色 sampleText 或内置短句）' },
+        fileName: { type: 'string', description: '可选输出文件名' },
+      },
+    },
+  },
+  {
+    name: 'tts_synthesize_shot',
+    description: '按镜头批量合成配音：自动按 speaker / roleName 命中角色音色表并锁定声线，输出每镜音频路径、时长与引擎信息',
+    parameters: {
+      type: 'object',
+      properties: {
+        projectId: { type: 'string' },
+        boardId: { type: 'string' },
+        audioMode: { type: 'string', enum: ['tts_override', 'keep_native', 'mix_native_bgm'] },
+        voiceCast: {
+          type: 'array',
+          description: '可选，直接传入角色音色表覆盖项目/画布配置',
+          items: { type: 'object' },
+        },
+        shots: {
+          type: 'array',
+          description: '分镜口播列表',
+          items: {
+            type: 'object',
+            properties: {
+              shotNo: { type: 'number' },
+              narration: { type: 'string' },
+              subtitle: { type: 'string' },
+              speaker: { type: 'string' },
+              roleName: { type: 'string' },
+              voice: { type: 'string' },
+              speechRate: { type: 'string' },
+              durationSec: { type: 'number' },
+              emotion: { type: 'string' },
+            },
+          },
+        },
+      },
+      required: ['shots'],
+    },
+  },
 ];
 
 const REGISTERED_TOOL_NAMES = new Set(AGENT_TOOLS_SCHEMA.map((t) => t.name));
@@ -1677,6 +1786,10 @@ function summarizeToolIntent(toolName, args = {}) {
     synthesize_procedural_bgm: `合成程序化多轨卡点 BGM（${args.style || 'cyber_pop'} · ${args.durationSec || 15}s）`,
     capture_app_screen_recording: `录制${args.target === 'url' ? args.url : `造物界面(${args.viewTarget || 'current'})`}并合成 1080P 镜头 (${args.durationSec || 5}s)`,
     compose_final_video_from_assets: `合成 1080P 成片：${args.fileName || args.projectTitle || 'final_1080p.mp4'}`,
+    tts_list_cast: `读取角色音色表${args.projectId ? `（项目 ${args.projectId}）` : (args.boardId ? `（画布 ${args.boardId}）` : '')}`,
+    tts_upsert_cast_voice: `绑定角色音色：${args.roleName || args.id || '新角色'}`,
+    tts_preview_voice: `试听角色音色：${args.roleName || args.voiceId || '默认音色'}`,
+    tts_synthesize_shot: `按角色音色表合成 ${Array.isArray(args.shots) ? args.shots.length : 0} 镜配音`,
   };
   return map[toolName] || `执行工具 ${toolName}`;
 }
@@ -2111,6 +2224,7 @@ function createAgentToolExecutor({
             workerLlm: liveCfg.workerLlmModel || liveCfg.llmModel || '',
             image: liveCfg.imageModel || '',
             video: liveCfg.videoModel || '',
+            tts: liveCfg.ttsModel || liveCfg.ttsProtocol || '',
           },
           inputs,
         },
@@ -2613,29 +2727,82 @@ function createAgentToolExecutor({
         });
       }
 
-      // 彻底去强制 TTS：仅当显式 audioMode==='narration' 时（或未指定 audioMode 但存在口播台词且未传入 bgmPath）才按需静默合成语音
-      const requestedMode = String(args.audioMode || '').trim().toLowerCase();
+      // 支持 BYOK TTS 服务商、项目角色音色表 voiceCast 与 keep_native/mix_native_bgm/tts_override
+      let castCtx = { voiceCast: [], audioMode: '' };
+      if (commandBus && typeof commandBus.dispatch === 'function') {
+        try {
+          let projId = String(args.projectId || '').trim();
+          const bId = String(args.boardId || '').trim();
+          let projObj = null;
+          let boardObj = null;
+          if (bId) {
+            const bEnv = await commandBus.dispatch('infinite.listBoards', { boardId: bId }, { source: 'agent', sessionId });
+            boardObj = bEnv?.data?.activeBoard || null;
+          }
+          const pListEnv = await commandBus.dispatch('project.list', {}, { source: 'agent', sessionId });
+          const pList = Array.isArray(pListEnv?.data) ? pListEnv.data : [];
+          if (!projId && bId) {
+            projId = pList.find((p) => Array.isArray(p.boardIds) && p.boardIds.includes(bId))?.id || '';
+          }
+          if (!projId && sessionId) {
+            projId = pList.find((p) => Array.isArray(p.sessionIds) && p.sessionIds.includes(String(sessionId)))?.id || '';
+          }
+          if (projId) {
+            const pEnv = await commandBus.dispatch('project.get', { projectId: projId }, { source: 'agent', sessionId });
+            projObj = pEnv?.data || null;
+          }
+          const pCast = normalizeVoiceCast(projObj?.voiceCast);
+          const bCast = normalizeVoiceCast(boardObj?.voiceCast);
+          castCtx = {
+            voiceCast: pCast.length > 0 ? pCast : bCast,
+            audioMode: String(projObj?.audioMode || boardObj?.audioMode || '').trim().toLowerCase(),
+          };
+        } catch {}
+      }
+      const activeCastList = Array.isArray(args.voiceCast) ? normalizeVoiceCast(args.voiceCast) : castCtx.voiceCast;
+      const castAppliedShots = activeCastList.length > 0
+        ? applyVoiceCastToShots(normShots, activeCastList)
+        : normShots;
+
+      const rawReqMode = String(args.audioMode || '').trim().toLowerCase();
+      const inheritedMode = (!rawReqMode && (castCtx.audioMode === 'keep_native' || castCtx.audioMode === 'mix_native_bgm'))
+        ? castCtx.audioMode
+        : '';
+      const requestedMode = rawReqMode || inheritedMode;
       const shouldRunTts = requestedMode === 'narration'
+        || requestedMode === 'tts_override'
         || (!requestedMode && hasAnyNarration && !resolvedBgmPath && args.addTechBgm === undefined);
 
       if (shouldRunTts) {
-        onProgress?.({ stage: 'tts', progressText: `合成旁白配音轨 (0/${normShots.length})…`, progressPercent: 18 });
-        for (let i = 0; i < normShots.length; i++) {
+        const liveTtsBase = getProviderConfig();
+        const effectiveTtsBase = (liveTtsBase && typeof liveTtsBase === 'object' && Object.keys(liveTtsBase).length > 0)
+          ? { ...liveTtsBase }
+          : { ...(providerConfig || {}) };
+        if (args.voice && !effectiveTtsBase.ttsVoiceId) {
+          effectiveTtsBase.voice = voiceName;
+        }
+        onProgress?.({ stage: 'tts', progressText: `合成角色配音轨 (0/${castAppliedShots.length})…`, progressPercent: 18 });
+        for (let i = 0; i < castAppliedShots.length; i++) {
+          const shotForTts = castAppliedShots[i];
+          const shotCfg = shotForTts?.ttsModel
+            ? { ...effectiveTtsBase, ttsModel: shotForTts.ttsModel }
+            : effectiveTtsBase;
           const track = await ttsEngine.synthesizeShotAudio({
-            shot: normShots[i],
+            shot: shotForTts,
             index: i,
             outDir: path.join(composeWorkDir, 'audio'),
-            providerConfig: { ttsModel: 'edge-tts-free', voice: voiceName },
+            providerConfig: shotCfg,
             ffmpegPath: ffmpegInfo.ffmpegPath,
             ffprobePath: ffmpegInfo.ffprobePath,
+            fetchImpl,
           });
           voiceTracks.push(track);
-          const ttsPct = Math.min(34, 18 + Math.round(((i + 1) / normShots.length) * 16));
-          onProgress?.({ stage: 'tts', progressText: `合成旁白配音轨 (${i + 1}/${normShots.length})…`, progressPercent: ttsPct });
+          const ttsPct = Math.min(34, 18 + Math.round(((i + 1) / castAppliedShots.length) * 16));
+          onProgress?.({ stage: 'tts', progressText: `合成角色配音轨 (${i + 1}/${castAppliedShots.length})…`, progressPercent: ttsPct });
         }
       }
 
-      const effectiveAudioMode = requestedMode === 'bgm_only' || requestedMode === 'video_native' || requestedMode === 'narration'
+      const effectiveAudioMode = ['bgm_only', 'video_native', 'narration', 'tts_override', 'keep_native', 'mix_native_bgm'].includes(requestedMode)
         ? requestedMode
         : (shouldRunTts ? 'narration' : (resolvedBgmPath || args.addTechBgm !== false ? 'bgm_only' : 'video_native'));
 
@@ -2643,7 +2810,7 @@ function createAgentToolExecutor({
         ffmpegPath: ffmpegInfo.ffmpegPath,
         ffprobePath: ffmpegInfo.ffprobePath || '',
         projectTitle: args.projectTitle || '造物 ZaoWu 成片',
-        shots: normShots,
+        shots: castAppliedShots,
         visualFrames,
         voiceTracks,
         outDir: composeWorkDir,
@@ -2654,7 +2821,7 @@ function createAgentToolExecutor({
         bgmPath: resolvedBgmPath,
         bgmVolume: args.bgmVolume,
         onProgress,
-        burnSubtitles: args.burnSubtitles === undefined ? (effectiveAudioMode === 'narration') : Boolean(args.burnSubtitles),
+        burnSubtitles: args.burnSubtitles === undefined ? (effectiveAudioMode === 'narration' || effectiveAudioMode === 'tts_override') : Boolean(args.burnSubtitles),
         addTechBgm: effectiveAudioMode === 'bgm_only'
           ? (resolvedBgmPath ? false : (args.addTechBgm !== false))
           : Boolean(args.addTechBgm),
@@ -2824,6 +2991,292 @@ function createAgentToolExecutor({
         toolName,
       });
     };
+
+    const loadTtsCastContext = async (rawArgs = {}) => {
+      const bus = requireBus('tts');
+      const ctxOut = {
+        project: null,
+        board: null,
+        projectId: '',
+        boardId: '',
+        projectCast: [],
+        boardCast: [],
+        voiceCast: [],
+        audioMode: DEFAULT_AUDIO_MODE,
+        source: 'none',
+      };
+      let projectId = String(rawArgs.projectId || '').trim();
+      const boardId = String(rawArgs.boardId || '').trim();
+      let projectList = [];
+      const fetchProjects = async () => {
+        const env = await bus.dispatch('project.list', {}, { source: 'agent', sessionId });
+        projectList = Array.isArray(env?.data) ? env.data : [];
+        return projectList;
+      };
+
+      if (boardId) {
+        const env = await bus.dispatch('infinite.listBoards', { boardId }, { source: 'agent', sessionId });
+        ctxOut.board = env?.data?.activeBoard || null;
+        if (!projectId) {
+          await fetchProjects();
+          const linked = projectList.find((p) => Array.isArray(p.boardIds) && p.boardIds.includes(boardId));
+          if (linked) projectId = linked.id;
+        }
+      }
+      if (!projectId && rawArgs.sessionId) {
+        if (projectList.length === 0) await fetchProjects();
+        const sessProject = projectList.find((p) => Array.isArray(p.sessionIds) && p.sessionIds.includes(String(rawArgs.sessionId)));
+        if (sessProject) projectId = sessProject.id;
+      }
+      if (projectId) {
+        const env = await bus.dispatch('project.get', { projectId }, { source: 'agent', sessionId });
+        ctxOut.project = env?.data || null;
+      }
+      ctxOut.projectId = ctxOut.project?.id || projectId;
+      ctxOut.boardId = ctxOut.board?.id || boardId;
+      ctxOut.projectCast = normalizeVoiceCast(ctxOut.project?.voiceCast);
+      ctxOut.boardCast = normalizeVoiceCast(ctxOut.board?.voiceCast);
+      ctxOut.voiceCast = ctxOut.projectCast.length ? ctxOut.projectCast : ctxOut.boardCast;
+      ctxOut.audioMode = normalizeAudioMode(ctxOut.project?.audioMode || ctxOut.board?.audioMode || DEFAULT_AUDIO_MODE);
+      ctxOut.source = ctxOut.projectCast.length ? 'project' : (ctxOut.boardCast.length ? 'board' : 'none');
+      return ctxOut;
+    };
+
+    const upsertCastList = (list, entry, args = {}) => {
+      const out = (Array.isArray(list) ? list : []).map((x) => ({ ...x }));
+      let idx = -1;
+      if (args.id) idx = out.findIndex((x) => x.id === args.id);
+      if (idx < 0) {
+        idx = out.findIndex((x) => voiceCastRoleKey(x.roleName) === voiceCastRoleKey(entry.roleName));
+      }
+      if (idx >= 0) {
+        out[idx] = { ...out[idx], ...entry, id: out[idx].id || entry.id };
+      } else {
+        out.push(entry);
+      }
+      return normalizeVoiceCast(out);
+    };
+
+    const ttsOutputDir = (sub = '') => path.join(
+      outDir,
+      'tts',
+      sub || 'shots',
+      `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+    );
+
+    const safePreviewName = (raw) => {
+      const s = String(raw || '').trim().replace(/[^a-zA-Z0-9\u4e00-\u9fff_-]+/g, '_').slice(0, 40);
+      return s || 'voice';
+    };
+
+    const resolveLiveTtsProviderConfig = (args = {}) => {
+      const fromGetter = getProviderConfig();
+      const base = fromGetter && typeof fromGetter === 'object' && Object.keys(fromGetter).length > 0
+        ? fromGetter
+        : (providerConfig || {});
+      const live = { ...(base && typeof base === 'object' ? base : {}) };
+      if (args.modelId) live.ttsModel = String(args.modelId).trim();
+      if (args.providerId) live.ttsProviderId = String(args.providerId).trim();
+      return live;
+    };
+
+    if (toolName === 'tts_list_cast') {
+      const ctx = await loadTtsCastContext({ ...args, sessionId });
+      return {
+        summary: ctx.voiceCast.length > 0
+          ? `已读取 ${ctx.voiceCast.length} 个角色音色（来源：${ctx.source === 'project' ? '项目' : '画布'}，audioMode=${ctx.audioMode}）`
+          : `当前项目/画布尚未配置角色音色表（audioMode=${ctx.audioMode}）`,
+        data: {
+          ok: true,
+          projectId: ctx.projectId,
+          boardId: ctx.boardId,
+          source: ctx.source,
+          audioMode: ctx.audioMode,
+          voiceCast: ctx.voiceCast,
+          projectVoiceCast: ctx.projectCast,
+          boardVoiceCast: ctx.boardCast,
+          audioModes: ['tts_override', 'keep_native', 'mix_native_bgm'],
+          instruction: '可用 tts_upsert_cast_voice 为旁白/男主/女主/反派等角色绑定音色，再用 tts_preview_voice 试听。',
+        },
+      };
+    }
+
+    if (toolName === 'tts_upsert_cast_voice') {
+      const roleName = String(args.roleName || '').trim();
+      const voiceId = String(args.voiceId || '').trim();
+      if (!roleName) throw new Error('tts_upsert_cast_voice 需要 roleName（角色名）。');
+      if (!voiceId) throw new Error('tts_upsert_cast_voice 需要 voiceId（TTS 音色 ID / reference_id / voice_id）。');
+      const ctx = await loadTtsCastContext({ ...args, sessionId });
+      if (!ctx.projectId && !ctx.boardId) {
+        throw new Error('未找到可写入的项目或无限画布，请先指定 projectId / boardId。');
+      }
+      const entry = normalizeVoiceCastEntry({
+        id: args.id,
+        roleName,
+        providerId: args.providerId,
+        modelId: args.modelId,
+        voiceId,
+        speed: args.speed,
+        emotion: args.emotion,
+        sampleText: args.sampleText,
+        notes: args.notes,
+      }, 0);
+      if (!entry) throw new Error('角色音色数据无效，请检查 roleName 与 voiceId。');
+      const baseList = ctx.projectId ? ctx.projectCast : ctx.boardCast;
+      const nextList = upsertCastList(baseList, entry, args);
+      const nextBoardList = ctx.boardId ? upsertCastList(ctx.boardCast, entry, args) : [];
+      const audioMode = args.audioMode !== undefined ? normalizeAudioMode(args.audioMode) : ctx.audioMode;
+      const written = [];
+      if (ctx.projectId) {
+        await requireBus('tts_upsert_cast_voice').dispatch('project.update', {
+          projectId: ctx.projectId,
+          patch: { voiceCast: nextList, audioMode },
+        }, { source: 'agent', sessionId });
+        written.push('project');
+      }
+      if (ctx.boardId && (args.boardId || !ctx.projectId)) {
+        await requireBus('tts_upsert_cast_voice').dispatch('infinite.updateBoardMeta', {
+          boardId: ctx.boardId,
+          patch: { voiceCast: nextBoardList, audioMode },
+        }, { source: 'agent', sessionId });
+        written.push('board');
+      }
+      return {
+        summary: `已绑定角色「${entry.roleName}」音色（${entry.voiceId}，语速 ${entry.speed}），写入 ${written.map((x) => (x === 'project' ? '项目' : '画布')).join(' + ')}`,
+        data: {
+          ok: true,
+          projectId: ctx.projectId,
+          boardId: ctx.boardId,
+          source: ctx.projectId ? 'project' : 'board',
+          audioMode,
+          written,
+          voiceCast: nextList,
+          updated: entry,
+          instruction: '建议调用 tts_preview_voice 试听该角色，确认后再批量 tts_synthesize_shot。',
+        },
+      };
+    }
+
+    if (toolName === 'tts_preview_voice') {
+      const ctx = await loadTtsCastContext({ ...args, sessionId });
+      const roleName = String(args.roleName || '').trim();
+      const resolved = roleName
+        ? resolveVoiceForShot({ speaker: roleName }, ctx.voiceCast, {
+          voiceId: String(args.voiceId || '').trim(),
+          speed: args.speed,
+        })
+        : {
+          matched: false,
+          voiceId: String(args.voiceId || '').trim(),
+          speed: args.speed !== undefined ? args.speed : 1,
+          emotion: '',
+          roleName,
+        };
+      const liveCfg = resolveLiveTtsProviderConfig(args);
+      const cacheHit = roleName
+        ? ctx.voiceCast.find((x) => voiceCastRoleKey(x.roleName) === voiceCastRoleKey(roleName))
+        : null;
+      const voiceId = String(args.voiceId || resolved.voiceId || '').trim();
+      const previewText = String(args.text || cacheHit?.sampleText || '').trim()
+        || `你好，我是${roleName || '角色'}，这是造物为本次项目锁定的角色声线试听。`;
+      const speed = args.speed !== undefined ? args.speed : (resolved.matched ? resolved.speed : undefined);
+      const emotion = String(args.emotion || resolved.emotion || cacheHit?.emotion || '').trim();
+      const previewDir = ttsOutputDir('preview');
+      const track = await ttsEngine.synthesizeShotAudio({
+        shot: {
+          shotNo: 1,
+          narration: previewText,
+          durationSec: 4,
+          voice: voiceId,
+          voiceCastSpeed: speed,
+          emotion,
+        },
+        index: 0,
+        outDir: previewDir,
+        providerConfig: liveCfg,
+        ffmpegPath: ffmpegInfo?.ffmpegPath || '',
+        ffprobePath: ffmpegInfo?.ffprobePath || '',
+        abortSignal,
+        fetchImpl,
+      });
+      const fileName = String(args.fileName || '').trim()
+        ? `${safePreviewName(String(args.fileName).replace(/\.(mp3|wav)$/i, ''))}${path.extname(track.audioPath) || '.mp3'}`
+        : `${safePreviewName(roleName || voiceId || 'voice')}${path.extname(track.audioPath) || '.mp3'}`;
+      let audioPath = track.audioPath;
+      {
+        const dest = path.join(previewDir, fileName);
+        if (path.resolve(dest) !== path.resolve(track.audioPath)) {
+          fs.copyFileSync(track.audioPath, dest);
+          audioPath = dest;
+        }
+      }
+      const stat = fs.existsSync(audioPath) ? fs.statSync(audioPath) : null;
+      return {
+        summary: `已生成角色「${roleName || voiceId || '默认音色'}」试听音频：${path.basename(audioPath)}（${track.durationSec.toFixed(1)}s · ${track.engineUsed}）`,
+        data: {
+          ok: true,
+          audioPath,
+          fileName: path.basename(audioPath),
+          fileSizeBytes: stat ? stat.size : 0,
+          durationSec: track.durationSec,
+          engineUsed: track.engineUsed,
+          protocol: track.protocol || '',
+          providerName: track.providerName || '',
+          roleName,
+          voiceId: track.voiceId || voiceId,
+          speed: track.speed,
+          text: previewText,
+          projectId: ctx.projectId,
+          boardId: ctx.boardId,
+          source: ctx.source,
+        },
+      };
+    }
+
+    if (toolName === 'tts_synthesize_shot') {
+      const shots = Array.isArray(args.shots) ? args.shots.filter((x) => x && typeof x === 'object') : [];
+      if (shots.length === 0) throw new Error('tts_synthesize_shot 需要至少 1 条 shots 分镜。');
+      const ctx = await loadTtsCastContext({ ...args, sessionId });
+      const cast = Array.isArray(args.voiceCast) ? normalizeVoiceCast(args.voiceCast) : ctx.voiceCast;
+      const prepared = applyVoiceCastToShots(shots, cast);
+      const liveCfg = resolveLiveTtsProviderConfig(args);
+      const audioMode = args.audioMode !== undefined
+        ? normalizeAudioMode(args.audioMode)
+        : ctx.audioMode;
+      const audioDir = ttsOutputDir('shots');
+      const tracks = [];
+      for (let i = 0; i < prepared.length; i += 1) {
+        if (abortSignal?.aborted) throw ttsEngine.createAbortError();
+        tracks.push(await ttsEngine.synthesizeShotAudio({
+          shot: prepared[i],
+          index: i,
+          outDir: audioDir,
+          providerConfig: liveCfg,
+          ffmpegPath: ffmpegInfo?.ffmpegPath || '',
+          ffprobePath: ffmpegInfo?.ffprobePath || '',
+          abortSignal,
+          fetchImpl,
+        }));
+      }
+      const totalDurationSec = tracks.reduce((sum, t) => sum + (Number(t.durationSec) || 0), 0);
+      return {
+        summary: `已按角色音色表合成 ${tracks.length} 镜配音（audioMode=${audioMode}）：${tracks.map((t) => path.basename(t.audioPath)).join('、')}`,
+        data: {
+          ok: true,
+          projectId: ctx.projectId,
+          boardId: ctx.boardId,
+          source: ctx.source,
+          audioMode,
+          castMatched: prepared.filter((s) => s.castRoleName).length,
+          totalDurationSec,
+          tracks,
+          audioDir,
+          note: audioMode === 'keep_native'
+            ? '当前 audioMode=keep_native；本次仅生成配音轨供试听/备用，合成成片时应保留视频原生音轨。'
+            : '音频轨已生成，可交由 ffmpeg-composer 按 audioMode 合成成片。',
+        },
+      };
+    }
 
     if (toolName === 'patch_workflow_nodes') {
       onAgentEvent({

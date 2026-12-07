@@ -13,6 +13,7 @@ const contextIngest = require('../electron/services/context-ingest.cjs');
 const extensionHost = require('../electron/services/extension-host.cjs');
 const sopMarketplace = require('../electron/services/sop-marketplace.cjs');
 const workflowRunner = require('../electron/services/workflow-runner.cjs');
+const { requireFfmpeg } = require('./helpers/ffmpeg-test-env.cjs');
 const { createAgentOrchestrator } = require('../electron/services/agent-orchestrator.cjs');
 
 test('M5 闭环打回：带 reject 返工边的工作流不再报循环依赖，且运行期支持退回重跑并二次过审', async () => {
@@ -371,11 +372,10 @@ test('M5 预设与配置底座：默认全屏造物 Agent、共创码默认显�
   }
 });
 
-test('M5 纯文本大模型代码出视频底座：生成高定 HTML 动效并用 FFmpeg 压出真实 1080P MP4', async () => {
-  const ffmpegFinder = require('../electron/services/ffmpeg-finder.cjs');
+test('M5 纯文本大模型代码出视频底座：生成高定 HTML 动效并用 FFmpeg 压出真实 1080P MP4', async (t) => {
   const textCreativeEngine = require('../electron/services/text-creative-engine.cjs');
-  const ff = ffmpegFinder.detectFfmpeg();
-  assert.equal(ff.ok, true);
+  const ff = requireFfmpeg(t);
+  if (!ff) return;
 
   const html = textCreativeEngine.buildMotionShowcaseHtml({
     title: '造物 ZaoWu · 开源宣传测试',

@@ -39,6 +39,7 @@ export const SLOT_META = [
   { key: 'llm', label: '创作大脑', placeholder: '主力对话、策划与工具编排模型' },
   { key: 'image', label: '画面生图', placeholder: '分镜与视觉参考图生成模型' },
   { key: 'video', label: '动态视频', placeholder: '动态视频生成模型（或选用大模型渲染）' },
+  { key: 'tts', label: '配音音色', placeholder: '角色配音 TTS 服务商与默认音色（BYOK）' },
 ];
 
 export const FALLBACK_SLOT_META = {

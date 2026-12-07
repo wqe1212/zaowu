@@ -4,18 +4,13 @@
  * 2. 将 Markdown 文本拆解为标题、表格、列表、代码块、引用和段落，供界面做 AI IDE 级整洁排版渲染。
  */
 
+import { sanitizeProtocolText } from '../../shared/protocol-sanitizer.cjs';
+
 const SANDBOX_CODE_PATH_RE = /`(?:[^`\r\n]*?(?:outputs[\\/]+agent-[^`\r\n\\\/]+|deliverables|attachments|[A-Za-z]:\\Users\\[^`\r\n]+)[\\/]+)+([^`\\\r\n/]+\.[a-zA-Z0-9]{1,8})`/gi;
 const RAW_SANDBOX_PATH_RE = /(?:[A-Za-z]:[\\/]+Users[\\/]+[^\r\n`'"<>|，。；！？、（）【】]+?[\\/]+|(?:…|\.\.\.)[\\/]+outputs[\\/]+agent-[^\r\n`'"<>|，。；！？、（）【】]+?[\\/]+)([^\s\\\/`'"<>|，。；！？、（）【】]+\.[a-zA-Z0-9]{1,8})/gi;
 
 export function sanitizeUiText(raw) {
-  let s = String(raw || '');
-  s = s.replace(/<think>[\s\S]*?(?:<\/think>|$)/gi, '');
-  s = s.replace(/<[|｜]\s*DSML\s*[|｜]\s*calls>[\s\S]*?(?:<\/[|｜]\s*DSML\s*[|｜]\s*calls>|$)/gi, '');
-  s = s.replace(/<[|｜]\s*DSML\s*[|｜]\s*invoke[^>]*>[\s\S]*?(?:<\/[|｜]\s*DSML\s*[|｜]\s*invoke>|$)/gi, '');
-  s = s.replace(/<\/?[|｜]\s*DSML\s*[|｜][^>\n]*>?/gi, '');
-  s = s.replace(/<tool_result>[\s\S]*?(?:<\/tool_result>|$)/gi, '');
-  s = s.replace(/<\/?(?:tool_call|tool_calls|function_calls|invoke|parameter)[^>]*>/gi, '');
-  s = s.replace(/```(?:json)?\s*\{\s*"(?:thoughtSummary|tool|action)"[\s\S]*?```/gi, '');
+  let s = sanitizeProtocolText(raw);
   // 脱敏底层临时工作路径（保留文件名并保持反引号供预览芯片识别）
   s = s.replace(SANDBOX_CODE_PATH_RE, '`$1`');
   s = s.replace(RAW_SANDBOX_PATH_RE, '`$1`');

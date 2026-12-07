@@ -19,6 +19,7 @@ const {
   parseCustomHeaders,
   applyGatewayHeaders,
 } = require('../../shared/gateway-headers.cjs');
+const { sanitizeProtocolText } = require('../../shared/protocol-sanitizer.cjs');
 
 const PROTOCOL_LABELS = {
   acp: 'ACP 标准助手协议 (stdio + MCP)',
@@ -644,7 +645,7 @@ function parseSseResponseText(protocol, rawSse) {
 
 function sanitizeAgentStreamChunk(accRaw) {
   const cleaned = stripProtocolMarkers(accRaw, { trim: false });
-  const pendingIdx = cleaned.search(/<[|｜]\s*(?:D(?:S(?:M(?:L)?)?)?)?|<tool_result|```(?:json)?\s*\{\s*"(?:tool|thoughtSummary|finalReply)"|\n?\{\s*"(?:thoughtSummary|tool|action|finalReply)"/i);
+  const pendingIdx = cleaned.search(/<[|｜]\s*(?:D(?:S(?:M(?:L)?)?)?)?|<｜DSML｜|<tool_result|<\/?(?:tool_call|invoke|parameter)|```(?:json)?\s*\{\s*"(?:tool|thoughtSummary|finalReply)"|\n?\{\s*"(?:thoughtSummary|tool|action|finalReply)"/i);
   return pendingIdx >= 0 ? cleaned.slice(0, pendingIdx) : cleaned;
 }
 
@@ -824,12 +825,7 @@ function stripReasoningTags(text) {
 }
 
 function stripProtocolMarkers(text, { trim = true } = {}) {
-  let s = stripReasoningTags(text);
-  s = s.replace(/<[|｜]\s*DSML\s*[|｜]\s*calls>[\s\S]*?(?:<\/[|｜]\s*DSML\s*[|｜]\s*calls>|$)/gi, '');
-  s = s.replace(/<[|｜]\s*DSML\s*[|｜]\s*invoke[^>]*>[\s\S]*?(?:<\/[|｜]\s*DSML\s*[|｜]\s*invoke>|$)/gi, '');
-  s = s.replace(/<\/?[|｜]\s*DSML\s*[|｜][^>\n]*>?/gi, '');
-  s = s.replace(/<tool_result>[\s\S]*?(?:<\/tool_result>|$)/gi, '');
-  s = s.replace(/<\/?(?:tool_call|tool_calls|function_calls|invoke|parameter)[^>]*>/gi, '');
+  let s = sanitizeProtocolText(text);
   s = s.replace(/```(?:json)?\s*\{\s*"(?:thoughtSummary|tool|action)"[\s\S]*?```/gi, '');
   s = s.replace(/\n{3,}/g, '\n\n');
   return trim ? s.trim() : s;

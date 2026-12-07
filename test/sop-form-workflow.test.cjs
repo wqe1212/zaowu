@@ -12,6 +12,7 @@ const runner = require('../electron/services/workflow-runner.cjs');
 const { safeInterpolate } = require('../electron/services/node-executors.cjs');
 const schema = require('../shared/sop-schema.cjs');
 const finder = require('../electron/services/ffmpeg-finder.cjs');
+const { requireFfmpeg } = require('./helpers/ffmpeg-test-env.cjs');
 
 const ROOT = path.resolve(__dirname, '..');
 const flow = (source, target, extra = {}) => ({
@@ -456,9 +457,9 @@ test('5A. 401/403/配额耗尽/断网/NO_VIDEO_MODEL 快速止损（绝不傻等
   }
 });
 
-test('5B. NO_VIDEO_MODEL 触发错误恢复三路径全通：原地重试 / 本机动态预演继续 / 跳过继续（含真 FFmpeg 合成 MP4）', async () => {
-  const ff = finder.detectFfmpeg();
-  assert.equal(ff.ok, true, '本机应已具备 FFmpeg');
+test('5B. NO_VIDEO_MODEL 触发错误恢复三路径全通：原地重试 / 本机动态预演继续 / 跳过继续（含真 FFmpeg 合成 MP4）', async (t) => {
+  const ff = requireFfmpeg(t);
+  if (!ff) return;
 
   const tmpDir = makeTmpDir('recovery-3paths');
   const sop = {

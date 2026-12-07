@@ -1,8 +1,11 @@
 'use strict';
+const path = require('path');
 const mediaGen = require('../services/media-gen.cjs');
+const thumbnailCache = require('../services/thumbnail-cache.cjs');
 const mediaCapabilities = require('../../shared/media-capabilities.cjs');
 const { providerQueue, resolveProviderEndpoint, shouldQueueRemoteVideo, shouldQueueProviderRequest } = require('../services/provider-queue.cjs');
 const { createRemoteTaskService } = require('../services/remote-task-service.cjs');
+const { resolveVoiceForShot, normalizeVoiceCast } = require('../../shared/voice-cast.cjs');
 
 /**
  * 根据节点选择的模型与 modelProviderId，同步路由目标服务商的 baseUrl / apiKey / customHeaders / apiProtocol。
@@ -58,9 +61,16 @@ function resolveProviderConfigForNode(ctx, { kind = 'image', model = '', modelPr
       if (nodeModel) baseCfg.llmModel = nodeModel;
     } else if (kind === 'audio') {
       if (targetPid) baseCfg.ttsProviderId = targetPid;
+      if (resolved.providerName) baseCfg.ttsProviderName = resolved.providerName;
       if (resolved.baseUrl !== undefined) baseCfg.ttsBaseUrl = resolved.baseUrl;
       if (resolved.apiKey !== undefined) baseCfg.ttsApiKey = resolved.apiKey;
       if (resolved.customHeaders !== undefined) baseCfg.ttsCustomHeaders = resolved.customHeaders;
+      if (resolved.ttsProtocol !== undefined) baseCfg.ttsProtocol = resolved.ttsProtocol;
+      if (resolved.ttsVoiceId !== undefined) baseCfg.ttsVoiceId = resolved.ttsVoiceId;
+      if (resolved.ttsEndpoint !== undefined) baseCfg.ttsEndpoint = resolved.ttsEndpoint;
+      if (resolved.ttsEmotion !== undefined) baseCfg.ttsEmotion = resolved.ttsEmotion;
+      if (resolved.defaultVoiceId !== undefined && !baseCfg.ttsVoiceId) baseCfg.ttsVoiceId = resolved.defaultVoiceId;
+      if (resolved.speed !== undefined) baseCfg.ttsSpeed = resolved.speed;
       if (nodeModel) baseCfg.ttsModel = nodeModel;
     }
     return baseCfg;
@@ -88,10 +98,12 @@ function registerInfiniteIpc(ctx) {
     fs,
     infiniteBoardRepo,
     infiniteRunner,
+    projectStore,
     allowMediaRoot,
     allowMediaPathsFromObject,
     getMainWindow,
     getInfiniteBoardsDir,
+    getProjectsDir,
     getFfmpegInfo,
     getRuntimeProvider,
     renderHtmlToPng,
@@ -205,26 +217,41 @@ function registerInfiniteIpc(ctx) {
     };
   });
 
-  ipcMain.handle('infinite:listBoards', () => infiniteBoardRepo.listBoards(getInfiniteBoardsDir()));
+  ipcMain.handle('infinite:listBoards', () => infiniteBoardRepo.listBoardsAsync(getInfiniteBoardsDir()));
 
-  ipcMain.handle('infinite:loadBoard', (_event, { boardId, fallbackTitle } = {}) => {
-    const board = infiniteBoardRepo.loadBoard(getInfiniteBoardsDir(), boardId, fallbackTitle);
+  ipcMain.handle('infinite:loadBoard', async (_event, { boardId, fallbackTitle } = {}) => {
+    const board = await infiniteBoardRepo.loadBoardAsync(getInfiniteBoardsDir(), boardId, fallbackTitle);
     if (board && allowMediaPathsFromObject) allowMediaPathsFromObject(board);
     return board;
   });
 
-  ipcMain.handle('infinite:saveBoard', (_event, board) => {
+  ipcMain.handle('infinite:saveBoard', async (_event, board) => {
     if (board && allowMediaPathsFromObject) allowMediaPathsFromObject(board);
-    return infiniteBoardRepo.saveBoard(getInfiniteBoardsDir(), board);
+    return infiniteBoardRepo.saveBoardAsync(getInfiniteBoardsDir(), board);
   });
 
   ipcMain.handle('infinite:renameBoard', (_event, { boardId, title } = {}) => (
-    infiniteBoardRepo.renameBoard(getInfiniteBoardsDir(), boardId, title)
+    infiniteBoardRepo.renameBoardAsync(getInfiniteBoardsDir(), boardId, title)
   ));
 
   ipcMain.handle('infinite:deleteBoard', (_event, { boardId } = {}) => (
-    infiniteBoardRepo.deleteBoard(getInfiniteBoardsDir(), boardId)
+    infiniteBoardRepo.deleteBoardAsync(getInfiniteBoardsDir(), boardId)
   ));
+
+  // 画布卡片缩略图：原生异步压缩 + 内容哈希缓存；无 nativeImage 时回退原图
+  ipcMain.handle('infinite:thumbnail', async (_event, { filePath = '', maxEdge = 640 } = {}) => {
+    const p = String(filePath || '').trim();
+    if (!p) return { ok: false, path: '', cached: false, reason: '缺少图片路径' };
+    if (allowMediaRoot) allowMediaRoot(p);
+    let cacheDir = '';
+    try {
+      const { app } = require('electron');
+      cacheDir = path.join(app.getPath('userData'), 'assets', '.thumbs');
+    } catch {
+      cacheDir = path.join(path.dirname(p), '.thumbs');
+    }
+    return thumbnailCache.getThumbnail(p, { cacheDir, maxEdge });
+  });
 
   ipcMain.handle('infinite:pickImage', async () => {
     const res = await dialog.showOpenDialog(getMainWindow(), {
@@ -260,8 +287,8 @@ function registerInfiniteIpc(ctx) {
     };
   });
 
-  ipcMain.handle('infinite:saveSnapshot', (_event, payload = {}) => {
-    const outPath = infiniteRunner.saveDataUrlSnapshot({
+  ipcMain.handle('infinite:saveSnapshot', async (_event, payload = {}) => {
+    const outPath = await infiniteRunner.saveDataUrlSnapshotAsync({
       ...payload,
       outDir: getInfiniteBoardsDir(),
     });
@@ -316,7 +343,7 @@ function registerInfiniteIpc(ctx) {
 
   ipcMain.handle('infinite:refreshRemoteTask', async (_event, { boardId = 'default-board', nodeId = '' } = {}) => {
     const cleanNodeId = String(nodeId || '').trim();
-    const board = infiniteBoardRepo.loadBoard(getInfiniteBoardsDir(), boardId);
+    const board = await infiniteBoardRepo.loadBoardAsync(getInfiniteBoardsDir(), boardId);
     const node = (board.nodes || []).find((n) => n.id === cleanNodeId) || null;
     if (!node) throw new Error(`未找到画布节点 ${cleanNodeId}`);
     const rt = node.data?.remoteTask;
@@ -340,7 +367,7 @@ function registerInfiniteIpc(ctx) {
 
   ipcMain.handle('infinite:abandonRemoteTask', async (_event, { boardId = 'default-board', nodeId = '' } = {}) => {
     const cleanNodeId = String(nodeId || '').trim();
-    const board = infiniteBoardRepo.loadBoard(getInfiniteBoardsDir(), boardId);
+    const board = await infiniteBoardRepo.loadBoardAsync(getInfiniteBoardsDir(), boardId);
     const node = (board.nodes || []).find((n) => n.id === cleanNodeId) || null;
     if (!node) throw new Error(`未找到画布节点 ${cleanNodeId}`);
     const rt = node.data?.remoteTask;
@@ -382,7 +409,7 @@ function registerInfiniteIpc(ctx) {
       activeInfiniteNodes.delete(existingKey);
     }
     if (!forceNewSubmit && nodeId) {
-      const existingBoard = infiniteBoardRepo.loadBoard(outDir, boardId);
+      const existingBoard = await infiniteBoardRepo.loadBoardAsync(outDir, boardId);
       const existingNode = (existingBoard.nodes || []).find((n) => n.id === nodeId) || null;
       const existingRt = existingNode?.data?.remoteTask;
       if (existingRt && String(existingRt.taskId || '').trim()) {
@@ -498,10 +525,29 @@ function registerInfiniteIpc(ctx) {
         });
       } else if (kind === 'audio') {
         emitNodeProgress({ phase: 'audio', message: '正在生成语音配音...' });
+        const audioBoard = await infiniteBoardRepo.loadBoardAsync(outDir, boardId);
+        const audioNode = (audioBoard?.nodes || []).find((n) => n.id === nodeId) || null;
+        const linkedProject = (typeof projectStore?.findProjectByBoard === 'function' && typeof getProjectsDir === 'function')
+          ? projectStore.findProjectByBoard(getProjectsDir(), boardId)
+          : null;
+        const projCast = normalizeVoiceCast(linkedProject?.voiceCast);
+        const boardCast = normalizeVoiceCast(audioBoard?.voiceCast);
+        const effectiveCast = projCast.length > 0 ? projCast : boardCast;
+        const roleHint = payload.roleName || payload.speaker || audioNode?.data?.roleName || audioNode?.data?.speaker || audioNode?.data?.title || payload.title || '';
+        const castHit = resolveVoiceForShot({ roleName: roleHint, voice: payload.voice || '' }, effectiveCast);
+        const audioProviderCfg = (!nodeProviderId && castHit.matched && castHit.providerId)
+          ? resolveProviderConfigForNode(ctx, {
+              kind: 'audio',
+              model: castHit.modelId || nodeModel,
+              modelProviderId: castHit.providerId,
+            })
+          : providerConfig;
         result = await infiniteRunner.runInfiniteAudioGen({
           ...payload,
+          roleName: roleHint,
+          voiceCast: effectiveCast,
           outDir,
-          providerConfig,
+          providerConfig: audioProviderCfg,
           ffmpegInfo,
           abortSignal: controller.signal,
         });
@@ -528,8 +574,19 @@ function registerInfiniteIpc(ctx) {
           }),
         );
       } else if (kind === 'compose') {
+        const composeBoard = await infiniteBoardRepo.loadBoardAsync(outDir, boardId);
+        const composeNode = (composeBoard?.nodes || []).find((n) => n.id === nodeId) || null;
+        const linkedProject = (typeof projectStore?.findProjectByBoard === 'function' && typeof getProjectsDir === 'function')
+          ? projectStore.findProjectByBoard(getProjectsDir(), boardId)
+          : null;
+        const effectiveAudioMode = payload.audioMode
+          || composeNode?.data?.audioMode
+          || linkedProject?.audioMode
+          || composeBoard?.audioMode
+          || '';
         result = await infiniteRunner.runInfiniteComposeGen({
           ...payload,
+          audioMode: effectiveAudioMode,
           outDir,
           ffmpegInfo,
           abortSignal: controller.signal,

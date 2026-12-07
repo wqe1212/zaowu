@@ -22,21 +22,27 @@ function createRemoteTaskService({
     }
   }
 
-  function loadNode(boardId = 'default-board', nodeId = '') {
-    const board = infiniteBoardRepo.loadBoard(getBoardsDir(), boardId);
+  async function loadNode(boardId = 'default-board', nodeId = '') {
+    const board = typeof infiniteBoardRepo.loadBoardAsync === 'function'
+      ? await infiniteBoardRepo.loadBoardAsync(getBoardsDir(), boardId)
+      : infiniteBoardRepo.loadBoard(getBoardsDir(), boardId);
     const node = (board.nodes || []).find((n) => n && n.id === nodeId) || null;
     return { board, node };
   }
 
-  function commitNode(boardId = 'default-board', nodeId = '', patch = {}) {
-    const fresh = infiniteBoardRepo.loadBoard(getBoardsDir(), boardId);
+  async function commitNode(boardId = 'default-board', nodeId = '', patch = {}) {
+    const fresh = typeof infiniteBoardRepo.loadBoardAsync === 'function'
+      ? await infiniteBoardRepo.loadBoardAsync(getBoardsDir(), boardId)
+      : infiniteBoardRepo.loadBoard(getBoardsDir(), boardId);
     const idx = (fresh.nodes || []).findIndex((n) => n && n.id === nodeId);
     if (idx < 0) throw new Error(`目标画布节点 ${nodeId} 已被删除，后台结果未写入`);
     fresh.nodes[idx] = {
       ...fresh.nodes[idx],
       data: { ...(fresh.nodes[idx].data || {}), ...patch },
     };
-    const saved = infiniteBoardRepo.saveBoard(getBoardsDir(), fresh);
+    const saved = typeof infiniteBoardRepo.saveBoardAsync === 'function'
+      ? await infiniteBoardRepo.saveBoardAsync(getBoardsDir(), fresh)
+      : infiniteBoardRepo.saveBoard(getBoardsDir(), fresh);
     markMedia(saved);
     return { board: saved, node: saved.nodes.find((n) => n.id === nodeId) || null };
   }
@@ -56,7 +62,7 @@ function createRemoteTaskService({
     abortSignal = null,
     emit = null,
   } = {}) {
-    const { node } = loadNode(boardId, nodeId);
+    const { node } = await loadNode(boardId, nodeId);
     if (!node) throw new Error(`未找到画布节点 ${nodeId}`);
     const remoteTask = node.data?.remoteTask;
     if (!remoteTask || !String(remoteTask.taskId || '').trim()) {
@@ -65,7 +71,7 @@ function createRemoteTaskService({
 
     if (mediaGen.isRemoteTaskExpired(remoteTask)) {
       const errText = mediaGen.remoteTaskExpiredMessage(remoteTask);
-      const { board, node: savedNode } = commitNode(boardId, nodeId, {
+      const { board, node: savedNode } = await commitNode(boardId, nodeId, {
         status: 'error',
         isBusy: false,
         busyText: '',
@@ -80,7 +86,7 @@ function createRemoteTaskService({
 
     if (mediaGen.isRemoteTaskProviderMismatch(remoteTask, providerConfig, remoteTask.kind)) {
       const errText = '检测到渠道 / 模型已切换，旧上游任务已自动作废，正在按当前渠道重新提交。';
-      const { board, node: savedNode } = commitNode(boardId, nodeId, {
+      const { board, node: savedNode } = await commitNode(boardId, nodeId, {
         status: 'prompted',
         isBusy: false,
         busyText: '',
@@ -116,7 +122,7 @@ function createRemoteTaskService({
     if (res.state === 'done') {
       const completed = Array.isArray(remoteTask.completedVariants) ? remoteTask.completedVariants : [];
       if (remoteTask.kind === 'video' && res.videoPath) {
-        const { board, node: savedNode } = commitNode(boardId, nodeId, {
+        const { board, node: savedNode } = await commitNode(boardId, nodeId, {
           status: 'done',
           isBusy: false,
           busyText: '',
@@ -174,7 +180,7 @@ function createRemoteTaskService({
             : {}),
           ...(res.inferredRatio ? { ratio: res.inferredRatio } : {}),
         };
-        const { board, node: savedNode } = commitNode(boardId, nodeId, patch);
+        const { board, node: savedNode } = await commitNode(boardId, nodeId, patch);
         emitProgress(emit, { status: 'done', isBusy: false, stage: 'done', progress: 100, message: '上游图片已完成并拉回画布' });
         return {
           ok: true,
@@ -193,7 +199,7 @@ function createRemoteTaskService({
 
     if (res.state === 'pending') {
       const nextTask = res.remoteTask || remoteTask;
-      const { board, node: savedNode } = commitNode(boardId, nodeId, {
+      const { board, node: savedNode } = await commitNode(boardId, nodeId, {
         status: 'remote_pending',
         isBusy: false,
         busyText: '',
@@ -217,7 +223,7 @@ function createRemoteTaskService({
 
     // failed / expired：只有上游明确失败或查询地址彻底过期才标红。
     const errText = String(res.error?.message || '上游任务已失败').trim();
-    const { board, node: savedNode } = commitNode(boardId, nodeId, {
+    const { board, node: savedNode } = await commitNode(boardId, nodeId, {
       status: 'error',
       isBusy: false,
       busyText: '',
@@ -245,7 +251,7 @@ function createRemoteTaskService({
     fetchImpl = undefined,
     emit = null,
   } = {}) {
-    const { node } = loadNode(boardId, nodeId);
+    const { node } = await loadNode(boardId, nodeId);
     if (!node) throw new Error(`未找到画布节点 ${nodeId}`);
     const remoteTask = node.data?.remoteTask;
     let cancelRes = { supported: false, cancelled: false, note: '本地没有待跟踪的上游任务。' };
@@ -256,7 +262,7 @@ function createRemoteTaskService({
         fetchImpl: fetchImpl || globalThis.fetch,
       });
     }
-    const { board, node: savedNode } = commitNode(boardId, nodeId, {
+    const { board, node: savedNode } = await commitNode(boardId, nodeId, {
       status: 'prompted',
       isBusy: false,
       busyText: '',

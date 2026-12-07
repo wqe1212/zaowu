@@ -12,6 +12,7 @@ const { execFile, execFileSync } = require('child_process');
 const mediaCapabilities = require('../../shared/media-capabilities.cjs');
 const mediaGen = require('./media-gen.cjs');
 const ttsEngine = require('./tts-engine.cjs');
+const { resolveVoiceForShot, normalizeAudioMode } = require('../../shared/voice-cast.cjs');
 const textCreativeEngine = require('./text-creative-engine.cjs');
 const workflowRunner = require('./workflow-runner.cjs');
 const cliBridge = require('./cli-subscription-bridge.cjs');
@@ -99,6 +100,10 @@ function cancelInfiniteNode(arg = {}) {
   return { ok: true, cancelled, boardId, nodeId: cleanNodeId };
 }
 
+/**
+ * [legacy-sync] 同步导出兼容层：被单测/同步调用方直接使用。
+ * 其中 ffprobe 探测分支保留 execFileSync 仅用于首次画幅推断；合帧主流程已改用异步写盘。
+ */
 function resolveCanvasDimensions({ aspectRatio = '', width = 0, height = 0, firstVideoPath = '', ffmpegInfo = null } = {}) {
   const even = (n) => Math.max(64, Math.round(Number(n) / 2) * 2);
   const wNum = Number(width);
@@ -137,7 +142,7 @@ function resolveCanvasDimensions({ aspectRatio = '', width = 0, height = 0, firs
     }
     if (ffprobePath && fs.existsSync(ffprobePath)) {
       try {
-        const out = execFileSync(
+        const out = execFileSync( // [legacy-sync]
           ffprobePath,
           ['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=width,height', '-of', 'csv=s=x:p=0', firstVideoPath],
           { encoding: 'utf8', timeout: 5000, windowsHide: true },
@@ -547,7 +552,7 @@ async function runInfiniteImageDraw({
           const h = aspectRatio === '9:16' ? 1280 : (aspectRatio === '1:1' ? 1024 : (aspectRatio === '16:9' ? 720 : previewDims.height));
           await renderHtmlToPng(html, outPng, w, h);
         } else {
-          fs.writeFileSync(outPng, createSolidPngBuffer(64, 36, 36 + i * 24, 52, 84));
+          await fs.promises.writeFile(outPng, createSolidPngBuffer(64, 36, 36 + i * 24, 52, 84));
         }
       }
 
@@ -756,7 +761,13 @@ async function runInfiniteAudioGen({
   boardId = 'default-board',
   nodeId = 'inf_audio',
   text = '',
-  voice = 'zh-CN-XiaoxiaoNeural',
+  voice = '',
+  roleName = '',
+  speaker = '',
+  title = '',
+  emotion = '',
+  speed = undefined,
+  voiceCast = [],
   speechRate = '+0%',
   outDir,
   providerConfig = {},
@@ -770,13 +781,45 @@ async function runInfiniteAudioGen({
     if (effSignal.aborted) throw createAbortError();
     const clean = String(text || '').trim();
     if (!clean) throw new Error('请填写需要配音的台词或旁白文本');
+    const resolvedCast = resolveVoiceForShot(
+      { roleName, speaker: speaker || title, voice },
+      voiceCast,
+      {
+        defaultVoiceId: providerConfig?.ttsVoiceId || providerConfig?.ttsDefaultVoiceId || providerConfig?.defaultVoiceId || '',
+        speed: speed !== undefined ? speed : providerConfig?.ttsSpeed,
+        emotion: emotion || providerConfig?.ttsEmotion || '',
+      },
+    );
+    const effectiveProviderCfg = { ...(providerConfig || {}) };
+    if (resolvedCast.matched && resolvedCast.modelId && !effectiveProviderCfg.ttsModel) {
+      effectiveProviderCfg.ttsModel = resolvedCast.modelId;
+    }
+    const configuredTts = Boolean(
+      effectiveProviderCfg?.ttsProviderId
+      || effectiveProviderCfg?.ttsBaseUrl
+      || effectiveProviderCfg?.ttsProtocol
+      || (effectiveProviderCfg?.ttsModel && effectiveProviderCfg.ttsModel !== 'edge-tts-free'),
+    );
+    const explicitVoice = String(voice || '').trim();
+    const effectiveVoice = explicitVoice
+      || resolvedCast.voiceId
+      || (configuredTts ? '' : 'zh-CN-XiaoxiaoNeural');
     const assetDir = path.join(outDir, 'assets', String(boardId).replace(/[^a-zA-Z0-9_-]/g, '_'));
     fs.mkdirSync(assetDir, { recursive: true });
     const res = await ttsEngine.synthesizeShotAudio({
-      shot: { shotNo: nodeId, narration: clean, voice, speechRate, durationSec: 5 },
+      shot: {
+        shotNo: nodeId,
+        narration: clean,
+        voice: effectiveVoice,
+        speechRate,
+        voiceCastSpeed: resolvedCast.speed,
+        emotion: resolvedCast.emotion,
+        roleName: resolvedCast.roleName || roleName || speaker || title,
+        durationSec: 5,
+      },
       index: 0,
       outDir: assetDir,
-      providerConfig,
+      providerConfig: effectiveProviderCfg,
       ffmpegPath: ffmpegInfo?.ffmpegPath || '',
       ffprobePath: ffmpegInfo?.ffprobePath || '',
       abortSignal: effSignal,
@@ -997,11 +1040,34 @@ async function runInfiniteVideoNode({
 /**
  * 合成成片节点：将上游视频片段与配音音轨真实合成为完整 MP4 (I-27 / CV08 动态分辨率 + 批次 4 真取消)
  */
+function probeHasAudioStreamAsync(ffprobePath, filePath) {
+  return new Promise((resolve) => {
+    if (!ffprobePath || !filePath || !fs.existsSync(filePath)) {
+      resolve(false);
+      return;
+    }
+    const { execFile } = require('child_process');
+    execFile(
+      ffprobePath,
+      ['-v', 'error', '-select_streams', 'a:0', '-show_entries', 'stream=codec_type', '-of', 'csv=p=0', filePath],
+      { encoding: 'utf8', timeout: 5000, windowsHide: true },
+      (err, stdout) => {
+        if (err) {
+          resolve(false);
+          return;
+        }
+        resolve(String(stdout || '').trim().toLowerCase().includes('audio'));
+      },
+    );
+  });
+}
+
 async function runInfiniteComposeGen({
   boardId = 'default-board',
   nodeId = 'inf_compose',
   videoPaths = [],
   audioPaths = [],
+  audioMode = '',
   aspectRatio = '',
   ratio = '',
   width = 0,
@@ -1047,40 +1113,105 @@ async function runInfiniteComposeGen({
     const outH = dims.height;
 
     const concatTxt = path.join(assetDir, `${nodeId}_concat.txt`);
-    fs.writeFileSync(concatTxt, validVideos.map((p) => `file '${p.replace(/'/g, "'\\''")}'`).join('\n'), 'utf8');
+    await fs.promises.writeFile(concatTxt, validVideos.map((p) => `file '${p.replace(/'/g, "'\\''")}'`).join('\n'), 'utf8');
+
+    const normAudioMode = String(audioMode || '').trim()
+      ? normalizeAudioMode(audioMode, 'tts_override')
+      : '';
+    const wantsNativeAudio = normAudioMode === 'keep_native' || normAudioMode === 'mix_native_bgm';
+    const firstHasNativeAudio = await probeHasAudioStreamAsync(ffmpegInfo.ffprobePath || '', validVideos[0]);
 
     const baseVid = path.join(assetDir, `${nodeId}_vid_only.mp4`);
     emitComposeProgress('encode', `正在转码拼接视频 (${outW}x${outH})...`, 55);
-    await execFileAsync(ffmpegInfo.ffmpegPath, [
+    const concatArgs = [
       '-y',
       '-f', 'concat', '-safe', '0', '-i', concatTxt,
       '-vf', `scale=${outW}:${outH}:force_original_aspect_ratio=decrease,pad=${outW}:${outH}:(ow-iw)/2:(oh-ih)/2,setsar=1,format=yuv420p`,
       '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '21',
-      baseVid,
-    ], { abortSignal: effSignal });
+    ];
+    if (wantsNativeAudio && firstHasNativeAudio) {
+      concatArgs.push('-c:a', 'aac', '-b:a', '128k');
+    } else if (!wantsNativeAudio && validAudios.length > 0) {
+      concatArgs.push('-an');
+    }
+    concatArgs.push('-movflags', '+faststart', baseVid);
+    await execFileAsync(ffmpegInfo.ffmpegPath, concatArgs, { abortSignal: effSignal });
 
     if (effSignal.aborted) throw createAbortError();
-    if (validAudios.length > 0) {
+    let mergedAudioPath = validAudios[0] || '';
+    if (validAudios.length > 1 && normAudioMode !== 'keep_native') {
+      const audioConcatTxt = path.join(assetDir, `${nodeId}_audio_concat.txt`);
+      await fs.promises.writeFile(audioConcatTxt, validAudios.map((p) => `file '${p.replace(/'/g, "'\\''")}'`).join('\n'), 'utf8');
+      mergedAudioPath = path.join(assetDir, `${nodeId}_merged_audio.m4a`);
+      await execFileAsync(ffmpegInfo.ffmpegPath, [
+        '-y',
+        '-f', 'concat', '-safe', '0', '-i', audioConcatTxt,
+        '-c:a', 'aac', '-b:a', '128k',
+        mergedAudioPath,
+      ], { abortSignal: effSignal });
+    }
+
+    const baseHasAudio = await probeHasAudioStreamAsync(ffmpegInfo.ffprobePath || '', baseVid);
+    let effectiveAudioModeUsed = normAudioMode || (mergedAudioPath ? 'tts_override' : 'keep_native');
+
+    if (normAudioMode === 'keep_native') {
+      await fs.promises.copyFile(baseVid, outMp4);
+      effectiveAudioModeUsed = 'keep_native';
+    } else if (normAudioMode === 'mix_native_bgm' && mergedAudioPath) {
+      emitComposeProgress('mux', '正在混合原生声与背景音轨...', 85);
+      if (baseHasAudio) {
+        await execFileAsync(ffmpegInfo.ffmpegPath, [
+          '-y',
+          '-i', baseVid,
+          '-i', mergedAudioPath,
+          '-filter_complex', '[0:a]volume=1.0[va];[1:a]volume=0.32[ba];[va][ba]amix=inputs=2:duration=first:dropout_transition=2[aout]',
+          '-map', '0:v:0',
+          '-map', '[aout]',
+          '-c:v', 'copy',
+          '-c:a', 'aac', '-b:a', '128k',
+          '-movflags', '+faststart',
+          outMp4,
+        ], { abortSignal: effSignal });
+      } else {
+        await execFileAsync(ffmpegInfo.ffmpegPath, [
+          '-y',
+          '-i', baseVid,
+          '-i', mergedAudioPath,
+          '-map', '0:v:0',
+          '-map', '1:a:0',
+          '-c:v', 'copy',
+          '-c:a', 'aac', '-b:a', '128k',
+          '-shortest',
+          '-movflags', '+faststart',
+          outMp4,
+        ], { abortSignal: effSignal });
+      }
+      effectiveAudioModeUsed = 'mix_native_bgm';
+    } else if (mergedAudioPath) {
       emitComposeProgress('mux', '正在混音压制成片...', 85);
       await execFileAsync(ffmpegInfo.ffmpegPath, [
         '-y',
         '-i', baseVid,
-        '-i', validAudios[0],
+        '-i', mergedAudioPath,
+        '-map', '0:v:0',
+        '-map', '1:a:0',
         '-c:v', 'copy',
         '-c:a', 'aac', '-b:a', '128k',
         '-shortest',
         '-movflags', '+faststart',
         outMp4,
       ], { abortSignal: effSignal });
+      effectiveAudioModeUsed = 'tts_override';
     } else {
-      fs.copyFileSync(baseVid, outMp4);
+      await fs.promises.copyFile(baseVid, outMp4);
     }
     emitComposeProgress('done', '成片合成完成', 100);
 
     return {
       videoPath: outMp4,
       clipCount: validVideos.length,
-      audioIncluded: validAudios.length > 0,
+      audioIncluded: normAudioMode === 'keep_native' ? baseHasAudio : Boolean(mergedAudioPath || baseHasAudio),
+      audioModeUsed: effectiveAudioModeUsed,
       width: outW,
       height: outH,
       aspectRatio: dims.aspectRatio,
@@ -1090,14 +1221,27 @@ async function runInfiniteComposeGen({
   }
 }
 
-function saveDataUrlSnapshot({ boardId = 'default-board', nodeId = 'inf_3d', dataUrl = '', outDir }) {
+function normalizeSnapshotPayload({ boardId = 'default-board', nodeId = 'inf_3d', dataUrl = '', outDir }) {
   const m = /^data:image\/(png|jpeg|webp);base64,(.+)$/i.exec(String(dataUrl || '').trim());
   if (!m) throw new Error('无效的 3D 视口快照图像数据。');
   const assetDir = path.join(outDir, 'assets', String(boardId).replace(/[^a-zA-Z0-9_-]/g, '_'));
-  fs.mkdirSync(assetDir, { recursive: true });
   const ext = m[1].toLowerCase() === 'jpeg' ? 'jpg' : m[1].toLowerCase();
   const outPath = path.join(assetDir, `${nodeId}_snapshot_${Date.now().toString(36)}.${ext}`);
-  fs.writeFileSync(outPath, Buffer.from(m[2], 'base64'));
+  return { assetDir, outPath, buffer: Buffer.from(m[2], 'base64') };
+}
+
+async function saveDataUrlSnapshotAsync(payload = {}) {
+  const { assetDir, outPath, buffer } = normalizeSnapshotPayload(payload);
+  await fs.promises.mkdir(assetDir, { recursive: true });
+  await fs.promises.writeFile(outPath, buffer);
+  return outPath;
+}
+
+// [legacy-sync] 同步兼容导出：旧调用方/单测仍在用；IPC 主路径已切到 saveDataUrlSnapshotAsync
+function saveDataUrlSnapshot(payload = {}) {
+  const { assetDir, outPath, buffer } = normalizeSnapshotPayload(payload);
+  fs.mkdirSync(assetDir, { recursive: true }); // [legacy-sync]
+  fs.writeFileSync(outPath, buffer); // [legacy-sync]
   return outPath;
 }
 
@@ -1113,4 +1257,5 @@ module.exports = {
   runInfiniteVideoNode,
   runInfiniteComposeGen,
   saveDataUrlSnapshot,
+  saveDataUrlSnapshotAsync,
 };

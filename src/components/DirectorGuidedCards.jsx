@@ -991,6 +991,17 @@ export function DirectorErrorGuideCard({
           </button>
         )}
 
+        {diagnosed.canResume && onRetryPrompt && (
+          <button
+            type="button"
+            className="zw-btn sm pri"
+            onClick={() => onRetryPrompt(failedPrompt || '继续未完成节点：保留已完成画布与产物，只推进剩余节点，不要重跑已完成部分。')}
+          >
+            <ZwIcon name="play" size={13} />
+            <span>继续未完成节点</span>
+          </button>
+        )}
+
         <button
           type="button"
           className="zw-btn sm"

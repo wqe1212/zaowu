@@ -78,16 +78,17 @@ function registerSessionsIpc(ctx) {
 
   ipcMain.handle('sessions:list', () => sessionStore.listSessions(getSessionsDir()));
 
-  ipcMain.handle('sessions:load', (_event, { sessionId } = {}) => {
-    const loaded = sessionStore.loadSession(getSessionsDir(), sessionId);
+  ipcMain.handle('sessions:load', async (_event, { sessionId } = {}) => {
+    const loaded = await sessionStore.loadSessionAsync(getSessionsDir(), sessionId);
     const enriched = enrichSessionPayload(loaded, getOutputBaseDir());
     if (enriched && allowMediaPathsFromObject) allowMediaPathsFromObject(enriched);
     return enriched;
   });
 
-  ipcMain.handle('sessions:save', (_event, sessionPayload = {}) => {
+  ipcMain.handle('sessions:save', async (_event, sessionPayload = {}) => {
     if (allowMediaPathsFromObject) allowMediaPathsFromObject(sessionPayload);
-    const saved = sessionStore.saveSession(getSessionsDir(), sessionPayload);
+    // 主进程高频保存走异步防抖队列，避免巨型 JSON 同步阻塞窗口
+    const saved = await sessionStore.saveSessionAsync(getSessionsDir(), sessionPayload);
     const ownerId = saved.projectId || projectStore.findProjectBySession(getProjectsDir(), saved.id)?.id || projectStore.UNGROUPED_PROJECT_ID;
     projectStore.attachSession(getProjectsDir(), ownerId, saved.id);
     if (getMainWindow() && !getMainWindow().isDestroyed()) {

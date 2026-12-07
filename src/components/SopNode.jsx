@@ -33,7 +33,7 @@ const STATUS_LABELS = {
   stale: '需重跑',
 };
 
-export default function SopNode({ id, data, selected }) {
+function SopNode({ id, data, selected }) {
   const kind = data.kind || 'llm';
   const meta = NODE_KIND_META[kind] || NODE_KIND_META.llm;
   const roleTitle = (data.roleLabel && String(data.roleLabel).trim()) || meta.label;
@@ -178,3 +178,5 @@ export default function SopNode({ id, data, selected }) {
     </div>
   );
 }
+
+export default React.memo(SopNode);

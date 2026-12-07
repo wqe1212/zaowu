@@ -5,7 +5,7 @@
 const fs = require('fs');
 const path = require('path');
 const { topoSortNodes } = require('../../shared/template-engine.cjs');
-const { findMotif } = require('../../shared/archive-motifs.cjs');
+const { findMotif } = require('../../shared/emotion-motifs.cjs');
 const mediaGen = require('./media-gen.cjs');
 const textCreativeEngine = require('./text-creative-engine.cjs');
 const { normalizeShotsList } = require('../../shared/shot-normalizer.cjs');
@@ -366,8 +366,8 @@ function buildStructuredTextOutput(node, sop, context) {
     }));
   }
 
-  const isClassicPsa = Boolean(refFilm) || /洗脚|妈妈|筷子|献血|春运|公益|养老|乡村|留守/.test(`${topic} ${sop?.meta?.name || ''}`);
-  const motifProp = isClassicPsa ? findMotif(refFilm || topic).propAnchor : `${String(topic).slice(0, 12)}真实工作现场与实操画面`;
+  const isEmotionStory = Boolean(refFilm) || /等待|回家|陪伴|电话|陌生人|善意|早餐|雨伞|距离|思念|亲情|友情/.test(`${topic} ${sop?.meta?.name || ''}`);
+  const motifProp = isEmotionStory ? findMotif(refFilm || topic).propAnchor : `${String(topic).slice(0, 12)}真实工作现场与实操画面`;
   const out = {
     title: `《${String(topic).slice(0, 16)}》`,
     episodeTitle: `第 1 集：${String(topic).slice(0, 14)}`,

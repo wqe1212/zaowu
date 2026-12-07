@@ -9,6 +9,7 @@ const SLOT_ICONS = {
   fallbackLlm: 'shield-check',
   image: 'image',
   video: 'video',
+  tts: 'audio-lines',
 };
 
 function encodeSlotValue(providerId, modelId) {
@@ -98,6 +99,7 @@ export default function ModelHubPage({
   const [newPvName, setNewPvName] = useState('');
   const [newPvUrl, setNewPvUrl] = useState('');
   const [newPvKey, setNewPvKey] = useState('');
+  const [newPvType, setNewPvType] = useState('api');
   const [creatingPv, setCreatingPv] = useState(false);
 
   // 底部 ACP 注册表与本地检测状态
@@ -210,7 +212,7 @@ export default function ModelHubPage({
   // 跨服务商聚合各槽位候选模型（ACP 仅限文本大脑，生图/视频严格按 kind 精确过滤）
   const buildCrossProviderOptions = useCallback((slotKey) => {
     const targetKind = slotKey === 'fallbackLlm' ? 'llm' : slotKey;
-    const isMediaSlot = targetKind === 'image' || targetKind === 'video';
+    const isMediaSlot = targetKind === 'image' || targetKind === 'video' || targetKind === 'tts';
     const groups = [];
     for (const p of Object.values(providersMap)) {
       if (!p || !p.id) continue;
@@ -223,6 +225,9 @@ export default function ModelHubPage({
       } else if (targetKind === 'video') {
         const vidModels = models.filter((m) => m && m.id && m.kind === 'video');
         if (vidModels.length > 0) groups.push({ provider: p, models: vidModels });
+      } else if (targetKind === 'tts') {
+        const ttsModels = models.filter((m) => m && m.id && (m.kind === 'tts' || p.type === 'tts'));
+        if (ttsModels.length > 0) groups.push({ provider: p, models: ttsModels });
       } else {
         const llmModels = models.filter((m) => m && m.id && m.kind === 'llm');
         const neutralModels = models.filter(
@@ -242,6 +247,7 @@ export default function ModelHubPage({
     const nextBindings = {
       ...baseBindings,
       [slotKey]: {
+        ...(baseBindings[slotKey] && typeof baseBindings[slotKey] === 'object' ? baseBindings[slotKey] : {}),
         providerId,
         modelId,
         ...(slotKey === 'llm' || slotKey === 'fallbackLlm' ? { thoughtLevel: '' } : {}),
@@ -281,9 +287,10 @@ export default function ModelHubPage({
       const res = await window.zaowuAPI?.saveProviderConfig?.({
         providerId: pid,
         name: cleanName,
-        type: 'api',
+        type: newPvType === 'tts' ? 'tts' : 'api',
         baseUrl: cleanUrl,
         ...(cleanKey ? { apiKey: cleanKey } : {}),
+        ...(newPvType === 'tts' ? { ttsProtocol: 'openai_tts' } : {}),
         apiProtocol: 'auto',
         enabled: true,
       });
@@ -291,6 +298,7 @@ export default function ModelHubPage({
       setNewPvName('');
       setNewPvUrl('');
       setNewPvKey('');
+      setNewPvType('api');
       setShowNewPvForm(false);
       setSelectedProviderId(pid);
       onShowToast?.(`已创建自定义服务商「${cleanName}」，可拉取或手动输入模型 ID`, 'ok');
@@ -444,7 +452,9 @@ export default function ModelHubPage({
         ? (groups.length === 0 ? '暂未添加生图模型（可不配，或点下方服务商添加）' : '选择生图模型（留空自动使用本机分镜构图）...')
         : slotMeta.key === 'video'
           ? (groups.length === 0 ? '暂未添加视频模型（可不配，或点下方服务商添加）' : '选择视频模型（留空自动使用本机动态合成）...')
-          : '选择服务商与模型...';
+          : slotMeta.key === 'tts'
+            ? (groups.length === 0 ? '暂未添加 TTS 服务商（可在下方新建 Fish Audio / OpenAI TTS）' : '选择配音服务商与音色模型...')
+            : '选择服务商与模型...';
 
     return (
       <div key={slotMeta.key} className="zw-pv-slot-card">
@@ -632,6 +642,13 @@ export default function ModelHubPage({
             <button type="button" className="zw-btn sm ghost" onClick={() => setShowNewPvForm(false)}>
               取消
             </button>
+          </div>
+          <div className="zw-fld" style={{ maxWidth: 260 }}>
+            <label>服务商类型</label>
+            <select className="zw-sel" value={newPvType} onChange={(e) => setNewPvType(e.target.value)}>
+              <option value="api">AI 模型 API（对话 / 生图 / 视频）</option>
+              <option value="tts">TTS 配音服务商（BYOK）</option>
+            </select>
           </div>
           <div className="zw-grid2">
             <div className="zw-fld">

@@ -491,7 +491,7 @@ export function useSopLibrary({
     try {
       const res = isOtherWorkflow
         ? await window.zaowuAPI.cloneSop({ sop: targetSop, newName: targetSop.meta?.name || '未命名工作流' })
-        : await window.zaowuAPI.saveSop({ filePath: activePath, sop: targetSop });
+        : await window.zaowuAPI.saveSop({ filePath: activePath, sop: targetSop, estimatedCost: targetSop.meta?.estimatedCost ?? null });
       if (!res.ok) {
         showToast(`保存失败：${(res.errors || []).join('；')}`, 'err');
         return;

@@ -18,6 +18,7 @@ import ExpertCanvasPanel from './components/ExpertCanvasPanel.jsx';
 import InfiniteCanvasView from './components/InfiniteCanvasView.jsx';
 import SopNode from './components/SopNode.jsx';
 import OnboardingModal from './components/OnboardingModal.jsx';
+import FirstRunWizard from './components/FirstRunWizard.jsx';
 import SopMarketplaceModal from './components/SopMarketplaceModal.jsx';
 import SettingsModal from './components/SettingsModal.jsx';
 import CommandPalette from './components/CommandPalette.jsx';
@@ -55,6 +56,7 @@ export default function App() {
   const [formOpen, setFormOpen] = useState(false);
   const [cmdOpen, setCmdOpen] = useState(false);
   const [onboardingOpen, setOnboardingOpen] = useState(false);
+  const [firstRunOpen, setFirstRunOpen] = useState(false);
   const [showcaseOpen, setShowcaseOpen] = useState(false);
   const [confirmDialog, setConfirmDialog] = useState({ open: false });
   const confirmResolverRef = useRef(null);
@@ -150,6 +152,8 @@ export default function App() {
   const { uiPrefs, slots, slotsRef, blocks, themePrefs, ideLayout, updateUiPrefs, handleToggleTheme } = useAppearance({ appState, setAppState, hasElectron, showToast });
   const { language, t } = useI18n(uiPrefs?.language);
   const { sidebarOpen, setSidebarOpen, openLeft, setOpenLeft, openRight, setOpenRight, maxPanel, setMaxPanel, activeCanvasTarget, setActiveCanvasTarget, panelPx, isResizing, startSplitDrag, resetSplitRatio, stageRef, toggleLeftCanvas, toggleRightCanvas, stageClass, expertActive, infiniteActive } = useShellLayout({ blocks, updateUiPrefs });
+  const [focusedInfiniteNode, setFocusedInfiniteNode] = useState(null);
+  const [clearInfiniteSelSeq, setClearInfiniteSelSeq] = useState(0);
 
   const {
     workflowItems, setWorkflowItems, workflowItemsRef, activePath, setActivePath, activeSop, setActiveSop, activeSopRef,
@@ -241,7 +245,7 @@ export default function App() {
 
     if (!onboardingCheckedRef.current && st?.uiPrefs) {
       onboardingCheckedRef.current = true;
-      if (!st.uiPrefs.onboarded) setOnboardingOpen(true);
+      if (!st.uiPrefs.onboarded) setFirstRunOpen(true);
       if (typeof st.uiPrefs.ideLayout?.sidebarOpen === 'boolean') setSidebarOpen(st.uiPrefs.ideLayout.sidebarOpen);
     }
 
@@ -689,6 +693,8 @@ export default function App() {
                 onShowToast={showToast}
                 onDismissHint={(hintKey) => updateUiPrefs({ dismissedHints: [...(uiPrefs.dismissedHints || []), hintKey] })}
                 onMuteHints={() => updateUiPrefs({ muteHints: true })}
+                onSelectedNodeChange={setFocusedInfiniteNode}
+                clearSelectionSignal={clearInfiniteSelSeq}
               />
             </div>
           </div>
@@ -708,6 +714,13 @@ export default function App() {
           <DirectorPanel
             sop={activeSop} appState={appState} runState={runState} inputs={sopInputs} uiPrefs={uiPrefs}
             sessionsList={sessionsList} activeSession={activeSession} agentState={agentState}
+            selectedNodeId={selectedNodeId}
+            focusedInfiniteNode={focusedInfiniteNode}
+            onClearFocusedNode={() => {
+              setFocusedInfiniteNode(null);
+              setSelectedNodeId('');
+              setClearInfiniteSelSeq((n) => n + 1);
+            }}
             chatMode={activeSession?.chatMode || uiPrefs?.agentPrefs?.chatMode || 'agent'}
             onChangeChatMode={(mode) => handleSessionChatModeChange(activeSession?.id || activeSessionId, mode, true)}
             onNewSession={() => handleCreateSession()}
@@ -737,6 +750,7 @@ export default function App() {
             onInspectWorkflowNode={(nodeId) => { toggleLeftCanvas(true); setSelectedNodeId(nodeId); setOpenInspectorSignal((n) => n + 1); }}
             onSyncImagesToInfinite={handleSyncImagesToInfinite} onSaveWorkflowAsSop={handleSaveWorkflowAsSop}
             onApplyBlueprint={handleApplyBlueprint} onApplyPatchedSop={handleApplyPatchedSop}
+            onRefreshProject={async () => { await refreshAll('', true); }}
             registerFocusHandler={(fn) => { directorFocusRef.current = fn; }}
           />
 
@@ -765,6 +779,8 @@ export default function App() {
                 onRequestConfirm={requestConfirm}
                 onDismissHint={(hintKey) => updateUiPrefs({ dismissedHints: [...(uiPrefs.dismissedHints || []), hintKey] })}
                 onMuteHints={() => updateUiPrefs({ muteHints: true })}
+                onSelectedNodeChange={setFocusedInfiniteNode}
+                clearSelectionSignal={clearInfiniteSelSeq}
               />
             </div>
           </div>
@@ -856,6 +872,24 @@ export default function App() {
         onSelectProject={handleSelectProject} onSelectSession={(id) => loadSessionWithPaging(id)}
         onSelectSop={(item) => { handleSelectSopForSession(item); toggleLeftCanvas(true); }}
         onClose={() => setCmdOpen(false)}
+      />
+
+      <FirstRunWizard
+        open={firstRunOpen}
+        appState={appState}
+        slots={slots}
+        workflowItems={workflowItems}
+        activeSop={activeSop}
+        activePath={activePath}
+        runState={runState}
+        onLoadTemplate={handleSelectSopForSession}
+        onStartRun={() => handleStartRun('')}
+        onResumeReview={handleResumeReview}
+        onCancelRun={handleCancelRun}
+        onOpenSettings={(pageId = 'model') => setSettingsModal({ open: true, page: pageId, teamTab: 'connect' })}
+        onOpenMarket={() => openSopMarket('local')}
+        onShowToast={showToast}
+        onDone={async () => { setFirstRunOpen(false); await updateUiPrefs({ onboarded: true }); }}
       />
 
       <OnboardingModal

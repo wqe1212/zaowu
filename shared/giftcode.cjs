@@ -4,7 +4,7 @@
  * 格式：ZW26-XXXX-XXXX-CCCC
  *   - 字符集去掉易混的 0 1 I O，共 32 个字符
  *   - CCCC = SHA-256("zaowu-gift-v1:" + "ZW26" + 主体8位) 前 20 bit 的 4 位编码
- * 必须与官网 https://psa-archive.pages.dev/zaowu.js 保持一致，test/giftcode.test.cjs 用固定向量守住。
+ * 必须与官网发布的 zaowu.js 生成规则保持一致，test/giftcode.test.cjs 用固定向量守住。
  */
 const crypto = require('crypto');
 

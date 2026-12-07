@@ -14,6 +14,7 @@ const cliBridge = require('../electron/services/cli-subscription-bridge.cjs');
 const configStore = require('../electron/services/config-store.cjs');
 const architectDirector = require('../electron/services/architect-director.cjs');
 const ffmpegFinder = require('../electron/services/ffmpeg-finder.cjs');
+const { requireFfmpeg } = require('./helpers/ffmpeg-test-env.cjs');
 const ttsEngine = require('../electron/services/tts-engine.cjs');
 const ffmpegComposer = require('../electron/services/ffmpeg-composer.cjs');
 const sopRepo = require('../electron/services/sop-repo.cjs');
@@ -57,7 +58,7 @@ test('1. sanitizeUiText 脱敏沙盒路径并解析 Markdown 表格与加粗', a
   );
 });
 
-test('2. 人工审核节点 100% 透传上游分镜与口播（不再落入《妈妈，洗脚》默认模板）', async () => {
+test('2. 人工审核节点 100% 透传上游分镜与口播（不再落入内置默认模板）', async () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'zaowu-review-pass-'));
   const sop = {
     schemaVersion: '1.0',
@@ -122,7 +123,7 @@ test('2. 人工审核节点 100% 透传上游分镜与口播（不再落入《�
   const finalRes = await run.promise;
   assert.equal(finalRes.ok, true);
   assert.ok(reviewSeen, '应该触发人工审核卡点');
-  assert.ok(!reviewSeen.acts && !reviewSeen.endingLine, '绝不能再掉进《妈妈，洗脚》默认模板字段');
+  assert.ok(!reviewSeen.acts && !reviewSeen.endingLine, '绝不能再掉进内置默认模板字段');
   assert.equal(reviewSeen.voScript, '超过90秒的完整详尽版口播');
   assert.equal(capturedPrompts.length, 2, '驳回后应重新执行 n4');
   assert.ok(capturedPrompts[1].includes('超过90秒'), '驳回修改意见应强注入到目标节点 Prompt');
@@ -638,10 +639,10 @@ test('9. 审校驳回超过 maxRetries 或目标无效时回到同一审核卡�
   }
 });
 
-test('10. 中文分镜键归一化后 TTS 真实出声且 SRT/VTT 字幕非空对齐', async () => {
+test('10. 中文分镜键归一化后 TTS 真实出声且 SRT/VTT 字幕非空对齐', async (t) => {
+  const ff = requireFfmpeg(t);
+  if (!ff) return;
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'zaowu-cn-shots-'));
-  const ff = ffmpegFinder.detectFfmpeg();
-  assert.equal(ff.ok, true);
 
   try {
     const rawChineseShots = [
@@ -691,29 +692,29 @@ test('10. 中文分镜键归一化后 TTS 真实出声且 SRT/VTT 字幕非空�
   }
 });
 
-test('11. executeDataNode 识别造物开源产品宣传片主题，绝不误匹配《妈妈，洗脚》', async () => {
+test('11. executeDataNode 识别造物开源产品宣传片主题，绝不误匹配内置情绪母题', async () => {
   const promoRes = await workflowRunner.executeDataNode(
     { id: 'n2_repo', title: '02 开源仓库与官网资料读取', kind: 'data' },
     { meta: { id: 'custom', name: '开源产品「造物 ZaoWu」宣传片' } },
     { inputs: { topic: '开源产品「造物 ZaoWu」宣传片：面向独立创作者' } },
     {},
   );
-  assert.equal(promoRes.matchedMotif, undefined, '非公益母题绝不能匹配《妈妈，洗脚》');
+  assert.equal(promoRes.matchedMotif, undefined, '非情绪短片主题绝不能匹配内置母题');
   assert.match(String(promoRes.rawSummary || ''), /三栏|开源|工作流/);
 
   const psaRes = await workflowRunner.executeDataNode(
     { id: 'n2_psa', title: '经典母题研究', kind: 'data' },
-    { meta: { id: 'psa', name: '公益短片：记得给妈妈洗脚' } },
-    { inputs: { topic: '关爱母亲妈妈洗脚' } },
+    { meta: { id: 'emotion', name: '情绪短片：深夜留一盏灯' } },
+    { inputs: { topic: '深夜等待家人回家' } },
     {},
   );
-  assert.equal(psaRes.matchedMotif, '妈妈，洗脚（1999）');
+  assert.equal(psaRes.matchedMotif, '等待与回应 · 三幕结构');
 });
 
-test('12. 双 compose 节点串联时交付节点保留前序成品而不被占位图覆盖，且支持科技铺底混音', async () => {
+test('12. 双 compose 节点串联时交付节点保留前序成品而不被占位图覆盖，且支持科技铺底混音', async (t) => {
+  const ff = requireFfmpeg(t);
+  if (!ff) return;
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'zaowu-dual-compose-'));
-  const ff = ffmpegFinder.detectFfmpeg();
-  assert.equal(ff.ok, true);
 
   try {
     const preOutDir = path.join(tmpDir, 'out');
@@ -818,9 +819,9 @@ const mockJsonRes = (payload) => ({
   json: async () => payload,
 });
 
-test('14. ffmpegFinder.injectFfmpegIntoEnv 与 run_shell_command 自动注入 FFmpeg PATH 无需全盘搜', async () => {
-  const ff = ffmpegFinder.detectFfmpeg();
-  assert.equal(ff.ok, true, '测试环境必须就绪 FFmpeg');
+test('14. ffmpegFinder.injectFfmpegIntoEnv 与 run_shell_command 自动注入 FFmpeg PATH 无需全盘搜', async (t) => {
+  const ff = requireFfmpeg(t);
+  if (!ff) return;
   const envInjected = ffmpegFinder.injectFfmpegIntoEnv(ff, { PATH: 'C:\\Windows\\System32' });
   assert.equal(envInjected.FFMPEG_PATH, ff.ffmpegPath);
   assert.equal(envInjected.PATH.startsWith(path.dirname(path.resolve(ff.ffmpegPath))), true, 'FFmpeg 所在目录必须置顶注入 PATH');
@@ -1299,9 +1300,10 @@ test('21. 阶段八/重构：脉冲特效物理移除、停止零弹窗、顶栏
   }
 });
 
-test('22. 阶段八/重构：内置 6 大导演角色 Skills 按需注入且 capture_app_screen_recording 工具就绪', async () => {
+test('22. 阶段八/重构：内置 6 大导演角色 Skills 按需注入且 capture_app_screen_recording 工具就绪', async (t) => {
   const extHost = require('../electron/services/extension-host.cjs');
-  const ff = ffmpegFinder.detectFfmpeg();
+  const ff = requireFfmpeg(t);
+  if (!ff) return;
   const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'zaowu-p8-skills-'));
   const extDir = path.join(tmpRoot, 'extensions');
   const outRoot = path.join(tmpRoot, 'outputs');

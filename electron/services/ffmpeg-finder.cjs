@@ -11,6 +11,30 @@ const { execFileSync } = require('child_process');
 const BIN_FFMPEG = process.platform === 'win32' ? 'ffmpeg.exe' : 'ffmpeg';
 const BIN_FFPROBE = process.platform === 'win32' ? 'ffprobe.exe' : 'ffprobe';
 
+const FFMPEG_GUIDANCE = [
+  'Windows 可执行：winget install --id Gyan.FFmpeg -e',
+  '或 Scoop：scoop install ffmpeg',
+  '也可从 https://www.gyan.dev/ffmpeg/builds/ 下载 essentials 版，解压后把 bin 目录加入 PATH',
+  '安装后在终端运行 ffmpeg -version 确认；再回到造物「设置 → 模型中心」点“重新检测”或手动选择 ffmpeg.exe',
+  '没有 FFmpeg 时：生图、文本、SOP 编排仍可用；视频抽帧与 1080P 成片合成会不可用，并会给出明确提示',
+];
+
+function isFfmpegDisabled() {
+  return /^(1|true|yes|on)$/i.test(String(process.env.ZAOWU_DISABLE_FFMPEG || '').trim());
+}
+
+function buildMissingFfmpegInfo(extra = {}) {
+  return {
+    ok: false,
+    ffmpegPath: '',
+    ffprobePath: '',
+    version: '',
+    error: '本机未检测到 FFmpeg：视频抽帧与 1080P 成片合成不可用。可在「设置 → 模型中心」指定 ffmpeg.exe 路径，或先安装 FFmpeg。',
+    guidance: FFMPEG_GUIDANCE.slice(),
+    ...extra,
+  };
+}
+
 function isBareCommand(p) {
   const s = String(p || '').trim().toLowerCase();
   return s === 'ffmpeg' || s === 'ffmpeg.exe' || s === 'ffprobe' || s === 'ffprobe.exe';
@@ -202,6 +226,11 @@ const detectCache = new Map();
 
 function detectFfmpeg(customPath = '') {
   const cacheKey = String(customPath || '').trim();
+  const disabledKey = `__disabled__:${cacheKey}`;
+  if (isFfmpegDisabled()) {
+    if (!detectCache.has(disabledKey)) detectCache.set(disabledKey, buildMissingFfmpegInfo({ disabledBy: 'ZAOWU_DISABLE_FFMPEG' }));
+    return detectCache.get(disabledKey);
+  }
   if (detectCache.has(cacheKey)) return detectCache.get(cacheKey);
 
   const candidates = [];
@@ -270,13 +299,11 @@ function detectFfmpeg(customPath = '') {
       return info;
     }
   }
-  return {
-    ok: false,
-    ffmpegPath: '',
-    ffprobePath: '',
-    version: '',
-    error: '本机未检测到 FFmpeg，可在「设置 → 模型中心」中指定 ffmpeg.exe 路径。',
-  };
+  return buildMissingFfmpegInfo();
+}
+
+function clearFfmpegDetectCache() {
+  detectCache.clear();
 }
 
 module.exports = {
@@ -285,4 +312,8 @@ module.exports = {
   findFfprobeNear,
   injectFfmpegIntoEnv,
   applyFfmpegToProcessEnv,
+  buildMissingFfmpegInfo,
+  isFfmpegDisabled,
+  clearFfmpegDetectCache,
+  FFMPEG_GUIDANCE,
 };

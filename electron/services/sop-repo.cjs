@@ -6,6 +6,7 @@ const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 const { parseSopJson, validateSop, normalizeSop } = require('../../shared/sop-schema.cjs');
+const sopHistory = require('./sop-history.cjs');
 
 const DELETED_SEEDS_FILE = '.deleted-seeds.json';
 
@@ -102,16 +103,29 @@ function listWorkflows(dirs) {
   return items;
 }
 
-/** 校验并格式化写入工作流文件；校验失败拒绝写盘。 */
-function saveWorkflow(filePath, sopObj) {
+/** 校验并格式化写入工作流文件；校验失败拒绝写盘。写入成功后自动生成版本快照。 */
+function saveWorkflow(filePath, sopObj, options = {}) {
   const check = validateSop(sopObj);
   if (!check.ok) {
     return { ok: false, errors: check.errors, sop: null };
   }
   const normalized = normalizeSop(sopObj);
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
-  fs.writeFileSync(filePath, JSON.stringify(normalized, null, 2) + '\n', 'utf8');
-  return { ok: true, errors: [], sop: normalized };
+  const tmp = `${filePath}.${process.pid}.${Date.now().toString(36)}.part`;
+  fs.writeFileSync(tmp, JSON.stringify(normalized, null, 2) + '\n', 'utf8');
+  fs.renameSync(tmp, filePath);
+  let history = null;
+  try {
+    history = sopHistory.snapshotFile(filePath, {
+      note: options.note || '',
+      createdBy: options.createdBy || '本地用户',
+      estimatedCost: options.estimatedCost ?? null,
+      force: Boolean(options.forceSnapshot),
+    });
+  } catch (err) {
+    history = { ok: false, error: `版本快照失败：${err.message}` };
+  }
+  return { ok: true, errors: [], sop: normalized, history };
 }
 
 /** 根据现有工作流生成不覆盖原件的新文件名并另存。 */

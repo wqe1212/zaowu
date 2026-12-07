@@ -1,0 +1,220 @@
+{
+  "schemaVersion": "1.0",
+  "meta": {
+    "id": "emotion-short-30s",
+    "name": "情绪短片 · 30 秒三幕通用模板",
+    "category": "通用短片",
+    "version": "1.0.0",
+    "author": "ZaoWu Community",
+    "description": "日常细节开场 -> 情绪转折 -> 温暖留白收尾的通用 30 秒三幕结构。默认适配本机 Ollama；没有视频生成模型时显式降级为脚本、分镜表、字幕与占位图，不冒充正式成片。",
+    "tier": "free"
+  },
+  "inputs": [
+    {
+      "key": "topic",
+      "label": "短片主题",
+      "type": "text",
+      "placeholder": "例如：加班回家发现家人留了一盏灯",
+      "required": true,
+      "defaultValue": "一个关于等待与回应的小故事"
+    },
+    {
+      "key": "audience",
+      "label": "目标受众",
+      "type": "text",
+      "placeholder": "例如：通勤路上的年轻上班族",
+      "required": true,
+      "defaultValue": "短视频平台泛内容受众"
+    },
+    {
+      "key": "durationSec",
+      "label": "目标时长",
+      "type": "select",
+      "options": [
+        "30 秒（6 镜头）",
+        "60 秒（10 镜头）",
+        "15 秒（4 镜头）"
+      ],
+      "required": true,
+      "defaultValue": "30 秒（6 镜头）"
+    },
+    {
+      "key": "tone",
+      "label": "情绪基调",
+      "type": "select",
+      "options": [
+        "克制温暖",
+        "轻快明亮",
+        "安静治愈"
+      ],
+      "required": true,
+      "defaultValue": "克制温暖"
+    },
+    {
+      "key": "extraNote",
+      "label": "画面忌讳或补充要求",
+      "type": "textarea",
+      "placeholder": "例如：不要说教旁白、保留真实生活质感",
+      "required": false,
+      "defaultValue": "避免喊口号与说教旁白，用生活小物推进情绪"
+    }
+  ],
+  "nodes": [
+    {
+      "id": "n1_brief",
+      "title": "01 创作简报解析",
+      "kind": "input",
+      "slot": "llm",
+      "position": { "x": 40, "y": 60 },
+      "systemPrompt": "汇总用户输入的主题、受众、时长、情绪基调与禁忌要求，提炼为结构化创作简报。仅使用用户提供的信息，不虚构人物姓名、品牌或真实事件。",
+      "inputMapping": [
+        { "key": "topic", "source": "{{inputs.topic}}" },
+        { "key": "audience", "source": "{{inputs.audience}}" },
+        { "key": "durationSec", "source": "{{inputs.durationSec}}" },
+        { "key": "tone", "source": "{{inputs.tone}}" },
+        { "key": "extraNote", "source": "{{inputs.extraNote}}" }
+      ],
+      "outputSchema": [
+        { "key": "coreMessage", "label": "核心传递一句话", "type": "string" },
+        { "key": "tone", "label": "影像情绪基调", "type": "string" }
+      ],
+      "requiresReview": false
+    },
+    {
+      "id": "n2_beat",
+      "title": "02 三幕节奏骨架",
+      "kind": "llm",
+      "slot": "llm",
+      "position": { "x": 360, "y": 60 },
+      "systemPrompt": "把创作简报拆成通用三幕情绪骨架：第一幕用日常细节建立代入，第二幕用一个可见的小动作制造情绪转折，第三幕以克制动作与一句留白文案收尾。输出核心情感道具与逐拍节奏，不引用任何真实影视作品或广告片名。",
+      "inputMapping": [
+        { "key": "brief", "source": "{{n1_brief}}" },
+        { "key": "topic", "source": "{{inputs.topic}}" }
+      ],
+      "outputSchema": [
+        { "key": "propAnchor", "label": "核心情感道具", "type": "string" },
+        { "key": "beatSheet", "label": "节奏拍点列表", "type": "array" }
+      ],
+      "requiresReview": false
+    },
+    {
+      "id": "n3_director",
+      "title": "03 三幕脚本与留白文案",
+      "kind": "llm",
+      "slot": "llm",
+      "position": { "x": 680, "y": 60 },
+      "systemPrompt": "你是一位克制而细腻的短片导演。请基于创作简报与三幕骨架，写出符合目标时长的三幕式短片脚本：第一幕建立平凡日常，第二幕通过无声行动制造微妙错位，第三幕用一个克制的动作完成情感闭环，最后一句留白文案收束。严禁高音喊口号、说教字幕或虚假煽情；不引用真实作品、真实人物或品牌。",
+      "inputMapping": [
+        { "key": "brief", "source": "{{n1_brief}}" },
+        { "key": "beat", "source": "{{n2_beat}}" }
+      ],
+      "outputSchema": [
+        { "key": "title", "label": "片名", "type": "string" },
+        { "key": "acts", "label": "三幕故事梗概", "type": "array" },
+        { "key": "endingLine", "label": "结尾留白文案", "type": "string" }
+      ],
+      "requiresReview": false
+    },
+    {
+      "id": "n3b_review",
+      "title": "04 三幕脚本审校卡点",
+      "roleLabel": "总编导审核",
+      "kind": "review",
+      "slot": "none",
+      "position": { "x": 1000, "y": 60 },
+      "systemPrompt": "在生图与配音前审核三幕脚本大纲与结尾留白文案；不满意可带修改意见退回「03 三幕脚本与留白文案」重做。审校记录会写入本地审校账本。",
+      "inputMapping": [
+        { "key": "title", "source": "{{n3_director.title}}" },
+        { "key": "acts", "source": "{{n3_director.acts}}" },
+        { "key": "endingLine", "source": "{{n3_director.endingLine}}" }
+      ],
+      "outputSchema": [
+        { "key": "title", "label": "审定片名", "type": "string" },
+        { "key": "acts", "label": "审定三幕梗概", "type": "array" },
+        { "key": "endingLine", "label": "审定留白文案", "type": "string" }
+      ],
+      "requiresReview": true
+    },
+    {
+      "id": "n4_visual",
+      "title": "05 核心画面与占位图",
+      "kind": "image",
+      "slot": "image",
+      "position": { "x": 160, "y": 330 },
+      "systemPrompt": "根据导演脚本生成核心人物与情感道具的统一视觉设定，并给出关键画面提示词。若当前没有可用的图像模型，明确产出本地占位图与提示词清单，不得假装已生成正式画面。",
+      "inputMapping": [
+        { "key": "acts", "source": "{{n3_director.acts}}" },
+        { "key": "propAnchor", "source": "{{n2_beat.propAnchor}}" }
+      ],
+      "outputSchema": [
+        { "key": "characterBible", "label": "角色一致设定描述", "type": "string" },
+        { "key": "visualPrompts", "label": "关键画面提示词列表", "type": "array" }
+      ],
+      "requiresReview": false
+    },
+    {
+      "id": "n5_storyboard",
+      "title": "06 分镜表与字幕草稿",
+      "kind": "llm",
+      "slot": "llm",
+      "position": { "x": 500, "y": 330 },
+      "systemPrompt": "把导演脚本拆成逐镜分镜表：每镜输出景别、时长（秒）、运镜方式、画面提示词、同期环境音与旁白台词，并整理一份 WebVTT 字幕草稿。控制总时长贴合目标成片时长。没有视频生成模型时，仍完整产出分镜表与字幕，供后续手工拍摄或接入视频模型。",
+      "inputMapping": [
+        { "key": "acts", "source": "{{n3_director.acts}}" },
+        { "key": "characterBible", "source": "{{n4_visual.characterBible}}" }
+      ],
+      "outputSchema": [
+        { "key": "shots", "label": "分镜卡片数组", "type": "array" },
+        { "key": "vttText", "label": "WebVTT 字幕正文", "type": "string" }
+      ],
+      "requiresReview": true
+    },
+    {
+      "id": "n6_voice",
+      "title": "07 旁白配音与字幕轨",
+      "kind": "tts",
+      "slot": "tts",
+      "position": { "x": 840, "y": 330 },
+      "systemPrompt": "将分镜旁白整理为自然的口语断句与时间轴，默认采用温和不煽情的中文语音节奏，输出音频切片与标准 WebVTT 中文字幕轨。若未配置 TTS，仅输出字幕轨并明确标注「未生成配音」，不得静默跳过。",
+      "inputMapping": [
+        { "key": "shots", "source": "{{n5_storyboard.shots}}" },
+        { "key": "endingLine", "source": "{{n3_director.endingLine}}" }
+      ],
+      "outputSchema": [
+        { "key": "voiceTracks", "label": "音频切片列表", "type": "array" },
+        { "key": "vttText", "label": "WebVTT 字幕正文", "type": "string" }
+      ],
+      "requiresReview": false
+    },
+    {
+      "id": "n7_deliver",
+      "title": "08 本地预演与交付清单",
+      "kind": "compose",
+      "slot": "none",
+      "position": { "x": 1180, "y": 330 },
+      "systemPrompt": "调用本机 FFmpeg 按分镜时长拼接画面或动态预演片段，混入人声旁白与轻柔环境音，输出可播放的预演 MP4 与交付清单。若没有视频生成模型，画面来自本地占位图，必须在结果中显式标记「分镜预演占位片」，绝不冒充正式成片；同时保留脚本、分镜表与字幕供后续替换。",
+      "inputMapping": [
+        { "key": "shots", "source": "{{n5_storyboard.shots}}" },
+        { "key": "voiceTracks", "source": "{{n6_voice.voiceTracks}}" },
+        { "key": "vttText", "source": "{{n6_voice.vttText}}" }
+      ],
+      "outputSchema": [
+        { "key": "mp4Path", "label": "预演 MP4 路径", "type": "string" },
+        { "key": "callSheetPath", "label": "拍摄通告单（HTML）路径", "type": "string" },
+        { "key": "deliveryMode", "label": "交付模式（成片 / 分镜预演占位片）", "type": "string" }
+      ],
+      "requiresReview": false
+    }
+  ],
+  "edges": [
+    { "id": "e1", "source": "n1_brief", "target": "n2_beat", "label": "创作简报", "edgeType": "flow" },
+    { "id": "e2", "source": "n2_beat", "target": "n3_director", "label": "三幕骨架", "edgeType": "flow" },
+    { "id": "e3", "source": "n3_director", "target": "n3b_review", "label": "脚本送审", "edgeType": "flow" },
+    { "id": "e_reject_script", "source": "n3b_review", "target": "n3_director", "label": "退回重写三幕脚本", "edgeType": "reject", "maxRetries": 2 },
+    { "id": "e4", "source": "n3b_review", "target": "n4_visual", "label": "人物定调", "edgeType": "flow" },
+    { "id": "e5", "source": "n4_visual", "target": "n5_storyboard", "label": "锁脸设定", "edgeType": "flow" },
+    { "id": "e_reject_storyboard", "source": "n5_storyboard", "target": "n3_director", "label": "退回重定脚本与分镜", "edgeType": "reject", "maxRetries": 2 },
+    { "id": "e6", "source": "n5_storyboard", "target": "n6_voice", "label": "分镜台词", "edgeType": "flow" },
+    { "id": "e7", "source": "n6_voice", "target": "n7_deliver", "label": "音轨与字幕", "edgeType": "flow" }
+  ]
+}

@@ -120,7 +120,7 @@ flowchart TB
 | [direct-assets-to-film.sop.json](./workflows/direct-assets-to-film.sop.json) | 直出成片 | 7 | 面向成熟编导/剪辑团队：直投已有脚本、实拍图与投流数据，审核后直出 1080P 成片 |
 | [ecommerce-ad-variants.sop.json](./workflows/ecommerce-ad-variants.sop.json) | 电商 | 7 | 电商投流素材多钩子批量裂变：按 5 种前 3 秒钩子快速产出差异化竖屏成片 |
 | [ecommerce-data-script.sop.json](./workflows/ecommerce-data-script.sop.json) | 电商 | 5 | 商品评价与投流真实痛点数据驱动短片，经人工审校打回后成片 |
-| [psa-short-classic.sop.json](./workflows/psa-short-classic.sop.json) | 公益 | 8 | 30 秒克制叙事公益短片：日常细节开场、情感转折、留白收尾与审校打回闭环 |
+| [emotion-short-30s.sop.json](./workflows/emotion-short-30s.sop.json) | 情绪短片 | 8 | 30 秒克制叙事三幕短片：日常细节开场、情感转折、留白收尾与双审校打回闭环（适配本机 Ollama） |
 | [short-drama-industrial.sop.json](./workflows/short-drama-industrial.sop.json) | 影视短剧 | 10 | 短剧工业化全链路：剧本概要→全局角色/定妆审校→场景→分镜审校打回→逐镜画面/视频→配音合成 |
 | [short-drama-pilot.sop.json](./workflows/short-drama-pilot.sop.json) | 短剧 | 6 | 微短剧首集高能开篇：前 3 秒冲突钩子、首集反转审校、角色锁脸与成片输出 |
 

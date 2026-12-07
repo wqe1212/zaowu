@@ -34,6 +34,10 @@ const TOOL_CATEGORY_LABELS = {
   synthesize_procedural_bgm: '程序化卡点 BGM 合成',
   capture_app_screen_recording: '真实界面自动录屏与缩放聚焦',
   compose_final_video_from_assets: '多轨音频与 FFmpeg 1080P 成片合成',
+  tts_list_cast: '角色音色表读取',
+  tts_upsert_cast_voice: '角色音色绑定',
+  tts_preview_voice: '角色音色试听',
+  tts_synthesize_shot: '按角色音色合成分镜配音',
 };
 
 const TOOL_ALIAS_LABELS = {

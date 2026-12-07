@@ -277,7 +277,7 @@ export default function DesignSystemShowcase({ themeMode, onToggleTheme, onBack 
                 <div className="zw-sc-type-row">
                   <code className="mono">Mono</code>
                   <span className="mono" style={{ fontSize: 'var(--fs-13)' }}>
-                    ffmpeg -i input.mp4 · ZW26-PSA1-2026-LAMP · 00:38 / 1080P
+                    ffmpeg -i input.mp4 · ZW26-ED4D-QHZY-C5LT · 00:38 / 1080P
                   </span>
                 </div>
               </div>

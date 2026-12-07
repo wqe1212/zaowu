@@ -8,6 +8,7 @@ const http = require('http');
 
 const runner = require('../electron/services/workflow-runner.cjs');
 const finder = require('../electron/services/ffmpeg-finder.cjs');
+const { requireFfmpeg } = require('./helpers/ffmpeg-test-env.cjs');
 const schema = require('../shared/sop-schema.cjs');
 
 function readSop(name) {
@@ -15,12 +16,12 @@ function readSop(name) {
   return schema.parseSopJson(raw).sop;
 }
 
-test('全部 5 套基础与直投 SOP 合法且「已有全套资料直投成片」可真实输出 1080P MP4', async () => {
+test('全部 5 套基础与直投 SOP 合法且「已有全套资料直投成片」可真实输出 1080P MP4', async (t) => {
   const files = fs.readdirSync(path.resolve(__dirname, '../workflows')).filter((f) => f.endsWith('.sop.json'));
   assert.ok(files.length >= 5, '应包含 5 套 SOP（含团队资料直投成片直通车）');
 
-  const ff = finder.detectFfmpeg();
-  assert.equal(ff.ok, true);
+  const ff = requireFfmpeg(t);
+  if (!ff) return;
 
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'zaowu-direct-film-'));
   const csvPath = path.join(tmpDir, 'ad-metrics.csv');
@@ -60,9 +61,9 @@ test('全部 5 套基础与直投 SOP 合法且「已有全套资料直投成片
 });
 
 test('无资料多轮引导导演能提出追问与快捷回答，随后完成参数装配', async () => {
-  const psa = readSop('psa-short-classic.sop.json');
+  const emotion = readSop('emotion-short-30s.sop.json');
   const turn1 = await runner.assistDirectorBrief({
-    sop: psa,
+    sop: emotion,
     userMessage: '我想拍一个关爱外卖骑手的短片，还没想好怎么拍',
     history: [],
   });
@@ -71,7 +72,7 @@ test('无资料多轮引导导演能提出追问与快捷回答，随后完成�
   assert.match(turn1.extractedInputs.topic, /外卖骑手/);
 
   const turn2 = await runner.assistDirectorBrief({
-    sop: psa,
+    sop: emotion,
     userMessage: '30 秒，温暖克制日常感（推荐）',
     currentInputs: turn1.extractedInputs,
     history: [
@@ -86,7 +87,7 @@ test('无资料多轮引导导演能提出追问与快捷回答，随后完成�
 
   // 回归：调用方若把本轮消息也放进 history，首轮仍应追问时长而不是跳过
   const turnWithCurrent = await runner.assistDirectorBrief({
-    sop: psa,
+    sop: emotion,
     userMessage: '帮我做一个咖啡店宣传视频',
     history: [{ role: 'user', text: '帮我做一个咖啡店宣传视频' }],
   });
@@ -95,7 +96,9 @@ test('无资料多轮引导导演能提出追问与快捷回答，随后完成�
   assert.ok(turnWithCurrent.extractedInputs.topic.length > 0);
 });
 
-test('live 模式真实调用 /v1/chat/completions 与本地 CSV、HTTP 数据抓取及局部重跑全绿', async () => {
+test('live 模式真实调用 /v1/chat/completions 与本地 CSV、HTTP 数据抓取及局部重跑全绿', async (t) => {
+  const ff = requireFfmpeg(t);
+  if (!ff) return;
   const mockLlm = http.createServer((req, res) => {
     let body = '';
     req.on('data', (d) => { body += d; });
@@ -121,16 +124,15 @@ test('live 模式真实调用 /v1/chat/completions 与本地 CSV、HTTP 数据�
     });
   });
 
-  const ff = finder.detectFfmpeg();
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'zaowu-live-m3-'));
   await new Promise((r) => mockLlm.listen(0, '127.0.0.1', r));
   try {
     const port = mockLlm.address().port;
-    const psa = readSop('psa-short-classic.sop.json');
+    const emotion = readSop('emotion-short-30s.sop.json');
     const providerConfig = { baseUrl: `http://127.0.0.1:${port}/v1`, apiKey: 'sk-live', llmModel: 'claude-3-7-sonnet' };
 
     const brief = await runner.assistDirectorBrief({
-      sop: psa,
+      sop: emotion,
       userMessage: '拍一条 30 秒防范 AI 换脸诈骗公益片',
       providerConfig,
     });
@@ -140,12 +142,12 @@ test('live 模式真实调用 /v1/chat/completions 与本地 CSV、HTTP 数据�
     // 从 n3_director 开始局部重跑，直达真实 FFmpeg 合成 MP4
     const subRun = runner.startWorkflowRun({
       runId: 'test-sub-live',
-      sop: psa,
+      sop: emotion,
       inputs: brief.extractedInputs,
       startFromNodeId: 'n3_director',
       initialContext: {
         n1_brief: { coreMessage: '保留前置简报' },
-        n2_benchmark: { propAnchor: '老式座机与微信通话界面' },
+        n2_beat: { propAnchor: '老式座机与微信通话界面' },
       },
       providerConfig,
       ffmpegInfo: ff,
@@ -158,7 +160,7 @@ test('live 模式真实调用 /v1/chat/completions 与本地 CSV、HTTP 数据�
     assert.equal(res.ok, true, res.error || '');
     assert.equal(res.context.n1_brief.coreMessage, '保留前置简报');
     assert.equal(res.context.n3_director.title, '《真假来电》');
-    assert.ok(fs.existsSync(res.context.n7_compose.mp4Path));
+    assert.ok(fs.existsSync(res.context.n7_deliver.mp4Path));
   } finally {
     await new Promise((r) => mockLlm.close(r));
     fs.rmSync(tmpDir, { recursive: true, force: true });

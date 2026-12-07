@@ -533,7 +533,7 @@ form-action 'none'
 | `brand-story-launch.sop.json` | 品牌故事与新品发布短片 | 输入、数据、文本、生图、文本、合成 | 0 |
 | `direct-assets-to-film.sop.json` | 团队资料直投 | 输入、数据、文本、生图、配音、合成 | 0 |
 | `ecommerce-data-script.sop.json` | 电商痛点数据驱动短片 | 数据、文本、文本、合成 | 0 |
-| `psa-short-classic.sop.json` | 公益短片 · 馆藏经典叙事 30 秒 | 输入、数据、文本、生图、文本、配音、合成 | 0 |
+| `emotion-short-30s.sop.json` | 情绪短片 · 30 秒三幕通用模板 | 输入、数据、文本、生图、文本、配音、合成 | 0 |
 | `short-drama-industrial.sop.json` | 专业短剧工业化流水线 | 数据、文本、文本、生图、配音、合成 | 2 |
 | `short-drama-pilot.sop.json` | 微短剧首集高能开篇 | 输入、文本、生图、文本、合成 | 0 |
 

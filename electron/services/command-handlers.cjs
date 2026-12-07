@@ -1,10 +1,14 @@
 const path = require('path');
+const fs = require('fs');
 const { patchSopIncrementally } = require('../../shared/sop-patch.cjs');
 const mediaCapabilities = require('../../shared/media-capabilities.cjs');
 const cliBridge = require('./cli-subscription-bridge.cjs');
 const mediaGen = require('./media-gen.cjs');
 const { providerQueue, resolveProviderEndpoint, shouldQueueProviderRequest } = require('./provider-queue.cjs');
 const { createRemoteTaskService } = require('./remote-task-service.cjs');
+const sopHistory = require('./sop-history.cjs');
+const deliveryPackage = require('./delivery-package.cjs');
+const { resolveVoiceForShot, normalizeVoiceCast } = require('../../shared/voice-cast.cjs');
 
 function findInfiniteUpstream(board, targetId) {
   const edges = Array.isArray(board?.edges) ? board.edges : [];
@@ -43,6 +47,7 @@ function findInfiniteUpstream(board, targetId) {
   const audioPaths = upNodes
     .filter((n) => n.type === 'audio' && n.data?.audioPath)
     .map((n) => n.data.audioPath);
+  const upstreamAudioMode = upNodes.find((n) => n?.data?.audioMode)?.data?.audioMode || '';
   const stage3dNode = upNodes.find((n) => n.type === 'infStage3d' || n.type === 'stage3d');
   const genNode = upNodes.find((n) => n.type === 'infImageGen' || n.type === 'image' || n.type === 'character');
 
@@ -56,6 +61,7 @@ function findInfiniteUpstream(board, targetId) {
     refImagePaths,
     videoPaths,
     audioPaths,
+    audioMode: upstreamAudioMode,
     stage3d: stage3dNode ? {
       shotType: stage3dNode.data?.shotType,
       focalMm: stage3dNode.data?.focalMm,
@@ -196,6 +202,19 @@ function createM2CommandHandlers({
     return sopRepo.listWorkflows(dirs);
   };
 
+  const resolveWorkflowFile = (filePath) => {
+    const resolved = path.resolve(String(filePath || ''));
+    if (!/\.sop\.json$/i.test(resolved)) throw new Error('只能操作 .sop.json 工作流文件');
+    const dirs = [getUserWorkflowsDir(), typeof getCustomWorkflowDir === 'function' ? getCustomWorkflowDir() : ''].filter(Boolean);
+    const inside = dirs.some((dir) => {
+      const rel = path.relative(path.resolve(dir), resolved);
+      return rel && !rel.startsWith('..') && !path.isAbsolute(rel);
+    });
+    if (!inside) throw new Error('只能操作工作流目录内的 .sop.json 文件');
+    if (!fs.existsSync(resolved)) throw new Error('工作流文件不存在');
+    return resolved;
+  };
+
   const remoteTaskService = createRemoteTaskService({
     infiniteBoardRepo,
     getBoardsDir: getInfiniteBoardsDir,
@@ -309,9 +328,35 @@ function createM2CommandHandlers({
       name: name || '自定义工作流',
       category: category || '自定义',
     }),
-    'workflow.save': ({ filePath, sop } = {}) => {
+    'workflow.save': ({ filePath, sop, note } = {}) => {
       const targetPath = filePath || path.join(getUserWorkflowsDir(), `${sop?.meta?.id || `sop_${Date.now()}`}.sop.json`);
-      return sopRepo.saveWorkflow(targetPath, sop);
+      return sopRepo.saveWorkflow(targetPath, sop, { note });
+    },
+    'workflow.history.list': ({ filePath } = {}) => sopHistory.listVersions(resolveWorkflowFile(filePath)),
+    'workflow.history.diff': ({ filePath, fromVersion, toVersion } = {}) => (
+      sopHistory.diffVersions(resolveWorkflowFile(filePath), fromVersion, toVersion)
+    ),
+    'workflow.history.restore': ({ filePath, version } = {}) => {
+      const targetPath = resolveWorkflowFile(filePath);
+      const restored = sopHistory.restoreVersion(targetPath, version);
+      if (!restored.ok) return restored;
+      return sopRepo.saveWorkflow(targetPath, restored.sop, { note: `回滚到 v${restored.version}` });
+    },
+    'workflow.delivery.export': async ({ filePath, version, artifacts = [], projectTitle = '', outDir = '' } = {}) => {
+      const targetPath = resolveWorkflowFile(filePath);
+      const v = Number(version) || sopHistory.getLatestVersion(targetPath);
+      if (!v) return { ok: false, error: '还没有版本快照，请先保存一次 SOP' };
+      const versionRes = sopHistory.readVersion(targetPath, v);
+      if (!versionRes.ok) return versionRes;
+      return deliveryPackage.exportDeliveryPackage({
+        projectTitle: projectTitle || versionRes.sop?.meta?.name || '造物交付包',
+        sop: versionRes.sop,
+        sopVersion: v,
+        manifest: versionRes.manifest,
+        reviewLog: sopHistory.readReviewLog(targetPath, v),
+        artifacts,
+        outDir: outDir || path.join(getUserWorkflowsDir(), 'deliveries'),
+      });
     },
     'workflow.patchNodes': ({ sop, sopId, sopPath, operations, persist = false } = {}) => {
       let targetSop = sop;
@@ -408,6 +453,18 @@ function createM2CommandHandlers({
         onProjectsChanged();
       }
       return { ok: true, boardId: saved.id, node: newNode, board: saved };
+    },
+    'infinite.updateBoardMeta': async ({ boardId = 'default-board', patch = {} } = {}) => {
+      const boardsDir = getInfiniteBoardsDir();
+      const board = await infiniteBoardRepo.loadBoardAsync(boardsDir, boardId);
+      const next = { ...board };
+      if (patch && typeof patch === 'object') {
+        if (patch.voiceCast !== undefined) next.voiceCast = patch.voiceCast;
+        if (patch.audioMode !== undefined) next.audioMode = patch.audioMode;
+        if (patch.title !== undefined) next.title = String(patch.title || next.title || '');
+      }
+      const saved = await infiniteBoardRepo.saveBoardAsync(boardsDir, next);
+      return { ok: true, boardId: saved.id, board: saved };
     },
     'infinite.updateNode': ({ boardId = 'default-board', nodeId, patch = {} } = {}) => {
       const boardsDir = getInfiniteBoardsDir();
@@ -603,11 +660,26 @@ function createM2CommandHandlers({
             modelProviderId: effectiveProviderId,
           });
           if (resolved && typeof resolved === 'object') {
-            Object.assign(base, resolved);
+            if (kind === 'audio') {
+              if (resolved.providerId || effectiveProviderId) base.ttsProviderId = resolved.providerId || effectiveProviderId;
+              if (resolved.providerName) base.ttsProviderName = resolved.providerName;
+              if (resolved.baseUrl !== undefined) base.ttsBaseUrl = resolved.baseUrl;
+              if (resolved.apiKey !== undefined) base.ttsApiKey = resolved.apiKey;
+              if (resolved.customHeaders !== undefined) base.ttsCustomHeaders = resolved.customHeaders;
+              if (resolved.ttsProtocol !== undefined) base.ttsProtocol = resolved.ttsProtocol;
+              if (resolved.ttsVoiceId !== undefined) base.ttsVoiceId = resolved.ttsVoiceId;
+              if (resolved.ttsEndpoint !== undefined) base.ttsEndpoint = resolved.ttsEndpoint;
+              if (resolved.ttsEmotion !== undefined) base.ttsEmotion = resolved.ttsEmotion;
+              if (resolved.defaultVoiceId !== undefined && !base.ttsVoiceId) base.ttsVoiceId = resolved.defaultVoiceId;
+              if (resolved.speed !== undefined) base.ttsSpeed = resolved.speed;
+            } else {
+              Object.assign(base, resolved);
+            }
           }
         }
         if (effectiveModel) {
           if (kind === 'video') base.videoModel = effectiveModel;
+          else if (kind === 'audio') base.ttsModel = effectiveModel;
           else base.imageModel = effectiveModel;
         }
         return base;
@@ -755,12 +827,46 @@ function createM2CommandHandlers({
         }
 
         if (resolvedMode === 'audio') {
+          const linkedProject = (typeof projectStore?.findProjectByBoard === 'function' && typeof getProjectsDir === 'function')
+            ? projectStore.findProjectByBoard(getProjectsDir(), board.id)
+            : null;
+          const projCast = normalizeVoiceCast(linkedProject?.voiceCast);
+          const boardCast = normalizeVoiceCast(board?.voiceCast);
+          const effectiveCast = projCast.length > 0 ? projCast : boardCast;
+          const roleHint = target.data?.roleName || target.data?.speaker || target.data?.title || '';
+          const castHit = resolveVoiceForShot({ roleName: roleHint, voice: target.data?.voice || '' }, effectiveCast);
+          let audioCfg = buildNodeProviderCfg('audio');
+          if (!effectiveProviderId && castHit.matched && castHit.providerId && typeof resolveNodeProviderConfig === 'function') {
+            const castResolved = resolveNodeProviderConfig({
+              kind: 'audio',
+              model: castHit.modelId || effectiveModel,
+              modelProviderId: castHit.providerId,
+            });
+            if (castResolved && typeof castResolved === 'object') {
+              audioCfg = {
+                ...audioCfg,
+                ttsProviderId: castResolved.providerId || castHit.providerId,
+                ...(castResolved.providerName ? { ttsProviderName: castResolved.providerName } : {}),
+                ...(castResolved.baseUrl !== undefined ? { ttsBaseUrl: castResolved.baseUrl } : {}),
+                ...(castResolved.apiKey !== undefined ? { ttsApiKey: castResolved.apiKey } : {}),
+                ...(castResolved.customHeaders !== undefined ? { ttsCustomHeaders: castResolved.customHeaders } : {}),
+                ...(castResolved.ttsProtocol !== undefined ? { ttsProtocol: castResolved.ttsProtocol } : {}),
+                ...(castResolved.ttsVoiceId !== undefined ? { ttsVoiceId: castResolved.ttsVoiceId } : {}),
+                ...(castResolved.ttsEndpoint !== undefined ? { ttsEndpoint: castResolved.ttsEndpoint } : {}),
+                ...(castResolved.ttsEmotion !== undefined ? { ttsEmotion: castResolved.ttsEmotion } : {}),
+                ...(castHit.modelId ? { ttsModel: castHit.modelId } : {}),
+              };
+            }
+          }
           const res = await infiniteRunner.runInfiniteAudioGen({
             boardId: board.id,
             nodeId,
             text: effectivePrompt || up.notes.join('；'),
+            voice: target.data?.voice || '',
+            roleName: roleHint,
+            voiceCast: effectiveCast,
             outDir: boardsDir,
-            providerConfig: getRuntimeProvider ? getRuntimeProvider() : {},
+            providerConfig: audioCfg,
             ffmpegInfo: getFfmpegInfo ? getFfmpegInfo() : { ok: false },
             ...(effAbortSignal ? { abortSignal: effAbortSignal } : {}),
           });
@@ -782,11 +888,20 @@ function createM2CommandHandlers({
         }
 
         if (resolvedMode === 'compose') {
+          const linkedProject = (typeof projectStore?.findProjectByBoard === 'function' && typeof getProjectsDir === 'function')
+            ? projectStore.findProjectByBoard(getProjectsDir(), board.id)
+            : null;
+          const composeAudioMode = target.data?.audioMode
+            || up.audioMode
+            || linkedProject?.audioMode
+            || board?.audioMode
+            || '';
           const res = await infiniteRunner.runInfiniteComposeGen({
             boardId: board.id,
             nodeId,
             videoPaths: up.videoPaths,
             audioPaths: up.audioPaths,
+            audioMode: composeAudioMode,
             aspectRatio: effectiveRatio,
             outDir: boardsDir,
             ffmpegInfo: getFfmpegInfo ? getFfmpegInfo() : { ok: false },

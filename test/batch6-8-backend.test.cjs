@@ -264,7 +264,7 @@ test('AG09: coerceBlueprintFromLlm 拒绝普通大纲 steps JSON 与缺 kind/typ
 });
 
 test('AG10: CLI 子进程跨 chunk 中文 UTF-8 无乱码、stdin EPIPE 不崩溃且支持异步探测', async () => {
-  const fullZh = '公益影像档案馆与多智能体协同剪辑测试成功';
+  const fullZh = '造物工作台与多智能体协同剪辑测试成功';
   const fullBuf = Buffer.from(fullZh, 'utf8');
   // 故意把三字节汉字从中间劈开成两片，验证 StringDecoder('utf8') 不乱码
   const splitPoint = 4;

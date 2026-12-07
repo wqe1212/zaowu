@@ -8,6 +8,7 @@
   "main": "electron/main.cjs",
   "scripts": {
     "test": "node --test test/*.test.cjs",
+    "demo:sop": "node scripts/demo-sop-version.cjs",
     "dev:renderer": "vite",
     "dev": "node scripts/dev.cjs",
     "build:renderer": "vite build",

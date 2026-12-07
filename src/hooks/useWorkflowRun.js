@@ -819,6 +819,7 @@ export function useWorkflowRun({
       const targetProjectId = runOptions?.projectId || targetSessObj?.projectId || activeProjectId || '';
       const res = await window.zaowuAPI.startRun({
         sop: targetSop,
+        sopPath: targetSopPath,
         inputs: targetInputs,
         startFromNodeId: startFromNodeId || '',
         singleNodeOnly,

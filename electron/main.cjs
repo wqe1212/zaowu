@@ -49,6 +49,7 @@ const { registerInfiniteIpc } = require('./ipc/infinite.cjs');
 const { registerCollabIpc } = require('./ipc/collab.cjs');
 const { registerRunIpc } = require('./ipc/run.cjs');
 const { registerMediaIpc } = require('./ipc/media.cjs');
+const { registerOnboardingIpc } = require('./services/onboarding.cjs');
 const { createUpdateService } = require('./services/updater.cjs');
 
 // U203 便携模式：必须在任何 app.getPath('userData') 与单实例锁之前重定向用户数据目录
@@ -413,6 +414,7 @@ function getRuntimeProvider() {
   const fbRt = configStore.resolveProviderRuntimeConfig(cfgPath, { slot: 'fallbackLlm', codec: cryptoCodec, userDataDir });
   const imgRt = configStore.resolveProviderRuntimeConfig(cfgPath, { slot: 'image', codec: cryptoCodec, userDataDir });
   const vidRt = configStore.resolveProviderRuntimeConfig(cfgPath, { slot: 'video', codec: cryptoCodec, userDataDir });
+  const ttsRt = configStore.resolveProviderRuntimeConfig(cfgPath, { slot: 'tts', codec: cryptoCodec, userDataDir });
   return {
     providerId: llmRt.providerId,
     providerType: llmRt.providerType,
@@ -442,6 +444,18 @@ function getRuntimeProvider() {
     videoApiKey: vidRt.apiKey || '',
     videoCustomHeaders: vidRt.customHeaders || '',
     videoApiProtocol: vidRt.apiProtocol || 'auto',
+    ttsModel: ttsRt.modelId || '',
+    ttsProviderId: ttsRt.providerId || '',
+    ttsProviderName: ttsRt.providerName || '',
+    ttsBaseUrl: ttsRt.baseUrl || '',
+    ttsApiKey: ttsRt.apiKey || '',
+    ttsCustomHeaders: ttsRt.customHeaders || '',
+    ttsProtocol: ttsRt.ttsProtocol || '',
+    ttsVoiceId: ttsRt.ttsVoiceId || '',
+    ttsDefaultVoiceId: ttsRt.defaultVoiceId || '',
+    ttsEndpoint: ttsRt.ttsEndpoint || '',
+    ttsEmotion: ttsRt.ttsEmotion || '',
+    ttsSpeed: ttsRt.speed !== undefined ? ttsRt.speed : 1,
     userDataDir,
   };
 }
@@ -882,6 +896,7 @@ function registerIpc() {
   registerCollabIpc(ipcCtx);
   registerRunIpc(ipcCtx);
   registerMediaIpc(ipcCtx);
+  registerOnboardingIpc({ ipcMain, configStore, getConfigPath });
 
   updateService = createUpdateService({ app, getWindow: () => mainWindow });
   for (const channel of ['update:check', 'update:download', 'update:install', 'update:getState']) {
@@ -913,6 +928,7 @@ function createWindow() {
     minWidth: 1080,
     minHeight: 700,
     title: '造物 ZaoWu',
+    ...(process.env.ZAOWU_HIDE_WINDOW === '1' ? { show: false } : {}),
     ...(winIcon ? { icon: winIcon } : {}),
     backgroundColor: isDarkInit ? '#0E0F11' : '#F6F6F4',
     autoHideMenuBar: true,
@@ -1078,8 +1094,20 @@ app.whenReady().then(() => {
   });
 });
 
-app.on('before-quit', () => {
+let sessionFlushPending = false;
+app.on('before-quit', (event) => {
   try { localTranslatorEngine?.dispose?.(); } catch {}
+  // 关窗前统一 flush 防抖写盘队列；最多等 1.5 秒，绝不让落盘失败卡住退出
+  if (!sessionFlushPending) {
+    sessionFlushPending = true;
+    try { event.preventDefault(); } catch {}
+    Promise.race([
+      sessionStore.flushSessionWrites(),
+      new Promise((resolve) => setTimeout(resolve, 1500)),
+    ]).catch(() => {}).finally(() => {
+      try { app.quit(); } catch {}
+    });
+  }
 });
 
 app.on('window-all-closed', async () => {

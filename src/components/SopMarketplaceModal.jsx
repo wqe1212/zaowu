@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { ZwIcon } from './Icons.jsx';
+import SopVersionHistoryPanel from './SopVersionHistoryPanel.jsx';
 import { usePresence } from '../hooks/usePresence.js';
 
 export default function SopMarketplaceModal({
@@ -29,6 +30,7 @@ export default function SopMarketplaceModal({
     try { return JSON.parse(localStorage.getItem('zaowu_liked_sops') || '[]'); } catch { return []; }
   });
   const [shareConfirmOpen, setShareConfirmOpen] = useState(false);
+  const [versionItem, setVersionItem] = useState(null);
   const [statusMsg, setStatusMsg] = useState('');
   const { mounted, state } = usePresence(open, 170);
 
@@ -52,6 +54,9 @@ export default function SopMarketplaceModal({
       setStatusMsg('');
       setUrlError('');
       setNameError(false);
+    } else {
+      setVersionItem(null);
+      setStatusMsg('');
     }
   }, [open, initialTab]);
 
@@ -136,6 +141,16 @@ export default function SopMarketplaceModal({
         </div>
 
         <div className="zw-big-b">
+          {versionItem ? (
+            <SopVersionHistoryPanel
+              filePath={versionItem.filePath}
+              sopName={versionItem.sop?.meta?.name || versionItem.fileName}
+              onBack={() => setVersionItem(null)}
+              onStatus={(msg) => setStatusMsg(msg)}
+              onRestored={async () => { await onInstalledSop?.({ filePath: versionItem.filePath }); }}
+            />
+          ) : (
+            <>
           {tab === 'local' && (
             <div className="u-grid">
               {workflowItems.map((item) => {
@@ -178,17 +193,28 @@ export default function SopMarketplaceModal({
                           : (item.errors?.[0] || '文件校验未通过，载入后可自动补齐或修复')}
                       </span>
                     </div>
-                    <button
-                      type="button"
-                      className={`zw-btn sm${isCur ? ' ghost' : ' pri'}`}
-                      onClick={() => {
-                        onSelectWorkflow?.(item);
-                        onClose?.();
-                      }}
-                    >
-                      {!item.ok && <ZwIcon name="triangle-alert" size={13} />}
-                      <span>{item.ok ? '载入此流程' : '载入并修复'}</span>
-                    </button>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 6, flex: 'none' }}>
+                      <button
+                        type="button"
+                        className="zw-btn sm ghost"
+                        onClick={() => setVersionItem(item)}
+                        title="查看明文 SOP 版本历史、diff、回滚与交付包"
+                      >
+                        <ZwIcon name="history" size={13} />
+                        <span>版本</span>
+                      </button>
+                      <button
+                        type="button"
+                        className={`zw-btn sm${isCur ? ' ghost' : ' pri'}`}
+                        onClick={() => {
+                          onSelectWorkflow?.(item);
+                          onClose?.();
+                        }}
+                      >
+                        {!item.ok && <ZwIcon name="triangle-alert" size={13} />}
+                        <span>{item.ok ? '载入此流程' : '载入并修复'}</span>
+                      </button>
+                    </div>
                   </div>
                 );
               })}
@@ -372,6 +398,8 @@ export default function SopMarketplaceModal({
                 })}
               </div>
             </div>
+          )}
+            </>
           )}
 
           {statusMsg && (
