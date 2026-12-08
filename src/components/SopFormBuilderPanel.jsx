@@ -325,7 +325,7 @@ export default function SopFormBuilderPanel({
                             type="text"
                             className={`zw-inp${!String(field.label || '').trim() ? ' bad' : ''}`}
                             value={field.label || ''}
-                            placeholder="例如：公益主题"
+                            placeholder="例如：纪实主题"
                             onChange={(e) => handlePatchField(idx, { label: e.target.value })}
                           />
                         </div>

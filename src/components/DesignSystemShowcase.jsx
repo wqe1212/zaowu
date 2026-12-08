@@ -165,7 +165,7 @@ const RADIUS_STEPS = [
 export default function DesignSystemShowcase({ themeMode, onToggleTheme, onBack }) {
   const [segVal, setSegVal] = useState('auto');
   const [switchOn, setSwitchOn] = useState(true);
-  const [inputVal, setInputVal] = useState('给独居老人留一盏灯 · 30 秒公益短片');
+  const [inputVal, setInputVal] = useState('给独居老人留一盏灯 · 30 秒情绪短片');
   const [sampleToast, setSampleToast] = useState('');
   const [springOpen, setSpringOpen] = useState(false);
 

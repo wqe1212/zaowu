@@ -238,7 +238,7 @@ export default function SopMarketplaceModal({
                         setBlankName(e.target.value);
                         if (e.target.value.trim()) setNameError(false);
                       }}
-                      placeholder="如：抖音新品投流闭环 / 公益短片二创流"
+                      placeholder="如：抖音新品投流闭环 / 情绪短片二创流"
                     />
                   </div>
                   <div>
@@ -250,7 +250,7 @@ export default function SopMarketplaceModal({
                       className="zw-inp"
                       value={blankCategory}
                       onChange={(e) => setBlankCategory(e.target.value)}
-                      placeholder="自定义 / 电商 / 公益 / 短剧"
+                      placeholder="自定义 / 电商 / 社区 / 短剧"
                     />
                   </div>
                 </div>

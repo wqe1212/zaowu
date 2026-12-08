@@ -8,6 +8,7 @@ const path = require('path');
 const fs = require('fs');
 const { pathToFileURL } = require('url');
 const { toSizedPng, renderHtmlToPngWithWindow } = require('./services/html-renderer.cjs');
+const { buildSplashHtml } = require('./splash-html.cjs');
 
 const gift = require('../shared/giftcode.cjs');
 const schema = require('../shared/sop-schema.cjs');
@@ -917,23 +918,6 @@ function resolveWindowIconPath() {
   return candidates.find((p) => fs.existsSync(p)) || undefined;
 }
 
-function buildSplashHtml({ dark = false } = {}) {
-  const bg = dark ? '#0E0F11' : '#F6F6F4';
-  const fg = dark ? '#EDEDEF' : '#18181B';
-  const muted = dark ? '#9BA1AA' : '#6B7280';
-  const track = dark ? 'rgba(255,255,255,.12)' : 'rgba(0,0,0,.08)';
-  return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><style>
-  html,body{margin:0;height:100%;background:${bg};color:${fg};font-family:"Segoe UI","Microsoft YaHei",sans-serif;overflow:hidden}
-  .wrap{height:100%;display:flex;align-items:center;justify-content:center;flex-direction:column;gap:12px;-webkit-app-region:drag}
-  .logo{width:46px;height:46px;border-radius:14px;background:${fg};color:${bg};display:flex;align-items:center;justify-content:center;font-weight:800;font-size:22px}
-  .name{font-weight:600;font-size:15px;letter-spacing:.04em}
-  .bar{width:180px;height:3px;border-radius:999px;background:${track};overflow:hidden}
-  .bar i{display:block;width:40%;height:100%;background:${fg};border-radius:999px;animation:slide 1.1s ease-in-out infinite}
-  @keyframes slide{0%{transform:translateX(-110%)}100%{transform:translateX(360%)}}
-  .t{font-size:12px;color:${muted}}
-  </style></head><body><div class="wrap"><div class="logo">造</div><div class="name">造物 ZaoWu</div><div class="bar"><i></i></div><div class="t" id="zw-status">正在载入工作台…</div></div></body></html>`;
-}
-
 function createSplashWindow({ dark = false } = {}) {
   const splash = new BrowserWindow({
     width: 380,
@@ -993,6 +977,14 @@ function createWindow() {
   }
 
   const splash = hideWindow ? null : createSplashWindow({ dark: isDarkInit });
+  let mainWindowReady = false;
+  if (splash && !splash.isDestroyed()) {
+    // 用户在主窗口就绪前手动关闭加载窗，说明放弃启动：连同隐藏主窗口一起退出，避免僵尸进程。
+    splash.once('closed', () => {
+      if (mainWindowReady) return;
+      app.quit();
+    });
+  }
 
   if (process.env.VITE_DEV_SERVER_URL) {
     mainWindow.loadURL(process.env.VITE_DEV_SERVER_URL);
@@ -1001,6 +993,7 @@ function createWindow() {
   }
 
   mainWindow.once('ready-to-show', () => {
+    mainWindowReady = true;
     if (splash && !splash.isDestroyed()) splash.destroy();
     if (!hideWindow && mainWindow && !mainWindow.isDestroyed()) mainWindow.show();
   });
@@ -1008,9 +1001,10 @@ function createWindow() {
   mainWindow.webContents.on('did-fail-load', (_event, errorCode, errorDescription, _url, isMainFrame) => {
     if (!isMainFrame) return;
     if (splash && !splash.isDestroyed()) {
-      const message = `启动失败：${errorDescription || errorCode}，请关闭后重启`;
+      const reason = errorDescription || `错误码 ${errorCode}`;
+      const message = `工作台没能加载完成（${reason}）。请点「关闭退出」，然后重新打开造物。`;
       splash.webContents.executeJavaScript(
-        `(() => { const el = document.getElementById('zw-status'); if (el) el.textContent = ${JSON.stringify(message)}; })();`,
+        `window.__zwShowFailure(${JSON.stringify(message)});`,
       ).catch(() => {});
     }
   });

@@ -85,7 +85,7 @@ const UI_BLOCK_META = [
   { key: 'teamSync', label: '团队与企业协同（局域网 / 服务器）', desc: '开启多人局域网房或接入企业服务器、海量岗位待办收件箱' },
   { key: 'modelHub', label: '服务商与本机引擎设置', desc: '管理 ACP 助手、API 服务商、创作槽位、额度账本与本机 FFmpeg' },
   { key: 'themeSwitcher', label: '昼夜主题与自定义色彩快捷切换', desc: '沉浸暗夜模式（Dark Mode）与自定义品牌主题强调色' },
-  { key: 'giftCode', label: '公益共创码（默认展示）', desc: '轻巧常显于右上角，支持公益共创码核验与权益查看' },
+  { key: 'giftCode', label: '共创码（默认展示）', desc: '轻巧常显于右上角，支持共创码核验与权益查看' },
 ];
 
 const MAGIC_CUBE_ATOMS = [

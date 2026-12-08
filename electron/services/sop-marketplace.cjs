@@ -119,7 +119,7 @@ const BUILTIN_COMMUNITY_FALLBACK = [
         { key: 'ratio', label: '画幅', type: 'select', required: true, defaultValue: '16:9 横屏高清 (1920x1080)', options: ['16:9 横屏高清 (1920x1080)', '9:16 竖屏高清 (1080x1920)'] },
       ],
       nodes: [
-        { id: 'n1', title: '01 生活细节洞察', kind: 'data', roleLabel: '公益策划', slot: 'none', position: { x: 80, y: 120 } },
+        { id: 'n1', title: '01 生活细节洞察', kind: 'data', roleLabel: '短片策划', slot: 'none', position: { x: 80, y: 120 } },
         { id: 'n2', title: '02 三幕情绪脚本', kind: 'llm', roleLabel: '编导导演', slot: 'llm', requiresReview: true, position: { x: 380, y: 120 } },
         { id: 'n3', title: '03 中文温暖旁白与字幕', kind: 'tts', roleLabel: '配音师', slot: 'tts', position: { x: 680, y: 120 } },
         { id: 'n4', title: '04 1080P 预演合成', kind: 'compose', roleLabel: '剪辑合成', slot: 'none', position: { x: 980, y: 120 } },

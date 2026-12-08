@@ -804,7 +804,7 @@ const AGENT_TOOLS_SCHEMA = [
       properties: {
         id: { type: 'string', description: '英文短横线标识（可选，未填自动生成）' },
         name: { type: 'string', description: 'SOP 工作流名称' },
-        category: { type: 'string', description: '分类，如 商业营销 / 公益广告 / 知识宣推' },
+        category: { type: 'string', description: '分类，如 商业营销 / 情绪短片 / 知识宣推' },
         description: { type: 'string', description: '工作流用途与产出说明' },
         inputs: {
           type: 'array',
