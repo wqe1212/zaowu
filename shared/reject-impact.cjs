@@ -69,13 +69,18 @@ function computeRejectImpact(options = {}) {
     return { ...empty, error: `退回目标节点不存在：${targetNodeId}` };
   }
 
-  // 逐镜重做：只重跑审核节点自身，其他节点一律复用。
+  // 逐镜重做：只重跑审核节点自身，其上游/并行已有有效产出的节点一律保留复用。
   if (canSelfRedo && targetNodeId === reviewNodeId) {
+    const reviewIdxSelf = indexMap.get(reviewNodeId);
+    const reusedSelf = ordered
+      .slice(0, reviewIdxSelf)
+      .filter((node) => node.id !== reviewNodeId && canReuse(node.id))
+      .map((node) => node.id);
     return {
       ...empty,
       ok: true,
       resetNodeIds: [targetNodeId],
-      reusedNodeIds: [],
+      reusedNodeIds: reusedSelf,
     };
   }
 
@@ -103,6 +108,13 @@ function computeRejectImpact(options = {}) {
 
   const resetSet = new Set();
   const reuseSet = new Set();
+
+  // 排在 targetIdx 之前且已有有效产出的前置/独立并行节点，在本次回跳中不会被重跑，
+  // 同样属于「将复用 · 不重复扣费」集合，彻底消除与拓扑排序相对顺序的耦合。
+  for (const node of ordered.slice(0, targetIdx)) {
+    if (node.id === targetNodeId || (hasReview && node.id === reviewNodeId)) continue;
+    if (canReuse(node.id)) reuseSet.add(node.id);
+  }
 
   for (const node of range) {
     const isTarget = node.id === targetNodeId;

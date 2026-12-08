@@ -657,7 +657,7 @@ export default function ReviewCard({
                 <div className="u-fs12 u-c3" style={{ marginBottom: 4 }}>
                   将复用 · 不重复扣费（{reusedTitles.length}）
                 </div>
-                <div className="u-fs12 u-c2">{reusedTitles.join('、') || '无（本次全部重跑）'}</div>
+                <div className="u-fs12 u-c2">{reusedTitles.join('、') || '无（无已完成可复用节点）'}</div>
               </div>
             </div>
           ) : previewTargetId ? (

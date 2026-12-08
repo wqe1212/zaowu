@@ -484,12 +484,13 @@ function startWorkflowRun({
           && hasReusableNonPlaceholderOutput(context[node.id])
         ) {
           const reusedOut = context[node.id];
+          const isLockedReuse = node.locked === true;
           emitEvent({
             type: 'node:done',
             nodeId: node.id,
             nodeTitle: node.title,
             output: reusedOut,
-            reusedParallelBranch: true,
+            ...(isLockedReuse ? { reusedLocked: true } : { reusedParallelBranch: true }),
             skipped: true,
           });
           activeReuseNodeIds.delete(node.id);
