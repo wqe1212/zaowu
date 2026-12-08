@@ -120,7 +120,7 @@ All 8 production workflows ship as readable `.sop.json` templates—free, uncrip
 | [direct-assets-to-film.sop.json](./workflows/direct-assets-to-film.sop.json) | Direct-to-Film | 7 | For experienced editors/directors: bring existing scripts, footage/stills, and performance data straight to storyboard review and 1080p cut |
 | [ecommerce-ad-variants.sop.json](./workflows/ecommerce-ad-variants.sop.json) | E-Commerce | 7 | Multi-hook ad creative variation pipeline across 5 opening-hook archetypes, ready for vertical batch rendering |
 | [ecommerce-data-script.sop.json](./workflows/ecommerce-data-script.sop.json) | E-Commerce | 5 | Data-driven product film fueled by real review or ad-table pain points with review/reject checkpoint |
-| [psa-short-classic.sop.json](./workflows/psa-short-classic.sop.json) | Public Service | 8 | 30-second restrained narrative PSA short with subtle everyday openings, emotional turn, and review loop |
+| [emotion-short-30s.sop.json](./workflows/emotion-short-30s.sop.json) | General | 8 | 30-second emotional short template with everyday opening, emotional turn, warm ending, and human review/reject loop |
 | [short-drama-industrial.sop.json](./workflows/short-drama-industrial.sop.json) | Short Drama | 10 | Full 10-stage short-drama pipeline: script -> bible (review) -> characters & lookbook (review) -> scenes -> storyboard (review/reject) -> shot stills -> shot videos -> voice/subtitles -> 1080p cut |
 | [short-drama-pilot.sop.json](./workflows/short-drama-pilot.sop.json) | Short Drama | 6 | High-retention vertical pilot episode: 3-second conflict hook, twist review gate, character-consistent frames, and narrated cut |
 

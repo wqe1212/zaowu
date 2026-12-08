@@ -194,7 +194,7 @@ test('M4 T01-T04：全部 8 套 workflows/*.sop.json 合法、拓扑无环、上
     'direct-assets-to-film.sop.json',
     'ecommerce-ad-variants.sop.json',
     'ecommerce-data-script.sop.json',
-    'psa-short-classic.sop.json',
+    'emotion-short-30s.sop.json',
     'short-drama-industrial.sop.json',
     'short-drama-pilot.sop.json',
   ];

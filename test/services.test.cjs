@@ -96,13 +96,13 @@ test('SOP 仓库可同步内置模板、识别损坏文件中文报错并写回�
   assert.ok(brokenItem && !brokenItem.ok);
   assert.ok(brokenItem.errors.length > 0);
 
-  const psa = validItems.find((x) => x.sop.meta.id === 'psa-short-classic');
-  const modified = JSON.parse(JSON.stringify(psa.sop));
+  const emotion = validItems.find((x) => x.sop.meta.id === 'emotion-short-30s');
+  const modified = JSON.parse(JSON.stringify(emotion.sop));
   modified.nodes[2].systemPrompt = '自定义魔改提示词：保留长镜头呼吸感。';
-  const saved = sopRepo.saveWorkflow(psa.filePath, modified);
+  const saved = sopRepo.saveWorkflow(emotion.filePath, modified);
   assert.equal(saved.ok, true);
 
-  const reloaded = sopRepo.listWorkflows(dir).find((x) => x.filePath === psa.filePath);
+  const reloaded = sopRepo.listWorkflows(dir).find((x) => x.filePath === emotion.filePath);
   assert.match(reloaded.sop.nodes[2].systemPrompt, /保留长镜头呼吸感/);
 
   fs.rmSync(dir, { recursive: true, force: true });
