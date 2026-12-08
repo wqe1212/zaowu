@@ -2,7 +2,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const te = require('../shared/template-engine.cjs');
-const motifs = require('../shared/archive-motifs.cjs');
+const motifs = require('../shared/emotion-motifs.cjs');
 
 test('模板插值可深层读取上下文并在缺失字段时安全置空', () => {
   const ctx = {
@@ -58,11 +58,11 @@ test('CSV 解析器正确处理带引号逗号、BOM 头与条数限制', () => 
   assert.equal(parsed.rows[0]['评价痛点'], '早上太吵, 邻居投诉');
 });
 
-test('馆藏母题库能按关键词匹配真实经典广告拆片结构', () => {
-  const kuaizi = motifs.findMotif('餐桌筷子传承');
-  assert.equal(kuaizi.id, 'kuaizi-pian');
-  assert.ok(kuaizi.beatSheet.length >= 3);
+test('情绪母题库能按关键词匹配通用三幕结构', () => {
+  const family = motifs.findMotif('父母陪伴');
+  assert.equal(family.id, 'family-warmth');
+  assert.ok(family.beatSheet.length >= 3);
 
-  const mama = motifs.findMotif('妈妈洗脚');
-  assert.equal(mama.id, 'mama-xi-jiao');
+  const kindness = motifs.findMotif('陌生人善意互助');
+  assert.equal(kindness.id, 'stranger-kindness');
 });

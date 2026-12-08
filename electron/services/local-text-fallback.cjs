@@ -5,7 +5,7 @@
 const fs = require('fs');
 const path = require('path');
 const { topoSortNodes } = require('../../shared/template-engine.cjs');
-const { findMotif } = require('../../shared/archive-motifs.cjs');
+const { findMotif } = require('../../shared/emotion-motifs.cjs');
 const mediaGen = require('./media-gen.cjs');
 const textCreativeEngine = require('./text-creative-engine.cjs');
 const { normalizeShotsList } = require('../../shared/shot-normalizer.cjs');
@@ -366,8 +366,8 @@ function buildStructuredTextOutput(node, sop, context) {
     }));
   }
 
-  const isClassicPsa = Boolean(refFilm) || /洗脚|妈妈|筷子|献血|春运|公益|养老|乡村|留守/.test(`${topic} ${sop?.meta?.name || ''}`);
-  const motifProp = isClassicPsa ? findMotif(refFilm || topic).propAnchor : `${String(topic).slice(0, 12)}真实工作现场与实操画面`;
+  const isEmotionMotif = Boolean(refFilm) || /家庭|父母|老人|陪伴|亲情|传承|器物|陌生人|善意|乡村|留守|春运/.test(`${topic} ${sop?.meta?.name || ''}`);
+  const motifProp = isEmotionMotif ? findMotif(refFilm || topic).propAnchor : `${String(topic).slice(0, 12)}真实工作现场与实操画面`;
   const out = {
     title: `《${String(topic).slice(0, 16)}》`,
     episodeTitle: `第 1 集：${String(topic).slice(0, 14)}`,
@@ -409,7 +409,7 @@ function summarizeAdMetrics(rows, headers) {
   return notes;
 }
 
-/** 真实读取数据节点：支持网页、飞书/GitHub/Notion/语雀、Word/PPT/Excel/PDF、CSV/JSON 或馆藏经典母题 */
+/** 真实读取数据节点：支持网页、飞书/GitHub/Notion/语雀、Word/PPT/Excel/PDF、CSV/JSON 或通用情绪母题 */
 
 module.exports = {
   stripInternalFields,

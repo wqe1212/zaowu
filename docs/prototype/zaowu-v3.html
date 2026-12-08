@@ -28,7 +28,7 @@
   --text: #18181B; --text-2: #52525B; --text-3: #8A8A93; --text-on-ink: #FFFFFF;
   --ink: #18181B; --ink-hover: #2A2A2F;
   --accent: #2C6E69; --accent-soft: rgba(44, 110, 105, .10); --accent-ring: rgba(44, 110, 105, .28);
-  --warm: #D9774F; /* 公益人文的极微弱细节色：只用于标志圆点、致谢、少量强调 */
+  --warm: #D9774F; /* 人文温度的极微弱细节色：只用于标志圆点、致谢、少量强调 */
   --ok: #2F8F62; --warn: #B7801C; --err: #C2503F;
   --shadow-sm: 0 1px 2px rgba(16, 16, 20, .05);
   --shadow-md: 0 1px 2px rgba(16, 16, 20, .04), 0 8px 24px rgba(16, 16, 20, .06);
@@ -5328,18 +5328,18 @@ three/build/three.module.js:
         '<div class="todo" data-go="review"><b><i class="d"></i>剧本确认 · 春运留灯</b><span>第 05 步审核卡点 · Agent 发起 · 2 分钟前</span></div>' +
         '<div class="todo" data-act="team-ticket"><b><i class="d"></i>分镜审核 · 社区助老宣传片</b><span>王导 指派给你 · 团队工单 · 今天 09:12</span></div></div>' +
       '<div class="sb-sec"><h6><span>项目</span><button class="ib" data-act="new" title="新建项目">' + I('plus', 14) + '</button></h6>' +
-        '<div class="sb-item on">' + I('folder-open', 16) + '<span class="txt">春运留灯 · 公益短片</span><span class="meta">进行中</span></div>' +
+        '<div class="sb-item on">' + I('folder-open', 16) + '<span class="txt">春运留灯 · 情绪短片</span><span class="meta">进行中</span></div>' +
         '<div class="sb-sub"><div class="sb-item on">' + I('message-square', 14) + '<span class="txt">30 秒成片：给独居老人留一盏灯</span></div><div class="sb-item">' + I('film', 14) + '<span class="txt">产物 · 成片与分镜</span><span class="meta">14</span></div><div class="sb-item">' + I('history', 14) + '<span class="txt">运行记录</span><span class="meta">12</span></div></div>' +
         '<div class="sb-item">' + I('folder', 16) + '<span class="txt">社区助老宣传片</span><span class="meta">团队</span></div>' +
         '<div class="sb-item">' + I('folder', 16) + '<span class="txt">非遗手艺人 · 系列短剧</span></div></div>' +
       '<div class="sb-sec"><h6><span>SOP 库</span><button class="ib" data-act="sop-plus" title="新建或添加 SOP">' + I('plus', 14) + '</button></h6>' +
-        ['公益短片 · 经典叙事 30 秒', '短剧工业化 · 分集', '素材剪成片', '品牌故事发布', '电商数据脚本'].map(function (n, k) { return '<div class="sb-item" data-go="expert">' + I('workflow', 15) + '<span class="txt">' + n + '</span>' + (k === 0 ? '<span class="meta">v3</span>' : '') + '</div>'; }).join('') +
+        ['情绪短片 · 经典叙事 30 秒', '短剧工业化 · 分集', '素材剪成片', '品牌故事发布', '电商数据脚本'].map(function (n, k) { return '<div class="sb-item" data-go="expert">' + I('workflow', 15) + '<span class="txt">' + n + '</span>' + (k === 0 ? '<span class="meta">v3</span>' : '') + '</div>'; }).join('') +
         '<div class="sb-item" data-act="market">' + I('layout-grid', 15) + '<span class="txt">SOP 市场</span></div></div>' +
       '<div class="sb-sec"><h6><span>对话记录</span></h6>' + ['旁白改成更口语的版本', '把素材文件夹剪成 60 秒', '品牌片的竖版预告'].map(function (n) { return '<div class="sb-item">' + I('message-square', 15) + '<span class="txt">' + n + '</span></div>'; }).join('') + '</div>';
     Z.$('#sbFoot').innerHTML = '<span class="avatar">林</span><div style="line-height:1.3"><div style="font-size:13px;font-weight:500">林岚</div><div style="font-size:11.5px;color:var(--text-3)">团队 · 春运留灯组</div></div><span style="flex:1"></span><button class="ib" data-act="settings" data-page="general">' + I('settings', 17) + '</button>';
-    Z.$('#crumb').innerHTML = '<button class="ib" data-act="sb" title="侧栏 Ctrl B">' + I('panel-left', 17) + '</button><span>春运留灯 · 公益短片</span>' + I('chevron-right', 14) + '<b>30 秒成片：给独居老人留一盏灯</b>';
+    Z.$('#crumb').innerHTML = '<button class="ib" data-act="sb" title="侧栏 Ctrl B">' + I('panel-left', 17) + '</button><span>春运留灯 · 情绪短片</span>' + I('chevron-right', 14) + '<b>30 秒成片：给独居老人留一盏灯</b>';
     Z.$('#tL').innerHTML = I('zw-expert', 16) + '<span class="lb">专家画布</span>'; Z.$('#tR').innerHTML = I('zw-infinite', 16) + '<span class="lb">无限画布</span>';
-    Z.$('#crumb').innerHTML = '<button class="ib" data-act="sb" title="侧栏 Ctrl B">' + I('panel-left', 17) + '</button><span class="c1">春运留灯 · 公益短片</span><span class="c1">' + I('chevron-right', 14) + '</span><b>30 秒成片：给独居老人留一盏灯</b>';
+    Z.$('#crumb').innerHTML = '<button class="ib" data-act="sb" title="侧栏 Ctrl B">' + I('panel-left', 17) + '</button><span class="c1">春运留灯 · 情绪短片</span><span class="c1">' + I('chevron-right', 14) + '</span><b>30 秒成片：给独居老人留一盏灯</b>';
     Z.$('#gear').innerHTML = I('settings', 17);
   };
   /* 通用点击 */
@@ -5736,7 +5736,7 @@ three/build/three.module.js:
   var BASE = [
     { id: 's1', no: '01', k: 'input', name: '开始 · 需求表单', role: '需求与脚本统筹', x: C[1], y: R(0), ins: [], outs: ['主题', '受众', '时长'], slot: '—' },
     { id: 's2', no: '02', k: 'llm', name: '需求解析', role: '需求与脚本统筹', x: C[0], y: R(1), ins: ['主题'], outs: ['要点'], slot: '文本 · 强脑' },
-    { id: 's3', no: '03', k: 'data', name: '馆藏母题对标', role: '投流数据校准', x: C[2], y: R(1), ins: ['主题'], outs: ['参考'], slot: '内置引擎' },
+    { id: 's3', no: '03', k: 'data', name: '情绪母题对标', role: '投流数据校准', x: C[2], y: R(1), ins: ['主题'], outs: ['参考'], slot: '内置引擎' },
     { id: 's4', no: '04', k: 'llm', name: '导演三幕拆戏', role: '编剧', x: C[1], y: R(2), ins: ['要点', '参考'], outs: ['剧本'], slot: '文本 · 强脑' },
     { id: 's5', no: '05', k: 'review', name: '剧本确认', role: '编导审核', x: C[1], y: R(3), ins: ['剧本'], outs: ['定稿'], gate: true, slot: '—' },
     { id: 's6', no: '06', k: 'llm', name: '分镜故事板矩阵', role: '分镜视觉策划', x: C[1], y: R(4), ins: ['定稿'], outs: ['分镜表'], slot: '文本 · 快手' },
@@ -5753,8 +5753,8 @@ three/build/three.module.js:
     invalid: { s1: 'done', s2: 'done', s3: 'fail' },
   };
   var TIME = { s1: '0.1s', s2: '3.2s', s3: '6.8s', s4: '12.4s', s5: '1 分 06 秒', s6: '9.7s', s7: '48s', s8: '14s', s9: '22s' };
-  var REQ = { s4: '按「归途 / 等待 / 灯」三幕写 6 个镜头，每镜一句画面、一句旁白；结尾留白 2 秒，不喊口号。对照 @参考 里两部馆藏片的节奏。', s7: '电影感中文分镜，16:9 为主、1 张 9:16 竖版；角色「陈爷爷」保持一致；色调冷蓝 + 一处暖光。', s8: '女声，语速 0.9，每镜一句旁白，字幕不超过 14 字一行。' };
-  var E = window.ZX = { nodes: [], edges: [], z: 1, tx: 0, ty: 0, sel: null, insp: false, scen: 'review', title: '公益短片 · 馆藏经典叙事 30 秒', ver: 3, dirty: false, saved: '', seq: 10, hint: true };
+  var REQ = { s4: '按「归途 / 等待 / 灯」三幕写 6 个镜头，每镜一句画面、一句旁白；结尾留白 2 秒，不喊口号。对照 @参考 里两个参考样片的节奏。', s7: '电影感中文分镜，16:9 为主、1 张 9:16 竖版；角色「陈爷爷」保持一致；色调冷蓝 + 一处暖光。', s8: '女声，语速 0.9，每镜一句旁白，字幕不超过 14 字一行。' };
+  var E = window.ZX = { nodes: [], edges: [], z: 1, tx: 0, ty: 0, sel: null, insp: false, scen: 'review', title: '情绪短片 · 通用情绪叙事 30 秒', ver: 3, dirty: false, saved: '', seq: 10, hint: true };
   function byId(id) { return E.nodes.filter(function (n) { return n.id === id; })[0]; }
   E.byId = byId;
   E.room = function () { var B = document.body, b = Z.$('#xbody'); if (E.insp && !B.classList.contains('L-max') && !B.classList.contains('tri') && b && b.clientWidth < 1000) { B.classList.add('L-max'); E.autoMax = true; Z.size(); setTimeout(function () { E.fit(); }, 60); } };
@@ -5860,7 +5860,7 @@ three/build/three.module.js:
       '<button class="tbtn" id="xSave" data-act="wf-save" title="保存流程 Ctrl S"></button>' +
       '<button class="ib" data-act="wf-sopmenu" data-menu="1" title="新建 / 克隆 / 导入 / 导出 / 分享">' + I('more-horizontal', 16) + '</button><button class="ib" data-act="max-L" title="最大化">' + I('maximize-2', 16) + '</button><button class="ib" data-act="close-L" data-close="L" title="收起">' + I('x', 17) + '</button></div>' +
       '<div class="pbody" id="xbody"><div class="ctx-hint" id="xHint">' + I('info', 14) + '<span>右键空白处新建环节 · 右键连线可设为「打回重做线」· 双击环节打开详情</span><button data-act="x-hint-off">不再提示</button></div>' +
-      '<div class="ctx-hint err" id="xBanner" style="display:none">' + I('triangle-alert', 14) + '<span>工作流校验未通过：第 03 步「馆藏母题对标」缺少输出字段「参考」，下游第 04 步无法引用。</span><button data-act="x-fix">打开工作流文件夹修复</button><button data-act="x-autofix">自动补齐</button></div>' +
+      '<div class="ctx-hint err" id="xBanner" style="display:none">' + I('triangle-alert', 14) + '<span>工作流校验未通过：第 03 步「情绪母题对标」缺少输出字段「参考」，下游第 04 步无法引用。</span><button data-act="x-fix">打开工作流文件夹修复</button><button data-act="x-autofix">自动补齐</button></div>' +
       '<div class="world" id="xworld"></div></div>' +
       '<div class="pfoot">' + I('history', 14) + '<span id="xRun"></span><a data-act="wf-log" style="color:var(--accent);cursor:pointer">运行记录</a><span class="sp"></span><button class="ib" data-act="x-arr" title="整理对齐">' + I('layout-grid', 14) + '</button><button class="ib opt" data-act="x-fit" title="适配画面居中显示">' + I('frame', 14) + '</button><button class="ib" data-act="x-zout">' + I('zoom-out', 14) + '</button><span id="xZoom" class="mono" style="min-width:38px;text-align:center">100%</span><button class="ib" data-act="x-zin">' + I('zoom-in', 14) + '</button></div>' +
       '<div class="insp" id="insp"></div>';
@@ -5899,7 +5899,7 @@ three/build/three.module.js:
     var rows = {}; E.nodes.forEach(function (n) { (rows[lvl[n.id]] = rows[lvl[n.id]] || []).push(n); });
     Object.keys(rows).forEach(function (r) { var a = rows[r], w = a.length; a.forEach(function (n, i) { n.x = C[1] + (i - (w - 1) / 2) * 280; n.y = R(+r); }); });
   }
-  function setSaving() { E.saving = true; E.draw(); Z.later(function () { E.saving = false; E.dirty = false; E.ver++; E.draw(); Z.toast('已保存至工作流文件 · psa-short-classic.sop.json · v' + E.ver); }, 700); }
+  function setSaving() { E.saving = true; E.draw(); Z.later(function () { E.saving = false; E.dirty = false; E.ver++; E.draw(); Z.toast('已保存至工作流文件 · emotion-short-30s.sop.json · v' + E.ver); }, 700); }
   Object.assign(Z.actions, {
     'wf-close': function () { E.insp = false; if (E.autoMax) { document.body.classList.remove('L-max'); E.autoMax = false; Z.size(); } E.draw(); setTimeout(function () { E.fit(); }, 60); },
     'wf-tab': function (a) { E.tab = a.dataset.tab; renderInsp(); },
@@ -5977,7 +5977,7 @@ three/build/three.module.js:
     ['其他', [['about', 'heart', '共创码与开源'], ['adv', 'terminal', '高级']]],
   ];
   var TIERS = [['lite', 'AIGC 创作', '极简对话 · 零门槛直出成片', '轻量推荐'], ['pro', '高阶 AIGC 创作', '造物 Agent + 专家流程画布 + 无限画布（3D 导演台）', '导演主推'], ['enterprise', '企业超高阶 AIGC 创作', '全能力双画布 + 局域网/服务器协同 + 高阶魔方', '团队协同版']];
-  var BLOCKS = [['expertCanvas', '专家工作流画布', 'SOP 节点流程编排、环节自定义岗位与驳回打回闭环'], ['infiniteCanvas', 'AIGC 无限画布（含 3D 导演台）', '自由拖拽参考图、多版视觉抽卡与双视图 3D 机位预演台'], ['employeeForm', '发起与审批', '员工填单与审批待办，可独立显示在顶栏快速发起工单'], ['sopPortal', 'SOP 门户与社区市场', '新建空白 SOP、本地/URL 导入与 GitHub 社区市场'], ['directorPanel', '造物 Agent 全能工作台', '居中首屏，调度画布与全源资料'], ['teamSync', '团队与企业协同（局域网 / 服务器）', '局域网开房直连或接入私有服务器，认领岗位待办'], ['modelHub', '模型中心与本机 FFmpeg 设置', '配置中转站 API 密钥与本地视频合成引擎'], ['themeSwitcher', '昼夜模式与主题色彩快捷口', '快速切换浅色 / 沉浸暗夜及强调色'], ['giftCode', '公益共创码', '共创码核验入口']];
+  var BLOCKS = [['expertCanvas', '专家工作流画布', 'SOP 节点流程编排、环节自定义岗位与驳回打回闭环'], ['infiniteCanvas', 'AIGC 无限画布（含 3D 导演台）', '自由拖拽参考图、多版视觉抽卡与双视图 3D 机位预演台'], ['employeeForm', '发起与审批', '员工填单与审批待办，可独立显示在顶栏快速发起工单'], ['sopPortal', 'SOP 门户与社区市场', '新建空白 SOP、本地/URL 导入与 GitHub 社区市场'], ['directorPanel', '造物 Agent 全能工作台', '居中首屏，调度画布与全源资料'], ['teamSync', '团队与企业协同（局域网 / 服务器）', '局域网开房直连或接入私有服务器，认领岗位待办'], ['modelHub', '模型中心与本机 FFmpeg 设置', '配置中转站 API 密钥与本地视频合成引擎'], ['themeSwitcher', '昼夜模式与主题色彩快捷口', '快速切换浅色 / 沉浸暗夜及强调色'], ['giftCode', '共创码', '共创码核验入口']];
   var TIER_BLOCKS = { lite: ['employeeForm', 'sopPortal', 'directorPanel', 'modelHub', 'themeSwitcher', 'giftCode'], pro: ['expertCanvas', 'infiniteCanvas', 'employeeForm', 'sopPortal', 'directorPanel', 'modelHub', 'themeSwitcher', 'giftCode'], enterprise: BLOCKS.map(function (b) { return b[0]; }) };
   var ATOMS = [['atom_review_inbox', '发起与审批待办收件箱', '把发起工单与审批待办卡片常驻到侧栏'], ['atom_mini_3d', '3D 机位快捷预览窗', '快速进入无限画布并查看当前 3D 导演台状态'], ['atom_theater', '1080P 成片实时放映厅', '在工作区侧栏查看最近生成的 1080P 视频成果'], ['atom_context_drop', '外部文档 / 文件夹 / 网页直投盒', '一键挂载文件夹、网页或 Office 文档到工作区'], ['atom_theme_bar', '昼夜与色彩快切条', '一键在工作区侧栏切换白天 / 沉浸暗夜模式'], ['atom_notes', '导演灵感便签板', '随手记录台词金句、镜头要求与数据观察']];
   var ACCENTS = [['经典蓝', '#007AFF'], ['星云紫', '#5E5CE6'], ['翡翠青', '#0D9488'], ['琥珀金', '#D97706'], ['珊瑚红', '#E11D48']];
@@ -6100,9 +6100,9 @@ three/build/three.module.js:
     var g = st.gift;
     return '<h3>共创码与开源</h3><div class="sub">造物 ZaoWu 0.1.0 · Apache-2.0</div>' +
       '<div class="box soft" style="display:flex;gap:14px;align-items:center">' + ZW.logo(44) + '<div style="flex:1"><b style="font-size:15px">造物 ZaoWu</b><div class="note">造物的全部核心功能（无限画布、不限镜头数、中转站模型路由、环节魔改与四套基础 SOP）100% 永久免费、免码直用。</div></div><button class="btn sm" data-act="s-repo">' + I('external-link', 13) + '打开 GitHub 仓库</button></div>' +
-      '<h4>' + I('ticket', 15) + '公益共创码</h4><div class="box"><div class="note" style="margin-bottom:8px">共创码只用来解锁更多精选进阶拆片与垂直场景模板合集；离线校验，不上传任何信息。</div>' +
-      (g.active ? '<div class="kv">' + ok('已激活公益共创码 <span class="code">' + g.code + '</span>') + '</div><div class="note" style="margin:6px 0 10px">感谢关注公益影像。进阶模板包将在后续内容包推送时解锁；当前版本暂无额外内容。</div><button class="btn sm ghost" data-act="s-giftclr">解绑更换</button>'
-        : '<div class="inline"><input class="inp mono" id="gcode" placeholder="输入公益共创码（如 ZW26-XXXX-XXXX-XXXX）" value="' + g.code + '"><button class="btn sm pri" data-act="gift">离线校验并激活</button><button class="btn sm ghost" data-act="s-giftget">去官网领取共创码</button></div><div class="kv" id="gres" style="margin-top:8px">' + (g.msg || '<span class="note">示例码：ZW26-PSA1-2026-LAMP</span>') + '</div>') + '</div>' +
+      '<h4>' + I('ticket', 15) + '共创码</h4><div class="box"><div class="note" style="margin-bottom:8px">共创码只用来解锁更多精选进阶拆片与垂直场景模板合集；离线校验，不上传任何信息。</div>' +
+      (g.active ? '<div class="kv">' + ok('已激活共创码 <span class="code">' + g.code + '</span>') + '</div><div class="note" style="margin:6px 0 10px">感谢关注造物社区。进阶模板包将在后续内容包推送时解锁；当前版本暂无额外内容。</div><button class="btn sm ghost" data-act="s-giftclr">解绑更换</button>'
+        : '<div class="inline"><input class="inp mono" id="gcode" placeholder="输入共创码（如 ZW26-XXXX-XXXX-XXXX）" value="' + g.code + '"><button class="btn sm pri" data-act="gift">离线校验并激活</button><button class="btn sm ghost" data-act="s-giftget">去官网领取共创码</button></div><div class="kv" id="gres" style="margin-top:8px">' + (g.msg || '<span class="note">示例码：ZW26-DEMO-2026-LAMP</span>') + '</div>') + '</div>' +
       row('第三方许可', 'Lucide 图标（ISC）、three.js（MIT）、Inter / Geist / Noto CJK（OFL）', '<span class="badge">已内置</span>');
   };
   P.adv = function () {
@@ -6219,7 +6219,7 @@ three/build/three.module.js:
     ['画布', [['plus', '在画布新建环节节点', '', 'x-newnode'], ['layout-grid', '自动整理画布节点排版', '', 'x-arr'], ['box', '打开 3D 导演台', '', 'director']]],
     ['设置', [['cpu', '打开模型中心与聚合中转配置', '', 'set:model'], ['columns-3', '打开积木魔方工作台自定义', '', 'set:layout'], ['settings', '打开主题、创作者规则、飞书与高阶设置', '', 'set:look'], ['users', '团队与企业协同中心', '', 'set:team']]],
     ['外观', [['moon', '切换沉浸暗夜 / 清透浅色主题', '', 'themeflip']]],
-    ['公益', [['ticket', '打开公益共创码与开源 GitHub 支持', '', 'set:about']]],
+    ['社区', [['ticket', '打开共创码与开源 GitHub 支持', '', 'set:about']]],
   ];
   var pal = { q: '', i: 0 };
   function palItems() { var out = []; CMDS.forEach(function (g) { g[1].forEach(function (c) { if (!pal.q || (g[0] + c[1]).toLowerCase().indexOf(pal.q.toLowerCase()) >= 0) out.push([g[0]].concat(c)); }); }); return out; }
@@ -6244,13 +6244,13 @@ three/build/three.module.js:
   /* ---------- SOP 门户与社区市场 ---------- */
   var MK = {
     tab: 'mine',
-    mine: [{ n: '公益短片 · 馆藏经典叙事 30 秒', c: '公益', nodes: 7, cur: true }, { n: '品牌电商营销协同 SOP（带打回闭环）', c: '商业营销', nodes: 8 }, { n: '飞书文档转动效宣传片', c: '开源推广', nodes: 5, bad: true }],
-    comm: [{ id: 'm1', n: '飞书/GitHub文档转纯文本动效宣传片', a: 'ZaoWu Community', c: '开源推广', s: 42, d: '读取飞书或 GitHub 文档，大模型写排版动画，本机渲染文字动效成片。' }, { id: 'm2', n: '品牌电商营销协同 SOP（带打回闭环）', a: 'EcomOps Lab', c: '商业营销', s: 38, d: '投流数据 → 卖点脚本 → 审核打回 → 分镜画面 → 口播配音 → 成片。' }, { id: 'm3', n: '公益短片三幕经典叙事流', a: 'PSA Archive Lab', c: '公益广告', s: 56, d: '对标馆藏经典的三幕叙事，温情配音与 1080P 成片合成。' }, { id: 'm4', n: '文档转代码动效简报视频', a: 'ZaoWu Docs Engine', c: '知识宣推', s: 31, d: '把技术文档拆成要点，生成代码动效简报短片。' }],
+    mine: [{ n: '情绪短片 · 通用情绪叙事 30 秒', c: '社区', nodes: 7, cur: true }, { n: '品牌电商营销协同 SOP（带打回闭环）', c: '商业营销', nodes: 8 }, { n: '飞书文档转动效宣传片', c: '开源推广', nodes: 5, bad: true }],
+    comm: [{ id: 'm1', n: '飞书/GitHub文档转纯文本动效宣传片', a: 'ZaoWu Community', c: '开源推广', s: 42, d: '读取飞书或 GitHub 文档，大模型写排版动画，本机渲染文字动效成片。' }, { id: 'm2', n: '品牌电商营销协同 SOP（带打回闭环）', a: 'EcomOps Lab', c: '商业营销', s: 38, d: '投流数据 → 卖点脚本 → 审核打回 → 分镜画面 → 口播配音 → 成片。' }, { id: 'm3', n: '情绪短片三幕经典叙事流', a: 'ZaoWu Community', c: '情绪短片', s: 56, d: '通用三幕叙事，温情配音与 1080P 成片合成。' }, { id: 'm4', n: '文档转代码动效简报视频', a: 'ZaoWu Docs Engine', c: '知识宣推', s: 31, d: '把技术文档拆成要点，生成代码动效简报短片。' }],
     inst: {}, liked: {}, synced: false, syncing: false, imp: '', share: '', newName: '', newCat: '',
   };
   function marketBody() {
     if (MK.tab === 'mine') return '<div class="mk-list">' + MK.mine.map(function (s, i) { return '<div class="mk-row"><span class="mk-ic">' + I('workflow', 16) + '</span><div><b>' + s.n + (s.cur ? '<span class="badge acc">当前</span>' : '') + '</b><span>流程 · ' + s.nodes + ' 个节点 · ' + s.c + (s.bad ? ' · <em class="warn-t">异常 · 1 个环节待修复</em>' : '') + '</span></div>' + (s.bad ? '<button class="btn sm" data-act="mk-load" data-i="' + i + '">' + I('triangle-alert', 13) + '载入并修复</button>' : '<button class="btn sm' + (s.cur ? ' ghost' : '') + '" data-act="mk-load" data-i="' + i + '">载入此流程</button>') + '</div>'; }).join('') + '</div>';
-    if (MK.tab === 'new') return '<div class="mk-new"><div class="box"><b class="bt">从零新建自定义空白 SOP</b><div class="grid2" style="margin-top:10px"><div class="fld"><label>新工作流名称</label><input class="inp" id="mkName" placeholder="如：抖音新品投流闭环 / 公益短片二创流" value="' + MK.newName + '"></div><div class="fld"><label>所属分类标签</label><input class="inp" id="mkCat" placeholder="自定义 / 电商 / 公益 / 短剧" value="' + MK.newCat + '"></div></div><button class="btn sm pri" style="margin-top:10px" data-act="mk-new">立即新建并铺入专家画布</button></div>' +
+    if (MK.tab === 'new') return '<div class="mk-new"><div class="box"><b class="bt">从零新建自定义空白 SOP</b><div class="grid2" style="margin-top:10px"><div class="fld"><label>新工作流名称</label><input class="inp" id="mkName" placeholder="如：抖音新品投流闭环 / 情绪短片二创流" value="' + MK.newName + '"></div><div class="fld"><label>所属分类标签</label><input class="inp" id="mkCat" placeholder="自定义 / 电商 / 社区 / 短剧" value="' + MK.newCat + '"></div></div><button class="btn sm pri" style="margin-top:10px" data-act="mk-new">立即新建并铺入专家画布</button></div>' +
       '<div class="box"><b class="bt">导入外部 SOP（本地文件或在线链接）</b><div class="inline" style="margin-top:10px"><button class="btn sm" data-act="mk-file">' + I('file-up', 13) + '从本地电脑选择 .sop.json 文件导入</button></div><div class="inline" style="margin-top:8px"><input class="inp mono" id="mkUrl" placeholder="或贴入公开 .sop.json 直链 URL（如 GitHub Raw）"><button class="btn sm" data-act="mk-url">拉取导入</button></div><div class="kv" style="margin-top:8px" id="mkImp">' + MK.imp + '</div></div>' +
       '<div class="box' + (MK.focusShare ? ' hl' : '') + '" id="mkShare"><b class="bt">一键分享当前 SOP 到 GitHub 社区市场</b><div class="note" style="margin-top:6px">基于 GitHub 开源仓库免服务器直读。会生成一个可公开下载的 .sop.json 与投稿说明，提交前由你确认。</div><div class="inline" style="margin-top:10px"><button class="btn sm" data-act="mk-share">' + I('share-2', 13) + '生成分享链接</button><button class="btn sm ghost" data-act="mk-submit"' + (MK.share ? '' : ' disabled') + '>投稿当前 SOP</button></div><div class="kv" style="margin-top:8px">' + MK.share + '</div></div></div>';
     return '<div class="inline" style="margin-bottom:12px"><span class="note">' + (MK.syncing ? spin('同步中...') : MK.synced ? '已拉取远端 GitHub 社区 · 浏览与下载全免费' : '内置精选社区包 + 可联网同步 · 浏览与下载全免费') + '</span><span class="sp"></span><button class="btn sm ghost" data-act="mk-sync"' + (MK.syncing ? ' disabled' : '') + '>' + I('refresh-cw', 13) + '刷新社区</button></div><div class="mk-grid">' + MK.comm.map(function (s) {
@@ -6263,9 +6263,9 @@ three/build/three.module.js:
       '<div class="tabs2 mk-tabs">' + [['mine', '我的工作流 (' + MK.mine.length + ')'], ['new', '新建或导入 SOP'], ['comm', '社区 SOP 插件市场（GitHub 免费驱动）']].map(function (t) { return '<button class="' + (MK.tab === t[0] ? 'on' : '') + '" data-act="mk-tab" data-k="' + t[0] + '">' + t[1] + '</button>'; }).join('') + '</div><div class="big-b">' + marketBody() + '</div>';
     var n = Z.$('#mkName'); if (n) { n.addEventListener('input', function () { MK.newName = n.value; }); Z.$('#mkCat').addEventListener('input', function (e) { MK.newCat = e.target.value; }); }
   }
-  /* ---------- 发起与审批（EmployeeFormView · 字段来自 psa-short-classic.sop.json） ---------- */
-  var FIELDS = [{ k: 'topic', l: '公益主题', t: 'text', r: 1, v: '给独居父母多打一通三分钟的电话', p: '例如：春运返乡路上给独居老人留一盏灯' }, { k: 'audience', l: '目标受众', t: 'text', r: 1, v: '在外打拼的上班族与青年子女', p: '例如：在外工作的年轻人、高校师生' }, { k: 'durationSec', l: '目标时长', t: 'select', r: 1, v: '30 秒（6 镜头）', o: ['30 秒（6 镜头）', '60 秒（10 镜头）', '15 秒（4 镜头）'] }, { k: 'referenceFilm', l: '对标馆藏经典', t: 'select', r: 0, v: '妈妈，洗脚（1999）', o: ['妈妈，洗脚（1999）', '筷子篇（2014）', '我不认识你，但我谢谢你'] }, { k: 'extraNote', l: '画面忌讳或补充要求', t: 'textarea', r: 0, v: '避免喊口号与说教旁白，用生活小物推进情绪', p: '例如：不要说教口号、不要苦情煽泪、保留真实生活质感' }];
-  var STEPS = ['01 对话需求解析', '02 馆藏母题对标', '03 导演三幕拆戏', '04 角色与道具设定', '05 分镜故事板矩阵', '06 温情配音与字幕', '07 本地 1080P 成片合成'];
+  /* ---------- 发起与审批（EmployeeFormView · 字段来自 emotion-short-30s.sop.json） ---------- */
+  var FIELDS = [{ k: 'topic', l: '短片主题', t: 'text', r: 1, v: '给独居父母多打一通三分钟的电话', p: '例如：春运返乡路上给独居老人留一盏灯' }, { k: 'audience', l: '目标受众', t: 'text', r: 1, v: '在外打拼的上班族与青年子女', p: '例如：在外工作的年轻人、高校师生' }, { k: 'durationSec', l: '目标时长', t: 'select', r: 1, v: '30 秒（6 镜头）', o: ['30 秒（6 镜头）', '60 秒（10 镜头）', '15 秒（4 镜头）'] }, { k: 'referenceFilm', l: '情绪结构参考', t: 'select', r: 0, v: '家庭日常关怀', o: ['家庭日常关怀', '日常器物传承', '陌生人善意互助'] }, { k: 'extraNote', l: '画面忌讳或补充要求', t: 'textarea', r: 0, v: '避免喊口号与说教旁白，用生活小物推进情绪', p: '例如：不要说教口号、不要苦情煽泪、保留真实生活质感' }];
+  var STEPS = ['01 对话需求解析', '02 情绪母题对标', '03 导演三幕拆戏', '04 角色与道具设定', '05 分镜故事板矩阵', '06 温情配音与字幕', '07 本地 1080P 成片合成'];
   var FM = { vals: {}, dir: '', files: [], run: null, inbox: [], err: '' };
   FIELDS.forEach(function (f) { FM.vals[f.k] = f.v; });
   window.ZFORM = { FIELDS: FIELDS, FM: FM };
@@ -6273,7 +6273,7 @@ three/build/three.module.js:
     var team = window.ZS && (ZS.team.hosting || ZS.team.joined || ZS.team.srvOn), r = FM.run;
     var fields = FIELDS.map(function (f) { var v = FM.vals[f.k] || '', bad = FM.err && f.r && !v.trim(); var inp = f.t === 'select' ? '<select class="sel" data-fk="' + f.k + '">' + f.o.map(function (o) { return '<option' + (o === v ? ' selected' : '') + '>' + o + '</option>'; }).join('') + '</select>' : f.t === 'textarea' ? '<textarea class="ta" data-fk="' + f.k + '" placeholder="' + f.p + '">' + v + '</textarea>' : '<input class="inp' + (bad ? ' bad' : '') + '" data-fk="' + f.k + '" placeholder="' + f.p + '" value="' + v + '">'; return '<div class="fld"><label>' + f.l + (f.r ? ' <span class="req">必填</span>' : '') + '</label>' + inp + '</div>'; }).join('');
     var prog = r ? '<div class="box"><b class="bt">查看流程节点 (' + STEPS.length + ')</b><div class="fsteps">' + STEPS.map(function (s, i) { var st = r.st[i]; return '<div class="fs s-' + st + '"><span class="fi">' + ({ q: I('circle-dashed', 14), run: I('loader-circle', 14).replace('class="i', 'class="spin i'), wait: I('clipboard-check', 14), ok: I('circle-check', 14), err: I('circle-x', 14) }[st]) + '</span>' + s + '<span class="sp"></span><span class="note">' + { q: '排队', run: '执行中…', wait: '待确认', ok: '完成', err: '出错' }[st] + '</span></div>'; }).join('') + '</div></div>' : '';
-    Z.$('#big').innerHTML = '<div class="big-h">' + I('list-checks', 18) + '<b>固定 SOP 工单发起台 · 公益短片 · 馆藏经典叙事 30 秒</b><span class="badge ' + (team ? 'ok' : '') + '">' + (team ? '团队协同流转已连接' : '本机直出成片') + '</span><span class="sp"></span><button class="ib" data-act="close" title="关闭">' + I('x', 18) + '</button></div>' +
+    Z.$('#big').innerHTML = '<div class="big-h">' + I('list-checks', 18) + '<b>固定 SOP 工单发起台 · 情绪短片 · 通用情绪叙事 30 秒</b><span class="badge ' + (team ? 'ok' : '') + '">' + (team ? '团队协同流转已连接' : '本机直出成片') + '</span><span class="sp"></span><button class="ib" data-act="close" title="关闭">' + I('x', 18) + '</button></div>' +
       '<div class="big-b"><div class="formrun"><div style="display:grid;gap:14px;align-content:start"><div class="note">填写好以下参数并提交，即代表按此固定 SOP 发起创作工单；' + (team ? '流程遇到审核卡点会自动推送给对应岗位同事批阅交棒。' : '流程将自动跑完整体链路并在确认卡点处由你拍板后直出 1080P MP4。') + '</div>' + fields +
       '<div class="grid2"><div class="fld"><label>选取本地实拍图/视频文件夹</label><div class="dz">' + I('folder', 16) + '<span>' + (FM.dir || '未选择') + '</span><span class="sp"></span><button class="btn sm" data-act="f-dir">选文件夹</button></div></div><div class="fld"><label>选取图片 / 文档 / 数据表格文件</label><div class="dz">' + I('file-text', 16) + '<span>' + (FM.files.length ? FM.files.join('、') : '未选择') + '</span><span class="sp"></span><button class="btn sm" data-act="f-file">选文件</button></div></div></div>' +
       (FM.err ? '<div class="kv"><span class="warn-t">' + I('triangle-alert', 14) + '</span>' + FM.err + '</div>' : '') + '</div>' +
@@ -6310,7 +6310,7 @@ three/build/three.module.js:
     'mk-new': function () { var n = (MK.newName || '').trim(); if (!n) { Z.toast('先填写新工作流名称'); return; } MK.mine.unshift({ n: n, c: MK.newCat || '自定义', nodes: 1 }); MK.newName = MK.newCat = ''; Z.closeOv(); if (!B.classList.contains('L-open') && !B.classList.contains('tri')) Z.open('L'); Z.actions['wf-newblank'](); ZX.title = n; ZX.draw(); },
     'mk-file': function () { MK.imp = spin('正在读取 抖音新品投流闭环.sop.json …'); marketRender(); setTimeout(function () { MK.mine.push({ n: '抖音新品投流闭环', c: '电商', nodes: 6 }); MK.imp = '<span class="ok-t">' + I('circle-check', 14) + '</span>已导入「抖音新品投流闭环」· 6 个节点 · 校验通过'; marketRender(); }, 800); },
     'mk-url': function () { var u = Z.$('#mkUrl').value.trim(); if (!/^https?:\/\/.+\.json$/.test(u)) { MK.imp = '<span class="warn-t">' + I('triangle-alert', 14) + '</span>请贴入以 .sop.json 结尾的公开直链'; marketRender(); return; } MK.imp = spin('正在拉取…'); marketRender(); setTimeout(function () { var nm = decodeURIComponent(u.split('/').pop().replace(/\.sop\.json$|\.json$/, '')); MK.mine.push({ n: nm, c: '导入', nodes: 5 }); MK.imp = '<span class="ok-t">' + I('circle-check', 14) + '</span>已拉取导入「' + nm + '」'; marketRender(); }, 900); },
-    'mk-share': function () { MK.share = spin('正在导出 .sop.json…'); marketRender(); setTimeout(function () { MK.share = '<span class="ok-t">' + I('circle-check', 14) + '</span>已生成：<span class="code">github.com/wqe1212/zaowu-sop-market/…/psa-short-classic.sop.json</span>（示例链接，未上传）'; marketRender(); }, 800); },
+    'mk-share': function () { MK.share = spin('正在导出 .sop.json…'); marketRender(); setTimeout(function () { MK.share = '<span class="ok-t">' + I('circle-check', 14) + '</span>已生成：<span class="code">github.com/wqe1212/zaowu-sop-market/…/emotion-short-30s.sop.json</span>（示例链接，未上传）'; marketRender(); }, 800); },
     'mk-submit': function () { MK.share = '<span class="ok-t">' + I('circle-check', 14) + '</span>投稿草稿已准备好，确认后会在 GitHub 打开 Pull Request 页面（原型不跳转）'; marketRender(); },
     'mk-sync': function () { MK.syncing = true; marketRender(); setTimeout(function () { MK.syncing = false; MK.synced = true; marketRender(); }, 1000); },
     'mk-like': function (a) { MK.liked[a.dataset.id] = !MK.liked[a.dataset.id]; marketRender(); },
@@ -6334,7 +6334,7 @@ three/build/three.module.js:
     imp: function (a) { Z.menu('<button data-act="market" data-tab="new">' + I('file-up', 15) + '从本地 .sop.json 导入</button><button data-act="market" data-tab="new">' + I('link', 15) + '从公开链接导入</button>', a); },
     'sop-plus': function (a) { Z.menu('<button data-act="wf-newblank">' + I('plus', 15) + '新建空白 SOP</button><button data-act="market" data-tab="comm">' + I('layout-grid', 15) + '从社区市场安装</button><button data-act="market" data-tab="new">' + I('upload', 15) + '导入文件或链接</button>', a); },
     'team-ticket': function () { Z.actions.settings({ dataset: { page: 'team' } }); if (window.ZS) { ZS.team.tab = 'tickets'; ZS.render('team'); } },
-    att: function (a) { Z.menu('<h6>添加到对话</h6><button data-act="att-add" data-i="paperclip" data-l="一盏灯-参考.jpg">' + I('paperclip', 15) + '文件<small>图片 / 视频 / 文档</small></button><button data-act="att-add" data-i="folder" data-l="素材/春运 · 12">' + I('folder', 15) + '整个项目文件夹</button><button data-act="att-add" data-i="book-open" data-l="飞书 · 春运选题会纪要">' + I('book-open', 15) + '飞书文档 / 知识库</button><button data-act="att-add" data-i="link" data-l="网页 · 公益广告馆藏">' + I('link', 15) + '网页链接</button><hr><button data-act="params">' + I('sliders-horizontal', 15) + '当前流程输入参数</button>', a, { up: true }); },
+    att: function (a) { Z.menu('<h6>添加到对话</h6><button data-act="att-add" data-i="paperclip" data-l="一盏灯-参考.jpg">' + I('paperclip', 15) + '文件<small>图片 / 视频 / 文档</small></button><button data-act="att-add" data-i="folder" data-l="素材/春运 · 12">' + I('folder', 15) + '整个项目文件夹</button><button data-act="att-add" data-i="book-open" data-l="飞书 · 春运选题会纪要">' + I('book-open', 15) + '飞书文档 / 知识库</button><button data-act="att-add" data-i="link" data-l="网页 · 通用样片参考">' + I('link', 15) + '网页链接</button><hr><button data-act="params">' + I('sliders-horizontal', 15) + '当前流程输入参数</button>', a, { up: true }); },
     'att-add': function (a) { addAtt(a.dataset.i, a.dataset.l); },
     'att-rm': function (a) { var s = a.closest('.att'); var box = s.parentElement; s.remove(); if (!box.children.length) box.remove(); },
     appr: function (a) { var cur = (Z.$('#apprLbl') || {}).textContent; Z.menu('<h6>本次对话的审批模式</h6>' + [['Auto 审批', 'shield-check', '安全分类器自动审批：读资料、排版、本地动效放行；高危 / 消费步拦截确认'], ['全自动', 'play', '除工作流人工卡点外全自主完成（仍拦截毁灭系统命令）'], ['逐次授权', 'hand', '写文件、终端命令与生图生视频 API 每次都弹出确认']].map(function (m) { return '<button class="' + (cur === m[0] ? 'hl' : '') + '" data-act="apprset" data-v="' + m[0] + '">' + I(m[1], 15) + '<span class="md">' + m[0] + '<span>' + m[2] + '</span></span></button>'; }).join(''), a, { up: true }); },
@@ -6657,13 +6657,13 @@ three/build/three.module.js:
 /* 造物 v3 · 主对话：完整链路演示（思考折叠 · 任务清单 · 权限审批 · 审核卡 · 成片摘要）+ 状态路由 */
 (function () {
   var I = Z.I, B = document.body;
-  var USER = '帮我做一支 30 秒的公益短片：春运时，给独居的老人留一盏灯。情绪温暖克制，不要喊口号，结尾留白。素材在文件夹里。';
+  var USER = '帮我做一支 30 秒的情绪短片：春运时，给独居的老人留一盏灯。情绪温暖克制，不要喊口号，结尾留白。素材在文件夹里。';
   var PRE = [
     { k: 'think', t: '理解需求', b: '30 秒，温暖克制；受众是在外打拼的年轻人；核心意象是“灯”。', d: '2.4s' },
     { k: 'plan', t: '任务执行清单', ic: 'list-checks', tool: 'publish_plan_steps', b: '', d: '0.3s', doneN: 3 },
     { k: 'tool', t: '读取素材', ic: 'folder-open', tool: 'read_external_context', b: '/素材/春运 · 12 个文件；飞书文档《春运选题会纪要》', d: '3.1s' },
     { k: 'perm' },
-    { k: 'tool', t: '编排工作流', ic: 'workflow', tool: 'design_or_patch_sop', b: '套用 SOP「公益短片 · 馆藏经典叙事 30 秒」，在剧本后加了 1 个审核卡点', d: '2.0s', canvas: 'L' },
+    { k: 'tool', t: '编排工作流', ic: 'workflow', tool: 'design_or_patch_sop', b: '套用 SOP「情绪短片 · 通用情绪叙事 30 秒」，在剧本后加了 1 个审核卡点', d: '2.0s', canvas: 'L' },
     { k: 'tool', t: '撰写剧本', ic: 'file-text', tool: 'execute_workflow_run', b: '三幕 6 镜：车站人潮 · 未接来电 · 老屋窗口 · 邻居点灯 · 视频通话 · 一盏灯的远景', d: '12.4s' },
     { k: 'wait', t: '剧本确认', ic: 'clipboard-check', b: '第 05 步是审核卡点，等你确认后继续', d: '' },
   ];
@@ -6675,7 +6675,7 @@ three/build/three.module.js:
   ];
   function userHTML() { return '<div class="m-user fx-in"><div>' + USER + '<div class="atts"><span class="att">' + I('folder', 13) + '素材/春运 · 12</span><span class="att">' + I('book-open', 13) + '春运选题会纪要</span></div></div></div>'; }
   function headHTML(state) { return '<div class="agent-h fx-in"><span class="agent-av">' + ZW.mark(16, 'currentColor') + '</span><b>造物 Agent</b><span id="agState">' + state + '</span></div>'; }
-  var THINK = '受众是在外打拼、春节回不去的年轻人，片子要让他们想起家里的老人，而不是被说教。30 秒只够三幕：车站人潮建立“回不去”，未接来电点出牵挂，老屋窗口与邻居点灯完成情绪转折。“灯”是贯穿意象，结尾留白给灯，不喊口号。素材文件夹里有 12 个文件，先读选题会纪要确认禁忌，再套用公益短片 SOP，在剧本后加一个人工审核卡点。';
+  var THINK = '受众是在外打拼、春节回不去的年轻人，片子要让他们想起家里的老人，而不是被说教。30 秒只够三幕：车站人潮建立“回不去”，未接来电点出牵挂，老屋窗口与邻居点灯完成情绪转折。“灯”是贯穿意象，结尾留白给灯，不喊口号。素材文件夹里有 12 个文件，先读选题会纪要确认禁忌，再套用情绪短片 SOP，在剧本后加一个人工审核卡点。';
   function stepHTML(s, mode, last) {
     var ic = mode === 'run' ? I('loader-circle', 16, 2).replace('class="i', 'class="spin i') : s.k === 'think' ? I('brain', 16) : s.k === 'wait' ? I('clipboard-check', 16) : s.k === 'plan' ? I('list-checks', 16) : s.k === 'perm' ? I('shield-check', 16) : I('circle-check', 16);
     var cls = mode === 'run' ? 'running' : s.k === 'wait' ? 'wait' : 'done';
@@ -6684,11 +6684,11 @@ three/build/three.module.js:
     if (s.k === 'plan') body = planHTML(mode === 'run' ? 0 : s.doneN || 0);
     return '<div class="st fx-in ' + cls + (s.k === 'think' ? ' think' : '') + (last ? ' last' : '') + '"><span class="st-ic">' + ic + '</span><div><div class="st-t"><span class="tt">' + (s.k === 'think' ? '思考 · ' : '') + s.t + '</span>' + (s.ic ? '<small>' + I(s.ic, 13) + (s.tool ? '<span class="mono">' + s.tool + '</span>' : '') + '</small>' : '') + '</div><div class="st-b">' + body + '</div></div><span class="st-d">' + (mode === 'run' ? '' : s.d) + '</span></div>';
   }
-  var PLAN = ['读取素材与选题会纪要', '套用公益短片 SOP 并加审核卡点', '撰写三幕剧本', '等你确认剧本', '分镜、画面、配音', '合成 1080P 成片'];
+  var PLAN = ['读取素材与选题会纪要', '套用情绪短片 SOP 并加审核卡点', '撰写三幕剧本', '等你确认剧本', '分镜、画面、配音', '合成 1080P 成片'];
   function planHTML(n) { return '<div class="plan">' + PLAN.map(function (p, i) { return '<span class="' + (i < n ? 'ok' : i === n ? 'cur' : '') + '">' + I(i < n ? 'circle-check' : 'circle-dashed', 13) + p + '</span>'; }).join('') + '</div>'; }
   function permHTML(res) {
     if (res) return '<div class="perm done fx-in">' + I('shield-check', 14) + '<span>安全权限审批 · <span class="mono">workspace_file_write</span> · ' + res + '</span></div>';
-    return '<div class="perm fx-in" id="perm"><div class="perm-h">' + I('shield-alert', 15) + '<b>安全权限审批（Auto 审批 · 写文件需确认）</b></div><div class="perm-b"><div>工具：<span class="mono">workspace_file_write</span></div><div class="note">将写入 <span class="code">workflows/春运留灯-公益短片.sop.json</span>（新建，约 4 KB）</div></div><div class="perm-f"><button class="btn sm ghost danger" data-act="perm" data-v="deny">拒绝</button><button class="btn sm" data-act="perm" data-v="all">本轮均自动放行</button><button class="btn sm pri" data-act="perm" data-v="once">允许本次</button></div></div>';
+    return '<div class="perm fx-in" id="perm"><div class="perm-h">' + I('shield-alert', 15) + '<b>安全权限审批（Auto 审批 · 写文件需确认）</b></div><div class="perm-b"><div>工具：<span class="mono">workspace_file_write</span></div><div class="note">将写入 <span class="code">workflows/春运留灯-情绪短片.sop.json</span>（新建，约 4 KB）</div></div><div class="perm-f"><button class="btn sm ghost danger" data-act="perm" data-v="deny">拒绝</button><button class="btn sm" data-act="perm" data-v="all">本轮均自动放行</button><button class="btn sm pri" data-act="perm" data-v="once">允许本次</button></div></div>';
   }
   function toolsHead(n, open) { return '<button class="tl-h fx-in" data-act="tl-fold">' + I('chevron-down', 13) + '执行动作与工具记录（共完成 ' + n + ' 步）</button>'; }
   function hintHTML(side) {
@@ -6705,7 +6705,7 @@ three/build/three.module.js:
       '<div class="fld"><label>逐镜分镜清单<span class="note">（共 ' + RV.shots.length + ' 条，可直接改）</span></label><div class="rv-shots">' + RV.shots.map(function (s, i) { return '<div contenteditable="true" data-shot="' + i + '"><b>镜' + s[0] + '</b>' + s[1] + '</div>'; }).join('') + '</div></div>' +
       f('lines', '对白台词', RV.lines, 4, '<span class="note">（逐镜旁白或台词，修改后直接影响配音）（共 6 条）（每行一条）</span>') +
       '<div class="grid2">' + f('end', '结尾留白文案', RV.end) + f('slogan', '片尾口号', RV.slogan) + '</div></div>' +
-      '<div class="rv-back"><div class="fld"><label>退回修改要求（将携带此意见跳回目标环节重跑）</label><textarea class="ta" id="rvNote" style="min-height:48px" placeholder="如：前 3 秒钩子还不够直白，请按投流数据重新改写..."></textarea></div><div class="inline" style="margin-top:8px"><span class="note">跳回</span><select class="sel" id="rvTo" style="width:auto"><option value="s4">04 导演三幕拆戏</option><option value="s3">03 馆藏母题对标</option><option value="s2">02 需求解析</option></select><span style="flex:1"></span><button class="btn sm ghost" data-act="rv-cancelback">取消</button><button class="btn sm" data-act="rv-sendback">' + I('corner-up-left', 13) + '退回</button></div></div>' +
+      '<div class="rv-back"><div class="fld"><label>退回修改要求（将携带此意见跳回目标环节重跑）</label><textarea class="ta" id="rvNote" style="min-height:48px" placeholder="如：前 3 秒钩子还不够直白，请按投流数据重新改写..."></textarea></div><div class="inline" style="margin-top:8px"><span class="note">跳回</span><select class="sel" id="rvTo" style="width:auto"><option value="s4">04 导演三幕拆戏</option><option value="s3">03 情绪母题对标</option><option value="s2">02 需求解析</option></select><span style="flex:1"></span><button class="btn sm ghost" data-act="rv-cancelback">取消</button><button class="btn sm" data-act="rv-sendback">' + I('corner-up-left', 13) + '退回</button></div></div>' +
       '<div class="rv-f"><span class="who" id="rvWho">' + (RV.dirty ? '<span class="dirty-dot">已修改 · 确认时一起提交</span>' : '<span class="avatar" style="width:20px;height:20px;font-size:10px">林</span>审核人：我') + '</span><button class="btn sm ghost danger" data-act="rv-abort">中止</button><button class="btn sm ghost" data-act="rv-redo">打回上游重做</button><button class="btn sm" data-act="rv-back">' + I('corner-up-left', 13) + '退回修改要求</button><button class="btn sm pri" data-act="rv-ok">' + I('check', 13) + '确认通过并继续</button></div></div>';
   }
   function bindRv() {
@@ -6799,7 +6799,7 @@ three/build/three.module.js:
   }
   function paramsHTML() {
     var F = window.ZFORM ? ZFORM.FIELDS : [], V = window.ZFORM ? ZFORM.FM.vals : {};
-    return '<div class="big-h">' + I('sliders-horizontal', 18) + '<b>当前流程输入参数（' + F.length + '）</b><span>公益短片 · 馆藏经典叙事 30 秒</span><span class="sp"></span><button class="btn sm ghost" data-act="close">收起</button></div><div class="big-b"><div style="display:grid;gap:12px;max-width:640px">' + F.map(function (f) { return '<div class="fld"><label>' + f.l + (f.r ? ' <span class="req">必填</span>' : '') + '</label>' + (f.t === 'select' ? '<select class="sel" data-pk="' + f.k + '">' + f.o.map(function (o) { return '<option' + (o === V[f.k] ? ' selected' : '') + '>' + o + '</option>'; }).join('') + '</select>' : '<input class="inp" data-pk="' + f.k + '" value="' + (V[f.k] || '') + '">') + '</div>'; }).join('') + '<div class="inline"><button class="btn sm pri" data-act="params-save">保存参数</button><span class="note" id="pNote">修改后从第 01 步起生效；已完成步骤会标记为需重跑。</span></div></div></div>';
+    return '<div class="big-h">' + I('sliders-horizontal', 18) + '<b>当前流程输入参数（' + F.length + '）</b><span>情绪短片 · 通用情绪叙事 30 秒</span><span class="sp"></span><button class="btn sm ghost" data-act="close">收起</button></div><div class="big-b"><div style="display:grid;gap:12px;max-width:640px">' + F.map(function (f) { return '<div class="fld"><label>' + f.l + (f.r ? ' <span class="req">必填</span>' : '') + '</label>' + (f.t === 'select' ? '<select class="sel" data-pk="' + f.k + '">' + f.o.map(function (o) { return '<option' + (o === V[f.k] ? ' selected' : '') + '>' + o + '</option>'; }).join('') + '</select>' : '<input class="inp" data-pk="' + f.k + '" value="' + (V[f.k] || '') + '">') + '</div>'; }).join('') + '<div class="inline"><button class="btn sm pri" data-act="params-save">保存参数</button><span class="note" id="pNote">修改后从第 01 步起生效；已完成步骤会标记为需重跑。</span></div></div></div>';
   }
   Object.assign(Z.actions, {
     send: function () { if (B.classList.contains('is-running')) { Z.clearTimers(); Z.pill('已中止', 'err', ''); B.classList.remove('is-running'); var r = Z.$('#thread .st.running'); if (r) r.classList.add('stopped'); Z.toast('已中止，已完成的步骤与产出保留'); return; } play(); },

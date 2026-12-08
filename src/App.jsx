@@ -518,7 +518,7 @@ export default function App() {
     { id: 'cfg-settings', title: '打开主题、创作者规则、飞书与高阶设置', group: '设置', keywords: 'settings feishu theme 飞书 主题 规则', run: () => setSettingsModal({ open: true, page: 'general', teamTab: 'connect' }) },
     { id: 'cfg-theme', title: `切换${themePrefs.mode === 'dark' ? '清透浅色' : '沉浸暗夜'}主题`, group: '外观', keywords: 'dark light theme 暗夜 浅色', run: handleToggleTheme },
     { id: 'cfg-showcase', title: '打开设计系统与基础组件展示页', group: '外观', keywords: 'design system tokens showcase 展示 组件', run: () => setShowcaseOpen(true) },
-    { id: 'cfg-gift', title: '打开公益共创码与开源 GitHub 支持', group: '公益', keywords: 'gift 共创码 github', run: () => setSettingsModal({ open: true, page: 'about', teamTab: 'connect' }) },
+    { id: 'cfg-gift', title: '打开共创码与开源 GitHub 支持', group: '社区', keywords: 'gift 共创码 github', run: () => setSettingsModal({ open: true, page: 'about', teamTab: 'connect' }) },
   ], [blocks.employeeForm, themePrefs.mode, toggleLeftCanvas, toggleRightCanvas, showToast, handleOpenSopForm, handleCreateSession, handleCloneSop, handleSaveSop, handleAddNode, handleAutoLayout, handleToggleTheme, openSopMarket]);
 
   useEffect(() => {

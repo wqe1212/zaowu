@@ -691,23 +691,23 @@ test('10. 中文分镜键归一化后 TTS 真实出声且 SRT/VTT 字幕非空�
   }
 });
 
-test('11. executeDataNode 识别造物开源产品宣传片主题，绝不误匹配《妈妈，洗脚》', async () => {
+test('11. executeDataNode 识别造物开源产品宣传片主题，绝不误匹配家庭情绪母题', async () => {
   const promoRes = await workflowRunner.executeDataNode(
     { id: 'n2_repo', title: '02 开源仓库与官网资料读取', kind: 'data' },
     { meta: { id: 'custom', name: '开源产品「造物 ZaoWu」宣传片' } },
     { inputs: { topic: '开源产品「造物 ZaoWu」宣传片：面向独立创作者' } },
     {},
   );
-  assert.equal(promoRes.matchedMotif, undefined, '非公益母题绝不能匹配《妈妈，洗脚》');
+  assert.equal(promoRes.matchedMotif, undefined, '非情绪母题绝不能匹配家庭关怀母题');
   assert.match(String(promoRes.rawSummary || ''), /三栏|开源|工作流/);
 
-  const psaRes = await workflowRunner.executeDataNode(
-    { id: 'n2_psa', title: '经典母题研究', kind: 'data' },
-    { meta: { id: 'psa', name: '公益短片：记得给妈妈洗脚' } },
-    { inputs: { topic: '关爱母亲妈妈洗脚' } },
+  const emotionRes = await workflowRunner.executeDataNode(
+    { id: 'n2_emotion', title: '情绪母题研究', kind: 'data' },
+    { meta: { id: 'emotion', name: '情绪短片：记得给家人问候' } },
+    { inputs: { topic: '家庭陪伴父母问候' } },
     {},
   );
-  assert.equal(psaRes.matchedMotif, '妈妈，洗脚（1999）');
+  assert.equal(emotionRes.matchedMotif, '家庭日常关怀');
 });
 
 test('12. 双 compose 节点串联时交付节点保留前序成品而不被占位图覆盖，且支持科技铺底混音', async () => {

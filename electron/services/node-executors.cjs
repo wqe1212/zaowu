@@ -9,7 +9,7 @@ const {
   resolveNodeInputs,
   parseCsvRows,
 } = require('../../shared/template-engine.cjs');
-const { findMotif } = require('../../shared/archive-motifs.cjs');
+const { findMotif } = require('../../shared/emotion-motifs.cjs');
 const ttsEngine = require('./tts-engine.cjs');
 const mediaGen = require('./media-gen.cjs');
 const ffmpegComposer = require('./ffmpeg-composer.cjs');
@@ -442,8 +442,8 @@ async function executeDataNode(node, sop, context, mappedInputs, fetchImpl = glo
   }
 
   const combinedContextText = `${query} ${sop?.meta?.name || ''} ${node?.title || ''} ${context.inputs?.topic || ''}`;
-  const wantsClassicMotif = Boolean(refFilm) || /洗脚|妈妈|筷子|献血|春运|公益|养老|乡村|留守/.test(combinedContextText);
-  if (wantsClassicMotif) {
+  const wantsEmotionMotif = Boolean(refFilm) || /家庭|父母|老人|陪伴|亲情|传承|器物|陌生人|善意|乡村|留守|春运/.test(combinedContextText);
+  if (wantsEmotionMotif) {
     const motif = findMotif(query);
     return pickBySchema(node.outputSchema, {
       matchedMotif: motif.title,
@@ -459,7 +459,7 @@ async function executeDataNode(node, sop, context, mappedInputs, fetchImpl = glo
         `围绕「${context.inputs?.productName || query}」暂无外部评价表，建议导入买家评论或投流 CSV 获取真实痛点校准`,
       ],
       praiseWords: ['真实细节还原', '温和直击痛点'],
-      sceneAnchor: `真实生活切入 · 对标参考《${motif.title}》（${motif.propAnchor}）`,
+      sceneAnchor: `真实生活切入 · 情绪结构参考「${motif.title}」（${motif.propAnchor}）`,
       avoidCliche: '忌喊口号、忌枯燥罗列参数',
     });
   }
@@ -631,9 +631,9 @@ async function assistDirectorBrief({
   else if (/60\s*秒/.test(msg) && nextInputs.durationSec !== undefined) nextInputs.durationSec = '60 秒（10 镜头）';
   else if (/30\s*秒/.test(msg) && nextInputs.durationSec !== undefined) nextInputs.durationSec = '30 秒（6 镜头）';
 
-  if (/筷子/.test(msg) && nextInputs.referenceFilm !== undefined) nextInputs.referenceFilm = '筷子篇（2014）';
-  else if (/献血|谢谢/.test(msg) && nextInputs.referenceFilm !== undefined) nextInputs.referenceFilm = '我不认识你，但我谢谢你';
-  else if (/洗脚|妈妈/.test(msg) && nextInputs.referenceFilm !== undefined) nextInputs.referenceFilm = '妈妈，洗脚（1999）';
+  if (/筷子|器物|传承/.test(msg) && nextInputs.referenceFilm !== undefined) nextInputs.referenceFilm = '日常器物传承';
+  else if (/献血|谢谢|陌生人/.test(msg) && nextInputs.referenceFilm !== undefined) nextInputs.referenceFilm = '陌生人善意互助';
+  else if (/洗脚|妈妈|家庭|父母/.test(msg) && nextInputs.referenceFilm !== undefined) nextInputs.referenceFilm = '家庭日常关怀';
 
   if (/竖屏|9:16/.test(msg) && nextInputs.ratio !== undefined) {
     const opt = (inputDefs.find((f) => f.key === 'ratio')?.options || []).find((o) => o.includes('9:16'));
