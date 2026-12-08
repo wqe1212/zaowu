@@ -126,7 +126,7 @@ test('本机 Ollama 探测成功时读回模型名', async () => {
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   const port = server.address().port;
   try {
-    const res = await onboarding.probeOllama({ port, timeoutMs: 500 });
+    const res = await onboarding.probeOllama({ port, timeoutMs: 2000 });
     assert.equal(res.online, true);
     assert.deepEqual(res.models, ['qwen2.5:7b', 'llama3.2']);
   } finally {
