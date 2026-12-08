@@ -203,7 +203,11 @@ export function useSopLibrary({
     setActivePath(item.filePath);
     const curRun = runStateRef.current;
     const hasActiveRun = curRun?.status === 'running' || curRun?.status === 'waiting_review';
-    const keepRunState = Boolean(options?.preserveRunningState) || hasActiveRun;
+    const targetSopId = item?.ok && item?.sop?.meta?.id ? String(item.sop.meta.id) : '';
+    const curRunSopId = curRun?.sopId ? String(curRun.sopId) : '';
+    // 只有仍停留在同一个 SOP 时才保留运行态；切换到别的模板必须清空，否则旧节点状态/输出会套到新画布。
+    const sameAsRunning = Boolean(targetSopId && curRunSopId && targetSopId === curRunSopId);
+    const keepRunState = (Boolean(options?.preserveRunningState) || hasActiveRun) && sameAsRunning;
     const resetRun = emptyRunState();
     if (!keepRunState) {
       setRunState(resetRun);

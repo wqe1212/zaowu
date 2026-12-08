@@ -206,7 +206,7 @@ function registerSopIpc(ctx) {
   });
 
   ipcMain.handle('sop:delivery:export', async (_event, {
-    filePath, version, artifacts = [], projectTitle = '', outDir = '',
+    filePath, version, artifacts = [], projectTitle = '', outDir = '', demoMode = false, ffmpegMissing = false,
   } = {}) => {
     const target = resolveSopPath(filePath);
     if (!target.ok) return target;
@@ -223,6 +223,11 @@ function registerSopIpc(ctx) {
       typeof getProjectsDir === 'function' ? getProjectsDir() : '',
     ].filter(Boolean);
     const baseOut = outDir || path.join(getOutputBaseDir ? getOutputBaseDir() : path.dirname(target.filePath), 'deliveries');
+    let versionDiff = null;
+    if (v > 1) {
+      const diff = sopHistory.diffVersions(target.filePath, v - 1, v);
+      if (diff?.ok) versionDiff = diff;
+    }
     return deliveryPackage.exportDeliveryPackage({
       projectTitle: projectTitle || versionRes.sop?.meta?.name || '造物交付包',
       sop: versionRes.sop,
@@ -232,6 +237,9 @@ function registerSopIpc(ctx) {
       artifacts,
       outDir: baseOut,
       allowedRoots,
+      demoMode: demoMode === true,
+      ffmpegMissing: ffmpegMissing === true,
+      versionDiff,
     });
   });
 

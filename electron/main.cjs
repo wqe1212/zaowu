@@ -917,10 +917,45 @@ function resolveWindowIconPath() {
   return candidates.find((p) => fs.existsSync(p)) || undefined;
 }
 
+function buildSplashHtml({ dark = false } = {}) {
+  const bg = dark ? '#0E0F11' : '#F6F6F4';
+  const fg = dark ? '#EDEDEF' : '#18181B';
+  const muted = dark ? '#9BA1AA' : '#6B7280';
+  const track = dark ? 'rgba(255,255,255,.12)' : 'rgba(0,0,0,.08)';
+  return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><style>
+  html,body{margin:0;height:100%;background:${bg};color:${fg};font-family:"Segoe UI","Microsoft YaHei",sans-serif;overflow:hidden}
+  .wrap{height:100%;display:flex;align-items:center;justify-content:center;flex-direction:column;gap:12px;-webkit-app-region:drag}
+  .logo{width:46px;height:46px;border-radius:14px;background:${fg};color:${bg};display:flex;align-items:center;justify-content:center;font-weight:800;font-size:22px}
+  .name{font-weight:600;font-size:15px;letter-spacing:.04em}
+  .bar{width:180px;height:3px;border-radius:999px;background:${track};overflow:hidden}
+  .bar i{display:block;width:40%;height:100%;background:${fg};border-radius:999px;animation:slide 1.1s ease-in-out infinite}
+  @keyframes slide{0%{transform:translateX(-110%)}100%{transform:translateX(360%)}}
+  .t{font-size:12px;color:${muted}}
+  </style></head><body><div class="wrap"><div class="logo">造</div><div class="name">造物 ZaoWu</div><div class="bar"><i></i></div><div class="t" id="zw-status">正在载入工作台…</div></div></body></html>`;
+}
+
+function createSplashWindow({ dark = false } = {}) {
+  const splash = new BrowserWindow({
+    width: 380,
+    height: 220,
+    frame: false,
+    resizable: false,
+    movable: true,
+    show: true,
+    alwaysOnTop: true,
+    skipTaskbar: false,
+    backgroundColor: dark ? '#0E0F11' : '#F6F6F4',
+    webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false },
+  });
+  splash.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(buildSplashHtml({ dark }))}`);
+  return splash;
+}
+
 function createWindow() {
   const initialPrefs = configStore.loadRawConfig(getConfigPath()).uiPrefs || {};
   const isDarkInit = initialPrefs.themePrefs?.mode === 'dark';
   const winIcon = resolveWindowIconPath();
+  const hideWindow = process.env.ZAOWU_HIDE_WINDOW === '1';
 
   mainWindow = new BrowserWindow({
     width: 1460,
@@ -928,7 +963,7 @@ function createWindow() {
     minWidth: 1080,
     minHeight: 700,
     title: '造物 ZaoWu',
-    ...(process.env.ZAOWU_HIDE_WINDOW === '1' ? { show: false } : {}),
+    show: false,
     ...(winIcon ? { icon: winIcon } : {}),
     backgroundColor: isDarkInit ? '#0E0F11' : '#F6F6F4',
     autoHideMenuBar: true,
@@ -957,11 +992,28 @@ function createWindow() {
     ));
   }
 
+  const splash = hideWindow ? null : createSplashWindow({ dark: isDarkInit });
+
   if (process.env.VITE_DEV_SERVER_URL) {
     mainWindow.loadURL(process.env.VITE_DEV_SERVER_URL);
   } else {
     mainWindow.loadFile(path.resolve(__dirname, '../dist/index.html'));
   }
+
+  mainWindow.once('ready-to-show', () => {
+    if (splash && !splash.isDestroyed()) splash.destroy();
+    if (!hideWindow && mainWindow && !mainWindow.isDestroyed()) mainWindow.show();
+  });
+
+  mainWindow.webContents.on('did-fail-load', (_event, errorCode, errorDescription, _url, isMainFrame) => {
+    if (!isMainFrame) return;
+    if (splash && !splash.isDestroyed()) {
+      const message = `启动失败：${errorDescription || errorCode}，请关闭后重启`;
+      splash.webContents.executeJavaScript(
+        `(() => { const el = document.getElementById('zw-status'); if (el) el.textContent = ${JSON.stringify(message)}; })();`,
+      ).catch(() => {});
+    }
+  });
 
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
     if (/^https?:\/\//i.test(url)) shell.openExternal(url);
@@ -1081,6 +1133,8 @@ app.whenReady().then(() => {
   });
 
   sopRepo.syncSeedWorkflows(getSeedWorkflowsDir(), getUserWorkflowsDir());
+  // 老版本安装可能把旧模板留在用户工作流目录；启动时静默清理，先备份再移除并防止种子同步复活。
+  try { sopRepo.cleanupLegacyWorkflows(getUserWorkflowsDir()); } catch {}
   extensionHost.ensureBuiltInDirectorSkills(getExtensionsDir());
   extensionHost.loadEnabledRuntimeAdapters(getExtensionsDir(), {
     registerIngestAdapter: contextIngest.registerIngestAdapter,

@@ -101,6 +101,8 @@ async function main() {
     artifacts: [posterPath, vttPath, notePath],
     costRows: [],
     outDir: workRoot,
+    demoMode: true,
+    versionDiff: null,
   });
   if (!result.ok) throw new Error(result.error || '交付包生成失败');
 
@@ -114,9 +116,19 @@ async function main() {
     fs.writeFileSync(target, await entry.async('nodebuffer'));
   }
   const verify = verifyChecksums(extractDir);
+  const reportPath = path.join(extractDir, 'acceptance-report.html');
+  const reportExists = fs.existsSync(reportPath);
+  const reportHtml = reportExists ? fs.readFileSync(reportPath, 'utf8') : '';
+  const reportCheck = {
+    exists: reportExists,
+    noScript: reportExists && !/<script/i.test(reportHtml),
+    noExternalUrl: reportExists && !/https?:\/\//i.test(reportHtml),
+    demoMarked: reportExists && /Demo Data/.test(reportHtml) && /非真人审校/.test(reportHtml),
+  };
+  const reportOk = reportCheck.exists && reportCheck.noScript && reportCheck.noExternalUrl && reportCheck.demoMarked;
 
   console.log(JSON.stringify({
-    ok: Boolean(result.ok && verify.ok),
+    ok: Boolean(result.ok && verify.ok && reportOk),
     demoData: true,
     zipPath: result.zipPath,
     zipSha256: result.zipSha256,
@@ -124,10 +136,15 @@ async function main() {
     files: result.files,
     checksums: result.checksums.length,
     checksumVerify: verify,
+    acceptanceReport: reportCheck,
     outDir: workRoot,
   }, null, 2));
   if (!verify.ok) {
     console.error('checksums.txt 校验失败：', verify.errors.join('；'));
+    process.exitCode = 1;
+  }
+  if (!reportOk) {
+    console.error('acceptance-report.html 校验失败：', JSON.stringify(reportCheck));
     process.exitCode = 1;
   }
 }

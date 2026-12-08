@@ -196,7 +196,7 @@ export default function FirstRunWizard({
     }));
   }, [templateItem, onLoadTemplate, onShowToast]);
 
-  const handleExport = useCallback(async () => {
+  const handleExport = useCallback(async (demo = false) => {
     const filePath = activePath || templateItem?.filePath || '';
     if (!filePath) {
       setDeliveryError('还没有可导出的工作流文件，请先在第 2 步载入模板。');
@@ -214,25 +214,34 @@ export default function FirstRunWizard({
       if (!versions?.ok || !Array.isArray(versions.versions) || versions.versions.length === 0) {
         const snap = await window.zaowuAPI.snapshotSopVersion?.({
           filePath,
-          note: '首启向导 · 我的第一支片',
+          note: demo ? '首启向导 · 演示交付包（Demo Data）' : '首启向导 · 我的第一支片',
           createdBy: '首启向导',
         });
         if (snap && snap.ok === false) throw new Error(snap.error || '版本快照失败');
       }
       const res = await window.zaowuAPI.exportSopDeliveryPackage({
         filePath,
-        projectTitle: activeSop?.meta?.name || '我的第一支片',
-        artifacts: collectRunArtifacts(runState),
+        projectTitle: demo
+          ? `${activeSop?.meta?.name || '我的第一支片'}（Demo Data 演示样本）`
+          : (activeSop?.meta?.name || '我的第一支片'),
+        artifacts: demo ? [] : collectRunArtifacts(runState),
+        demoMode: demo === true,
+        ffmpegMissing: appState?.ffmpeg?.ok === false,
       });
       if (!res?.ok) throw new Error(res?.error || '导出交付包失败');
-      setDeliveryResult(res);
-      onShowToast?.('交付包已导出，可用 checksums.txt 校验', 'ok');
+      setDeliveryResult({ ...res, demoMode: demo === true });
+      onShowToast?.(
+        demo
+          ? '演示交付包已生成：包内明确标注 Demo Data，不调用模型'
+          : '交付包已导出，可用 checksums.txt 校验',
+        'ok',
+      );
     } catch (err) {
       setDeliveryError(err?.message || String(err));
     } finally {
       setDeliveryBusy(false);
     }
-  }, [activePath, templateItem, activeSop, runState, onShowToast]);
+  }, [activePath, templateItem, activeSop, runState, onShowToast, appState]);
 
   if (!open) return null;
 
@@ -405,17 +414,41 @@ export default function FirstRunWizard({
                 {runInfo.phase === 'idle' && (
                   <>
                     <div className="u-fs12 u-c3">
-                      载入模板后直接运行。脚本节点会生成三幕故事与留白文案，审校卡点会暂停等你确认；没有视频模型时，本机只产出分镜预演占位片，不会冒充正式成片。
+                      两条路任选：已配好本机 Ollama / API Key 就跑真实项目；暂时没有模型也能先生成演示交付包，1 分钟内看清造物到底交付什么。
                     </div>
+                    <div className="u-grid u-cols2 u-g8">
+                      <div className="u-bd u-r12 u-p12">
+                        <b className="u-fs13">路径 A · 跑真实项目</b>
+                        <div className="u-fs12 u-c3 u-mt4">
+                          {needsSetup
+                            ? '当前还没有可用模型；仍可运行，但文本与画面会按本地模板占位，不会冒充 AI 成片。'
+                            : `当前模型：${modelPathText}`}
+                        </div>
+                        <button type="button" className="zw-btn pri u-mt8" onClick={handleStartRun}>
+                          <ZwIcon name="play" size={13} />
+                          一键跑通（约 30 秒模板）
+                        </button>
+                      </div>
+                      <div className="u-bd u-r12 u-p12" style={{ borderColor: 'var(--warn)' }}>
+                        <b className="u-fs13">路径 B · 演示交付包（Demo Data）</b>
+                        <div className="u-fs12 u-c3 u-mt4">
+                          0 API、0 联网、不跑模型：直接生成带 Demo Data 标注的交付包，含明文 SOP、审校账本骨架、成本未配置说明、验收报告与 checksums。
+                        </div>
+                        <button type="button" className="zw-btn u-mt8" onClick={() => handleExport(true)} disabled={deliveryBusy}>
+                          <ZwIcon name="box" size={13} />
+                          {deliveryBusy ? '正在打包…' : '一键生成演示包'}
+                        </button>
+                      </div>
+                    </div>
+                    {appState?.ffmpeg?.ok === false && (
+                      <div className="zw-badge warn" style={{ height: 'auto', padding: '8px 10px' }}>
+                        未检测到 FFmpeg：真实运行只到脚本/分镜，不会合成视频；交付包仍可导出，README 与验收报告会明确标注「未合成（缺少 FFmpeg）」。
+                      </div>
+                    )}
                     <div className="u-flex u-g8">
                       <button type="button" className="zw-btn ghost" onClick={() => setState((prev) => prevStep(prev))}>
                         <ZwIcon name="chevron-left" size={14} />
                         上一步
-                      </button>
-                      <span className="sp" />
-                      <button type="button" className="zw-btn pri" onClick={handleStartRun}>
-                        <ZwIcon name="play" size={13} />
-                        一键跑通（约 30 秒模板）
                       </button>
                     </div>
                   </>
@@ -487,7 +520,7 @@ export default function FirstRunWizard({
                   <div className="u-flex u-g8">
                     <button type="button" className="zw-btn ghost" onClick={handleStartRun}>再跑一次</button>
                     <span className="sp" />
-                    <button type="button" className="zw-btn pri" onClick={handleExport} disabled={deliveryBusy}>
+                    <button type="button" className="zw-btn pri" onClick={() => handleExport(false)} disabled={deliveryBusy}>
                       <ZwIcon name="download" size={13} />
                       {deliveryBusy ? '正在打包…' : '导出「我的第一支片」交付包'}
                     </button>
@@ -500,7 +533,7 @@ export default function FirstRunWizard({
                   <ZwIcon name="box" size={15} />
                   <b className="u-fs13">交付证据（即使审校账本为空也可导出）</b>
                   <span className="sp" />
-                  <button type="button" className="zw-btn sm" onClick={handleExport} disabled={deliveryBusy}>
+                  <button type="button" className="zw-btn sm" onClick={() => handleExport(false)} disabled={deliveryBusy}>
                     {deliveryBusy ? '打包中…' : '导出交付包'}
                   </button>
                 </div>
@@ -510,10 +543,20 @@ export default function FirstRunWizard({
                 {deliveryError && <div className="zw-badge warn" style={{ height: 'auto', padding: '8px 10px' }}>{deliveryError}</div>}
                 {deliveryResult && (
                   <div className="u-grid u-g6">
+                    {deliveryResult.demoMode && (
+                      <div className="zw-badge warn" style={{ height: 'auto', padding: '8px 10px' }}>
+                        Demo Data（演示样本）· 非真人审校、非真实 AI 成片
+                      </div>
+                    )}
                     <div className="u-fs12"><b>已生成：</b><span style={{ wordBreak: 'break-all' }}>{deliveryResult.zipPath}</span></div>
                     <div className="u-fs12 u-c3">
                       文件 {deliveryResult.files?.length || 0} 个 · 校验清单 {deliveryResult.checksums?.length || 0} 项 · SHA-256 {String(deliveryResult.zipSha256 || '').slice(0, 16)}…
                     </div>
+                    {deliveryResult.acceptanceReport && (
+                      <div className="u-fs12 u-c3">
+                        验收报告：{deliveryResult.acceptanceReport.fileName} · {deliveryResult.acceptanceReport.verdict}
+                      </div>
+                    )}
                     <button type="button" className="zw-btn sm ghost" onClick={() => window.zaowuAPI?.showInFolder?.(deliveryResult.zipPath)}>
                       <ZwIcon name="folder-open" size={13} />
                       打开所在文件夹

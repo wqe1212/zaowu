@@ -9,6 +9,7 @@ const fs = require('fs');
 const path = require('path');
 const JSZip = require('jszip');
 const { summarizeReviewLog, reviewLogToCsv } = require('../../shared/review-log.cjs');
+const { buildAcceptanceReport } = require('../../shared/acceptance-report.cjs');
 
 function sha256File(filePath) {
   return crypto.createHash('sha256').update(fs.readFileSync(filePath)).digest('hex');
@@ -63,22 +64,46 @@ function copyArtifact(srcPath, destDir, usedNames, fallbackName = '', allowedRoo
   return { ok: true, source: srcPath, name, dest, bytes: fs.statSync(dest).size, sha256: sha256File(dest) };
 }
 
-function buildReadme({ projectTitle, sop, sopVersion, manifest, reviewSummary, artifacts, costRows, createdAt }) {
+function buildReadme({ projectTitle, sop, sopVersion, manifest, reviewSummary, artifacts, costRows, createdAt, demoMode = false, ffmpegMissing = false, versionDiff = null }) {
   const lines = [
     `# ${projectTitle || sop?.meta?.name || '造物交付包'}`,
     '',
+  ];
+  if (demoMode) {
+    lines.push(
+      '> **Demo Data（演示样本）**',
+      '>',
+      '> 本包用于演示交付流程与证据结构，**非真人审校、非真实 AI 成片**；不调用任何模型 API，不代表真实项目验收结果。',
+      '',
+    );
+  }
+  lines.push(
     `- 生成时间：${createdAt}`,
     `- SOP：${sop?.meta?.name || '未命名'}（${sop?.meta?.id || '无 ID'}）`,
     `- SOP 版本：v${sopVersion}`,
     `- SOP SHA-256：${manifest?.sha256 || '(未记录)'}`,
     `- 审校记录：${reviewSummary.total} 条（通过 ${reviewSummary.approves} / 驳回 ${reviewSummary.rejects}）`,
+    `- 版本变化：${versionDiff?.summaryText ? `v${versionDiff.from} → v${versionDiff.to} · ${versionDiff.summaryText}` : '无上一版（首版）'}`,
     '',
+  );
+  if (ffmpegMissing) {
+    lines.push(
+      '## 未合成项',
+      '',
+      '- 视频未合成：本机缺少 FFmpeg。',
+      '- SOP、审校账本与文件哈希不受影响，仍可正常校验。',
+      '- 安装 FFmpeg 后可在造物中重新运行合成；也可把 ffmpeg.exe 放入应用数据目录的 bin 文件夹。',
+      '',
+    );
+  }
+  lines.push(
     '## 文件说明',
     '',
     '- `sop/`：本版明文工作流 `.sop.json`，可直接文本编辑或进 Git。',
     '- `review-log.json`：审校账本，记录审校节点、驳回理由、重试次数、输出哈希。',
     '- `review-log.csv`：同一账本的表格版，便于客户/财务查看。',
     '- `cost-report.csv`：本版成本估算/实际记录（没有价格数据时留空，不编造）。',
+    '- `acceptance-report.html`：离线验收报告，含审校结论、成本、版本变化、产物与校验清单，可直接打印或存档。',
     '- `final/`：成片/图片/音频等交付物。',
     '- `checksums.txt`：所有文件的 SHA-256，可用 `sha256sum -c checksums.txt` 校验。',
     '',
@@ -96,7 +121,7 @@ function buildReadme({ projectTitle, sop, sopVersion, manifest, reviewSummary, a
     '',
     '## 成本',
     '',
-  ];
+  );
   if (Array.isArray(costRows) && costRows.length) {
     lines.push('| 项目 | SOP 版本 | 模型槽位 | 估算 | 实际 | 备注 |');
     lines.push('|---|---|---|---|---|---|');
@@ -125,6 +150,9 @@ async function exportDeliveryPackage({
   outDir,
   allowedRoots = null,
   createdAt = new Date().toISOString(),
+  demoMode = false,
+  ffmpegMissing = false,
+  versionDiff = null,
 } = {}) {
   if (!sop || typeof sop !== 'object') return { ok: false, error: '缺少 SOP 内容' };
   if (!outDir) return { ok: false, error: '缺少交付包输出目录' };
@@ -172,7 +200,40 @@ async function exportDeliveryPackage({
 
   fs.writeFileSync(path.join(workDir, 'README.md'), buildReadme({
     projectTitle, sop, sopVersion, manifest, reviewSummary, artifacts: copied, costRows, createdAt,
+    demoMode, ffmpegMissing, versionDiff,
   }), 'utf8');
+
+  // 验收报告在最终 checksums.txt 之前生成：报告内列出其余文件的哈希，自身哈希由 checksums.txt 收录。
+  const collectFiles = (dir) => {
+    const files = [];
+    const walkForReport = (current) => {
+      fs.readdirSync(current, { withFileTypes: true }).forEach((entry) => {
+        const full = path.join(current, entry.name);
+        if (entry.isDirectory()) walkForReport(full);
+        else if (entry.isFile()) files.push(full);
+      });
+    };
+    walkForReport(dir);
+    return files;
+  };
+  const preReportChecksums = collectFiles(workDir)
+    .map((file) => `${sha256File(file)}  ${path.relative(workDir, file).replace(/\\/g, '/')}`)
+    .sort();
+  const acceptanceReport = buildAcceptanceReport({
+    projectTitle,
+    sop,
+    sopVersion,
+    manifest,
+    reviewLog,
+    cost: costRows,
+    artifacts: copied,
+    checksums: preReportChecksums,
+    versionDiff,
+    demoMode,
+    ffmpegMissing,
+    createdAt,
+  });
+  fs.writeFileSync(path.join(workDir, acceptanceReport.fileName), acceptanceReport.html, 'utf8');
 
   const allFiles = [];
   const walk = (dir) => {
@@ -225,6 +286,13 @@ async function exportDeliveryPackage({
     skipped,
     reviewSummary,
     checksums: checksumLines,
+    acceptanceReport: {
+      fileName: acceptanceReport.fileName,
+      verdict: acceptanceReport.verdict,
+      demoMode: acceptanceReport.demoMode,
+      costConfigured: acceptanceReport.costConfigured,
+      versionText: acceptanceReport.versionText,
+    },
   };
 }
 
