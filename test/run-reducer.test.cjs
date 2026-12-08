@@ -90,3 +90,31 @@ test('reduceRunEvent 覆盖全生命周期状态转移并忽略已作废运行',
   assert.equal(cancelled.status, 'cancelled');
   assert.equal(cancelled.reviewPending, null);
 });
+
+test('驳回 DAG 场景 D：只重置 resetNodeIds，reusedNodeIds 保留 done 状态与既有产出', () => {
+  let state = emptyRunState();
+  state = reduceRunEvent(state, { type: 'run:started', runId: 'run_dag_d', nodeIds: ['n1_opening', 'n2_broll', 'n3_review'] });
+  state = reduceRunEvent(state, { type: 'node:done', runId: 'run_dag_d', nodeId: 'n2_broll', output: { text: 'broll v1' } });
+  state = reduceRunEvent(state, {
+    type: 'node:waiting_review',
+    runId: 'run_dag_d',
+    nodeId: 'n3_review',
+    nodeTitle: '03 汇总审核',
+    output: { summary: '待审核' },
+    rejectTargets: [{ targetNodeId: 'n1_opening', targetTitle: '01 开场方案' }],
+  });
+  state = reduceRunEvent(state, {
+    type: 'node:rejected_loop',
+    runId: 'run_dag_d',
+    fromNodeId: 'n3_review',
+    targetNodeId: 'n1_opening',
+    resetNodeIds: ['n1_opening', 'n3_review'],
+    reusedNodeIds: ['n2_broll'],
+  });
+  assert.equal(state.nodeStates.n1_opening, 'running');
+  assert.equal(state.nodeStates.n3_review, 'idle');
+  assert.equal(state.nodeStates.n2_broll, 'done', '复用节点不能被清回 pending');
+  assert.deepEqual(state.nodeOutputs.n2_broll, { text: 'broll v1' }, '复用节点产出必须保留');
+  assert.equal(state.nodeOutputs.n1_opening, undefined);
+  assert.equal(state.nodeOutputs.n3_review, undefined);
+});

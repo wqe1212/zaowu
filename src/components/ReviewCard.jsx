@@ -2,6 +2,10 @@ import React, { useState, useEffect, useRef } from 'react';
 import { usePresence } from '../hooks/usePresence.js';
 import { ZwIcon } from './Icons.jsx';
 import { normalizeShotsList } from '../../shared/shot-normalizer.cjs';
+import {
+  computeRejectImpact,
+  hasReusableNonPlaceholderOutput,
+} from '../../shared/reject-impact.cjs';
 import { toMediaUrl } from '../utils/output-format.js';
 
 function summarizePalette(pal) {
@@ -13,6 +17,7 @@ function summarizePalette(pal) {
 export default function ReviewCard({
   pending,
   sop,
+  nodeOutputs = {},
   reviewerName = '我',
   onConfirm,
   onCancel,
@@ -75,6 +80,18 @@ export default function ReviewCard({
     });
     setShotDecisions(initDec);
   }, [pending?.nodeId, pending?.output]);
+
+  const previewTargetId = selectedTarget || upstreamChoices[0]?.targetNodeId || '';
+  const rejectImpactPreview = computeRejectImpact({
+    nodes: sop?.nodes || [],
+    edges: sop?.edges || [],
+    targetNodeId: previewTargetId,
+    reviewNodeId: pending?.nodeId || '',
+    canReuse: (id) => hasReusableNonPlaceholderOutput(nodeOutputs?.[id]),
+  });
+  const nodeTitleById = new Map((sop?.nodes || []).map((n) => [n.id, n.title || n.id]));
+  const resetTitles = rejectImpactPreview.resetNodeIds.map((id) => nodeTitleById.get(id) || id);
+  const reusedTitles = rejectImpactPreview.reusedNodeIds.map((id) => nodeTitleById.get(id) || id);
 
   if (!pending) return null;
 
@@ -628,6 +645,24 @@ export default function ReviewCard({
               <span>退回</span>
             </button>
           </div>
+          {rejectImpactPreview.ok ? (
+            <div className="u-grid u-cols2 u-g8">
+              <div style={{ border: '1px solid var(--line)', borderRadius: 8, padding: '8px 10px', background: 'var(--surface-2)' }}>
+                <div className="u-fs12 u-cwarn" style={{ marginBottom: 4 }}>
+                  将重跑 · 会调用模型（{resetTitles.length}）
+                </div>
+                <div className="u-fs12 u-c2">{resetTitles.join('、') || '—'}</div>
+              </div>
+              <div style={{ border: '1px solid var(--line)', borderRadius: 8, padding: '8px 10px', background: 'var(--surface-2)' }}>
+                <div className="u-fs12 u-c3" style={{ marginBottom: 4 }}>
+                  将复用 · 不重复扣费（{reusedTitles.length}）
+                </div>
+                <div className="u-fs12 u-c2">{reusedTitles.join('、') || '无（无已完成可复用节点）'}</div>
+              </div>
+            </div>
+          ) : previewTargetId ? (
+            <div className="u-fs12 u-cerr">{rejectImpactPreview.error || '无法计算退回影响范围'}</div>
+          ) : null}
         </div>
       )}
 
@@ -652,7 +687,11 @@ export default function ReviewCard({
             <button
               type="button"
               className="zw-btn sm ghost"
-              onClick={() => onConfirm?.({ __rejected: true, targetNodeId: upstreamChoices[0].targetNodeId, reviewNote: '' })}
+              title="先展开将重跑 / 将复用预览，确认后再退回"
+              onClick={() => {
+                setSelectedTarget(upstreamChoices[0].targetNodeId);
+                setShowRejectBox(true);
+              }}
             >
               <ZwIcon name="rotate-ccw" size={13} />
               <span>打回上游重做</span>

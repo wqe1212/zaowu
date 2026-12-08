@@ -164,3 +164,168 @@ test('live 模式真实调用 /v1/chat/completions 与本地 CSV、HTTP 数据�
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('驳回 DAG 精确影响集：opening 驳回重跑两次，独立并行分支 B-roll 只调用一次模型并保留 v1', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'zaowu-reject-dag-'));
+  const sop = {
+    schemaVersion: '1.0',
+    meta: { id: 'reject-dag-a', name: '驳回 DAG 影响集验证' },
+    inputs: [{ key: 'topic', label: '主题', type: 'text', defaultValue: '测试主题' }],
+    nodes: [
+      { id: 'n1_opening', title: '01 开场方案', kind: 'llm', slot: 'llm', systemPrompt: '创作开场方案', outputSchema: [{ key: 'text', label: '开场文案', type: 'string' }] },
+      { id: 'n2_broll', title: '02 B-roll 方案', kind: 'llm', slot: 'llm', systemPrompt: '创作 B-roll 方案', outputSchema: [{ key: 'text', label: 'B-roll 文案', type: 'string' }] },
+      { id: 'n3_review', title: '03 汇总审核', kind: 'review', slot: 'none', requiresReview: true, outputSchema: [{ key: 'summary', label: '审核结论', type: 'string' }] },
+    ],
+    edges: [
+      { id: 'e1', source: 'n1_opening', target: 'n3_review', edgeType: 'flow' },
+      { id: 'e2', source: 'n2_broll', target: 'n3_review', edgeType: 'flow' },
+      { id: 'e3', source: 'n3_review', target: 'n1_opening', edgeType: 'reject', maxRetries: 3 },
+    ],
+  };
+
+  const calls = { opening: 0, broll: 0 };
+  const events = [];
+  const jsonRes = (obj) => new Response(JSON.stringify({
+    choices: [{ message: { content: JSON.stringify(obj) } }],
+  }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+
+  let reviewCount = 0;
+  try {
+    const run = runner.startWorkflowRun({
+      runId: 'run_reject_dag_a',
+      sop,
+      inputs: { topic: '并行分支验证' },
+      outputBaseDir: tmpDir,
+      providerConfig: { baseUrl: 'https://mock.local/v1', apiKey: 'mock-key', llmModel: 'mock-llm' },
+      fetchImpl: async (_url, init) => {
+        const body = JSON.parse(init.body);
+        const messages = Array.isArray(body.messages) ? body.messages : [];
+        const sys = String(messages.find((m) => m.role === 'system')?.content || '');
+        const usr = String(messages.find((m) => m.role === 'user')?.content || '');
+        if (sys.includes('创作开场方案') || usr.includes('01 开场方案')) {
+          calls.opening += 1;
+          return jsonRes({ text: `opening v${calls.opening}` });
+        }
+        if (sys.includes('创作 B-roll 方案') || usr.includes('02 B-roll 方案')) {
+          calls.broll += 1;
+          return jsonRes({ text: `broll v${calls.broll}` });
+        }
+        return jsonRes({ summary: '未识别节点' });
+      },
+      onEvent: (ev) => {
+        events.push(ev);
+        if (ev.type !== 'node:waiting_review') return;
+        reviewCount += 1;
+        if (reviewCount === 1) {
+          run.resumeReview({ __rejected: true, targetNodeId: 'n1_opening', reviewNote: '开场重写，B-roll 保留' });
+        } else {
+          run.resumeReview({ summary: '审核通过' });
+        }
+      },
+    });
+
+    const res = await run.promise;
+    assert.equal(res.ok, true, res.error || '');
+    assert.equal(calls.opening, 2, 'opening 驳回后应重跑一次，共 2 次模型调用');
+    assert.equal(calls.broll, 1, 'B-roll 是独立并行分支，只应调用 1 次模型');
+
+    const rejected = events.find((e) => e.type === 'node:rejected_loop');
+    assert.ok(rejected, '应发出 node:rejected_loop 事件');
+    assert.deepEqual(rejected.resetNodeIds, ['n1_opening', 'n3_review']);
+    assert.deepEqual(rejected.reusedNodeIds, ['n2_broll']);
+    assert.ok(
+      events.some((e) => e.type === 'node:done' && e.nodeId === 'n2_broll' && e.reusedParallelBranch === true),
+      'B-roll 回跳时应以复用事件跳过，而不是重新执行',
+    );
+    assert.deepEqual(res.context.n2_broll, { text: 'broll v1' });
+    assert.deepEqual(res.context.n3_review, { summary: '审核通过' });
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+
+test('驳回 DAG 对称性与锁定语义：驳回 broll 时 opening 不重跑且进 reusedNodeIds；下游 locked 节点发 reusedLocked', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'zaowu-reject-dag-sym-'));
+  const sop = {
+    schemaVersion: '1.0',
+    meta: { id: 'reject-dag-sym', name: '驳回对称性与锁定语义验证' },
+    inputs: [{ key: 'topic', label: '主题', type: 'text', defaultValue: '测试主题' }],
+    nodes: [
+      { id: 'n1_opening', title: '01 开场方案', kind: 'llm', slot: 'llm', systemPrompt: '创作开场方案', outputSchema: [{ key: 'text', label: '开场文案', type: 'string' }] },
+      { id: 'n2_broll', title: '02 B-roll 方案', kind: 'llm', slot: 'llm', systemPrompt: '创作 B-roll 方案', outputSchema: [{ key: 'text', label: 'B-roll 文案', type: 'string' }] },
+      { id: 'n3_polish', title: '03 B-roll 锁定精修', kind: 'llm', slot: 'llm', locked: true, systemPrompt: '精修 B-roll', outputSchema: [{ key: 'text', label: '精修文案', type: 'string' }] },
+      { id: 'n4_review', title: '04 汇总审核', kind: 'review', slot: 'none', requiresReview: true, outputSchema: [{ key: 'summary', label: '审核结论', type: 'string' }] },
+    ],
+    edges: [
+      { id: 'e1', source: 'n1_opening', target: 'n4_review', edgeType: 'flow' },
+      { id: 'e2', source: 'n2_broll', target: 'n3_polish', edgeType: 'flow' },
+      { id: 'e3', source: 'n3_polish', target: 'n4_review', edgeType: 'flow' },
+      { id: 'e4', source: 'n4_review', target: 'n2_broll', edgeType: 'reject', maxRetries: 3 },
+    ],
+  };
+
+  const calls = { opening: 0, broll: 0, polish: 0 };
+  const events = [];
+  const jsonRes = (obj) => new Response(JSON.stringify({
+    choices: [{ message: { content: JSON.stringify(obj) } }],
+  }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+
+  let reviewCount = 0;
+  try {
+    const run = runner.startWorkflowRun({
+      runId: 'run_reject_dag_sym',
+      sop,
+      inputs: { topic: '对称与锁定验证' },
+      outputBaseDir: tmpDir,
+      providerConfig: { baseUrl: 'https://mock.local/v1', apiKey: 'mock-key', llmModel: 'mock-llm' },
+      fetchImpl: async (_url, init) => {
+        const body = JSON.parse(init.body);
+        const messages = Array.isArray(body.messages) ? body.messages : [];
+        const sys = String(messages.find((m) => m.role === 'system')?.content || '');
+        if (sys.includes('创作开场方案')) {
+          calls.opening += 1;
+          return jsonRes({ text: `opening v${calls.opening}` });
+        }
+        if (sys.includes('创作 B-roll 方案')) {
+          calls.broll += 1;
+          return jsonRes({ text: `broll v${calls.broll}` });
+        }
+        if (sys.includes('精修 B-roll')) {
+          calls.polish += 1;
+          return jsonRes({ text: `polish v${calls.polish}` });
+        }
+        return jsonRes({ summary: '未识别节点' });
+      },
+      onEvent: (ev) => {
+        events.push(ev);
+        if (ev.type !== 'node:waiting_review') return;
+        reviewCount += 1;
+        if (reviewCount === 1) {
+          run.resumeReview({ __rejected: true, targetNodeId: 'n2_broll', reviewNote: '仅重写 B-roll，保留开场与锁定精修' });
+        } else {
+          run.resumeReview({ summary: '审核通过' });
+        }
+      },
+    });
+
+    const res = await run.promise;
+    assert.equal(res.ok, true, res.error || '');
+    assert.equal(calls.opening, 1, '前置独立分支 opening 不得重跑');
+    assert.equal(calls.broll, 2, '被驳回目标 broll 应重跑 1 次共 2 次');
+    assert.equal(calls.polish, 1, '已锁定下游 polish 应保留复用只跑 1 次');
+
+    const rejected = events.find((e) => e.type === 'node:rejected_loop');
+    assert.ok(rejected, '应发出 node:rejected_loop 事件');
+    assert.deepEqual(rejected.resetNodeIds, ['n2_broll', 'n4_review']);
+    assert.deepEqual(rejected.reusedNodeIds, ['n1_opening', 'n3_polish']);
+    assert.ok(
+      events.some((e) => e.type === 'node:done' && e.nodeId === 'n3_polish' && e.reusedLocked === true),
+      '已锁定节点跳过时应标记 reusedLocked: true',
+    );
+    assert.deepEqual(res.context.n1_opening, { text: 'opening v1' });
+    assert.deepEqual(res.context.n3_polish, { text: 'polish v1' });
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

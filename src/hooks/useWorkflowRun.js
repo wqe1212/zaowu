@@ -381,6 +381,12 @@ export function reduceWorkflowSessionState(prevMap, ev, options = {}) {
       delete nextErrorCodes[nid];
       nextSkipped = nextSkipped.filter((id) => id !== nid);
     });
+    // 保留复用的节点不清进度、不清产出，只清掉可能残留的错误标记。
+    const reusedIds = Array.isArray(ev.reusedNodeIds) ? ev.reusedNodeIds : [];
+    reusedIds.forEach((nid) => {
+      if (!nid || resetIds.includes(nid)) return;
+      delete nextErrorCodes[nid];
+    });
     const counts = computeRunCounts(baseState, sopNodeCount);
     patch = {
       ...patch,

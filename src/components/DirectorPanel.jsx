@@ -2572,6 +2572,7 @@ export default function DirectorPanel({
               <ReviewCard
                 pending={runState.reviewPending}
                 sop={sop}
+                nodeOutputs={runState?.nodeOutputs || {}}
                 reviewerName={uiPrefs?.userProfile?.name || '我'}
                 onConfirm={onResumeReview}
                 onCancel={onCancelRun}

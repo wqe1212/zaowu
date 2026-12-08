@@ -379,6 +379,7 @@ export default function EmployeeFormView({
                   <ReviewCard
                     pending={effectiveRunState.reviewPending}
                     sop={sop}
+                    nodeOutputs={effectiveRunState?.nodeOutputs || {}}
                     onConfirm={onResumeReview}
                     onCancel={onCancelRun}
                     onInspectNode={onInspectNode ? (nid) => {
