@@ -5,6 +5,10 @@
 const fs = require('fs');
 const path = require('path');
 const { topoSortNodes, sliceSubgraphFrom } = require('../../shared/template-engine.cjs');
+const {
+  computeRejectImpact,
+  hasReusableNonPlaceholderOutput,
+} = require('../../shared/reject-impact.cjs');
 const cliBridge = require('./cli-subscription-bridge.cjs');
 const { normalizeShot, normalizeShotsList } = require('../../shared/shot-normalizer.cjs');
 const llmClient = require('./llm-client.cjs');
@@ -45,19 +49,6 @@ const {
   runNodeStep,
   wrapFastStopFetch,
 } = nodeExecutors;
-
-/** CV12: 判断节点既有输出是否为可锁定的非占位有效输出 */
-function hasReusableNonPlaceholderOutput(val) {
-  if (val === null || val === undefined) return false;
-  if (typeof val === 'string') return val.trim().length > 0;
-  if (Array.isArray(val)) return val.length > 0;
-  if (typeof val !== 'object') return true;
-  if (val._placeholder === true || val.isPlaceholder === true || val._skipped === true) {
-    return false;
-  }
-  const visibleKeys = Object.keys(val).filter((k) => !k.startsWith('_'));
-  return visibleKeys.length > 0;
-}
 
 function isAbortLikeError(err, signal) {
   if (signal && signal.aborted) return true;
@@ -352,6 +343,9 @@ function startWorkflowRun({
       return { ok: false, error: err.message };
     }
   };
+  // 本次驳回回跳中需保留复用的节点（独立并行分支 / 已锁定节点）：主循环遇到时直接跳过，不调用模型。
+  let activeReuseNodeIds = new Set();
+  let activeRejectReviewNodeId = '';
 
   const waitReview = (nodeId) => new Promise((resolve, reject) => {
     pendingReviewNodeId = String(nodeId || '');
@@ -478,6 +472,27 @@ function startWorkflowRun({
             skippedByUser: true,
             output: skippedOut,
           });
+          i++;
+          continue;
+        }
+
+        // 驳回回跳中：与目标节点无依赖关系的并行分支 / 已锁定节点保留原产出，不重复调用模型。
+        if (
+          activeReuseNodeIds.size > 0
+          && activeReuseNodeIds.has(node.id)
+          && node.id !== activeRejectReviewNodeId
+          && hasReusableNonPlaceholderOutput(context[node.id])
+        ) {
+          const reusedOut = context[node.id];
+          emitEvent({
+            type: 'node:done',
+            nodeId: node.id,
+            nodeTitle: node.title,
+            output: reusedOut,
+            reusedParallelBranch: true,
+            skipped: true,
+          });
+          activeReuseNodeIds.delete(node.id);
           i++;
           continue;
         }
@@ -662,6 +677,12 @@ function startWorkflowRun({
 
         context[node.id] = output;
 
+        // 已抵达本次驳回的审核汇聚节点，回跳区间执行完毕，复用白名单完成使命。
+        if (activeRejectReviewNodeId && node.id === activeRejectReviewNodeId) {
+          activeReuseNodeIds.clear();
+          activeRejectReviewNodeId = '';
+        }
+
         if (node.requiresReview || node.kind === 'review') {
           const rejectEdges = (sop.edges || []).filter((e) => e.source === node.id && e.edgeType === 'reject');
           const reviewOutputHash = hashOutput(output);
@@ -734,22 +755,35 @@ function startWorkflowRun({
                 if (parsedDur >= 5) {
                   context.inputs.durationSec = String(parsedDur);
                 }
-                const resetNodeIds = targetNodes.slice(jumpIdx, i + 1).map((n) => n.id);
+                // 真实 DAG 影响集：仅重跑 target 的下游可达节点；独立并行分支与锁定节点保留复用，
+                // 避免旧实现按拓扑区间切片把 B-roll 等无关分支一起重跑、白烧 BYOK 模型费用。
+                const impact = computeRejectImpact({
+                  nodes: sop.nodes || [],
+                  edges: sop.edges || [],
+                  targetNodeId: targetId,
+                  reviewNodeId: node.id,
+                  canSelfRedo,
+                  canReuse: (id) => hasReusableNonPlaceholderOutput(context[id]),
+                });
+                const resetNodeIds = impact.ok && impact.resetNodeIds.length > 0
+                  ? impact.resetNodeIds
+                  : [targetId, node.id];
+                const reusedNodeIds = (impact.ok ? impact.reusedNodeIds : [])
+                  .filter((id) => id && id !== targetId && id !== node.id);
+                activeReuseNodeIds = new Set(reusedNodeIds);
+                activeRejectReviewNodeId = node.id;
                 emitEvent({
                   type: 'node:rejected_loop',
                   fromNodeId: node.id,
                   targetNodeId: targetId,
                   resetNodeIds,
+                  reusedNodeIds,
                   note: rejectNote,
                   attempt: used + 1,
                 });
-                // 清理将被回跳覆盖的节点产出缓存，确保下游重新产出（保留 locked 且非目标节点，以及逐镜审核资产）
-                for (let r = jumpIdx; r <= i; r++) {
-                  const candidateNode = targetNodes[r];
-                  if (candidateNode.locked === true && candidateNode.id !== targetId && hasReusableNonPlaceholderOutput(context[candidateNode.id])) {
-                    continue;
-                  }
-                  delete context[candidateNode.id];
+                // 只清理真正重跑节点的产出缓存；复用节点原产出保留，回跳时直接跳过。
+                for (const resetId of resetNodeIds) {
+                  delete context[resetId];
                 }
                 i = jumpIdx;
                 continue;

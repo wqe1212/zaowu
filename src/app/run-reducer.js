@@ -72,6 +72,12 @@ export function reduceRunEvent(prev, ev, supersededRunIds = null) {
       nextStates[nid] = 'idle';
       delete nextOutputs[nid];
     });
+    // 本次保留复用的节点（独立并行分支 / 已锁定节点）不能被清回 pending，已有产出保持 done。
+    const reusedIds = Array.isArray(ev.reusedNodeIds) ? ev.reusedNodeIds : [];
+    reusedIds.forEach((nid) => {
+      if (!nid || resetIds.includes(nid)) return;
+      if (nextOutputs[nid] !== undefined) nextStates[nid] = 'done';
+    });
     if (ev.targetNodeId) nextStates[ev.targetNodeId] = 'running';
     return {
       ...prev,

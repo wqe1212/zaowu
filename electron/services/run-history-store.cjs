@@ -184,19 +184,32 @@ function createRunHistoryStore({ runsDir } = {}) {
       snap.status = 'running';
       snap.waitingReviewNodeId = '';
       snap.error = '';
-      if (Array.isArray(ev.resetNodeIds)) {
-        ev.resetNodeIds.forEach((nid) => {
-          if (snap.nodeStates[nid]) {
-            snap.nodeStates[nid] = { ...snap.nodeStates[nid], status: 'pending', error: '' };
-          }
-          delete snap.nodeOutputs[nid];
-        });
-      }
+      const resetIds = Array.isArray(ev.resetNodeIds) ? ev.resetNodeIds : [];
+      const resetSet = new Set(resetIds);
+      resetIds.forEach((nid) => {
+        if (snap.nodeStates[nid]) {
+          snap.nodeStates[nid] = { ...snap.nodeStates[nid], status: 'pending', error: '' };
+        }
+        delete snap.nodeOutputs[nid];
+      });
+      // 保留复用的并行分支 / 锁定节点不得被清回 pending，产出继续有效。
+      const reusedIds = Array.isArray(ev.reusedNodeIds) ? ev.reusedNodeIds : [];
+      reusedIds.forEach((nid) => {
+        if (!nid || resetSet.has(nid)) return;
+        if (snap.nodeOutputs[nid] === undefined) return;
+        snap.nodeStates[nid] = {
+          ...(snap.nodeStates[nid] || { nodeId: nid }),
+          status: 'done',
+          error: '',
+        };
+      });
       snap.rejectHistory.push({
         fromNodeId: ev.fromNodeId || '',
         targetNodeId: ev.targetNodeId || '',
         note: ev.note || '',
         attempt: Number(ev.attempt) || 1,
+        resetNodeIds: resetIds.slice(),
+        reusedNodeIds: reusedIds.filter((nid) => nid && !resetSet.has(nid)),
         at: now,
       });
     } else if (ev.type === 'node:done') {
