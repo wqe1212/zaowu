@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const gift = require('../shared/giftcode.cjs');
 
 test('官网浏览器生成的共创码固定向量在桌面端校验通过', () => {
-  // 以下两个向量由官网 deployment-work/psa-archive-20260712/zaowu.js 实测生成
+  // 以下两个向量由早期官网脚本实测生成
   for (const vec of ['ZW26-ED4D-QHZY-C5LT', 'ZW26-W6A9-MP5N-SHUE']) {
     const res = gift.verify(vec);
     assert.equal(res.ok, true, `固定向量应校验通过：${vec}，实际原因：${res.reason}`);

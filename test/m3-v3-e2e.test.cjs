@@ -202,7 +202,7 @@ describe('M3-M9 v3 配置、多模态引擎、无限画布与权限目录端到�
         boardId: 'b1',
         nodeId: 'vid_llm',
         route: 'llm',
-        prompt: '城市万家灯火公益广告片尾',
+        prompt: '城市万家灯火宣传片片尾',
         durationSec: 2,
         outDir: dir,
         ffmpegInfo: ffmpeg,
