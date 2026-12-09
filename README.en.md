@@ -5,9 +5,9 @@
 **Hand the workflow to ZaoWu. Keep the time for ideas.**  
 Desktop multi-agent studio for image and video creation, with plain-text workflow files and human review loops.
 
-**v0.0.05** · Windows x64 · Apache-2.0
+**v0.0.06** · Windows x64 · Apache-2.0
 
-[**Download v0.0.05 (Setup / Portable)**](https://github.com/wqe1212/zaowu/releases/tag/v0.0.05) · [简体中文](./README.md) · [Brand Philosophy](./docs/BRAND-PHILOSOPHY.md) · [User Manual (ZH)](./docs/user-manual.md) · [Changelog](./CHANGELOG.md)
+[**Download v0.0.06 (Setup / Portable)**](https://github.com/wqe1212/zaowu/releases/tag/v0.0.06) · [简体中文](./README.md) · [Brand Philosophy](./docs/BRAND-PHILOSOPHY.md) · [User Manual (ZH)](./docs/user-manual.md) · [Changelog](./CHANGELOG.md)
 
 > **What makes ZaoWu different: plain-text expert workflows with human review loops.**  
 > You define the SOP in readable, editable, versionable plain text—who delivers what, which step needs a human sign-off, and which node a rejection returns to. Then multiple models, the infinite canvas, and local FFmpeg rendering run along the same deterministic pipeline. It is not a black-box slot machine, and it does not make you learn a node graph first.
@@ -18,7 +18,7 @@ Desktop multi-agent studio for image and video creation, with plain-text workflo
 
 > **First run**: If SmartScreen prompts, click "More info → Run anyway"; or build from source. ZaoWu is local-first and BYOK—no bundled cloud credits. Connect OpenAI-compatible APIs, Anthropic, Gemini, Alibaba DashScope, or local Ollama, and render 1080p locally via FFmpeg.
 
-> **v0.0.05 fixes**: Image jobs time out after 30 minutes and video jobs after 2 hours, then close into a clear retryable failure; public OpenAI-compatible endpoints no longer fall into a local serial queue; changing provider, host, or model invalidates the old remote task; after 502/503/504 or exhausted retries, the error names the provider host, HTTP status, and upstream message; the waiting card is now just spinner + elapsed time + cancel/refresh.
+> **v0.0.06 highlights**: 3-step first-run wizard (run your first demo film before configuring any API key); surgical review rejection that reruns only true DAG downstream nodes while reusing parallel branches and locked nodes; one-click delivery package export with SHA-256 manifest and offline HTML acceptance report; closable splash error state (389 tests passing).
 
 > **Early testing**: [Report a bug](https://github.com/wqe1212/zaowu/issues/new?template=01-bug-report.yml) · [Share UX feedback](https://github.com/wqe1212/zaowu/issues/new?template=02-ux-feedback.yml) · [Discussion #1](https://github.com/wqe1212/zaowu/discussions/1) · [Provider test call #3](https://github.com/wqe1212/zaowu/issues/3)
 
@@ -120,7 +120,7 @@ All 8 production workflows ship as readable `.sop.json` templates—free, uncrip
 | [direct-assets-to-film.sop.json](./workflows/direct-assets-to-film.sop.json) | Direct-to-Film | 7 | For experienced editors/directors: bring existing scripts, footage/stills, and performance data straight to storyboard review and 1080p cut |
 | [ecommerce-ad-variants.sop.json](./workflows/ecommerce-ad-variants.sop.json) | E-Commerce | 7 | Multi-hook ad creative variation pipeline across 5 opening-hook archetypes, ready for vertical batch rendering |
 | [ecommerce-data-script.sop.json](./workflows/ecommerce-data-script.sop.json) | E-Commerce | 5 | Data-driven product film fueled by real review or ad-table pain points with review/reject checkpoint |
-| [psa-short-classic.sop.json](./workflows/psa-short-classic.sop.json) | Public Service | 8 | 30-second restrained narrative PSA short with subtle everyday openings, emotional turn, and review loop |
+| [emotion-short-30s.sop.json](./workflows/emotion-short-30s.sop.json) | Emotion Short | 8 | 30-second restrained three-act short with subtle everyday openings, emotional turn, and dual review loops (Ollama-ready) |
 | [short-drama-industrial.sop.json](./workflows/short-drama-industrial.sop.json) | Short Drama | 10 | Full 10-stage short-drama pipeline: script -> bible (review) -> characters & lookbook (review) -> scenes -> storyboard (review/reject) -> shot stills -> shot videos -> voice/subtitles -> 1080p cut |
 | [short-drama-pilot.sop.json](./workflows/short-drama-pilot.sop.json) | Short Drama | 6 | High-retention vertical pilot episode: 3-second conflict hook, twist review gate, character-consistent frames, and narrated cut |
 

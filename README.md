@@ -5,9 +5,9 @@
 **把流程交还造物，把时间还给创意。**  
 *Desktop multi-agent studio for image and video creation, with plain-text workflow files and human review loops.*
 
-**v0.0.05** · Windows x64 · Apache-2.0
+**v0.0.06** · Windows x64 · Apache-2.0
 
-[**下载 v0.0.05（Setup / Portable）**](https://github.com/wqe1212/zaowu/releases/tag/v0.0.05) · [English](./README.en.md) · [产品哲学](./docs/product-philosophy.md) · [用户手册](./docs/user-manual.md) · [更新日志](./CHANGELOG.md)
+[**下载 v0.0.06（Setup / Portable）**](https://github.com/wqe1212/zaowu/releases/tag/v0.0.06) · [English](./README.en.md) · [产品哲学](./docs/product-philosophy.md) · [用户手册](./docs/user-manual.md) · [更新日志](./CHANGELOG.md)
 
 > **核心差异化：专家工作流编排（Plain-text Expert Workflows + Human Review Loops）。**  
 > 先把人类专家能读懂、能直接改、能版本管理的明文 SOP 定清楚——每个岗位交付什么、哪一步必须人工审核、驳回后回到哪一节点；再让多模型、无限画布与本地 FFmpeg 导出沿同一条确定性产线执行。不是黑盒抽卡，也不是先学一遍节点连线。
@@ -18,7 +18,7 @@
 
 > **首次运行**：SmartScreen 提示时点「更多信息 → 仍要运行」；也可克隆源码本地构建。造物为本地优先、BYOK，不附带云端算力，支持 OpenAI 兼容接口 / Anthropic / Gemini / 阿里云百炼 / 本地 Ollama，内置 FFmpeg 直出 1080P。
 
-> **v0.0.05 修复摘要**：生图最长等待 30 分钟、视频 2 小时，超时自动清理为可重试的失败态并写明原因；公网 OpenAI 兼容站不再走本地串行假排队；切换渠道、域名或模型时旧远程任务自动作废；502/503/504 与断线重试耗尽后直接给出渠道域名、HTTP 状态与上游原话；等待卡片收敛为「转圈 + 已耗时 + 取消 / 刷新」。
+> **v0.0.06 更新摘要**：新增 3 步首启向导（无需先配模型即可用演示包跑通首条成片）；局部审校打回仅重跑真实下游节点，并行分支与已锁定节点直接复用；支持一键导出含校验清单与离线验收报告的交付包；加固启动窗失败态可关闭，全量 389 项测试通过。
 
 > **早鸟捉虫**：[报 Bug](https://github.com/wqe1212/zaowu/issues/new?template=01-bug-report.yml) · [提体验建议](https://github.com/wqe1212/zaowu/issues/new?template=02-ux-feedback.yml) · [讨论区 #1](https://github.com/wqe1212/zaowu/discussions/1) · [兼容性实测 #3](https://github.com/wqe1212/zaowu/issues/3)
 
@@ -120,7 +120,7 @@ flowchart TB
 | [direct-assets-to-film.sop.json](./workflows/direct-assets-to-film.sop.json) | 直出成片 | 7 | 面向成熟编导/剪辑团队：直投已有脚本、实拍图与投流数据，审核后直出 1080P 成片 |
 | [ecommerce-ad-variants.sop.json](./workflows/ecommerce-ad-variants.sop.json) | 电商 | 7 | 电商投流素材多钩子批量裂变：按 5 种前 3 秒钩子快速产出差异化竖屏成片 |
 | [ecommerce-data-script.sop.json](./workflows/ecommerce-data-script.sop.json) | 电商 | 5 | 商品评价与投流真实痛点数据驱动短片，经人工审校打回后成片 |
-| [psa-short-classic.sop.json](./workflows/psa-short-classic.sop.json) | 公益 | 8 | 30 秒克制叙事公益短片：日常细节开场、情感转折、留白收尾与审校打回闭环 |
+| [emotion-short-30s.sop.json](./workflows/emotion-short-30s.sop.json) | 情绪短片 | 8 | 30 秒克制叙事三幕短片：日常细节开场、情感转折、留白收尾与双审校打回闭环（适配本机 Ollama） |
 | [short-drama-industrial.sop.json](./workflows/short-drama-industrial.sop.json) | 影视短剧 | 10 | 短剧工业化全链路：剧本概要→全局角色/定妆审校→场景→分镜审校打回→逐镜画面/视频→配音合成 |
 | [short-drama-pilot.sop.json](./workflows/short-drama-pilot.sop.json) | 短剧 | 6 | 微短剧首集高能开篇：前 3 秒冲突钩子、首集反转审校、角色锁脸与成片输出 |
 
