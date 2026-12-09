@@ -7,19 +7,20 @@ const path = require('path');
 const { execFileSync } = require('child_process');
 
 const finder = require('../electron/services/ffmpeg-finder.cjs');
+const { requireFfmpeg } = require('./helpers/ffmpeg-test-env.cjs');
 const tts = require('../electron/services/tts-engine.cjs');
 const mediaGen = require('../electron/services/media-gen.cjs');
 const composer = require('../electron/services/ffmpeg-composer.cjs');
 
-test('FFmpeg 探测器能在当前环境定位到可执行文件与 ffprobe', () => {
-  const res = finder.detectFfmpeg();
-  assert.equal(res.ok, true, res.error || 'FFmpeg 不可用');
+test('FFmpeg 探测器能在当前环境定位到可执行文件与 ffprobe', (t) => {
+  const res = requireFfmpeg(t);
+  if (!res) return;
   assert.ok(fs.existsSync(res.ffmpegPath));
 });
 
-test('Windows 原生语音 + 本地素材 + FFmpeg 可端到端合成真 1080P MP4 成片与通告单', async () => {
-  const ff = finder.detectFfmpeg();
-  assert.equal(ff.ok, true);
+test('Windows 原生语音 + 本地素材 + FFmpeg 可端到端合成真 1080P MP4 成片与通告单', async (t) => {
+  const ff = requireFfmpeg(t);
+  if (!ff) return;
 
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'zaowu-m3-render-'));
   try {

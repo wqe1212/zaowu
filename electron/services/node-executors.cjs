@@ -9,8 +9,9 @@ const {
   resolveNodeInputs,
   parseCsvRows,
 } = require('../../shared/template-engine.cjs');
-const { findMotif } = require('../../shared/archive-motifs.cjs');
+const { findMotif } = require('../../shared/emotion-motifs.cjs');
 const ttsEngine = require('./tts-engine.cjs');
+const { applyVoiceCastToShots } = require('../../shared/voice-cast.cjs');
 const mediaGen = require('./media-gen.cjs');
 const ffmpegComposer = require('./ffmpeg-composer.cjs');
 const contextIngest = require('./context-ingest.cjs');
@@ -442,8 +443,8 @@ async function executeDataNode(node, sop, context, mappedInputs, fetchImpl = glo
   }
 
   const combinedContextText = `${query} ${sop?.meta?.name || ''} ${node?.title || ''} ${context.inputs?.topic || ''}`;
-  const wantsClassicMotif = Boolean(refFilm) || /洗脚|妈妈|筷子|献血|春运|公益|养老|乡村|留守/.test(combinedContextText);
-  if (wantsClassicMotif) {
+  const wantsEmotionMotif = Boolean(refFilm) || /等待|回家|陪伴|电话|陌生人|善意|早餐|雨伞|距离|思念|亲情|友情/.test(combinedContextText);
+  if (wantsEmotionMotif && !/造物|zaowu/i.test(String(query || ''))) {
     const motif = findMotif(query);
     return pickBySchema(node.outputSchema, {
       matchedMotif: motif.title,
@@ -459,7 +460,7 @@ async function executeDataNode(node, sop, context, mappedInputs, fetchImpl = glo
         `围绕「${context.inputs?.productName || query}」暂无外部评价表，建议导入买家评论或投流 CSV 获取真实痛点校准`,
       ],
       praiseWords: ['真实细节还原', '温和直击痛点'],
-      sceneAnchor: `真实生活切入 · 对标参考《${motif.title}》（${motif.propAnchor}）`,
+      sceneAnchor: `真实生活切入 · 节奏参考：${motif.title}（${motif.propAnchor}）`,
       avoidCliche: '忌喊口号、忌枯燥罗列参数',
     });
   }
@@ -631,9 +632,9 @@ async function assistDirectorBrief({
   else if (/60\s*秒/.test(msg) && nextInputs.durationSec !== undefined) nextInputs.durationSec = '60 秒（10 镜头）';
   else if (/30\s*秒/.test(msg) && nextInputs.durationSec !== undefined) nextInputs.durationSec = '30 秒（6 镜头）';
 
-  if (/筷子/.test(msg) && nextInputs.referenceFilm !== undefined) nextInputs.referenceFilm = '筷子篇（2014）';
-  else if (/献血|谢谢/.test(msg) && nextInputs.referenceFilm !== undefined) nextInputs.referenceFilm = '我不认识你，但我谢谢你';
-  else if (/洗脚|妈妈/.test(msg) && nextInputs.referenceFilm !== undefined) nextInputs.referenceFilm = '妈妈，洗脚（1999）';
+  if (/筷子|早餐/.test(msg) && nextInputs.referenceFilm !== undefined) nextInputs.referenceFilm = '小事与心意 · 三幕结构';
+  else if (/献血|谢谢|陌生人|善意/.test(msg) && nextInputs.referenceFilm !== undefined) nextInputs.referenceFilm = '陌生人的善意 · 三幕结构';
+  else if (/洗脚|妈妈|等待|回家/.test(msg) && nextInputs.referenceFilm !== undefined) nextInputs.referenceFilm = '等待与回应 · 三幕结构';
 
   if (/竖屏|9:16/.test(msg) && nextInputs.ratio !== undefined) {
     const opt = (inputDefs.find((f) => f.key === 'ratio')?.options || []).find((o) => o.includes('9:16'));
@@ -1374,25 +1375,33 @@ async function runNodeStep({
     };
   }
 
-  // TTS 节点：逐镜真实合成音频文件并对齐 VTT
+  // TTS 节点：逐镜真实合成音频文件并对齐 VTT（自动应用项目/SOP 角色音色表）
   if (node.kind === 'tts') {
     let shots = findArrayInContext(context, 'shots', sop);
     if (shots.length === 0 && context.inputs?.scriptText) {
       shots = parseScriptLinesToShots(context.inputs.scriptText, projectTitle);
     }
+    const activeCast = context.inputs?.voiceCast || sop?.meta?.voiceCast || [];
+    if (Array.isArray(activeCast) && activeCast.length > 0) {
+      shots = applyVoiceCastToShots(shots, activeCast);
+    }
     const audioDir = path.join(projectOutDir, 'audio');
     const ttsProviderConfig = isForcedLocal
-      ? { ...providerConfig, ttsModel: '', ttsBaseUrl: '', ttsApiKey: '' }
+      ? { ...providerConfig, ttsModel: '', ttsBaseUrl: '', ttsApiKey: '', ttsProtocol: '', ttsEndpoint: '', ttsVoiceId: '', ttsDefaultVoiceId: '', ttsCustomHeaders: '' }
       : providerConfig;
     const voiceTracks = [];
     for (let i = 0; i < shots.length; i++) {
       throwIfAborted(effectiveSignal);
       emitProgress(i + 1, shots.length, `第 ${i + 1}/${shots.length} 镜配音合成中`, 'tts');
+      const shotItem = shots[i];
+      const shotTtsCfg = (!isForcedLocal && shotItem?.ttsModel)
+        ? { ...ttsProviderConfig, ttsModel: shotItem.ttsModel }
+        : ttsProviderConfig;
       voiceTracks.push(await ttsEngine.synthesizeShotAudio({
-        shot: shots[i],
+        shot: shotItem,
         index: i,
         outDir: audioDir,
-        providerConfig: ttsProviderConfig,
+        providerConfig: shotTtsCfg,
         ffmpegPath: ffmpegInfo.ffmpegPath,
         ffprobePath: ffmpegInfo.ffprobePath,
         fetchImpl,
@@ -1419,7 +1428,7 @@ async function runNodeStep({
     const hasSkippedTtsNode = upstreamNodes.some((n) => n?.kind === 'tts' && context?.[n.id]?._skipped === true);
     const hasSkippedImageNode = upstreamNodes.some((n) => n?.kind === 'image' && context?.[n.id]?._skipped === true);
     const effectiveTtsConfig = (isForcedLocal || hasSkippedTtsNode)
-      ? { ...providerConfig, ttsModel: '', ttsBaseUrl: '', ttsApiKey: '' }
+      ? { ...providerConfig, ttsModel: '', ttsBaseUrl: '', ttsApiKey: '', ttsProtocol: '', ttsEndpoint: '', ttsVoiceId: '', ttsDefaultVoiceId: '', ttsCustomHeaders: '' }
       : providerConfig;
     const effectiveVisualConfig = (isForcedLocal || skipVideoFallback || hasSkippedImageNode)
       ? { ...providerConfig, imageModel: '', imageBaseUrl: '', imageApiKey: '' }
@@ -1434,6 +1443,10 @@ async function runNodeStep({
     }
     const voCtx = resolveFromContext(context, 'voScript', sop);
     shots = normalizeShotsList(shots, voCtx);
+    const composeCast = context.inputs?.voiceCast || sop?.meta?.voiceCast || [];
+    if (Array.isArray(composeCast) && composeCast.length > 0) {
+      shots = applyVoiceCastToShots(shots, composeCast);
+    }
 
     const prevCompose = findLatestComposeOutput(context, sop);
     const isDeliveryOnlyNode = Boolean(
@@ -1484,22 +1497,32 @@ async function runNodeStep({
         visualFrames: prevFrames,
         outputDir: projectOutDir,
         renderMode: prevCompose.renderMode || 'delivered_from_upstream',
+        deliveryMode: prevCompose.deliveryMode || 'delivered_from_upstream',
       };
     }
 
     let voiceTracks = findArrayInContext(context, 'voiceTracks', sop);
     const hasAnyNarration = shots.some((s) => Boolean(String(s?.narration || '').trim()));
-    if (voiceTracks.length === 0 && hasAnyNarration) {
+    const rawComposeMode = String(context.inputs?.audioMode || sop?.meta?.audioMode || node.audioMode || '').trim().toLowerCase();
+    const skipAutoTts = rawComposeMode === 'keep_native'
+      || rawComposeMode === 'mix_native_bgm'
+      || rawComposeMode === 'video_native'
+      || rawComposeMode === 'bgm_only';
+    if (voiceTracks.length === 0 && hasAnyNarration && !skipAutoTts) {
       voiceTracks = [];
       const audioDir = path.join(projectOutDir, 'audio');
       for (let i = 0; i < shots.length; i++) {
         throwIfAborted(effectiveSignal);
         emitProgress(i + 1, shots.length, `第 ${i + 1}/${shots.length} 镜配音合成中`, 'compose');
+        const shotItem = shots[i];
+        const shotTtsCfg = (!isForcedLocal && !hasSkippedTtsNode && shotItem?.ttsModel)
+          ? { ...effectiveTtsConfig, ttsModel: shotItem.ttsModel }
+          : effectiveTtsConfig;
         voiceTracks.push(await ttsEngine.synthesizeShotAudio({
-          shot: shots[i],
+          shot: shotItem,
           index: i,
           outDir: audioDir,
-          providerConfig: effectiveTtsConfig,
+          providerConfig: shotTtsCfg,
           ffmpegPath: ffmpegInfo.ffmpegPath,
           ffprobePath: ffmpegInfo.ffprobePath,
           fetchImpl,
@@ -1573,6 +1596,7 @@ async function runNodeStep({
       const ending = resolveFromContext(context, 'endingLine', sop) || resolveFromContext(context, 'sloganLine', sop) || '';
       const composed = await ffmpegComposer.composeFilm({
         ffmpegPath: ffmpegInfo.ffmpegPath,
+        ffprobePath: ffmpegInfo.ffprobePath || '',
         projectTitle,
         shots,
         visualFrames: segFrames,
@@ -1582,6 +1606,7 @@ async function runNodeStep({
         isVertical,
         burnSubtitles: false,
         addTechBgm: true,
+        audioMode: context.inputs?.audioMode || sop?.meta?.audioMode || node.audioMode || '',
       });
       const motionOutPath = path.join(projectOutDir, 'final-motion-1080p.mp4');
       try { fs.copyFileSync(composed.mp4Path, motionOutPath); } catch {}
@@ -1673,6 +1698,7 @@ async function runNodeStep({
     const ending = resolveFromContext(context, 'endingLine', sop) || resolveFromContext(context, 'sloganLine', sop) || '';
     const composed = await ffmpegComposer.composeFilm({
       ffmpegPath: ffmpegInfo.ffmpegPath,
+      ffprobePath: ffmpegInfo.ffprobePath || '',
       projectTitle,
       shots,
       visualFrames,
@@ -1681,8 +1707,14 @@ async function runNodeStep({
       endingLine: ending,
       outDir: projectOutDir,
       isVertical,
+      audioMode: context.inputs?.audioMode || sop?.meta?.audioMode || node.audioMode || '',
     });
 
+    const placeholderFrames = visualFrames.filter((f) => f && (f.isPlaceholder || f._placeholder));
+    const allPlaceholder = visualFrames.length > 0 && placeholderFrames.length === visualFrames.length;
+    const deliveryMode = validVideoClips.length > 0
+      ? 'final_video'
+      : (allPlaceholder ? 'placeholder_preview' : 'image_compose');
     return {
       mp4Path: composed.mp4Path,
       vttPath: composed.vttPath,
@@ -1693,6 +1725,8 @@ async function runNodeStep({
       ...(validVideoClips.length > 0 ? { videoClips: validVideoClips } : {}),
       voiceTracks,
       outputDir: projectOutDir,
+      deliveryMode,
+      ...(allPlaceholder ? { _placeholder: true, placeholderReason: '画面来自本地占位图，结果为分镜预演占位片，不是正式成片。' } : {}),
     };
   }
 

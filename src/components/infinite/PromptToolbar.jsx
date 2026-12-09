@@ -594,6 +594,33 @@ export default function PromptToolbar({
             </select>
           )}
 
+          {/* 视频与合成节点：生成前/后随时可调音频策略（外置 TTS 覆盖 / 保留原生声 / 原生声+BGM） */}
+          {(isVideoKind || activeKind === 'compose') && (
+            <select
+              className="zw-sel xs"
+              aria-label="音频模式"
+              title="选择使用外置 TTS 角色配音覆盖，或保留视频模型（如 MiniMax H3）原生音轨"
+              value={activeNode.data?.audioMode || 'tts_override'}
+              onChange={(e) => onPatchNodeData(activeNode.id, { audioMode: e.target.value })}
+            >
+              <option value="tts_override">{uiIsEn ? 'TTS override' : '外置 TTS 覆盖'}</option>
+              <option value="keep_native">{uiIsEn ? 'Keep native' : '保留原生声'}</option>
+              <option value="mix_native_bgm">{uiIsEn ? 'Native + BGM' : '原生声 + BGM'}</option>
+            </select>
+          )}
+
+          {/* 配音节点：绑定角色名自动命中项目角色音色表 */}
+          {activeKind === 'audio' && (
+            <input
+              className="zw-inp"
+              style={{ height: 26, fontSize: 'var(--fs-11)', width: 148, padding: '0 8px' }}
+              value={activeNode.data?.roleName || ''}
+              placeholder="角色名（自动命中音色表）"
+              title="填写角色名（如：旁白 / 男主 / 女主）将自动锁定项目角色音色表中的声线与语速"
+              onChange={(e) => onPatchNodeData(activeNode.id, { roleName: e.target.value })}
+            />
+          )}
+
           {/* 视频节点：出片路线 + 模型直出动态参数（模式/时长/清晰度/比例/原生伴音） */}
           {isVideoKind && (
             <>

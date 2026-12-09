@@ -8,6 +8,8 @@ const path = require('path');
 const fs = require('fs');
 const { pathToFileURL } = require('url');
 const { toSizedPng, renderHtmlToPngWithWindow } = require('./services/html-renderer.cjs');
+const { buildSplashHtml } = require('./splash-html.cjs');
+const { createSplashFailureRelay } = require('./splash-failure-relay.cjs');
 
 const gift = require('../shared/giftcode.cjs');
 const schema = require('../shared/sop-schema.cjs');
@@ -49,6 +51,7 @@ const { registerInfiniteIpc } = require('./ipc/infinite.cjs');
 const { registerCollabIpc } = require('./ipc/collab.cjs');
 const { registerRunIpc } = require('./ipc/run.cjs');
 const { registerMediaIpc } = require('./ipc/media.cjs');
+const { registerOnboardingIpc } = require('./services/onboarding.cjs');
 const { createUpdateService } = require('./services/updater.cjs');
 
 // U203 便携模式：必须在任何 app.getPath('userData') 与单实例锁之前重定向用户数据目录
@@ -413,6 +416,7 @@ function getRuntimeProvider() {
   const fbRt = configStore.resolveProviderRuntimeConfig(cfgPath, { slot: 'fallbackLlm', codec: cryptoCodec, userDataDir });
   const imgRt = configStore.resolveProviderRuntimeConfig(cfgPath, { slot: 'image', codec: cryptoCodec, userDataDir });
   const vidRt = configStore.resolveProviderRuntimeConfig(cfgPath, { slot: 'video', codec: cryptoCodec, userDataDir });
+  const ttsRt = configStore.resolveProviderRuntimeConfig(cfgPath, { slot: 'tts', codec: cryptoCodec, userDataDir });
   return {
     providerId: llmRt.providerId,
     providerType: llmRt.providerType,
@@ -442,6 +446,18 @@ function getRuntimeProvider() {
     videoApiKey: vidRt.apiKey || '',
     videoCustomHeaders: vidRt.customHeaders || '',
     videoApiProtocol: vidRt.apiProtocol || 'auto',
+    ttsModel: ttsRt.modelId || '',
+    ttsProviderId: ttsRt.providerId || '',
+    ttsProviderName: ttsRt.providerName || '',
+    ttsBaseUrl: ttsRt.baseUrl || '',
+    ttsApiKey: ttsRt.apiKey || '',
+    ttsCustomHeaders: ttsRt.customHeaders || '',
+    ttsProtocol: ttsRt.ttsProtocol || '',
+    ttsVoiceId: ttsRt.ttsVoiceId || '',
+    ttsDefaultVoiceId: ttsRt.defaultVoiceId || '',
+    ttsEndpoint: ttsRt.ttsEndpoint || '',
+    ttsEmotion: ttsRt.ttsEmotion || '',
+    ttsSpeed: ttsRt.speed !== undefined ? ttsRt.speed : 1,
     userDataDir,
   };
 }
@@ -882,6 +898,7 @@ function registerIpc() {
   registerCollabIpc(ipcCtx);
   registerRunIpc(ipcCtx);
   registerMediaIpc(ipcCtx);
+  registerOnboardingIpc({ ipcMain, configStore, getConfigPath });
 
   updateService = createUpdateService({ app, getWindow: () => mainWindow });
   for (const channel of ['update:check', 'update:download', 'update:install', 'update:getState']) {
@@ -902,10 +919,28 @@ function resolveWindowIconPath() {
   return candidates.find((p) => fs.existsSync(p)) || undefined;
 }
 
+function createSplashWindow({ dark = false } = {}) {
+  const splash = new BrowserWindow({
+    width: 380,
+    height: 250,
+    frame: false,
+    resizable: false,
+    movable: true,
+    show: true,
+    alwaysOnTop: true,
+    skipTaskbar: false,
+    backgroundColor: dark ? '#0E0F11' : '#F6F6F4',
+    webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false },
+  });
+  splash.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(buildSplashHtml({ dark }))}`);
+  return splash;
+}
+
 function createWindow() {
   const initialPrefs = configStore.loadRawConfig(getConfigPath()).uiPrefs || {};
   const isDarkInit = initialPrefs.themePrefs?.mode === 'dark';
   const winIcon = resolveWindowIconPath();
+  const hideWindow = process.env.ZAOWU_HIDE_WINDOW === '1';
 
   mainWindow = new BrowserWindow({
     width: 1460,
@@ -913,6 +948,7 @@ function createWindow() {
     minWidth: 1080,
     minHeight: 700,
     title: '造物 ZaoWu',
+    show: false,
     ...(winIcon ? { icon: winIcon } : {}),
     backgroundColor: isDarkInit ? '#0E0F11' : '#F6F6F4',
     autoHideMenuBar: true,
@@ -941,11 +977,55 @@ function createWindow() {
     ));
   }
 
+  const splash = hideWindow ? null : createSplashWindow({ dark: isDarkInit });
+  let mainWindowReady = false;
+  let splashReady = false;
+  const splashFailureRelay = (splash && !splash.isDestroyed())
+    ? createSplashFailureRelay({
+      isReady: () => splashReady,
+      isAlive: () => splash && !splash.isDestroyed(),
+      send: (message) => {
+        splash.webContents.executeJavaScript(
+          `window.__zwShowFailure(${JSON.stringify(message)});`,
+        ).catch(() => {});
+      },
+    })
+    : null;
+  if (splash && !splash.isDestroyed()) {
+    // 主窗口可能早于加载窗首帧失败：先缓冲提示，DOM 就绪后再补发，避免静默丢失。
+    const markSplashReady = () => {
+      splashReady = true;
+      if (splashFailureRelay) splashFailureRelay.markReady();
+    };
+    splash.webContents.on('dom-ready', markSplashReady);
+    splash.webContents.on('did-finish-load', markSplashReady);
+    // 用户在主窗口就绪前手动关闭加载窗，说明放弃启动：连同隐藏主窗口一起退出，避免僵尸进程。
+    splash.once('closed', () => {
+      if (mainWindowReady) return;
+      app.quit();
+    });
+  }
+
   if (process.env.VITE_DEV_SERVER_URL) {
     mainWindow.loadURL(process.env.VITE_DEV_SERVER_URL);
   } else {
     mainWindow.loadFile(path.resolve(__dirname, '../dist/index.html'));
   }
+
+  mainWindow.once('ready-to-show', () => {
+    mainWindowReady = true;
+    if (splash && !splash.isDestroyed()) splash.destroy();
+    if (!hideWindow && mainWindow && !mainWindow.isDestroyed()) mainWindow.show();
+  });
+
+  mainWindow.webContents.on('did-fail-load', (_event, errorCode, errorDescription, _url, isMainFrame) => {
+    if (!isMainFrame) return;
+    if (splashFailureRelay) {
+      const reason = errorDescription || `错误码 ${errorCode}`;
+      const message = `工作台没能加载完成（${reason}）。请点「关闭退出」，然后重新打开造物。`;
+      splashFailureRelay.push(message);
+    }
+  });
 
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
     if (/^https?:\/\//i.test(url)) shell.openExternal(url);
@@ -1065,6 +1145,8 @@ app.whenReady().then(() => {
   });
 
   sopRepo.syncSeedWorkflows(getSeedWorkflowsDir(), getUserWorkflowsDir());
+  // 老版本安装可能把旧模板留在用户工作流目录；启动时静默清理，先备份再移除并防止种子同步复活。
+  try { sopRepo.cleanupLegacyWorkflows(getUserWorkflowsDir()); } catch {}
   extensionHost.ensureBuiltInDirectorSkills(getExtensionsDir());
   extensionHost.loadEnabledRuntimeAdapters(getExtensionsDir(), {
     registerIngestAdapter: contextIngest.registerIngestAdapter,
@@ -1078,8 +1160,20 @@ app.whenReady().then(() => {
   });
 });
 
-app.on('before-quit', () => {
+let sessionFlushPending = false;
+app.on('before-quit', (event) => {
   try { localTranslatorEngine?.dispose?.(); } catch {}
+  // 关窗前统一 flush 防抖写盘队列；最多等 1.5 秒，绝不让落盘失败卡住退出
+  if (!sessionFlushPending) {
+    sessionFlushPending = true;
+    try { event.preventDefault(); } catch {}
+    Promise.race([
+      sessionStore.flushSessionWrites(),
+      new Promise((resolve) => setTimeout(resolve, 1500)),
+    ]).catch(() => {}).finally(() => {
+      try { app.quit(); } catch {}
+    });
+  }
 });
 
 app.on('window-all-closed', async () => {

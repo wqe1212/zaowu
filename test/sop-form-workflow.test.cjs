@@ -12,6 +12,7 @@ const runner = require('../electron/services/workflow-runner.cjs');
 const { safeInterpolate } = require('../electron/services/node-executors.cjs');
 const schema = require('../shared/sop-schema.cjs');
 const finder = require('../electron/services/ffmpeg-finder.cjs');
+const { requireFfmpeg } = require('./helpers/ffmpeg-test-env.cjs');
 
 const ROOT = path.resolve(__dirname, '..');
 const flow = (source, target, extra = {}) => ({
@@ -456,9 +457,9 @@ test('5A. 401/403/配额耗尽/断网/NO_VIDEO_MODEL 快速止损（绝不傻等
   }
 });
 
-test('5B. NO_VIDEO_MODEL 触发错误恢复三路径全通：原地重试 / 本机动态预演继续 / 跳过继续（含真 FFmpeg 合成 MP4）', async () => {
-  const ff = finder.detectFfmpeg();
-  assert.equal(ff.ok, true, '本机应已具备 FFmpeg');
+test('5B. NO_VIDEO_MODEL 触发错误恢复三路径全通：原地重试 / 本机动态预演继续 / 跳过继续（含真 FFmpeg 合成 MP4）', async (t) => {
+  const ff = requireFfmpeg(t);
+  if (!ff) return;
 
   const tmpDir = makeTmpDir('recovery-3paths');
   const sop = {
@@ -592,7 +593,7 @@ test('5B. NO_VIDEO_MODEL 触发错误恢复三路径全通：原地重试 / 本�
 
 test('6. 后台运行关窗不丢状态、侧栏 SOP 运行徽标汇总与多会话严格隔离', () => {
   const sopAlpha = {
-    meta: { id: 'sop-alpha', name: '公益短片 SOP' },
+    meta: { id: 'sop-alpha', name: '短片 SOP' },
     nodes: [
       { id: 'a1', title: '01 剧本', kind: 'llm' },
       { id: 'a2', title: '02 分镜图', kind: 'image' },
@@ -625,11 +626,11 @@ test('6. 后台运行关窗不丢状态、侧栏 SOP 运行徽标汇总与多会
     runId: 'run_alpha',
     sessionId: 'chat_A',
     sopId: 'sop-alpha',
-    sopName: '公益短片 SOP',
+    sopName: '短片 SOP',
     totalSteps: 4,
     totalNodes: 4,
     nodeIds: ['a1', 'a2', 'a3', 'a4'],
-  }, { runToSessionMap: runToSession, activeSessionId: 'chat_B', runMeta: { sop: sopAlpha, sopId: 'sop-alpha', sopName: '公益短片 SOP' } });
+  }, { runToSessionMap: runToSession, activeSessionId: 'chat_B', runMeta: { sop: sopAlpha, sopId: 'sop-alpha', sopName: '短片 SOP' } });
 
   map = reduceWorkflowSessionState(map, {
     type: 'node:done',

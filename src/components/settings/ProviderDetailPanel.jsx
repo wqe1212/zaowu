@@ -1,5 +1,6 @@
 import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { API_PROTOCOL_OPTIONS } from '../../constants.js';
+import { toMediaUrl } from '../../utils/output-format.js';
 import { ZwIcon } from '../Icons.jsx';
 
 export function cleanIpcError(errOrMsg, fallback = '操作失败') {
@@ -63,6 +64,13 @@ export default function ProviderDetailPanel({
   const [customChatPath, setCustomChatPath] = useState(provider?.customChatPath || '');
   const [customHeaders, setCustomHeaders] = useState(provider?.customHeaders || '');
   const [apiKey, setApiKey] = useState('');
+  const [ttsProtocol, setTtsProtocol] = useState(provider?.ttsProtocol || 'openai_tts');
+  const [ttsModelId, setTtsModelId] = useState(provider?.ttsModelId || '');
+  const [ttsVoiceId, setTtsVoiceId] = useState(provider?.ttsVoiceId || '');
+  const [ttsSpeed, setTtsSpeed] = useState(1);
+  const [ttsEndpoint, setTtsEndpoint] = useState(provider?.ttsEndpoint || '');
+  const [ttsPreviewBusy, setTtsPreviewBusy] = useState(false);
+  const [ttsPreviewUrl, setTtsPreviewUrl] = useState('');
   const [showKey, setShowKey] = useState(false);
   const [clearKeyArmed, setClearKeyArmed] = useState(false);
   const [disconnectArmed, setDisconnectArmed] = useState(false);
@@ -89,6 +97,11 @@ export default function ProviderDetailPanel({
     setCustomChatPath(provider?.customChatPath || '');
     setCustomHeaders(provider?.customHeaders || '');
     setApiKey('');
+    setTtsProtocol(provider?.ttsProtocol || 'openai_tts');
+    setTtsModelId(provider?.ttsModelId || '');
+    setTtsVoiceId(provider?.ttsVoiceId || '');
+    setTtsEndpoint(provider?.ttsEndpoint || '');
+    setTtsPreviewUrl('');
     setClearKeyArmed(false);
     setDisconnectArmed(false);
     setStatusNotice({ type: '', text: '' });
@@ -178,6 +191,7 @@ export default function ProviderDetailPanel({
 
   const isAcp = provider.type === 'acp';
   const isLocal = provider.type === 'local';
+  const isTts = provider.type === 'tts' || Boolean(provider.ttsProtocol);
   const binaryPath = runtimeInfo?.binaryPath || provider.binaryPath || '';
   const acpInstalled = Boolean(runtimeInfo?.installed || binaryPath);
   const accountLabel = provider.accountLabel || runtimeInfo?.accountLabel || '';
@@ -295,12 +309,27 @@ export default function ProviderDetailPanel({
         ...(isCustomEditable && nextName ? { name: nextName } : {}),
         baseUrl,
         apiProtocol,
+        ...(isTts ? { type: 'tts', ttsProtocol, ttsModelId: ttsModelId.trim(), ttsVoiceId: ttsVoiceId.trim(), ttsEndpoint: ttsEndpoint.trim() } : {}),
         customChatPath,
         customHeaders,
         enabled: true,
         ...(apiKey.trim() ? { apiKey: apiKey.trim() } : {}),
       });
       if (res?.state) onStateChange?.(res.state);
+      if (isTts && window.zaowuAPI?.saveSlotBindings) {
+        const ttsModelIdForBinding = ttsModelId.trim() || provider.cachedModels?.find((m) => m?.kind === 'tts')?.id || '';
+        const bindRes = await window.zaowuAPI.saveSlotBindings({
+          ...(slotBindings || {}),
+          tts: {
+            ...(slotBindings?.tts || {}),
+            providerId: provider.id,
+            modelId: ttsModelIdForBinding,
+            defaultVoiceId: ttsVoiceId.trim(),
+            speed: Number(ttsSpeed) || 1,
+          },
+        });
+        if (bindRes?.state) onStateChange?.(bindRes.state);
+      }
       setApiKey('');
       setStatusNotice({ type: 'ok', text: '服务商配置已保存（密钥经本机系统级加密存储）。' });
       onShowToast?.(`${nextName || provider.name} 配置已保存`, 'ok');
@@ -358,6 +387,35 @@ export default function ProviderDetailPanel({
       onShowToast?.(`已移除手动模型「${modelId}」`, 'info');
     } catch (err) {
       onShowToast?.(cleanIpcError(err, '移除模型失败'), 'err');
+    }
+  };
+
+  const handlePreviewTts = async () => {
+    setTtsPreviewBusy(true);
+    setStatusNotice({ type: 'info', text: '正在调用 TTS 服务商生成试听音频…' });
+    try {
+      const res = await window.zaowuAPI?.previewTtsVoice?.({
+        providerId: provider.id,
+        modelId: ttsModelId || provider.ttsModelId || '',
+        voiceId: ttsVoiceId,
+        speed: ttsSpeed,
+        ttsProtocol,
+        baseUrl: baseUrl.trim(),
+        ...(apiKey.trim() ? { apiKey: apiKey.trim() } : {}),
+        ttsEndpoint: ttsEndpoint.trim(),
+        customHeaders,
+        text: '你好，我是造物角色音色试听。今天也要把故事讲得更好。',
+      });
+      if (!res?.ok) {
+        setStatusNotice({ type: 'err', text: cleanIpcError(res?.error, 'TTS 试听失败') });
+        return;
+      }
+      setTtsPreviewUrl(toMediaUrl(res.audioPath));
+      setStatusNotice({ type: 'ok', text: `试听生成成功：${res.engineUsed || ttsProtocol} · ${Number(res.durationSec || 0).toFixed(2)}s` });
+    } catch (err) {
+      setStatusNotice({ type: 'err', text: cleanIpcError(err, 'TTS 试听失败') });
+    } finally {
+      setTtsPreviewBusy(false);
     }
   };
 
@@ -684,6 +742,74 @@ export default function ProviderDetailPanel({
               <span>{busyAction === 'save' ? '保存中...' : '仅保存配置'}</span>
             </button>
           </div>
+
+          {isTts && (
+            <div className="zw-pv-tts-block u-mt12">
+              <div className="zw-grid2">
+                <div className="zw-fld">
+                  <label>TTS 协议</label>
+                  <select className="zw-sel" value={ttsProtocol} onChange={(e) => setTtsProtocol(e.target.value)}>
+                    <option value="openai_tts">OpenAI 兼容 TTS (/v1/audio/speech)</option>
+                    <option value="fish_audio">Fish Audio 原生 (/v1/tts)</option>
+                    <option value="minimax_tts">MiniMax Speech</option>
+                    <option value="edge_tts_free">Edge TTS 免费兜底</option>
+                  </select>
+                </div>
+                <div className="zw-fld">
+                  <label>默认音色 ID（voice / reference_id）</label>
+                  <input
+                    type="text"
+                    className="zw-inp zw-mono"
+                    value={ttsVoiceId}
+                    onChange={(e) => setTtsVoiceId(e.target.value)}
+                    placeholder="如 s3-pro-free 的 32 位 reference_id / alloy / zh-CN-YunxiNeural"
+                    spellCheck={false}
+                  />
+                </div>
+                <div className="zw-fld">
+                  <label>TTS 模型 ID</label>
+                  <input
+                    type="text"
+                    className="zw-inp zw-mono"
+                    value={ttsModelId}
+                    onChange={(e) => setTtsModelId(e.target.value)}
+                    placeholder="如 s3-pro-free / tts-1 / speech-02-hd"
+                    spellCheck={false}
+                  />
+                </div>
+                <div className="zw-fld">
+                  <label>语速（0.25–4）</label>
+                  <input
+                    type="number"
+                    min="0.25"
+                    max="4"
+                    step="0.05"
+                    className="zw-inp"
+                    value={ttsSpeed}
+                    onChange={(e) => setTtsSpeed(Number(e.target.value) || 1)}
+                  />
+                </div>
+                <div className="zw-fld">
+                  <label>MiniMax Endpoint（仅 minimax_tts）</label>
+                  <input
+                    type="text"
+                    className="zw-inp zw-mono"
+                    value={ttsEndpoint}
+                    onChange={(e) => setTtsEndpoint(e.target.value)}
+                    placeholder="留空则用 baseUrl + /v1/t2a_v2"
+                    spellCheck={false}
+                  />
+                </div>
+              </div>
+              <div className="zw-inline u-wrap u-mt8">
+                <button type="button" className="zw-btn sm" disabled={ttsPreviewBusy} onClick={handlePreviewTts}>
+                  <ZwIcon name="audio-lines" size={13} />
+                  <span>{ttsPreviewBusy ? '试听生成中…' : '一键试听测试'}</span>
+                </button>
+                {ttsPreviewUrl && <audio controls autoPlay src={ttsPreviewUrl} style={{ height: 32, maxWidth: 280 }} />}
+              </div>
+            </div>
+          )}
 
           <details className="zw-pv-fold" open={Boolean(customChatPath || customHeaders)}>
             <summary>

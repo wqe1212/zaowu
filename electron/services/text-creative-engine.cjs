@@ -5,7 +5,7 @@
  *   1. HTML5 / SVG / CSS 逐帧动画代码（四大舞台：痛点碎片钩子 / IDE 实操录屏推镜 / 开源代码节点同步与跳字动效 / 行动落版）
  *      -> Electron 离屏逐帧步进抓帧 -> FFmpeg 合成 1080P MP4
  *   2. 渲染风格样张自动预览渲染（供 07 人工审核卡直观对比确认）
- *   3. 真实网页（如公益站 / GitHub 主页）自动滚动演播抓取 -> FFmpeg 合成官网实录片段 MP4
+ *   3. 真实网页（如作品站 / GitHub 主页）自动滚动演播抓取 -> FFmpeg 合成官网实录片段 MP4
  *   4. 支持通过 registerRenderSkill 热挂载任意自定义扩展渲染器
  */
 const fs = require('fs');
@@ -907,7 +907,7 @@ async function renderHtmlAnimationToMp4({
 }
 
 /**
- * 打开真实网址（如公益广告网站 / GitHub 仓库主页）自动滚动并捕获连贯演示视频 MP4。
+ * 打开真实网址（如作品网站 / GitHub 仓库主页）自动滚动并捕获连贯演示视频 MP4。
  */
 async function recordWebShowcaseToMp4({
   url,

@@ -7,6 +7,7 @@
  * 3. 若未配生图额度或单镜生图失败，自动使用高质量分镜画面渲染器生成分镜帧并显式标记 _placeholder: true。
  */
 const fs = require('fs');
+const fsp = fs.promises;
 const path = require('path');
 const crypto = require('crypto');
 const { execFile } = require('child_process');
@@ -1129,16 +1130,16 @@ async function saveOpenAiImageResponse(json, outPngPath, fetchImpl, effSignal, o
   const item = json?.data?.[0];
   if (!item) throw new Error('生图接口未返回图像数据');
 
-  fs.mkdirSync(path.dirname(outPngPath), { recursive: true });
+  await fsp.mkdir(path.dirname(outPngPath), { recursive: true });
   if (item.b64_json) {
-    fs.writeFileSync(outPngPath, Buffer.from(item.b64_json, 'base64'));
+    await fsp.writeFile(outPngPath, Buffer.from(item.b64_json, 'base64'));
     return outPngPath;
   }
   if (item.url) {
     const resolvedUrl = resolveMaybeRelativeUrl(item.url, originBaseUrl);
     const dataUrlMatch = /^data:image\/[^;]+;base64,(.+)$/i.exec(resolvedUrl);
     if (dataUrlMatch) {
-      fs.writeFileSync(outPngPath, Buffer.from(dataUrlMatch[1], 'base64'));
+      await fsp.writeFile(outPngPath, Buffer.from(dataUrlMatch[1], 'base64'));
       return outPngPath;
     }
     const {
@@ -1198,7 +1199,7 @@ async function saveOpenAiImageResponse(json, outPngPath, fetchImpl, effSignal, o
             : null,
         });
         cleanup = null;
-        fs.writeFileSync(outPngPath, buf);
+        await fsp.writeFile(outPngPath, buf);
         return outPngPath;
       } catch (err) {
         if (typeof cleanup === 'function') {
@@ -1268,6 +1269,10 @@ function imageHasTransparency(image) {
  * 优先使用 Electron nativeImage（零新增依赖）；无 Electron 环境安全回退原图。
  * 仅 inpaint_outpaint 或含透明通道的图保留 PNG，其余编码 JPEG q=86 并压到 ≤600KB。
  */
+/**
+ * [legacy-sync] 保持同步：该函数是导出 API，单测与同步调用方直接依赖其返回值；
+ * 生图/视频主链路的写盘已改为 fs.promises，此处不强行异步化以免破坏调用语义。
+ */
 function prepareImageForUpload(filePath, {
   mode = '',
   maxBytes = 900 * 1024,
@@ -1277,7 +1282,7 @@ function prepareImageForUpload(filePath, {
   const cleanPath = String(filePath || '').trim();
   const fallback = () => {
     try {
-      const buf = fs.readFileSync(cleanPath);
+      const buf = fs.readFileSync(cleanPath); // [legacy-sync]
       const mime = inferImageMime(cleanPath);
       return {
         dataUrl: `data:${mime};base64,${buf.toString('base64')}`,
@@ -1399,8 +1404,8 @@ function extractDashscopeImageInfo(json) {
 
 async function saveDownloadedOrB64Image(info, outPngPath, fetchImpl, effSignal, originBaseUrl = '') {
   if (info?.b64) {
-    fs.mkdirSync(path.dirname(outPngPath), { recursive: true });
-    fs.writeFileSync(outPngPath, Buffer.from(info.b64, 'base64'));
+    await fsp.mkdir(path.dirname(outPngPath), { recursive: true });
+    await fsp.writeFile(outPngPath, Buffer.from(info.b64, 'base64'));
     return outPngPath;
   }
   if (info?.url) {
@@ -2611,7 +2616,7 @@ async function resolveShotVisuals({
       const html = buildStoryboardHtml({ shot, index: i, total: shots.length, projectTitle, isVertical, aspectRatio });
       await renderHtmlToPng(html, framePath, sbW, sbH);
     } else {
-      fs.writeFileSync(framePath, '');
+      await fsp.writeFile(framePath, '');
     }
     results.push({
       shotNo: shot?.shotNo || i + 1,
@@ -3339,8 +3344,8 @@ async function generateSingleVideoSegment({
   if (buf.length < 1024) {
     throw new Error('下载的视频文件异常过小');
   }
-  fs.mkdirSync(path.dirname(outMp4Path), { recursive: true });
-  fs.writeFileSync(outMp4Path, buf);
+  await fsp.mkdir(path.dirname(outMp4Path), { recursive: true });
+  await fsp.writeFile(outMp4Path, buf);
 
   const actualDurationSec = await probeVideoDurationSec(ffprobePath, outMp4Path, effSignal);
   return { outMp4Path, taskId, actualDurationSec, videoModeUsed: resolvedMode };
@@ -3521,8 +3526,8 @@ async function pollRemoteMediaTaskOnce({
           lastError = new Error('上游返回的视频文件异常过小');
           continue;
         }
-        fs.mkdirSync(path.dirname(outPath), { recursive: true });
-        fs.writeFileSync(outPath, buf);
+        await fsp.mkdir(path.dirname(outPath), { recursive: true });
+        await fsp.writeFile(outPath, buf);
         const actualDurationSec = await probeVideoDurationSec(ffprobePath, outPath, abortSignal);
         return {
           state: 'done',

@@ -14,6 +14,9 @@ const { normalizeShot, normalizeShotsList } = require('../../shared/shot-normali
 const llmClient = require('./llm-client.cjs');
 const localFallback = require('./local-text-fallback.cjs');
 const nodeExecutors = require('./node-executors.cjs');
+const sopHistory = require('./sop-history.cjs');
+const { hashOutput } = require('../../shared/sop-version.cjs');
+const { createReviewRecord, appendReviewRecord } = require('../../shared/review-log.cjs');
 
 const {
   PROTOCOL_LABELS,
@@ -223,6 +226,10 @@ function startWorkflowRun({
   BrowserWindow = null,
   videoGenerator = null,
   imageGenerator = null,
+  reviewLogPath = '',
+  sopVersion = 0,
+  reviewer = '',
+  reviewerRole = '',
   onEvent = () => {},
   fetchImpl = globalThis.fetch,
 }) {
@@ -294,6 +301,48 @@ function startWorkflowRun({
   let reviewResolver = null;
   let reviewRejecter = null;
   let pendingReviewNodeId = '';
+  const effectiveSopVersion = Number(sopVersion) > 0
+    ? Number(sopVersion)
+    : (Number(sop?.meta?.version) > 0 ? Number(sop.meta.version) : 1);
+  const effectiveReviewLogPath = String(reviewLogPath || '').trim() || path.join(projectOutDir, 'review-log.json');
+
+  const recordReviewDecision = (payload = {}) => {
+    try {
+      const record = createReviewRecord({
+        sopId,
+        sopVersion: effectiveSopVersion,
+        runId: finalRunId,
+        nodeId: payload.nodeId,
+        nodeTitle: payload.nodeTitle,
+        decision: payload.decision,
+        note: payload.note,
+        targetNodeId: payload.targetNodeId,
+        targetNodeTitle: payload.targetNodeTitle,
+        attempt: payload.attempt,
+        maxRetries: payload.maxRetries,
+        applied: payload.applied,
+        output: payload.output,
+        outputHash: payload.outputHash,
+        artifacts: payload.artifacts,
+        reviewer: payload.reviewer || reviewer || '本地审核人',
+        reviewerRole: payload.reviewerRole || reviewerRole || '审核',
+      });
+      const existing = fs.existsSync(effectiveReviewLogPath)
+        ? JSON.parse(fs.readFileSync(effectiveReviewLogPath, 'utf8'))
+        : [];
+      const appended = appendReviewRecord(Array.isArray(existing) ? existing : [], record);
+      if (!appended.ok) {
+        emitEvent({ type: 'node:review_ledger_error', nodeId: payload.nodeId, errors: appended.errors });
+        return { ok: false, errors: appended.errors };
+      }
+      sopHistory.writeJsonAtomic(effectiveReviewLogPath, appended.records);
+      emitEvent({ type: 'node:review_recorded', nodeId: payload.nodeId, record, logPath: effectiveReviewLogPath });
+      return { ok: true, record, logPath: effectiveReviewLogPath };
+    } catch (err) {
+      emitEvent({ type: 'node:review_ledger_error', nodeId: payload.nodeId, error: err.message });
+      return { ok: false, error: err.message };
+    }
+  };
   // 本次驳回回跳中需保留复用的节点（独立并行分支 / 已锁定节点）：主循环遇到时直接跳过，不调用模型。
   let activeReuseNodeIds = new Set();
   let activeRejectReviewNodeId = '';
@@ -637,6 +686,7 @@ function startWorkflowRun({
 
         if (node.requiresReview || node.kind === 'review') {
           const rejectEdges = (sop.edges || []).filter((e) => e.source === node.id && e.edgeType === 'reject');
+          const reviewOutputHash = hashOutput(output);
           const reviewPromise = waitReview(node.id);
           emitEvent({
             type: 'node:waiting_review',
@@ -669,6 +719,7 @@ function startWorkflowRun({
               const maxRet = Number.isFinite(Number(rawMaxRet)) && Number(rawMaxRet) >= 0 ? Number(rawMaxRet) : 3;
               const used = rejectCountMap.get(node.id) || 0;
               const canSelfRedo = jumpIdx === i && Array.isArray(edited.redoShots) && edited.redoShots.length > 0;
+              const rejectNoteForRecord = String(edited.reviewNote || '审核不通过，请按修改要求重做。');
               if (((jumpIdx >= 0 && jumpIdx < i) || canSelfRedo) && used < maxRet) {
                 rejectCountMap.set(node.id, used + 1);
                 const rejectNote = String(edited.reviewNote || '审核不通过，请按修改要求重做。');
@@ -686,6 +737,20 @@ function startWorkflowRun({
                     attempt: used + 1,
                   },
                 };
+                recordReviewDecision({
+                  nodeId: node.id,
+                  nodeTitle: node.title,
+                  decision: 'reject',
+                  note: rejectNote,
+                  targetNodeId: targetId,
+                  targetNodeTitle: (sop.nodes || []).find((n) => n.id === targetId)?.title || targetId,
+                  attempt: used + 1,
+                  maxRetries: maxRet,
+                  applied: true,
+                  outputHash: reviewOutputHash,
+                  reviewer: edited.reviewer,
+                  reviewerRole: edited.reviewerRole,
+                });
                 // 若驳回要求中明确提及了新时长（如“超过90秒”），自动同步至后续镜头与本地兜底参数
                 const parsedDur = parseDurationSecFromText(rejectNote, 0);
                 if (parsedDur >= 5) {
@@ -724,6 +789,20 @@ function startWorkflowRun({
                 i = jumpIdx;
                 continue;
               }
+              recordReviewDecision({
+                nodeId: node.id,
+                nodeTitle: node.title,
+                decision: 'reject',
+                note: rejectNoteForRecord,
+                targetNodeId: targetId,
+                targetNodeTitle: (sop.nodes || []).find((n) => n.id === targetId)?.title || targetId || '',
+                attempt: used,
+                maxRetries: maxRet,
+                applied: false,
+                outputHash: reviewOutputHash,
+                reviewer: edited.reviewer,
+                reviewerRole: edited.reviewerRole,
+              });
               // 打不回去时不判运行失败（否则前面的产出全部作废）：带着原因回到同一审核卡点，由用户直接修改后通过或中止
               reviewNotice = (jumpIdx >= 0 && jumpIdx < i)
                 ? `已达最大退回次数（${maxRet} 次），请直接修改内容后确认通过，或中止运行。`
@@ -734,6 +813,18 @@ function startWorkflowRun({
               output = edited;
               context[node.id] = edited;
             }
+            recordReviewDecision({
+              nodeId: node.id,
+              nodeTitle: node.title,
+              decision: 'approve',
+              note: String((edited && (edited.reviewNote || edited.reviewerNote)) || ''),
+              attempt: rejectCountMap.get(node.id) || 0,
+              maxRetries: rejectEdges.reduce((max, e) => Math.max(max, Number(e.maxRetries) || 0), 0),
+              applied: true,
+              outputHash: hashOutput(output),
+              reviewer: edited && edited.reviewer,
+              reviewerRole: edited && edited.reviewerRole,
+            });
           } catch {
             emitEvent({ type: 'run:cancelled' });
             return { ok: false, cancelled: true, context, projectOutDir };

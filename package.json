@@ -1,13 +1,14 @@
 {
   "name": "zaowu",
   "productName": "造物 ZaoWu",
-  "version": "0.0.5",
+  "version": "0.0.6",
   "description": "开源本地桌面多智能体内容创作工作台与白盒 SOP 自动化引擎",
   "license": "Apache-2.0",
   "author": "ZaoWu Contributors",
   "main": "electron/main.cjs",
   "scripts": {
     "test": "node --test test/*.test.cjs",
+    "demo:sop": "node scripts/demo-sop-version.cjs",
     "dev:renderer": "vite",
     "dev": "node scripts/dev.cjs",
     "build:renderer": "vite build",

@@ -2,7 +2,8 @@
 /**
  * 本机配置持久化与密钥脱敏管理（多服务商独立存储版）。
  * - providers 对象按 providerId 独立保存各服务商配置、密钥密文、模型缓存、思考能力实测缓存与额度快照；
- * - slotBindings 升级为 { llm, fallbackLlm, image, video }，彻底移除 tts 槽位与网页反代幽灵绑定；
+ * - slotBindings 为 { llm, fallbackLlm, image, video, tts }，TTS 作为与 AI 模型平级的 BYOK 服务商槽位；
+ * - TTS 服务商记录 type='tts'，首期支持 openai_tts / fish_audio / minimax_tts / edge_tts_free 四种协议；
  * - 向下兼容导出 toPublicState 的扁平 provider 与 slots 视图，以及 saveConfigPatch 对旧单服务商补丁的迁移兼容。
  */
 const fs = require('fs');
@@ -14,6 +15,7 @@ const DEFAULT_SLOTS = {
   workerLlm: '',
   image: '',
   video: '',
+  tts: '',
 };
 
 const DEFAULT_SLOT_BINDINGS = {
@@ -21,7 +23,58 @@ const DEFAULT_SLOT_BINDINGS = {
   fallbackLlm: { providerId: '', modelId: '', thoughtLevel: '' },
   image: { providerId: '', modelId: '' },
   video: { providerId: '', modelId: '' },
+  tts: { providerId: '', modelId: '', defaultVoiceId: '', speed: 1 },
 };
+
+const TTS_PROTOCOLS = Object.freeze(['openai_tts', 'fish_audio', 'minimax_tts', 'edge_tts_free']);
+
+/** TTS 协议目录：供模型中心/设置页渲染 BYOK TTS 服务商选项，不含任何密钥。 */
+const TTS_PROTOCOL_SPECS = Object.freeze([
+  {
+    id: 'openai_tts',
+    name: 'OpenAI 兼容 TTS',
+    subtitle: 'POST /v1/audio/speech · 兼容 OpenAI / OneAPI / NewAPI / Fish 转接层',
+    defaultModel: 'tts-1',
+    defaultVoiceId: '',
+    needsBaseUrl: true,
+    needsApiKey: true,
+  },
+  {
+    id: 'fish_audio',
+    name: 'Fish Audio 原生',
+    subtitle: 'POST /v1/tts · model header + reference_id 音色',
+    defaultBaseUrl: 'https://api.fish.audio',
+    defaultModel: 's3-pro-free',
+    defaultVoiceId: '',
+    needsBaseUrl: false,
+    needsApiKey: true,
+  },
+  {
+    id: 'minimax_tts',
+    name: 'MiniMax Speech',
+    subtitle: '可配置 endpoint 的 MiniMax 兼容语音合成（voice_id / speed / emotion）',
+    defaultModel: 'speech-02-hd',
+    defaultVoiceId: '',
+    needsBaseUrl: true,
+    needsApiKey: true,
+  },
+  {
+    id: 'edge_tts_free',
+    name: 'Edge TTS 免费内置',
+    subtitle: '显式选择的免费兜底通道，零密钥；失败时可回落本机 Windows 语音',
+    defaultModel: 'edge-tts-free',
+    defaultVoiceId: 'zh-CN-YunxiNeural',
+    needsBaseUrl: false,
+    needsApiKey: false,
+  },
+]);
+
+function normalizeTtsProtocol(val, fallback = 'openai_tts') {
+  const s = String(val || '').trim().toLowerCase();
+  if (TTS_PROTOCOLS.includes(s)) return s;
+  const fb = String(fallback || '').trim().toLowerCase();
+  return TTS_PROTOCOLS.includes(fb) ? fb : '';
+}
 
 const DEFAULT_LOCAL_DETECTION = {
   enabled: true,
@@ -325,15 +378,21 @@ function createEmptyProviderEntry(specOrId, overrides = {}) {
   const id = typeof specOrId === 'string' ? specOrId : (specOrId?.id || 'custom');
   const spec = BUILTIN_SPEC_MAP.get(id);
   const type = overrides.type || spec?.type || 'api';
-  const fallbackName = spec?.name || (/^custom[_-]/i.test(id) ? '自定义服务商' : id);
+  const isTts = type === 'tts';
+  const fallbackName = spec?.name || (/^custom[_-]/i.test(id) ? '自定义服务商' : (isTts ? '自定义 TTS 服务商' : id));
   return {
     id,
-    type: ['acp', 'api', 'local'].includes(type) ? type : 'api',
+    type: ['acp', 'api', 'local', 'tts'].includes(type) ? type : 'api',
     name: (typeof overrides.name === 'string' && overrides.name.trim()) ? overrides.name.trim() : fallbackName,
     subtitle: typeof overrides.subtitle === 'string' ? overrides.subtitle.trim() : (spec?.subtitle || ''),
     enabled: Boolean(overrides.enabled),
     baseUrl: overrides.baseUrl !== undefined ? String(overrides.baseUrl) : (spec?.baseUrl || ''),
     apiProtocol: normalizeProtocol(overrides.apiProtocol || spec?.apiProtocol || (type === 'acp' ? 'acp' : 'auto')),
+    ttsProtocol: isTts ? normalizeTtsProtocol(overrides.ttsProtocol || 'openai_tts') : '',
+    ttsVoiceId: isTts ? String(overrides.ttsVoiceId || '') : '',
+    ttsModelId: isTts ? String(overrides.ttsModelId || overrides.ttsModel || '') : '',
+    ttsEndpoint: isTts ? String(overrides.ttsEndpoint || '') : '',
+    ttsEmotion: isTts ? String(overrides.ttsEmotion || '') : '',
     customChatPath: String(overrides.customChatPath || ''),
     customHeaders: String(overrides.customHeaders || ''),
     encryptedKey: String(overrides.encryptedKey || ''),
@@ -398,6 +457,7 @@ function defaultConfig() {
       fallbackLlm: { ...DEFAULT_SLOT_BINDINGS.fallbackLlm },
       image: { ...DEFAULT_SLOT_BINDINGS.image },
       video: { ...DEFAULT_SLOT_BINDINGS.video },
+      tts: { ...DEFAULT_SLOT_BINDINGS.tts },
     },
     localDetection: { ...DEFAULT_LOCAL_DETECTION },
     giftCode: {
@@ -428,8 +488,26 @@ function normalizeProviderRecord(id, raw = {}) {
     ...(raw && typeof raw === 'object' ? raw : {}),
     id,
   };
-  if (!['acp', 'api', 'local'].includes(merged.type)) {
+  if (normalizeTtsProtocol(merged.ttsProtocol, '')) {
+    // 旧记录或手写配置只带 ttsProtocol 时，自动识别为独立 TTS 服务商
+    if (merged.type !== 'tts') merged.type = 'tts';
+    merged.ttsProtocol = normalizeTtsProtocol(merged.ttsProtocol);
+  }
+  if (!['acp', 'api', 'local', 'tts'].includes(merged.type)) {
     merged.type = base.type;
+  }
+  if (merged.type === 'tts') {
+    merged.ttsProtocol = normalizeTtsProtocol(merged.ttsProtocol || 'openai_tts');
+    merged.ttsVoiceId = String(merged.ttsVoiceId || '').trim();
+    merged.ttsModelId = String(merged.ttsModelId || merged.ttsModel || '').trim();
+    merged.ttsEndpoint = String(merged.ttsEndpoint || '').trim();
+    merged.ttsEmotion = String(merged.ttsEmotion || '').trim();
+  } else {
+    merged.ttsProtocol = '';
+    merged.ttsVoiceId = '';
+    merged.ttsModelId = '';
+    merged.ttsEndpoint = '';
+    merged.ttsEmotion = '';
   }
   merged.apiProtocol = normalizeProtocol(merged.apiProtocol);
   merged.cachedModels = Array.isArray(merged.cachedModels)
@@ -448,6 +526,7 @@ function normalizeSlotBindings(rawBindings, fallbackProviderId = '') {
     fallbackLlm: { ...DEFAULT_SLOT_BINDINGS.fallbackLlm },
     image: { ...DEFAULT_SLOT_BINDINGS.image },
     video: { ...DEFAULT_SLOT_BINDINGS.video },
+    tts: { ...DEFAULT_SLOT_BINDINGS.tts },
   };
   if (rawBindings && typeof rawBindings === 'object') {
     for (const key of ['llm', 'fallbackLlm', 'image', 'video']) {
@@ -465,8 +544,24 @@ function normalizeSlotBindings(rawBindings, fallbackProviderId = '') {
           : {}),
       };
     }
+    const rawTts = rawBindings.tts;
+    if (rawTts && typeof rawTts === 'object') {
+      out.tts = {
+        providerId: isGhostModelOrUrl(rawTts.providerId) ? '' : String(rawTts.providerId || '').trim(),
+        modelId: sanitizeGhostModelId(rawTts.modelId),
+        defaultVoiceId: String(rawTts.defaultVoiceId || '').trim(),
+        speed: normalizeTtsSpeed(rawTts.speed),
+      };
+    }
   }
   return out;
+}
+
+function normalizeTtsSpeed(value, fallback = 1) {
+  const raw = value === undefined || value === null || value === '' ? NaN : Number(value);
+  const fb = Number(fallback);
+  const base = Number.isFinite(raw) ? raw : (Number.isFinite(fb) ? fb : 1);
+  return Math.round(Math.min(2, Math.max(0.5, base)) * 100) / 100;
 }
 
 function deriveLegacySlots(slotBindings = {}) {
@@ -475,6 +570,7 @@ function deriveLegacySlots(slotBindings = {}) {
     workerLlm: sanitizeGhostModelId(slotBindings.fallbackLlm?.modelId),
     image: sanitizeGhostModelId(slotBindings.image?.modelId),
     video: sanitizeGhostModelId(slotBindings.video?.modelId),
+    tts: sanitizeGhostModelId(slotBindings.tts?.modelId),
   };
 }
 
@@ -535,6 +631,10 @@ function loadRawConfig(configPath) {
     let slotBindings;
     if (parsed.slotBindings && typeof parsed.slotBindings === 'object') {
       slotBindings = normalizeSlotBindings(parsed.slotBindings, activeProviderId);
+      // 兼容「旧版 slotBindings 已移除 tts、但历史扁平 slots.tts 仍在」的中间版本配置
+      if (!parsed.slotBindings.tts && parsed.slots && parsed.slots.tts) {
+        slotBindings.tts.modelId = sanitizeGhostModelId(parsed.slots.tts);
+      }
     } else {
       // 从老 slots 迁移
       const oldSlots = parsed.slots || {};
@@ -542,13 +642,15 @@ function loadRawConfig(configPath) {
       const workerModel = sanitizeGhostModelId(oldSlots.workerLlm);
       const imgModel = sanitizeGhostModelId(oldSlots.image);
       const vidModel = sanitizeGhostModelId(oldSlots.video);
+      const ttsModel = sanitizeGhostModelId(oldSlots.tts);
       const inferredPid = parsed.provider ? inferProviderIdFromLegacy(parsed.provider, oldSlots) : activeProviderId;
-      slotBindings = {
+      slotBindings = normalizeSlotBindings({
         llm: { providerId: llmModel ? inferredPid : '', modelId: llmModel, thoughtLevel: '' },
         fallbackLlm: { providerId: workerModel ? inferredPid : '', modelId: workerModel, thoughtLevel: '' },
         image: { providerId: imgModel ? inferredPid : '', modelId: imgModel },
         video: { providerId: vidModel ? inferredPid : '', modelId: vidModel },
-      };
+        tts: { providerId: '', modelId: ttsModel, defaultVoiceId: '', speed: 1 },
+      }, activeProviderId);
     }
 
     const rawLocal = parsed.localDetection && typeof parsed.localDetection === 'object'
@@ -622,15 +724,21 @@ function writeRawConfig(configPath, cfg) {
 
 function sanitizeProviderPublic(p) {
   const spec = BUILTIN_SPEC_MAP.get(p.id);
+  const isTts = p.type === 'tts';
   return {
     id: p.id,
     type: p.type,
     isCustom: !spec || p.id === 'custom',
     name: p.name || spec?.name || p.id,
-    subtitle: p.subtitle || spec?.subtitle || (!spec ? '自定义兼容接口服务商' : ''),
+    subtitle: p.subtitle || spec?.subtitle || (!spec ? (isTts ? '自定义 TTS 语音服务商' : '自定义兼容接口服务商') : ''),
     enabled: Boolean(p.enabled),
     baseUrl: p.baseUrl || '',
     apiProtocol: normalizeProtocol(p.apiProtocol),
+    ttsProtocol: isTts ? normalizeTtsProtocol(p.ttsProtocol || 'openai_tts') : '',
+    ttsVoiceId: isTts ? String(p.ttsVoiceId || '') : '',
+    ttsModelId: isTts ? String(p.ttsModelId || '') : '',
+    ttsEndpoint: isTts ? String(p.ttsEndpoint || '') : '',
+    ttsEmotion: isTts ? String(p.ttsEmotion || '') : '',
     customChatPath: p.customChatPath || '',
     customHeaders: p.customHeaders || '',
     hasSavedKey: Boolean(p.encryptedKey),
@@ -646,9 +754,9 @@ function sanitizeProviderPublic(p) {
     fetchedAt: p.fetchedAt || '',
     consoleUrl: p.consoleUrl || spec?.consoleUrl || '',
     officialUrl: spec?.officialUrl || '',
-    needsApiKey: spec ? spec.needsApiKey !== false : p.type === 'api',
+    needsApiKey: spec ? spec.needsApiKey !== false : (isTts ? normalizeTtsProtocol(p.ttsProtocol || 'openai_tts') !== 'edge_tts_free' : p.type === 'api'),
     supportsManagedDownload: Boolean(spec?.supportsManagedDownload),
-    quotaKind: spec?.quotaKind || (p.type === 'acp' ? 'acp' : 'newapi'),
+    quotaKind: spec?.quotaKind || (p.type === 'acp' ? 'acp' : (isTts ? 'tts_byok' : 'newapi')),
   };
 }
 
@@ -677,6 +785,7 @@ function toPublicState(cfg, encryptionAvailable = true) {
       needsApiKey: s.needsApiKey !== false,
       supportsManagedDownload: Boolean(s.supportsManagedDownload),
     })),
+    ttsProtocolCatalog: TTS_PROTOCOL_SPECS.map((s) => ({ ...s })),
     activeProviderId: cfg.activeProviderId || effectivePid,
     slotBindings,
     localDetection: cfg.localDetection || { ...DEFAULT_LOCAL_DETECTION },
@@ -715,14 +824,18 @@ function toPublicState(cfg, encryptionAvailable = true) {
 
 function applyProviderUpdate(target, updateObj, codec) {
   if (!updateObj || typeof updateObj !== 'object') return target;
+  const hasTtsProtocolPatch = typeof updateObj.ttsProtocol === 'string'
+    && Boolean(normalizeTtsProtocol(updateObj.ttsProtocol, ''));
   if (typeof updateObj.name === 'string' && updateObj.name.trim()) {
     target.name = updateObj.name.trim();
   }
   if (typeof updateObj.subtitle === 'string') {
     target.subtitle = updateObj.subtitle.trim();
   }
-  if (['acp', 'api', 'local'].includes(updateObj.type)) {
+  if (['acp', 'api', 'local', 'tts'].includes(updateObj.type)) {
     target.type = updateObj.type;
+  } else if (hasTtsProtocolPatch) {
+    target.type = 'tts';
   }
   if (typeof updateObj.enabled === 'boolean') {
     target.enabled = updateObj.enabled;
@@ -732,6 +845,23 @@ function applyProviderUpdate(target, updateObj, codec) {
   }
   if (typeof updateObj.apiProtocol === 'string') {
     target.apiProtocol = normalizeProtocol(updateObj.apiProtocol);
+  }
+  if (hasTtsProtocolPatch) {
+    target.ttsProtocol = normalizeTtsProtocol(updateObj.ttsProtocol);
+  }
+  if (target.type === 'tts') {
+    if (!normalizeTtsProtocol(target.ttsProtocol, '')) target.ttsProtocol = 'openai_tts';
+    if (typeof updateObj.ttsVoiceId === 'string') target.ttsVoiceId = updateObj.ttsVoiceId.trim();
+    if (typeof updateObj.ttsModelId === 'string') target.ttsModelId = updateObj.ttsModelId.trim();
+    else if (typeof updateObj.ttsModel === 'string') target.ttsModelId = updateObj.ttsModel.trim();
+    if (typeof updateObj.ttsEndpoint === 'string') target.ttsEndpoint = updateObj.ttsEndpoint.trim();
+    if (typeof updateObj.ttsEmotion === 'string') target.ttsEmotion = updateObj.ttsEmotion.trim();
+  } else {
+    target.ttsProtocol = '';
+    target.ttsVoiceId = '';
+    target.ttsModelId = '';
+    target.ttsEndpoint = '';
+    target.ttsEmotion = '';
   }
   if (typeof updateObj.customChatPath === 'string') {
     target.customChatPath = updateObj.customChatPath.trim();
@@ -855,7 +985,7 @@ function saveConfigPatch(configPath, patch = {}, codec) {
   }
 
   for (const { pid, remId } of removedModelsByProvider) {
-    for (const key of ['llm', 'fallbackLlm', 'image', 'video']) {
+    for (const key of ['llm', 'fallbackLlm', 'image', 'video', 'tts']) {
       if (current.slotBindings[key]?.providerId === pid && current.slotBindings[key]?.modelId === remId) {
         current.slotBindings[key] = { ...DEFAULT_SLOT_BINDINGS[key] };
       }
@@ -869,7 +999,7 @@ function saveConfigPatch(configPath, patch = {}, codec) {
     } else if (current.providers[remId]) {
       current.providers[remId] = createEmptyProviderEntry(remId);
     }
-    for (const key of ['llm', 'fallbackLlm', 'image', 'video']) {
+    for (const key of ['llm', 'fallbackLlm', 'image', 'video', 'tts']) {
       if (current.slotBindings[key]?.providerId === remId) {
         current.slotBindings[key] = { ...DEFAULT_SLOT_BINDINGS[key] };
       }
@@ -918,7 +1048,7 @@ function saveConfigPatch(configPath, patch = {}, codec) {
   // 5. 新版跨服务商槽位绑定
   if (patch.slotBindings && typeof patch.slotBindings === 'object') {
     const mergedBindings = { ...current.slotBindings };
-    for (const key of ['llm', 'fallbackLlm', 'image', 'video']) {
+    for (const key of ['llm', 'fallbackLlm', 'image', 'video', 'tts']) {
       if (patch.slotBindings[key] && typeof patch.slotBindings[key] === 'object') {
         const nextB = {
           ...(mergedBindings[key] || DEFAULT_SLOT_BINDINGS[key]),
@@ -927,6 +1057,10 @@ function saveConfigPatch(configPath, patch = {}, codec) {
         nextB.modelId = sanitizeGhostModelId(nextB.modelId);
         if (!nextB.modelId && isGhostModelOrUrl(nextB.providerId)) {
           nextB.providerId = '';
+        }
+        if (key === 'tts') {
+          nextB.defaultVoiceId = String(nextB.defaultVoiceId || '').trim();
+          nextB.speed = normalizeTtsSpeed(nextB.speed);
         }
         mergedBindings[key] = nextB;
       }
@@ -937,13 +1071,13 @@ function saveConfigPatch(configPath, patch = {}, codec) {
   // 6. 向下兼容：旧扁平 slots 同步更新 slotBindings
   if (patch.slots && typeof patch.slots === 'object') {
     const fallbackPid = current.activeProviderId || getEffectiveProviderId(current);
-    const applyLegacySlot = (bindingKey, modelVal) => {
+    const applyLegacySlot = (bindingKey, modelVal, fallbackToActive = true) => {
       if (modelVal === undefined) return;
       const cleanModel = sanitizeGhostModelId(modelVal);
       const curB = current.slotBindings[bindingKey] || {};
       current.slotBindings[bindingKey] = {
         ...curB,
-        providerId: cleanModel ? (curB.providerId || fallbackPid) : '',
+        providerId: cleanModel ? (curB.providerId || (fallbackToActive ? fallbackPid : '')) : '',
         modelId: cleanModel,
       };
     };
@@ -951,6 +1085,7 @@ function saveConfigPatch(configPath, patch = {}, codec) {
     applyLegacySlot('fallbackLlm', patch.slots.workerLlm);
     applyLegacySlot('image', patch.slots.image);
     applyLegacySlot('video', patch.slots.video);
+    applyLegacySlot('tts', patch.slots.tts, false);
   }
 
   // 7. 本地检测配置
@@ -1029,8 +1164,26 @@ function resolveRawKey(configPath, overrideKey, codec, providerId = '') {
 function resolveProviderRuntimeConfig(configPath, { slot = 'llm', providerId = '', codec = null, userDataDir = '' } = {}) {
   const cfg = loadRawConfig(configPath);
   const binding = cfg.slotBindings?.[slot] || {};
-  const pid = providerId || binding.providerId || getEffectiveProviderId(cfg);
-  const prov = cfg.providers?.[pid] || createEmptyProviderEntry(pid);
+  const isTts = slot === 'tts';
+  const pid = providerId || binding.providerId || (isTts ? '' : getEffectiveProviderId(cfg));
+  const prov = pid
+    ? (cfg.providers?.[pid] || createEmptyProviderEntry(pid))
+    : {
+      id: '',
+      type: isTts ? 'tts' : 'api',
+      name: '',
+      baseUrl: '',
+      apiProtocol: 'auto',
+      encryptedKey: '',
+      cachedModels: [],
+      thoughtCache: {},
+      args: [],
+      ttsProtocol: '',
+      ttsVoiceId: '',
+      ttsModelId: '',
+      ttsEndpoint: '',
+      ttsEmotion: '',
+    };
   const apiKey = decryptWithCodec(prov.encryptedKey, codec);
   return {
     providerId: pid,
@@ -1044,9 +1197,20 @@ function resolveProviderRuntimeConfig(configPath, { slot = 'llm', providerId = '
     acpAgentId: prov.acpAgentId || '',
     binaryPath: prov.binaryPath || '',
     acpArgs: Array.isArray(prov.args) ? prov.args : [],
-    modelId: binding.modelId || '',
+    modelId: isTts
+      ? (binding.modelId || prov.ttsModelId || '')
+      : (binding.modelId || ''),
     thoughtLevel: binding.thoughtLevel || '',
     thoughtCache: prov.thoughtCache || {},
+    ...(isTts ? {
+      ttsProtocol: prov.ttsProtocol || '',
+      ttsVoiceId: prov.ttsVoiceId || '',
+      ttsModelId: prov.ttsModelId || '',
+      ttsEndpoint: prov.ttsEndpoint || '',
+      ttsEmotion: prov.ttsEmotion || '',
+      defaultVoiceId: binding.defaultVoiceId || '',
+      speed: normalizeTtsSpeed(binding.speed),
+    } : {}),
     userDataDir,
   };
 }
@@ -1065,14 +1229,14 @@ function resolveProviderForMediaNode(configPath, {
   const cleanModel = String(model || '').trim();
   const cleanPid = String(modelProviderId || '').trim();
   const slotRt = resolveProviderRuntimeConfig(configPath, {
-    slot: slot === 'tts' ? 'llm' : slot,
+    slot,
     codec,
     userDataDir,
   });
 
   if (cleanPid && cfg.providers?.[cleanPid]) {
     const rt = resolveProviderRuntimeConfig(configPath, {
-      slot: slot === 'tts' ? 'llm' : slot,
+      slot,
       providerId: cleanPid,
       codec,
       userDataDir,
@@ -1107,7 +1271,7 @@ function resolveProviderForMediaNode(configPath, {
       const hasMatch = Array.isArray(prov.cachedModels) && prov.cachedModels.some((m) => m && m.id === cleanModel);
       if (hasMatch) {
         const rt = resolveProviderRuntimeConfig(configPath, {
-          slot: slot === 'tts' ? 'llm' : slot,
+          slot,
           providerId: pid,
           codec,
           userDataDir,
@@ -1156,11 +1320,16 @@ module.exports = {
   DEFAULT_SLOTS,
   DEFAULT_SLOT_BINDINGS,
   DEFAULT_LOCAL_DETECTION,
+  TTS_PROTOCOLS,
+  TTS_PROTOCOL_SPECS,
   BUILTIN_PROVIDER_SPECS,
   BUILTIN_SPEC_MAP,
   maskKey,
   redactSecrets,
   isGhostModelOrUrl,
+  normalizeProtocol,
+  normalizeTtsProtocol,
+  normalizeTtsSpeed,
   createEmptyProviderEntry,
   loadRawConfig,
   writeRawConfig,

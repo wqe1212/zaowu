@@ -7,9 +7,11 @@ import { DirectorPlanBoard } from './DirectorPlanBoard.jsx';
 import ReviewCard from './ReviewCard.jsx';
 import ResultSummary from './ResultSummary.jsx';
 import MarkdownMessageView from './MarkdownMessageView.jsx';
+import LiveTextBubble from './LiveTextBubble.jsx';
 import StyleGalleryCard from './StyleGalleryCard.jsx';
 import ArtifactPreviewModal from './ArtifactPreviewModal.jsx';
 import WorkflowErrorRecoveryCard from './WorkflowErrorRecoveryCard.jsx';
+import VoiceCastPanel from './VoiceCastPanel.jsx';
 import {
   DirectorAskChoicesCard,
   DirectorProductionPlanCard,
@@ -427,9 +429,9 @@ function ToolGroupCard({ steps = [], activeStreaming = false, t: tProp }) {
   const abortedCount = finishedSteps.filter((st) => st.effectiveStatus === 'aborted').length;
 
   // 默认透明展示所有工具步骤；当且仅当全部结束且数量 > 5 时，默认折叠中间步骤
-  const shouldCompactMiddle = !hasActiveRunning && runningSteps.length === 0 && finishedSteps.length > 5 && !showAllFinished;
+  const shouldCompactMiddle = !hasActiveRunning && runningSteps.length === 0 && finishedSteps.length > 0 && !showAllFinished;
   const visibleFinishedSteps = shouldCompactMiddle
-    ? [finishedSteps[0], ...finishedSteps.slice(-3)]
+    ? [finishedSteps[finishedSteps.length - 1]]
     : finishedSteps;
   const hiddenCount = shouldCompactMiddle ? Math.max(0, finishedSteps.length - visibleFinishedSteps.length) : 0;
 
@@ -604,6 +606,8 @@ function ToolGroupCard({ steps = [], activeStreaming = false, t: tProp }) {
   );
 }
 
+const MemoToolGroupCard = React.memo(ToolGroupCard);
+
 function buildMessageArtifacts(m) {
   const rawImages = Array.isArray(m.mediaArtifact?.images) && m.mediaArtifact.images.length > 0
     ? m.mediaArtifact.images
@@ -641,6 +645,9 @@ export default function DirectorPanel({
   directorSkills = [],
   extensionsList = [],
   activeProject = null,
+  selectedNodeId = '',
+  focusedInfiniteNode = null,
+  onClearFocusedNode,
   activeDirectorSkillIds = [],
   onToggleDirectorSkill,
   onSelectSopForSession,
@@ -676,9 +683,11 @@ export default function DirectorPanel({
   onSaveWorkflowAsSop,
   onApplyBlueprint,
   onApplyPatchedSop,
+  onRefreshProject,
   registerFocusHandler,
 }) {
   const [chatInput, setChatInput] = useState('');
+  const [voiceCastOpen, setVoiceCastOpen] = useState(false);
   const [paramsOpen, setParamsOpen] = useState(false);
   const [paramsSavedTip, setParamsSavedTip] = useState(false);
   const [urlPromptMode, setUrlPromptMode] = useState(''); // '' | 'feishu' | 'web'
@@ -749,6 +758,19 @@ export default function DirectorPanel({
   const liveGuidedCards = Array.isArray(agentState.liveGuidedCards) ? agentState.liveGuidedCards : [];
   const liveSopEntry = agentState.liveSopEntry || null;
   const attachments = agentState.attachments || [];
+  const sopFocusedNode = selectedNodeId && Array.isArray(sop?.nodes)
+    ? sop.nodes.find((node) => node && node.id === selectedNodeId)
+    : null;
+  const focusedNode = focusedInfiniteNode?.id
+    ? focusedInfiniteNode
+    : (sopFocusedNode ? { ...sopFocusedNode, canvas: 'sop', kindLabel: sopFocusedNode.kind || 'SOP节点' } : null);
+  const formatFocusedNodeContext = (fn) => {
+    if (!fn) return '';
+    if (fn.canvas === 'infinite') {
+      return `【已聚焦无限画布节点：${fn.title || fn.id}（ID=${fn.id}，画布=${fn.boardId || 'default-board'}，类型=${fn.kindLabel || fn.kind || '卡片'}）— 请仅针对该节点及其必要下游精准改拍/重跑，勿重建整张画布】`;
+    }
+    return `【已聚焦画布节点：${fn.title || fn.id}（ID=${fn.id}，类型=${fn.kind || '节点'}）】`;
+  };
   const agentPhase = agentState.agentPhase || { phase: 'thinking', statusText: '' };
   const waitTelemetry = agentState.waitTelemetry || null;
 
@@ -1014,12 +1036,6 @@ export default function DirectorPanel({
     [activeProject?.artifacts],
   );
 
-  useEffect(() => {
-    if (floatMenu?.kind !== 'mdl') {
-      setHoveredModel(null);
-    }
-  }, [floatMenu?.kind]);
-
   const isEmpty = messages.length === 0
     && !assisting
     && !pendingInteraction
@@ -1053,6 +1069,9 @@ export default function DirectorPanel({
     stickToBottomRef.current = true;
     setShowJumpBottom(false);
     setHasUnreadStream(false);
+    setAtTrigger(null);
+    setSlashTrigger(null);
+    setFloatMenu(null);
     const id = requestAnimationFrame(() => {
       const el = scrollerRef.current;
       if (el) el.scrollTop = el.scrollHeight;
@@ -1170,6 +1189,7 @@ export default function DirectorPanel({
   // 全局点击空白关闭底部小弹出菜单
   useEffect(() => {
     if (!floatMenu) return undefined;
+    if (floatMenu.kind !== 'mdl') setHoveredModel(null);
     const close = () => setFloatMenu(null);
     window.addEventListener('click', close);
     return () => window.removeEventListener('click', close);
@@ -1189,11 +1209,6 @@ export default function DirectorPanel({
   }, [atTrigger, slashTrigger]);
 
   // 切换会话时收起 @ / 斜杠菜单和浮动小菜单
-  useEffect(() => {
-    setAtTrigger(null);
-    setSlashTrigger(null);
-    setFloatMenu(null);
-  }, [activeSession?.id]);
 
   // 实时运行耗时计时器（用于底部 AI IDE 实时活动状态条）
   useEffect(() => {
@@ -1381,7 +1396,7 @@ export default function DirectorPanel({
       setSlashTrigger(null);
       setAtTrigger(null);
       stickToBottomRef.current = true;
-      onSteerAgent?.(text);
+      onSteerAgent?.(focusedNode && text ? `${formatFocusedNodeContext(focusedNode)}\n${text}` : text);
       return;
     }
     if (text.startsWith('/') && attachments.length === 0) {
@@ -1395,7 +1410,10 @@ export default function DirectorPanel({
     setSlashTrigger(null);
     setAtTrigger(null);
     stickToBottomRef.current = true;
-    onSendMessage?.(text || '请分析我刚刚挂载的全部文件/图片/文件夹并开展后续工作', forceFallback);
+    const focusedPrefix = focusedNode && text
+      ? `${formatFocusedNodeContext(focusedNode)}\n`
+      : '';
+    onSendMessage?.(`${focusedPrefix}${text || '请分析我刚刚挂载的全部文件/图片/文件夹并开展后续工作'}`, forceFallback);
   };
   submitMessageRef.current = submitMessage;
 
@@ -1861,7 +1879,7 @@ export default function DirectorPanel({
               }
               if (it.kind === 'tool_group') {
                 return (
-                  <ToolGroupCard
+                  <MemoToolGroupCard
                     steps={it.steps || []}
                     activeStreaming={isStreaming}
                     t={t}
@@ -2133,7 +2151,7 @@ export default function DirectorPanel({
 
                       {steps.length > 0 && (
                         <div className="zw-tl">
-                          <ToolGroupCard
+                          <MemoToolGroupCard
                             steps={steps}
                             activeStreaming={false}
                             t={t}
@@ -2243,7 +2261,7 @@ export default function DirectorPanel({
                         }
                       }}
                       onOpenModelHub={() => onOpenSettings?.('model')}
-                      onRetryPrompt={m.failedPrompt ? (prompt) => submitMessage(prompt, false) : undefined}
+                      onRetryPrompt={(prompt) => submitMessage(prompt || m.failedPrompt || '继续未完成节点：保留已完成画布与产物，只推进剩余节点。', false)}
                       onFallbackOffline={m.failedPrompt ? (prompt) => submitMessage(prompt, true) : undefined}
                     />
                   )}
@@ -2423,7 +2441,7 @@ export default function DirectorPanel({
 
                       {liveTools.length > 0 && (
                         <div className="zw-tl">
-                          <ToolGroupCard
+                          <MemoToolGroupCard
                             steps={liveTools}
                             activeStreaming={true}
                             t={t}
@@ -2432,9 +2450,7 @@ export default function DirectorPanel({
                       )}
 
                       {liveText && (
-                        <div className="zw-reply zw-msg-enter">
-                          <MarkdownMessageView text={stripIpcErrorText(sanitizeUiText(liveText))} />
-                        </div>
+                        <LiveTextBubble text={liveText} />
                       )}
                     </>
                   )}
@@ -2888,6 +2904,50 @@ export default function DirectorPanel({
               />
               <button type="button" className="zw-btn sm pri" onClick={handleConfirmUrlMount}>{language === 'en-US' ? 'Attach' : '挂载'}</button>
               <button type="button" className="zw-btn sm ghost" onClick={() => setUrlPromptMode('')}>{language === 'en-US' ? 'Cancel' : '取消'}</button>
+            </div>
+          )}
+
+          {activeProject?.id && (
+            <div className="u-flex u-g6 u-mb8" style={{ alignItems: 'center', flexWrap: 'wrap' }}>
+              <button type="button" className="zw-btn sm ghost" onClick={() => setVoiceCastOpen(true)}>
+                <ZwIcon name="audio-lines" size={13} />
+                <span>角色音色表</span>
+              </button>
+              <span className="u-fs12 u-c3">
+                {Array.isArray(activeProject.voiceCast) && activeProject.voiceCast.length > 0
+                  ? `已绑定 ${activeProject.voiceCast.length} 个角色 · 全剧声线一致`
+                  : '按角色锁定 TTS 音色，跨镜保持一致'}
+              </span>
+            </div>
+          )}
+
+          {focusedNode && (
+            <div className="u-flex u-g6 u-mb8" style={{ alignItems: 'center', flexWrap: 'wrap' }}>
+              <span className="zw-badge acc">
+                已聚焦：{focusedNode.canvas === 'infinite' ? '无限画布 · ' : ''}{focusedNode.title || focusedNode.id}
+                {focusedNode.kindLabel ? `（${focusedNode.kindLabel}）` : ''}
+              </span>
+              <button
+                type="button"
+                className="zw-btn sm ghost"
+                onClick={() => {
+                  setChatInput((prev) => `${prev}${prev ? ' ' : ''}@${focusedNode.title || focusedNode.id} `);
+                  requestAnimationFrame(() => composerInputRef.current?.focus());
+                }}
+              >
+                @节点改拍
+              </button>
+              {onClearFocusedNode && (
+                <button
+                  type="button"
+                  className="zw-btn sm ghost"
+                  title="取消画布节点聚焦"
+                  onClick={() => onClearFocusedNode()}
+                >
+                  × 取消聚焦
+                </button>
+              )}
+              <span className="u-fs12 u-c3">局部锁定该镜，Agent 只改这一镜及其必要下游</span>
             </div>
           )}
 
@@ -3467,6 +3527,16 @@ export default function DirectorPanel({
         onContinueWithEditedFile={(art) => {
           submitMessage(`我已在预览器修改并保存了「${art.fileName}」，请读取最新版本并继续推进后续流程。`);
         }}
+      />
+
+      {/* 角色音色表：项目级 TTS 声线锁定 */}
+      <VoiceCastPanel
+        open={voiceCastOpen}
+        project={activeProject}
+        providers={appState?.providers || {}}
+        onClose={() => setVoiceCastOpen(false)}
+        onSaved={() => onRefreshProject?.()}
+        onShowToast={onShowToast}
       />
 
       {/* 全屏拖入遮罩 (C-04) */}

@@ -280,6 +280,8 @@ function probeDurationSec(ffprobePath, filePath) {
 
 function resolveAudioMode({ audioMode = '', voiceTracks = [], bgmPath = '', addTechBgm = false, hasNativeAudio = false } = {}) {
   const clean = String(audioMode || '').trim().toLowerCase();
+  if (clean === 'tts_override') return 'narration';
+  if (clean === 'keep_native' || clean === 'mix_native_bgm') return 'video_native';
   if (clean === 'bgm_only' || clean === 'video_native' || clean === 'narration') {
     return clean;
   }
@@ -478,7 +480,9 @@ async function composeFilm({
   const shouldBurnSub = Boolean(effectiveBurnSub && subs.srtText.trim());
   const totalDur = Math.max(2, subs.totalDurationSec || 10);
 
-  const shouldApplyBgm = hasExternalBgm
+  const wantsNativeBgmMix = String(audioMode || '').trim().toLowerCase() === 'mix_native_bgm';
+  const shouldApplyBgm = wantsNativeBgmMix
+    || hasExternalBgm
     || effectiveAudioMode === 'bgm_only' && Boolean(addTechBgm || hasExternalBgm)
     || Boolean(addTechBgm);
   const defaultVol = effectiveAudioMode === 'bgm_only' ? 0.92 : (effectiveAudioMode === 'video_native' ? 0.35 : 0.28);

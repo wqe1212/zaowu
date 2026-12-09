@@ -45,6 +45,27 @@ function classifyDirectorError(rawText = '', errorInfo = null) {
   const rawErrSnippet = info.rawError ? cleanErrorStackText(info.rawError).slice(0, 180) : '';
   const combined = `${code} ${cat} ${cleaned} ${rawErrSnippet}`;
 
+  if (
+    code === 'USER_CANCELLED'
+    || cat === 'cancelled'
+    || /已取消|已暂停|AbortError|用户中止|用户取消/i.test(combined)
+  ) {
+    return {
+      category: 'cancelled',
+      code: 'USER_CANCELLED',
+      title: '已暂停 · 已完成步骤均已保留',
+      reason: info.errorDetail || '你已手动暂停本轮执行；已生成的画布节点与产物不会丢失。',
+      solutionSteps: [
+        '点击「继续未完成节点」让 Agent 接着推进，不重跑已完成部分',
+        '或切换到备选模型重试当前卡点',
+      ],
+      detail: rawErrSnippet,
+      canSwitchModel: true,
+      canOpenModelHub: true,
+      canResume: true,
+    };
+  }
+
   // 1. OpenCode 免费额度耗尽（优先于通用 429 与配额）
   if (
     code === 'FREE_LIMIT'

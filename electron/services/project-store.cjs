@@ -1,5 +1,10 @@
 const fs = require('fs');
 const path = require('path');
+const {
+  DEFAULT_AUDIO_MODE,
+  normalizeAudioMode,
+  normalizeVoiceCast,
+} = require('../../shared/voice-cast.cjs');
 
 const UNGROUPED_PROJECT_ID = 'proj_ungrouped';
 const UNGROUPED_PROJECT_NAME = '未分组项目';
@@ -32,14 +37,21 @@ function getIndexFilePath(projectsDir) {
   return path.join(projectsDir, INDEX_FILE_NAME);
 }
 
+/**
+ * [legacy-sync] 保留同步写盘的原因：
+ * project-store 全部 API 为同步签名，被 IPC handler、command bus 与大量单测直接依赖；
+ * 本轮 v6 模块三只异步化 session-store / infinite-board-repo / TTS 热路径，避免破坏调用方同步语义。
+ * 已做的低风险优化：紧凑 JSON（去掉 2 空格缩进）。
+ */
 function writeJsonAtomic(filePath, data) {
   ensureDir(path.dirname(filePath));
+  const payload = JSON.stringify(data);
   const tmpPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
-  fs.writeFileSync(tmpPath, JSON.stringify(data, null, 2), 'utf8');
+  fs.writeFileSync(tmpPath, payload, 'utf8'); // [legacy-sync]
   try {
-    fs.renameSync(tmpPath, filePath);
+    fs.renameSync(tmpPath, filePath); // [legacy-sync]
   } catch {
-    fs.writeFileSync(filePath, JSON.stringify(data, null, 2), 'utf8');
+    fs.writeFileSync(filePath, payload, 'utf8'); // [legacy-sync]
     try { fs.unlinkSync(tmpPath); } catch {}
   }
 }
@@ -108,6 +120,8 @@ function normalizeProject(raw) {
     artifacts: Array.isArray(raw.artifacts) ? raw.artifacts.filter((x) => x && typeof x === 'object') : [],
     runRecords: Array.isArray(raw.runRecords) ? raw.runRecords.filter((x) => x && typeof x === 'object') : [],
     assets: normalizeProjectAssets(raw.assets),
+    voiceCast: normalizeVoiceCast(raw.voiceCast),
+    audioMode: normalizeAudioMode(raw.audioMode),
     createdAt: raw.createdAt || now,
     updatedAt: raw.updatedAt || now,
   };
@@ -128,6 +142,8 @@ function toIndexEntry(project) {
     artifactCount: project.artifacts.length,
     runCount: project.runRecords.length,
     assetCount: assets.characters.length + assets.scenes.length + assets.props.length,
+    voiceCastCount: Array.isArray(project.voiceCast) ? project.voiceCast.length : 0,
+    audioMode: normalizeAudioMode(project.audioMode),
     hasRules: Boolean(project.rules && project.rules.trim()),
     createdAt: project.createdAt,
     updatedAt: project.updatedAt,
@@ -143,7 +159,7 @@ function scanAllProjectsFromDisk(projectsDir) {
     const f = path.join(projectsDir, ent.name, PROJECT_FILE_NAME);
     if (!fs.existsSync(f)) continue;
     try {
-      const parsed = JSON.parse(fs.readFileSync(f, 'utf8'));
+      const parsed = JSON.parse(fs.readFileSync(f, 'utf8')); // [legacy-sync]
       const norm = normalizeProject(parsed);
       if (norm) items.push(norm);
     } catch {
@@ -171,7 +187,7 @@ function readIndex(projectsDir) {
     return rebuildIndex(projectsDir);
   }
   try {
-    const parsed = JSON.parse(fs.readFileSync(idxPath, 'utf8'));
+    const parsed = JSON.parse(fs.readFileSync(idxPath, 'utf8')); // [legacy-sync]
     if (!Array.isArray(parsed)) return rebuildIndex(projectsDir);
     return parsed;
   } catch {
@@ -183,7 +199,7 @@ function getProject(projectsDir, projectId) {
   try {
     const f = getProjectFilePath(projectsDir, projectId);
     if (!fs.existsSync(f)) return null;
-    const parsed = JSON.parse(fs.readFileSync(f, 'utf8'));
+    const parsed = JSON.parse(fs.readFileSync(f, 'utf8')); // [legacy-sync]
     return normalizeProject(parsed);
   } catch {
     return null;
@@ -250,6 +266,8 @@ function createProject(projectsDir, options = {}) {
     boardIds: options.boardIds || [],
     artifacts: options.artifacts || [],
     runRecords: options.runRecords || [],
+    voiceCast: options.voiceCast || [],
+    audioMode: options.audioMode || DEFAULT_AUDIO_MODE,
     createdAt: now,
     updatedAt: now,
   });
@@ -269,6 +287,8 @@ function updateProject(projectsDir, projectId, patch = {}) {
     ...(patch.sopId !== undefined ? { sopId: String(patch.sopId || '') } : {}),
     ...(patch.sopName !== undefined ? { sopName: String(patch.sopName || '') } : {}),
     ...(patch.sopPath !== undefined ? { sopPath: String(patch.sopPath || '') } : {}),
+    ...(patch.voiceCast !== undefined ? { voiceCast: patch.voiceCast } : {}),
+    ...(patch.audioMode !== undefined ? { audioMode: patch.audioMode } : {}),
   };
   return saveProject(projectsDir, next);
 }
@@ -444,7 +464,7 @@ function discoverLegacySessionIds(sessionsDir) {
   const indexPath = path.join(sessionsDir, 'index.json');
   if (fs.existsSync(indexPath)) {
     try {
-      const idx = JSON.parse(fs.readFileSync(indexPath, 'utf8'));
+      const idx = JSON.parse(fs.readFileSync(indexPath, 'utf8')); // [legacy-sync]
       for (const item of Array.isArray(idx) ? idx : []) {
         if (item && item.id) ids.add(String(item.id));
       }
@@ -549,6 +569,9 @@ function saveProjectAssets(projectsDir, projectId, assets = {}) {
 module.exports = {
   UNGROUPED_PROJECT_ID,
   UNGROUPED_PROJECT_NAME,
+  DEFAULT_AUDIO_MODE,
+  normalizeAudioMode,
+  normalizeVoiceCast,
   safeProjectId,
   normalizeProjectAssets,
   listProjects,

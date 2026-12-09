@@ -13,6 +13,7 @@ const contextIngest = require('../electron/services/context-ingest.cjs');
 const extensionHost = require('../electron/services/extension-host.cjs');
 const sopMarketplace = require('../electron/services/sop-marketplace.cjs');
 const workflowRunner = require('../electron/services/workflow-runner.cjs');
+const { requireFfmpeg } = require('./helpers/ffmpeg-test-env.cjs');
 const { createAgentOrchestrator } = require('../electron/services/agent-orchestrator.cjs');
 
 test('M5 闭环打回：带 reject 返工边的工作流不再报循环依赖，且运行期支持退回重跑并二次过审', async () => {
@@ -77,7 +78,7 @@ test('M5 全源资料读取：零外部软件真实解压并解析 .docx / .pptx
   try {
     // 1. 生成最小合法 .docx
     const docxZip = new JSZip();
-    docxZip.file('word/document.xml', '<w:document><w:body><w:p><w:r><w:t>公益广告策划案：乡村守望</w:t></w:r></w:p></w:body></w:document>');
+    docxZip.file('word/document.xml', '<w:document><w:body><w:p><w:r><w:t>品牌广告策划案：乡村守望</w:t></w:r></w:p></w:body></w:document>');
     const docxPath = path.join(tmpDir, 'brief.docx');
     fs.writeFileSync(docxPath, await docxZip.generateAsync({ type: 'nodebuffer' }));
     const rDocx = await contextIngest.ingestContextSource({ source: docxPath, outDir: tmpDir });
@@ -371,11 +372,10 @@ test('M5 预设与配置底座：默认全屏造物 Agent、共创码默认显�
   }
 });
 
-test('M5 纯文本大模型代码出视频底座：生成高定 HTML 动效并用 FFmpeg 压出真实 1080P MP4', async () => {
-  const ffmpegFinder = require('../electron/services/ffmpeg-finder.cjs');
+test('M5 纯文本大模型代码出视频底座：生成高定 HTML 动效并用 FFmpeg 压出真实 1080P MP4', async (t) => {
   const textCreativeEngine = require('../electron/services/text-creative-engine.cjs');
-  const ff = ffmpegFinder.detectFfmpeg();
-  assert.equal(ff.ok, true);
+  const ff = requireFfmpeg(t);
+  if (!ff) return;
 
   const html = textCreativeEngine.buildMotionShowcaseHtml({
     title: '造物 ZaoWu · 开源宣传测试',

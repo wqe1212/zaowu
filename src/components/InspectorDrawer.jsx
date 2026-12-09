@@ -728,6 +728,25 @@ export default function InspectorDrawer({
                 </div>
               )}
 
+              {['video', 'audio', 'compose'].includes(node.kind) && (
+                <div className="u-flex u-ac u-jb u-g10">
+                  <div>
+                    <div className="u-fs13 u-fw5">音频模式</div>
+                    <div className="u-fs11 u-c3">覆盖配音 / 保留原生声 / 原生声混 BGM</div>
+                  </div>
+                  <select
+                    className="zw-sel xs"
+                    value={node.audioMode || ''}
+                    onChange={(e) => updateField('audioMode', e.target.value)}
+                  >
+                    <option value="">跟随项目</option>
+                    <option value="tts_override">外置 TTS 覆盖</option>
+                    <option value="keep_native">保留原生声</option>
+                    <option value="mix_native_bgm">原生声 + BGM</option>
+                  </select>
+                </div>
+              )}
+
               <div className="u-flex u-ac u-jb u-g10">
                 <div>
                   <div className="u-fs13 u-fw5">锁定产出</div>

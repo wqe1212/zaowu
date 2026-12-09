@@ -153,7 +153,7 @@ test('S5-01: HTML 504/502/503/413 错误页清洗、结构化字段附加及百�
         baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
         apiKey: 'sk-bailian-504',
         model: 'qwen-image-2.0-pro',
-        prompt: '城市公园公益广告',
+        prompt: '城市公园宣传片',
         outPngPath: path.join(tmpDir, 'bailian-504.png'),
         maxTransientRetries: 1,
         retryDelaysMs: [5],
@@ -348,7 +348,7 @@ test('S5-04: guided_card 与 sop_entry 原位嵌入 timeline 且状态原地刷�
   });
   collector.upsertSopEntry({
     sopId: 'sop_demo',
-    sopName: '公益短片直出 SOP',
+    sopName: '短片直出 SOP',
     nodeCount: 4,
   });
   collector.appendText('后续正文段落');
@@ -361,7 +361,7 @@ test('S5-04: guided_card 与 sop_entry 原位嵌入 timeline 且状态原地刷�
   );
   assert.equal(items[2].card.status, 'submitted', '原位更新后状态应刷新为 submitted');
   assert.equal(items[2].card.submittedSummary, '画幅：16:9');
-  assert.equal(items[4].sopEntry.sopName, '公益短片直出 SOP');
+  assert.equal(items[4].sopEntry.sopName, '短片直出 SOP');
 
   // 2. 前端纯函数等价更新检查
   let uiTl = [];
@@ -399,12 +399,12 @@ test('S5-05: 已解决交互卡片紧凑折叠摘要与展开回看支持、计�
   assert.equal(askSum, '画幅比例：9:16 竖屏；影片基调：温暖治愈');
 
   const planSum = directorUiHelpers.formatProductionPlanCompactSummary({
-    title: '节水公益广告',
+    title: '节水主题广告',
     status: 'approved',
     shots: [{ shotNo: 1 }, { shotNo: 2 }, { shotNo: 3 }],
     durationSec: 15,
   });
-  assert.match(planSum, /已批准拍摄计划《节水公益广告》/);
+  assert.match(planSum, /已批准拍摄计划《节水主题广告》/);
   assert.match(planSum, /共 3 镜/);
   assert.match(planSum, /15s/);
 

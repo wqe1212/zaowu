@@ -200,7 +200,7 @@ test('3. AG13 + U306：废弃网页反代通道拒绝执行；占位图与占位
     const localText = await infiniteRunner.runInfiniteTextGen({
       boardId: 'board_u306',
       nodeId: 'txt_placeholder',
-      prompt: '写一段环保公益短片分镜',
+      prompt: '写一段环保主题短片分镜',
       providerConfig: {},
     });
     assert.equal(localText._placeholder, true);
@@ -245,7 +245,7 @@ test('4. CV08 + U301：9:16 竖屏动态分辨率不写死 1280x720，且 compos
     const filmDir = path.join(tmp, 'film-9-16');
     const composed = await ffmpegComposer.composeFilm({
       ffmpegPath: ff.ffmpegPath,
-      projectTitle: '竖屏公益短片',
+      projectTitle: '竖屏城市短片',
       shots: [{ shotNo: 1, durationSec: 1.5, visualPrompt: '竖屏镜头' }],
       visualFrames: [{ shotNo: 1, path: dummyImg, mediaKind: 'image' }],
       videoClips: [{ shotNo: 1, shotIndex: 0, path: vertClipPath }],

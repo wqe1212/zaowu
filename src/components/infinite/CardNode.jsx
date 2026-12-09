@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { Handle, Position } from '@xyflow/react';
 import { toMediaUrl } from '../../utils/output-format.js';
+import useThumbnail from '../../hooks/useThumbnail.js';
 import Stage3DViewport from '../Stage3DViewport.jsx';
 import { ZwIcon } from '../Icons.jsx';
 import {
@@ -373,7 +374,7 @@ export function buildNodeModelOptions(kind, appState, currentNodeModel = '', cur
   return items;
 }
 
-export default function CanvasCardNode({ id, data, selected }) {
+function CanvasCardNode({ id, data, selected }) {
   const kind = normalizeNodeKind(data.nodeType || data.kind);
   const isEn = data.uiLanguage === 'en-US';
   const meta = CARD_TYPE_META[kind] || CARD_TYPE_META.image;
@@ -418,7 +419,10 @@ export default function CanvasCardNode({ id, data, selected }) {
   }, [data.errorText]);
 
   const imgPath = getResultImage(data);
-  const imgSrc = imgPath ? toMediaUrl(imgPath) : '';
+  const thumb = useThumbnail(imgPath, {
+    enabled: Boolean(imgPath) && kind !== 'video' && kind !== 'audio',
+  });
+  const imgSrc = imgPath ? toMediaUrl(thumb.src || imgPath) : '';
   const vidSrc = data.videoPath ? toMediaUrl(data.videoPath) : '';
   const audSrc = data.audioPath ? toMediaUrl(data.audioPath) : '';
   const hasResult = Boolean(imgSrc || vidSrc || audSrc || data.textResult || (kind === 'stage3d' && data.previsMp4Path));
@@ -811,6 +815,31 @@ export default function CanvasCardNode({ id, data, selected }) {
                     {data.badgeText || videoRouteInfo?.label}
                   </span>
                 )}
+                <select
+                  className="nodrag"
+                  title={isEn ? 'Audio mode' : '音频模式'}
+                  value={data.audioMode || 'tts_override'}
+                  onChange={(e) => {
+                    e.stopPropagation();
+                    data.onPatchData?.(id, { audioMode: e.target.value });
+                  }}
+                  style={{
+                    position: 'absolute',
+                    right: 8,
+                    bottom: 8,
+                    maxWidth: '82%',
+                    padding: '2px 6px',
+                    borderRadius: 6,
+                    border: '1px solid var(--line)',
+                    background: 'var(--media-control-dim)',
+                    color: 'var(--text-inverse)',
+                    fontSize: 'var(--fs-11)',
+                  }}
+                >
+                  <option value="tts_override">{isEn ? 'TTS override' : '外置 TTS 覆盖'}</option>
+                  <option value="keep_native">{isEn ? 'Keep native' : '保留原生声'}</option>
+                  <option value="mix_native_bgm">{isEn ? 'Native + BGM' : '原生声 + BGM'}</option>
+                </select>
               </div>
             ) : (
               <div
@@ -824,6 +853,8 @@ export default function CanvasCardNode({ id, data, selected }) {
                 <img
                   src={imgSrc}
                   alt={data.title || '画布画面'}
+                  loading="lazy"
+                  decoding="async"
                   className="u-w100 u-h100 u-block zw-inf-img-contain"
                   onLoad={(e) => {
                     const nw = Number(e.currentTarget?.naturalWidth || 0);
@@ -972,3 +1003,5 @@ export default function CanvasCardNode({ id, data, selected }) {
     </div>
   );
 }
+
+export default React.memo(CanvasCardNode);

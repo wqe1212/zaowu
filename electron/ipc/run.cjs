@@ -3,6 +3,7 @@
  * 主进程 IPC 通道域：run（单次工作流运行 U201/U202/CV13/CV38 与批量出片队列 U401）
  */
 const batchRunner = require('../services/batch-runner.cjs');
+const sopHistory = require('../services/sop-history.cjs');
 const { redactForCollab, mergeCollabReviewedOutput } = require('../../shared/collab-sync-engine.cjs');
 
 function registerRunIpc(ctx) {
@@ -61,6 +62,7 @@ function registerRunIpc(ctx) {
   function startManagedWorkflowRun({
     runId,
     sop,
+    sopPath = '',
     inputs = {},
     startFromNodeId = '',
     initialContext = {},
@@ -94,6 +96,12 @@ function registerRunIpc(ctx) {
     const resolvedProjectId = projectId
       || (sessionId ? projectStore.findProjectBySession(getProjectsDir(), sessionId)?.id : '')
       || projectStore.UNGROUPED_PROJECT_ID;
+    const activeProj = (typeof projectStore?.getProject === "function" && typeof getProjectsDir === "function") ? projectStore.getProject(getProjectsDir(), resolvedProjectId) : null;
+    const effectiveInputs = {
+      ...(activeProj?.audioMode ? { audioMode: activeProj.audioMode } : {}),
+      ...(Array.isArray(activeProj?.voiceCast) && activeProj.voiceCast.length > 0 ? { voiceCast: activeProj.voiceCast } : {}),
+      ...(inputs && typeof inputs === 'object' ? inputs : {}),
+    };
     const finalRunId = runId || `run_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
 
     // U202 产物目录统一命名：<outputBaseDir>/session-<safeSessionId>/<safeRunId>
@@ -103,7 +111,9 @@ function registerRunIpc(ctx) {
       : outputPaths.resolveOutputDir({ baseDir: outputBaseDir, sessionId, runId: finalRunId });
     fs.mkdirSync(resolvedProjectOutDir, { recursive: true });
     if (allowMediaRoot) allowMediaRoot(resolvedProjectOutDir);
-    if (allowMediaPathsFromObject) allowMediaPathsFromObject(inputs);
+    if (allowMediaPathsFromObject) allowMediaPathsFromObject(effectiveInputs);
+    const latestSopVersion = sopPath ? sopHistory.getLatestVersion(sopPath) : 0;
+    const reviewLogPath = latestSopVersion ? sopHistory.getReviewLogPath(sopPath, latestSopVersion) : '';
 
     const trackedStates = {};
     const targetSet = new Set(targetNodeIds);
@@ -123,7 +133,7 @@ function registerRunIpc(ctx) {
       projectId: resolvedProjectId,
       sessionId,
       sop,
-      inputs: inputs || {},
+      inputs: effectiveInputs,
       totalSteps: sop.nodes.length,
       targetNodeIds,
       initialContext: startFromNodeId ? initialContext : null,
@@ -148,7 +158,7 @@ function registerRunIpc(ctx) {
       sessionId,
       projectId: resolvedProjectId,
       sop,
-      inputs: inputs || {},
+      inputs: effectiveInputs,
       startFromNodeId: startFromNodeId || '',
       singleNodeOnly: Boolean(singleNodeOnly),
       initialContext: mergedInitialContext,
@@ -163,6 +173,8 @@ function registerRunIpc(ctx) {
       captureAnimationFrames,
       captureAppScreenshot: makeAppScreenshotCapturer(),
       feishuConfig: getFeishuConfig(),
+      reviewLogPath,
+      sopVersion: latestSopVersion || 1,
       forceLocalNodeIds: Array.isArray(forceLocalNodeIds) ? forceLocalNodeIds : [],
       skipNodeIds: Array.isArray(skipNodeIds) ? skipNodeIds : [],
       skipFailedNode: Boolean(skipFailedNode),

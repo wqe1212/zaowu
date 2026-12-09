@@ -1,18 +1,55 @@
 'use strict';
 /**
- * 真实中文语音合成引擎（M3）：
- * 1. 若模型中心配置了外部 TTS 模型（非内置默认值），优先调用 /v1/audio/speech；
- * 2. 默认直接通过 Windows 原生 System.Speech 合成清晰 WAV 中文语音（100% 离线可用，零外部依赖）；
+ * 中文语音合成引擎（模块一 BYOK TTS）：
+ * 1. 用户显式配置的 TTS 服务商优先：openai_tts / fish_audio / minimax_tts / edge_tts_free；
+ * 2. 显式配置远端 TTS 且调用失败时必须抛出明确中文错误（provider / HTTP 状态 / 原因 / retryable），
+ *    绝不静默退回 Windows SAPI 或 FFmpeg 蜂鸣；只有显式选择 edge_tts_free / windows-tts-native 才允许对应兜底；
  * 3. 无对白镜头利用 FFmpeg 生成严格对齐时长的静音音轨，保障拼接声画完全同步。
  */
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
-const { execFile, execFileSync } = require('child_process');
+const { execFile, execFileSync } = require('child_process'); // execFileSync 仅保留给 legacy 同步 probe 导出
 const { normalizeShot } = require('../../shared/shot-normalizer.cjs');
+
+function execFileAsync(file, args, options = {}) {
+  return new Promise((resolve, reject) => {
+    execFile(file, args, options, (err, stdout, stderr) => {
+      if (err) {
+        err.stderr = stderr;
+        reject(err);
+        return;
+      }
+      resolve(stdout);
+    });
+  });
+}
+const {
+  applyVoiceCastToShots,
+  resolveVoiceForShot,
+  normalizeVoiceCast,
+  normalizeSpeechSpeed,
+  speedToEdgeRate,
+} = require('../../shared/voice-cast.cjs');
 
 const EDGE_TTS_TOKEN = '6A5AA1D4EAFF4E9FB37E23D68491D6F4';
 const EDGE_TTS_CHROMIUM_VER = '130.0.2849.68';
+const DEFAULT_EDGE_VOICE = 'zh-CN-YunxiNeural';
+
+const TTS_PROTOCOLS = Object.freeze({
+  OPENAI: 'openai_tts',
+  FISH: 'fish_audio',
+  MINIMAX: 'minimax_tts',
+  EDGE_FREE: 'edge_tts_free',
+});
+
+const TTS_PROTOCOL_LABELS = Object.freeze({
+  openai_tts: 'OpenAI 兼容 TTS',
+  fish_audio: 'Fish Audio',
+  minimax_tts: 'MiniMax Speech',
+  edge_tts_free: 'Edge TTS 免费通道',
+  windows_tts_native: 'Windows 本机语音',
+});
 
 function createAbortError(message = '用户已取消语音合成任务。') {
   const err = new Error(message);
@@ -73,12 +110,486 @@ function escapeXml(str) {
     .replace(/"/g, '&quot;');
 }
 
+function truncateText(value, max = 180) {
+  const s = String(value || '').replace(/\s+/g, ' ').trim();
+  return s.length > max ? `${s.slice(0, max)}…` : s;
+}
+
+function redactSecretText(value, apiKey = '') {
+  let out = String(value || '');
+  const key = String(apiKey || '').trim();
+  if (key.length >= 4) out = out.split(key).join('••••');
+  return out;
+}
+
+/** 带 retryable / HTTP 状态 / provider 语义的统一 TTS 错误（不包含任何密钥）。 */
+function createTtsProviderError({
+  providerName = '',
+  providerId = '',
+  protocol = '',
+  status = 0,
+  reason = '',
+  retryable = false,
+  apiKey = '',
+} = {}) {
+  const label = String(providerName || '').trim() || TTS_PROTOCOL_LABELS[protocol] || protocol || '自配 TTS 服务商';
+  const statusText = Number(status) > 0 ? `HTTP ${Number(status)}` : '网络/连接异常';
+  const cleanReason = truncateText(redactSecretText(reason, apiKey), 220) || '服务商未返回具体原因';
+  const retryText = retryable
+    ? '可重试（retryable=true）：请检查网络后点击重试，或切换备选 TTS 服务商。'
+    : '暂不可重试（retryable=false）：请检查服务商地址、密钥与音色配置后再试。';
+  const err = new Error(`TTS 服务商「${label}」调用失败（${statusText}）：${cleanReason}。${retryText}`);
+  err.name = 'TtsProviderError';
+  err.code = 'TTS_PROVIDER_ERROR';
+  err.providerId = String(providerId || '');
+  err.providerName = label;
+  err.protocol = String(protocol || '');
+  err.status = Number(status) || 0;
+  err.retryable = Boolean(retryable);
+  return err;
+}
+
+function isRetryableHttpStatus(status) {
+  const code = Number(status) || 0;
+  return code === 408 || code === 409 || code === 425 || code === 429 || code >= 500;
+}
+
+function extractErrorReasonFromJson(json) {
+  if (!json || typeof json !== 'object') return '';
+  const candidates = [
+    json.error?.message,
+    json.error?.msg,
+    typeof json.error === 'string' ? json.error : '',
+    json.message,
+    json.msg,
+    json.detail,
+    json.base_resp?.status_msg,
+    json.base_resp?.status_message,
+    json.data?.message,
+    json.data?.msg,
+  ];
+  for (const c of candidates) {
+    const s = String(c || '').trim();
+    if (s) return s;
+  }
+  return '';
+}
+
+async function readErrorReason(res, apiKey = '') {
+  let raw = '';
+  try {
+    if (res && typeof res.text === 'function') raw = await res.text();
+  } catch {}
+  if (!raw) {
+    try {
+      if (res && typeof res.arrayBuffer === 'function') {
+        raw = Buffer.from(await res.arrayBuffer()).toString('utf8');
+      }
+    } catch {}
+  }
+  raw = String(raw || '').trim();
+  if (!raw) return String(res?.statusText || '').trim();
+  try {
+    const parsed = JSON.parse(raw);
+    const reason = extractErrorReasonFromJson(parsed);
+    if (reason) return reason;
+  } catch {}
+  return redactSecretText(raw.slice(0, 300), apiKey);
+}
+
+function parseCustomHeaders(raw) {
+  if (!raw) return {};
+  if (typeof raw === 'object' && !Array.isArray(raw)) {
+    const out = {};
+    for (const [k, v] of Object.entries(raw)) {
+      if (k && v !== undefined && v !== null) out[String(k)] = String(v);
+    }
+    return out;
+  }
+  try {
+    const parsed = JSON.parse(String(raw));
+    return parseCustomHeaders(parsed);
+  } catch {
+    return {};
+  }
+}
+
+async function ensureParentDir(filePath) {
+  await fs.promises.mkdir(path.dirname(filePath), { recursive: true });
+}
+
+async function readAudioBuffer(res) {
+  if (!res || typeof res.arrayBuffer !== 'function') {
+    throw new Error('TTS 服务商响应缺少可读取的音频数据');
+  }
+  return Buffer.from(await res.arrayBuffer());
+}
+
+function assertAudioBuffer(buf, { providerName = '', protocol = '', apiKey = '' } = {}) {
+  if (!buf || buf.length < 64) {
+    throw createTtsProviderError({
+      providerName,
+      protocol,
+      status: 200,
+      reason: '服务商返回的音频为空或长度异常',
+      retryable: true,
+      apiKey,
+    });
+  }
+  return buf;
+}
+
+function buildOpenAiEndpoint(baseUrl = '') {
+  const clean = String(baseUrl || '').trim().replace(/\/+$/, '');
+  if (!clean) return '';
+  if (/\/audio\/speech$/i.test(clean)) return clean;
+  if (/\/v\d+(alpha\d*|beta\d*)?$/i.test(clean)) return `${clean}/audio/speech`;
+  return `${clean}/v1/audio/speech`;
+}
+
+function buildFishEndpoint(baseUrl = '') {
+  const raw = String(baseUrl || '').trim().replace(/\/+$/, '') || 'https://api.fish.audio';
+  if (/\/v1\/tts$/i.test(raw)) return raw;
+  if (/\/v1$/i.test(raw)) return `${raw}/tts`;
+  return `${raw}/v1/tts`;
+}
+
+function buildMinimaxEndpoint({ endpoint = '', baseUrl = '' } = {}) {
+  const direct = String(endpoint || '').trim();
+  if (direct) return direct;
+  const clean = String(baseUrl || '').trim().replace(/\/+$/, '');
+  if (!clean) return '';
+  if (/t2a[_/]?v2/i.test(clean)) return clean;
+  return `${clean}/v1/t2a_v2`;
+}
+
+function decodeAudioPayload(payload) {
+  if (Buffer.isBuffer(payload)) return payload;
+  let raw = String(payload || '').trim();
+  if (!raw) return Buffer.alloc(0);
+  const dataUrl = /^data:audio\/[^;]+;base64,(.+)$/i.exec(raw);
+  if (dataUrl) raw = dataUrl[1];
+  if (/^[0-9a-f]+$/i.test(raw) && raw.length % 2 === 0) {
+    try { return Buffer.from(raw, 'hex'); } catch {}
+  }
+  try { return Buffer.from(raw, 'base64'); } catch {}
+  return Buffer.alloc(0);
+}
+
+function createFetchSignal(abortSignal) {
+  return combineAbortSignal(30000, abortSignal);
+}
+
+async function fetchOrThrow(fetchImpl, url, options, meta) {
+  try {
+    return await fetchImpl(url, options);
+  } catch (err) {
+    if (meta?.abortSignal?.aborted) throw createAbortError();
+    if (isAbortError(err, null)) {
+      throw createTtsProviderError({
+        ...meta,
+        status: 0,
+        reason: '请求超时或连接被中断',
+        retryable: true,
+      });
+    }
+    const causeCode = String(err?.cause?.code || err?.code || '').trim();
+    const reason = causeCode === 'ECONNREFUSED'
+      ? '无法连接到 TTS 服务商，请检查 Base URL 是否正确'
+      : `网络连接失败${causeCode ? `（${causeCode}）` : ''}`;
+    const wrapped = createTtsProviderError({
+      ...meta,
+      status: 0,
+      reason,
+      retryable: true,
+    });
+    wrapped.cause = err;
+    throw wrapped;
+  }
+}
+
+async function ensureHttpOk(res, meta) {
+  if (res && res.ok) return;
+  const status = Number(res?.status) || 0;
+  const reason = await readErrorReason(res, meta?.apiKey);
+  throw createTtsProviderError({
+    ...meta,
+    status,
+    reason: reason || (status >= 500 ? '服务商内部错误' : '服务商拒绝了本次语音合成请求'),
+    retryable: isRetryableHttpStatus(status),
+  });
+}
+
 /**
- * 轻量化 Microsoft Edge TTS (`edge-tts-free`) 原生 WebSocket 客户端（零外部 NPM 依赖，使用 Node 24 内置 WebSocket）。
+ * OpenAI 兼容 /v1/audio/speech：model/input/voice/speed/response_format 全量透传，voice 不再写死 alloy。
+ */
+async function callOpenAiTts({
+  baseUrl,
+  apiKey = '',
+  model = '',
+  text,
+  voice = '',
+  speed = 1,
+  responseFormat = 'mp3',
+  outMp3Path,
+  customHeaders = '',
+  abortSignal = null,
+  signal = null,
+  fetchImpl = globalThis.fetch,
+}) {
+  const effSignal = abortSignal || signal || null;
+  if (effSignal?.aborted) throw createAbortError();
+  const endpoint = buildOpenAiEndpoint(baseUrl);
+  if (!endpoint) {
+    throw createTtsProviderError({
+      providerName: 'OpenAI 兼容 TTS',
+      protocol: TTS_PROTOCOLS.OPENAI,
+      status: 0,
+      reason: '尚未配置 TTS Base URL',
+      retryable: false,
+      apiKey,
+    });
+  }
+  const cleanText = String(text || '').trim();
+  if (!cleanText) throw new Error('待合成语音文本为空');
+
+  const headers = {
+    'Content-Type': 'application/json',
+    ...parseCustomHeaders(customHeaders),
+  };
+  if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
+  const payload = {
+    model: String(model || 'tts-1').trim(),
+    input: cleanText,
+    voice: String(voice || '').trim() || 'alloy',
+    speed: Math.min(4, Math.max(0.25, Number(speed) || 1)),
+    response_format: String(responseFormat || 'mp3').trim() || 'mp3',
+  };
+  const meta = {
+    providerName: 'OpenAI 兼容 TTS',
+    protocol: TTS_PROTOCOLS.OPENAI,
+    apiKey,
+    abortSignal: effSignal,
+  };
+  const res = await fetchOrThrow(fetchImpl, endpoint, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify(payload),
+    signal: createFetchSignal(effSignal),
+  }, meta);
+  if (effSignal?.aborted) throw createAbortError();
+  await ensureHttpOk(res, meta);
+  const buf = assertAudioBuffer(await readAudioBuffer(res), meta);
+  await ensureParentDir(outMp3Path);
+  await fs.promises.writeFile(outMp3Path, buf);
+  return outMp3Path;
+}
+
+/** 兼容旧调用签名：内部统一走 openai_tts，默认音色仍可显式传入。 */
+async function callRemoteTts({
+  baseUrl,
+  apiKey,
+  model,
+  text,
+  voice = '',
+  speed = 1,
+  outMp3Path,
+  abortSignal = null,
+  signal = null,
+  fetchImpl = globalThis.fetch,
+}) {
+  return callOpenAiTts({
+    baseUrl,
+    apiKey,
+    model,
+    text,
+    voice,
+    speed,
+    outMp3Path,
+    abortSignal,
+    signal,
+    fetchImpl,
+  });
+}
+
+/**
+ * Fish Audio 原生协议：POST {baseUrl}/v1/tts，Authorization Bearer + model header，
+ * body { text, reference_id, format:'mp3', latency:'balanced', prosody:{ speed } }。
+ */
+async function callFishAudioTts({
+  baseUrl,
+  apiKey = '',
+  model = '',
+  text,
+  voice = '',
+  speed = 1,
+  outMp3Path,
+  customHeaders = '',
+  abortSignal = null,
+  signal = null,
+  fetchImpl = globalThis.fetch,
+}) {
+  const effSignal = abortSignal || signal || null;
+  if (effSignal?.aborted) throw createAbortError();
+  const endpoint = buildFishEndpoint(baseUrl);
+  const cleanText = String(text || '').trim();
+  if (!cleanText) throw new Error('待合成语音文本为空');
+  const cleanVoice = String(voice || '').trim();
+  const headers = {
+    'Content-Type': 'application/json',
+    model: String(model || 's3-pro-free').trim() || 's3-pro-free',
+    ...parseCustomHeaders(customHeaders),
+  };
+  if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
+  const body = {
+    text: cleanText,
+    format: 'mp3',
+    latency: 'balanced',
+    prosody: { speed: normalizeSpeechSpeed(speed, 1) },
+  };
+  if (cleanVoice) body.reference_id = cleanVoice;
+  const meta = {
+    providerName: 'Fish Audio',
+    protocol: TTS_PROTOCOLS.FISH,
+    apiKey,
+    abortSignal: effSignal,
+  };
+  const res = await fetchOrThrow(fetchImpl, endpoint, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify(body),
+    signal: createFetchSignal(effSignal),
+  }, meta);
+  if (effSignal?.aborted) throw createAbortError();
+  await ensureHttpOk(res, meta);
+  const buf = assertAudioBuffer(await readAudioBuffer(res), meta);
+  await ensureParentDir(outMp3Path);
+  await fs.promises.writeFile(outMp3Path, buf);
+  return outMp3Path;
+}
+
+/**
+ * MiniMax Speech 兼容协议：endpoint 可配置，支持 voice_id / speed / emotion。
+ * 既兼容直接返回 MP3 二进制的代理，也兼容官方 { data: { audio: <hex> } } JSON。
+ */
+async function callMinimaxTts({
+  endpoint = '',
+  baseUrl = '',
+  apiKey = '',
+  model = '',
+  text,
+  voice = '',
+  speed = 1,
+  emotion = '',
+  outMp3Path,
+  customHeaders = '',
+  abortSignal = null,
+  signal = null,
+  fetchImpl = globalThis.fetch,
+}) {
+  const effSignal = abortSignal || signal || null;
+  if (effSignal?.aborted) throw createAbortError();
+  const target = buildMinimaxEndpoint({ endpoint, baseUrl });
+  if (!target) {
+    throw createTtsProviderError({
+      providerName: 'MiniMax Speech',
+      protocol: TTS_PROTOCOLS.MINIMAX,
+      status: 0,
+      reason: '尚未配置 MiniMax TTS endpoint（ttsEndpoint 或 baseUrl 至少填写一项）',
+      retryable: false,
+      apiKey,
+    });
+  }
+  const cleanText = String(text || '').trim();
+  if (!cleanText) throw new Error('待合成语音文本为空');
+  const cleanVoice = String(voice || '').trim();
+  if (!cleanVoice) {
+    throw createTtsProviderError({
+      providerName: 'MiniMax Speech',
+      protocol: TTS_PROTOCOLS.MINIMAX,
+      status: 0,
+      reason: '尚未配置 voice_id 音色 ID',
+      retryable: false,
+      apiKey,
+    });
+  }
+  const headers = {
+    'Content-Type': 'application/json',
+    ...parseCustomHeaders(customHeaders),
+  };
+  if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
+  const voiceSetting = {
+    voice_id: cleanVoice,
+    speed: normalizeSpeechSpeed(speed, 1),
+    vol: 1,
+    pitch: 0,
+  };
+  if (String(emotion || '').trim()) voiceSetting.emotion = String(emotion).trim();
+  const payload = {
+    model: String(model || 'speech-02-hd').trim() || 'speech-02-hd',
+    text: cleanText,
+    stream: false,
+    voice_setting: voiceSetting,
+    audio_setting: {
+      sample_rate: 32000,
+      bitrate: 128000,
+      format: 'mp3',
+      channel: 1,
+    },
+  };
+  const meta = {
+    providerName: 'MiniMax Speech',
+    protocol: TTS_PROTOCOLS.MINIMAX,
+    apiKey,
+    abortSignal: effSignal,
+  };
+  const res = await fetchOrThrow(fetchImpl, target, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify(payload),
+    signal: createFetchSignal(effSignal),
+  }, meta);
+  if (effSignal?.aborted) throw createAbortError();
+  await ensureHttpOk(res, meta);
+  const raw = await readAudioBuffer(res);
+  const trimmedText = raw.toString('utf8').trimStart();
+  const looksJson = trimmedText.startsWith('{');
+  let audioBuf = raw;
+  if (looksJson) {
+    let parsed = null;
+    try { parsed = JSON.parse(trimmedText); } catch {}
+    if (!parsed) {
+      throw createTtsProviderError({
+        ...meta,
+        status: 200,
+        reason: '服务商返回了无法解析的 JSON 响应',
+        retryable: true,
+      });
+    }
+    const statusCode = Number(parsed.base_resp?.status_code ?? parsed.status_code ?? 0);
+    if (statusCode !== 0) {
+      throw createTtsProviderError({
+        ...meta,
+        status: 200,
+        reason: parsed.base_resp?.status_msg || parsed.status_msg || `服务商业务状态码 ${statusCode}`,
+        retryable: false,
+      });
+    }
+    const audioPayload = parsed.data?.audio ?? parsed.audio ?? parsed.data?.audio_file ?? parsed.data?.audio_base64;
+    audioBuf = decodeAudioPayload(audioPayload);
+  }
+  const buf = assertAudioBuffer(audioBuf, meta);
+  await ensureParentDir(outMp3Path);
+  await fs.promises.writeFile(outMp3Path, buf);
+  return outMp3Path;
+}
+
+/**
+ * 轻量化 Microsoft Edge TTS (`edge-tts-free`) 原生 WebSocket 客户端（零外部 NPM 依赖，使用 Node 内置 WebSocket）。
  */
 function callEdgeTtsFree({
   text,
-  voice = 'zh-CN-XiaoxiaoNeural',
+  voice = DEFAULT_EDGE_VOICE,
   rate = '+0%',
   outMp3Path,
   timeoutMs = 20000,
@@ -170,15 +681,22 @@ function callEdgeTtsFree({
           clearTimeout(timer);
           detachAbort();
           if (settled) return;
-          settled = true;
-          try { ws.close(); } catch {}
           if (chunks.length === 0) {
-            reject(new Error('Edge TTS 未返回有效音频分片'));
+            fail(new Error('Edge TTS 未返回有效音频分片'));
             return;
           }
-          fs.mkdirSync(path.dirname(outMp3Path), { recursive: true });
-          fs.writeFileSync(outMp3Path, Buffer.concat(chunks));
-          resolve(outMp3Path);
+          settled = true;
+          try { ws.close(); } catch {}
+          const audioBuf = Buffer.concat(chunks);
+          void (async () => {
+            try {
+              await ensureParentDir(outMp3Path);
+              await fs.promises.writeFile(outMp3Path, audioBuf);
+              resolve(outMp3Path);
+            } catch (err) {
+              reject(err);
+            }
+          })();
         }
         return;
       }
@@ -204,10 +722,11 @@ function callEdgeTtsFree({
   });
 }
 
+// [legacy-sync] 同步兼容导出；synthesizeShotAudio 主路径已全部改用 probeAudioDurationAsync
 function probeAudioDuration(ffprobePath, audioPath) {
-  if (!ffprobePath || !fs.existsSync(audioPath)) return 0;
+  if (!ffprobePath || !audioPath || !fs.existsSync(audioPath)) return 0;
   try {
-    const out = execFileSync(
+    const out = execFileSync( // [legacy-sync]
       ffprobePath,
       ['-v', 'error', '-show_entries', 'format=duration', '-of', 'default=noprint_wrappers=1:nokey=1', audioPath],
       { encoding: 'utf8', timeout: 5000 },
@@ -219,41 +738,64 @@ function probeAudioDuration(ffprobePath, audioPath) {
   }
 }
 
-function generateSilentWav(ffmpegPath, outPath, durationSec = 3, abortSignal = null) {
+/** 异步 ffprobe 时长，避免主进程热路径同步阻塞；失败时安全返回 0。 */
+function probeAudioDurationAsync(ffprobePath, audioPath) {
+  return new Promise((resolve) => {
+    if (!ffprobePath || !audioPath || !fs.existsSync(audioPath)) {
+      resolve(0);
+      return;
+    }
+    execFile(
+      ffprobePath,
+      ['-v', 'error', '-show_entries', 'format=duration', '-of', 'default=noprint_wrappers=1:nokey=1', audioPath],
+      { encoding: 'utf8', timeout: 5000, windowsHide: true },
+      (err, stdout) => {
+        if (err) {
+          resolve(0);
+          return;
+        }
+        const val = Number.parseFloat(String(stdout || '').trim());
+        resolve(Number.isFinite(val) ? val : 0);
+      },
+    );
+  });
+}
+
+async function generateSilentWav(ffmpegPath, outPath, durationSec = 3, abortSignal = null) {
   if (abortSignal?.aborted) throw createAbortError();
-  fs.mkdirSync(path.dirname(outPath), { recursive: true });
+  await ensureParentDir(outPath);
   if (ffmpegPath) {
-    execFileSync(
+    await execFileAsync(
       ffmpegPath,
       ['-y', '-f', 'lavfi', '-i', 'anullsrc=r=24000:cl=mono', '-t', String(Math.max(0.5, durationSec)), '-c:a', 'pcm_s16le', outPath],
-      { timeout: 15000, stdio: 'ignore' },
+      { timeout: 15000, stdio: 'ignore', windowsHide: true },
     );
     return { ok: true, audioPath: outPath, durationSec, engineUsed: 'silent' };
   }
   throw new Error('缺少 FFmpeg，无法生成空镜静音轨。');
 }
 
-function generateAudibleSynthTrack(ffmpegPath, outPath, durationSec = 4, index = 0, abortSignal = null) {
+async function generateAudibleSynthTrack(ffmpegPath, outPath, durationSec = 4, index = 0, abortSignal = null) {
   if (abortSignal?.aborted) throw createAbortError();
-  fs.mkdirSync(path.dirname(outPath), { recursive: true });
+  await ensureParentDir(outPath);
   const dur = Math.max(1.5, Number(durationSec) || 4);
   if (!ffmpegPath) throw new Error('缺少 FFmpeg，无法合成兜底音轨。');
   const chordRoots = [220, 246.94, 261.63, 293.66];
   const root = chordRoots[index % chordRoots.length];
   const expr = `0.09*sin(2*PI*${root}*t)*(0.5+0.5*sin(2*PI*1.25*t))+0.05*sin(2*PI*${(root * 1.5).toFixed(2)}*t)+0.03*sin(2*PI*${(root * 2).toFixed(2)}*t)*exp(-3*mod(t,0.8))`;
-  execFileSync(
+  await execFileAsync(
     ffmpegPath,
     ['-y', '-f', 'lavfi', '-i', `aevalsrc=${expr}:s=24000:d=${dur.toFixed(2)}`, '-af', `afade=t=in:ss=0:d=0.08,afade=t=out:st=${Math.max(0.1, dur - 0.15).toFixed(2)}:d=0.15`, '-c:a', 'pcm_s16le', outPath],
-    { timeout: 15000, stdio: 'ignore' },
+    { timeout: 15000, stdio: 'ignore', windowsHide: true },
   );
   return { ok: true, audioPath: outPath, durationSec: dur, engineUsed: 'ffmpeg-synth-pulse' };
 }
 
-function speakWithWindowsSapi(text, outWavPath, abortSignal = null) {
+async function speakWithWindowsSapi(text, outWavPath, abortSignal = null) {
   if (abortSignal?.aborted) {
-    return Promise.reject(createAbortError());
+    throw createAbortError();
   }
-  fs.mkdirSync(path.dirname(outWavPath), { recursive: true });
+  await ensureParentDir(outWavPath);
   const psScript = [
     '$ErrorActionPreference = "Stop"',
     'Add-Type -AssemblyName System.Speech',
@@ -304,26 +846,111 @@ function speakWithWindowsSapi(text, outWavPath, abortSignal = null) {
   });
 }
 
-async function callRemoteTts({ baseUrl, apiKey, model, text, outMp3Path, abortSignal = null, signal = null, fetchImpl = globalThis.fetch }) {
-  const effSignal = abortSignal || signal || null;
-  if (effSignal?.aborted) throw createAbortError();
-  const clean = String(baseUrl || '').trim().replace(/\/+$/, '');
-  const endpoint = /\/v\d+(alpha\d*|beta\d*)?$/i.test(clean) ? `${clean}/audio/speech` : `${clean}/v1/audio/speech`;
-  const headers = { 'Content-Type': 'application/json' };
-  if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
+function hasOwn(obj, key) {
+  return Boolean(obj && Object.prototype.hasOwnProperty.call(obj, key));
+}
 
-  const res = await fetchImpl(endpoint, {
-    method: 'POST',
-    headers,
-    body: JSON.stringify({ model, input: text, voice: 'alloy', response_format: 'mp3' }),
-    signal: combineAbortSignal(30000, effSignal),
-  });
-  if (effSignal?.aborted) throw createAbortError();
-  if (!res.ok) throw new Error(`远端 TTS 请求失败（HTTP ${res.status}）`);
-  const buf = Buffer.from(await res.arrayBuffer());
-  fs.mkdirSync(path.dirname(outMp3Path), { recursive: true });
-  fs.writeFileSync(outMp3Path, buf);
-  return outMp3Path;
+function resolveTtsRuntimeSettings(providerConfig = {}) {
+  const cfg = providerConfig && typeof providerConfig === 'object' ? providerConfig : {};
+  const hasTtsRuntimeShape = hasOwn(cfg, 'ttsBaseUrl')
+    || hasOwn(cfg, 'ttsProtocol')
+    || hasOwn(cfg, 'ttsProviderId')
+    || hasOwn(cfg, 'ttsApiKey');
+  const explicitModel = String(cfg.ttsModel || cfg.ttsModelId || '').trim();
+  const hasLegacyTtsModel = Boolean(
+    explicitModel
+    && explicitModel !== 'edge-tts-free'
+    && explicitModel !== 'edge_tts_free'
+    && explicitModel !== 'windows-tts-native'
+    && explicitModel !== 'windows_tts_native',
+  );
+  // 只有显式 TTS 运行时（ttsBaseUrl/ttsProtocol/ttsProviderId/ttsApiKey）或显式 ttsModel 才启用远程 TTS。
+  // 绝不能把 LLM 的 baseUrl/apiKey 误当成 TTS 服务商，否则普通对话会被 TTS 400 拖垮。
+  const baseUrl = String((hasTtsRuntimeShape ? (cfg.ttsBaseUrl || cfg.baseUrl) : (hasLegacyTtsModel ? cfg.baseUrl : '')) || '').trim();
+  const apiKey = String((hasTtsRuntimeShape ? (cfg.ttsApiKey || cfg.apiKey) : (hasLegacyTtsModel ? cfg.apiKey : '')) || '').trim();
+  const customHeaders = hasTtsRuntimeShape
+    ? (cfg.ttsCustomHeaders !== undefined ? cfg.ttsCustomHeaders : cfg.customHeaders)
+    : (hasLegacyTtsModel ? cfg.customHeaders : '');
+  const model = explicitModel;
+  return {
+    cfg,
+    hasTtsRuntimeShape,
+    baseUrl,
+    apiKey,
+    customHeaders,
+    model,
+    ttsVoiceId: String(cfg.ttsVoiceId || '').trim(),
+    defaultVoiceId: String(cfg.ttsDefaultVoiceId || cfg.defaultVoiceId || '').trim(),
+    legacyVoice: String(cfg.voice || '').trim(),
+    ttsEndpoint: String(cfg.ttsEndpoint || '').trim(),
+    ttsSpeed: cfg.ttsSpeed !== undefined ? cfg.ttsSpeed : cfg.speed,
+    ttsEmotion: String(cfg.ttsEmotion || cfg.emotion || '').trim(),
+    responseFormat: String(cfg.ttsResponseFormat || cfg.responseFormat || 'mp3').trim() || 'mp3',
+    providerId: String(hasTtsRuntimeShape ? (cfg.ttsProviderId || '') : (cfg.providerId || '')).trim(),
+    providerName: String(cfg.ttsProviderName || '').trim()
+      || (hasTtsRuntimeShape ? '' : String(cfg.providerName || '').trim()),
+  };
+}
+
+function resolveProtocol(settings) {
+  const model = String(settings.model || '').trim().toLowerCase();
+  if (model === 'windows-tts-native' || model === 'windows_tts_native') return 'windows_tts_native';
+  const explicit = String(settings.cfg.ttsProtocol || '').trim().toLowerCase();
+  if (Object.values(TTS_PROTOCOLS).includes(explicit)) return explicit;
+  if (model === 'edge-tts-free' || model === 'edge_tts_free') return TTS_PROTOCOLS.EDGE_FREE;
+  if (settings.baseUrl) return TTS_PROTOCOLS.OPENAI;
+  return TTS_PROTOCOLS.EDGE_FREE;
+}
+
+function firstNonEmpty(...values) {
+  for (const v of values) {
+    const s = String(v || '').trim();
+    if (s) return s;
+  }
+  return '';
+}
+
+function resolveShotSpeed(shot, settings, fallback = 1) {
+  const candidates = [
+    shot?.voiceCastSpeed,
+    typeof shot?.speed === 'number' ? shot.speed : undefined,
+    typeof shot?.speechSpeed === 'number' ? shot.speechSpeed : undefined,
+    settings.ttsSpeed,
+  ];
+  for (const c of candidates) {
+    if (c === undefined || c === null || c === '') continue;
+    const n = Number(c);
+    if (Number.isFinite(n)) return normalizeSpeechSpeed(n, fallback);
+  }
+  return normalizeSpeechSpeed(fallback, 1);
+}
+
+function looksLikeEdgeVoice(value) {
+  const s = String(value || '').trim();
+  if (!s) return false;
+  return /Neural$/i.test(s) || /^[a-z]{2,3}-[A-Z]{2,3}-[A-Za-z0-9]+$/i.test(s);
+}
+
+function resolveEdgeVoice(shot, settings) {
+  const candidates = [
+    shot?.voice,
+    settings.ttsVoiceId,
+    settings.defaultVoiceId,
+    settings.legacyVoice,
+  ];
+  for (const c of candidates) {
+    if (looksLikeEdgeVoice(c)) return String(c).trim();
+  }
+  return DEFAULT_EDGE_VOICE;
+}
+
+async function statSize(filePath) {
+  try {
+    const st = await fs.promises.stat(filePath);
+    return st && st.isFile() ? st.size : 0;
+  } catch {
+    return 0;
+  }
 }
 
 async function synthesizeShotAudio({
@@ -336,6 +963,8 @@ async function synthesizeShotAudio({
   abortSignal = null,
   signal = null,
   fetchImpl = globalThis.fetch,
+  edgeTtsImpl = callEdgeTtsFree,
+  sapiImpl = speakWithWindowsSapi,
 }) {
   const effSignal = abortSignal || signal || null;
   if (effSignal?.aborted) throw createAbortError();
@@ -347,76 +976,196 @@ async function synthesizeShotAudio({
 
   if (!text) {
     const silentPath = path.join(outDir, `audio-${no}.wav`);
-    return generateSilentWav(ffmpegPath, silentPath, baseDur, effSignal);
+    return await generateSilentWav(ffmpegPath, silentPath, baseDur, effSignal);
   }
 
-  const ttsModel = String(providerConfig.ttsModel || 'edge-tts-free').trim();
-  const wantEdgeFree = ttsModel === 'edge-tts-free';
+  const settings = resolveTtsRuntimeSettings(providerConfig);
+  const protocol = resolveProtocol(settings);
+  const protocolLabel = TTS_PROTOCOL_LABELS[protocol] || protocol;
+  const providerName = settings.providerName || protocolLabel;
+  const speed = resolveShotSpeed(normShot, settings, 1);
+  const emotion = firstNonEmpty(normShot.emotion, normShot.voiceEmotion, settings.ttsEmotion);
+  const providerVoice = firstNonEmpty(settings.ttsVoiceId, settings.defaultVoiceId, settings.legacyVoice);
+  const shotVoice = firstNonEmpty(normShot.voice, normShot.voiceId);
+  const voice = shotVoice || providerVoice;
+  const commonReturn = {
+    shotNo: normShot.shotNo || index + 1,
+    text,
+    protocol,
+    providerId: settings.providerId,
+    providerName,
+    voiceId: voice,
+    speed,
+  };
 
-  if (wantEdgeFree) {
+  if (protocol === TTS_PROTOCOLS.OPENAI || protocol === TTS_PROTOCOLS.FISH || protocol === TTS_PROTOCOLS.MINIMAX) {
+    if (effSignal?.aborted) throw createAbortError();
+    const mp3Path = path.join(outDir, `audio-${no}.mp3`);
+    const commonErrorMeta = {
+      providerName,
+      providerId: settings.providerId,
+      protocol,
+      apiKey: settings.apiKey,
+    };
     try {
-      const mp3Path = path.join(outDir, `audio-${no}.mp3`);
-      await callEdgeTtsFree({
-        text,
-        voice: shot?.voice || 'zh-CN-YunxiNeural',
-        rate: shot?.speechRate || '+4%',
-        outMp3Path: mp3Path,
-        abortSignal: effSignal,
-      });
+      if (protocol === TTS_PROTOCOLS.OPENAI) {
+        const openAiVoice = voice || 'alloy';
+        await callOpenAiTts({
+          baseUrl: settings.baseUrl,
+          apiKey: settings.apiKey,
+          model: settings.model,
+          text,
+          voice: openAiVoice,
+          speed,
+          responseFormat: settings.responseFormat,
+          outMp3Path: mp3Path,
+          customHeaders: settings.customHeaders,
+          abortSignal: effSignal,
+          fetchImpl,
+        });
+      } else if (protocol === TTS_PROTOCOLS.FISH) {
+        await callFishAudioTts({
+          baseUrl: settings.baseUrl,
+          apiKey: settings.apiKey,
+          model: settings.model,
+          text,
+          voice,
+          speed,
+          outMp3Path: mp3Path,
+          customHeaders: settings.customHeaders,
+          abortSignal: effSignal,
+          fetchImpl,
+        });
+      } else {
+        await callMinimaxTts({
+          endpoint: settings.ttsEndpoint,
+          baseUrl: settings.baseUrl,
+          apiKey: settings.apiKey,
+          model: settings.model,
+          text,
+          voice,
+          speed,
+          emotion,
+          outMp3Path: mp3Path,
+          customHeaders: settings.customHeaders,
+          abortSignal: effSignal,
+          fetchImpl,
+        });
+      }
+    } catch (err) {
       if (effSignal?.aborted) throw createAbortError();
-      const dur = probeAudioDuration(ffprobePath, mp3Path) || baseDur;
-      if (fs.existsSync(mp3Path) && fs.statSync(mp3Path).size > 256) {
-        return { ok: true, shotNo: normShot.shotNo || index + 1, audioPath: mp3Path, durationSec: dur, engineUsed: 'edge-tts-free', text };
+      if (isAbortError(err, effSignal)) throw createAbortError();
+      if (err?.name === 'TtsProviderError') throw err;
+      throw createTtsProviderError({
+        ...commonErrorMeta,
+        status: 0,
+        reason: err?.message || '未知错误',
+        retryable: true,
+      });
+    }
+    if (effSignal?.aborted) throw createAbortError();
+    const size = await statSize(mp3Path);
+    if (size <= 256) {
+      throw createTtsProviderError({
+        ...commonErrorMeta,
+        status: 200,
+        reason: `返回音频文件过小（${size} 字节），请检查模型与音色配置`,
+        retryable: true,
+      });
+    }
+    const dur = (await probeAudioDurationAsync(ffprobePath, mp3Path)) || baseDur;
+    return {
+      ok: true,
+      ...commonReturn,
+      audioPath: mp3Path,
+      durationSec: dur,
+      engineUsed: settings.model || protocol,
+      fileSizeBytes: size,
+    };
+  }
+
+  if (protocol === 'windows_tts_native') {
+    if (effSignal?.aborted) throw createAbortError();
+    const wavPath = path.join(outDir, `audio-${no}.wav`);
+    try {
+      await sapiImpl(text, wavPath, effSignal);
+      if (effSignal?.aborted) throw createAbortError();
+      const size = await statSize(wavPath);
+      if (size > 512) {
+        const dur = (await probeAudioDurationAsync(ffprobePath, wavPath)) || baseDur;
+        return {
+          ok: true,
+          ...commonReturn,
+          protocol: 'windows_tts_native',
+          audioPath: wavPath,
+          durationSec: dur,
+          engineUsed: 'windows-sapi-zh',
+          fileSizeBytes: size,
+        };
       }
     } catch (err) {
       if (isAbortError(err, effSignal)) throw createAbortError();
-      // 断网或 Edge 远端拒绝时自动平滑降级到 Windows 本地中文语音
+      if (!ffmpegPath) throw err;
     }
+    if (effSignal?.aborted) throw createAbortError();
+    const synthRes = await generateAudibleSynthTrack(ffmpegPath, wavPath, baseDur, index, effSignal);
+    return {
+      ...synthRes,
+      ...commonReturn,
+      protocol: 'windows_tts_native',
+      engineUsed: 'ffmpeg-synth-pulse',
+    };
   }
 
-  const hasRemoteTts = Boolean(
-    providerConfig.baseUrl && ttsModel && ttsModel !== 'edge-tts-free' && ttsModel !== 'windows-tts-native',
-  );
-
-  if (hasRemoteTts) {
-    try {
-      if (effSignal?.aborted) throw createAbortError();
-      const mp3Path = path.join(outDir, `audio-${no}.mp3`);
-      await callRemoteTts({
-        baseUrl: providerConfig.baseUrl,
-        apiKey: providerConfig.apiKey || '',
-        model: ttsModel,
-        text,
-        outMp3Path: mp3Path,
-        abortSignal: effSignal,
-        fetchImpl,
-      });
-      if (effSignal?.aborted) throw createAbortError();
-      const dur = probeAudioDuration(ffprobePath, mp3Path) || baseDur;
-      if (fs.existsSync(mp3Path) && fs.statSync(mp3Path).size > 256) {
-        return { ok: true, shotNo: normShot.shotNo || index + 1, audioPath: mp3Path, durationSec: dur, engineUsed: ttsModel, text };
-      }
-    } catch (err) {
-      if (isAbortError(err, effSignal)) throw createAbortError();
-      // 远端失败平滑降级到 Windows 本地中文语音，绝不卡死出片
+  // 显式免费 Edge TTS 通道：仅此分支允许失败后回落本机 Windows 语音
+  if (effSignal?.aborted) throw createAbortError();
+  const mp3Path = path.join(outDir, `audio-${no}.mp3`);
+  const edgeVoice = resolveEdgeVoice(normShot, settings);
+  const edgeRate = String(normShot.speechRate || '').trim() || speedToEdgeRate(speed);
+  try {
+    await edgeTtsImpl({
+      text,
+      voice: edgeVoice,
+      rate: edgeRate,
+      outMp3Path: mp3Path,
+      abortSignal: effSignal,
+    });
+    if (effSignal?.aborted) throw createAbortError();
+    const size = await statSize(mp3Path);
+    if (size > 256) {
+      const dur = (await probeAudioDurationAsync(ffprobePath, mp3Path)) || baseDur;
+      return {
+        ok: true,
+        ...commonReturn,
+        voiceId: edgeVoice,
+        audioPath: mp3Path,
+        durationSec: dur,
+        engineUsed: 'edge-tts-free',
+        fileSizeBytes: size,
+      };
     }
+  } catch (err) {
+    if (isAbortError(err, effSignal)) throw createAbortError();
+    // 显式选择 edge_tts_free 时才允许回落 Windows 本机语音
   }
 
   if (effSignal?.aborted) throw createAbortError();
   const wavPath = path.join(outDir, `audio-${no}.wav`);
   try {
-    await speakWithWindowsSapi(text, wavPath, effSignal);
+    await sapiImpl(text, wavPath, effSignal);
     if (effSignal?.aborted) throw createAbortError();
-    const dur = probeAudioDuration(ffprobePath, wavPath) || baseDur;
-    if (fs.existsSync(wavPath) && fs.statSync(wavPath).size > 512) {
+    const size = await statSize(wavPath);
+    if (size > 512) {
+      const dur = (await probeAudioDurationAsync(ffprobePath, wavPath)) || baseDur;
       return {
         ok: true,
-        shotNo: normShot.shotNo || index + 1,
+        ...commonReturn,
+        voiceId: 'windows-sapi-zh',
         audioPath: wavPath,
         durationSec: dur,
         engineUsed: 'windows-sapi-zh',
-        ...(wantEdgeFree ? { fallbackFrom: 'edge-tts-free' } : {}),
-        text,
+        fallbackFrom: 'edge-tts-free',
+        fileSizeBytes: size,
       };
     }
   } catch (err) {
@@ -425,20 +1174,33 @@ async function synthesizeShotAudio({
   }
 
   if (effSignal?.aborted) throw createAbortError();
-  const synthRes = generateAudibleSynthTrack(ffmpegPath, wavPath, baseDur, index, effSignal);
+  const synthRes = await generateAudibleSynthTrack(ffmpegPath, wavPath, baseDur, index, effSignal);
   return {
     ...synthRes,
-    shotNo: normShot.shotNo || index + 1,
+    ...commonReturn,
+    voiceId: 'ffmpeg-synth-pulse',
     engineUsed: 'ffmpeg-synth-pulse',
-    text,
+    fallbackFrom: 'edge-tts-free',
   };
 }
 
 module.exports = {
+  TTS_PROTOCOLS,
+  TTS_PROTOCOL_LABELS,
+  createAbortError,
+  createTtsProviderError,
   probeAudioDuration,
+  probeAudioDurationAsync,
   generateSilentWav,
   generateAudibleSynthTrack,
   speakWithWindowsSapi,
   callEdgeTtsFree,
+  callOpenAiTts,
+  callRemoteTts,
+  callFishAudioTts,
+  callMinimaxTts,
+  resolveVoiceForShot,
+  applyVoiceCastToShots,
+  normalizeVoiceCast,
   synthesizeShotAudio,
 };

@@ -3,6 +3,7 @@
  * 主进程 IPC 通道域：config（配置持久化、U202 产物目录切换、U604 FFmpeg 检测与选择、文件选择白名单登记）
  */
 const fileExport = require('../services/file-export.cjs');
+const ttsEngine = require('../services/tts-engine.cjs');
 
 function registerConfigIpc(ctx) {
   const {
@@ -281,14 +282,19 @@ function registerConfigIpc(ctx) {
     };
   });
 
-  ipcMain.handle('config:saveProvider', (_event, payload = {}) => {
-    const explicitPid = String(payload.providerId || payload.id || '').trim();
+  ipcMain.handle('config:saveProvider', (_event, payload = {}) => {    const explicitPid = String(payload.providerId || payload.id || '').trim();
     configStore.saveConfigPatch(getConfigPath(), {
       provider: {
         ...(explicitPid ? { id: explicitPid } : {}),
+        ...(typeof payload.type === 'string' ? { type: payload.type } : {}),
         ...(typeof payload.name === 'string' ? { name: payload.name } : {}),
         baseUrl: typeof payload.baseUrl === 'string' ? payload.baseUrl : undefined,
         apiProtocol: typeof payload.apiProtocol === 'string' ? payload.apiProtocol : undefined,
+        ...(typeof payload.ttsProtocol === 'string' ? { ttsProtocol: payload.ttsProtocol } : {}),
+        ...(typeof payload.ttsEndpoint === 'string' ? { ttsEndpoint: payload.ttsEndpoint } : {}),
+        ...(typeof payload.ttsVoiceId === 'string' ? { ttsVoiceId: payload.ttsVoiceId } : {}),
+        ...(typeof payload.ttsModelId === 'string' ? { ttsModelId: payload.ttsModelId } : {}),
+        ...(typeof payload.ttsEmotion === 'string' ? { ttsEmotion: payload.ttsEmotion } : {}),
         customChatPath: typeof payload.customChatPath === 'string' ? payload.customChatPath : undefined,
         customHeaders: typeof payload.customHeaders === 'string' ? payload.customHeaders : undefined,
         apiKey: typeof payload.apiKey === 'string' ? payload.apiKey : undefined,
@@ -301,6 +307,51 @@ function registerConfigIpc(ctx) {
       ffmpegPath: typeof payload.ffmpegPath === 'string' ? payload.ffmpegPath : undefined,
     }, cryptoCodec);
     return getPublicAppState();
+  });
+
+  ipcMain.handle('tts:preview', async (_event, payload = {}) => {
+    const text = String(payload.text || '你好，我是造物角色音色试听。').trim();
+    if (!text) return { ok: false, error: '试听文本不能为空' };
+    const cfgPath = getConfigPath();
+    const userDataDir = app.getPath('userData');
+    const rt = configStore.resolveProviderRuntimeConfig(cfgPath, {
+      slot: 'tts',
+      providerId: String(payload.providerId || '').trim(),
+      codec: cryptoCodec,
+      userDataDir,
+    });
+    const providerConfig = {
+      ...rt,
+      ttsModel: String(payload.modelId || rt.modelId || rt.ttsModelId || '').trim(),
+      ttsVoiceId: String(payload.voiceId || rt.ttsVoiceId || '').trim(),
+      defaultVoiceId: String(payload.voiceId || rt.defaultVoiceId || '').trim(),
+      ttsSpeed: payload.speed !== undefined ? Number(payload.speed) : rt.speed,
+      ttsProtocol: String(payload.ttsProtocol || rt.ttsProtocol || '').trim(),
+      ttsEmotion: String(payload.emotion || rt.ttsEmotion || '').trim(),
+      // 设置页“未保存即试听”：表单当前值优先于磁盘旧配置。
+      baseUrl: String(payload.baseUrl || rt.baseUrl || '').trim(),
+      apiKey: String(payload.apiKey || rt.apiKey || '').trim(),
+      ttsEndpoint: String(payload.ttsEndpoint || rt.ttsEndpoint || '').trim(),
+      ttsCustomHeaders: payload.customHeaders !== undefined ? payload.customHeaders : (rt.customHeaders || ''),
+    };
+    const ff = getFfmpegInfo();
+    const outDir = path.join(getOutputBaseDir(), 'tts-preview');
+    if (allowMediaRoot) allowMediaRoot(outDir);
+    const res = await ttsEngine.synthesizeShotAudio({
+      shot: {
+        shotNo: 1,
+        narration: text,
+        voice: providerConfig.ttsVoiceId || providerConfig.defaultVoiceId,
+        emotion: providerConfig.ttsEmotion,
+        durationSec: 3,
+      },
+      index: 0,
+      outDir,
+      providerConfig,
+      ffmpegPath: ff?.ffmpegPath || '',
+      ffprobePath: ff?.ffprobePath || '',
+    });
+    return { ok: true, ...res };
   });
 
   ipcMain.handle('config:saveSlots', (_event, slots = {}) => {

@@ -135,20 +135,20 @@ export default function AboutGiftPage({ appState, onStateChange }) {
         </div>
       </div>
 
-      <h4><ZwIcon name="ticket" size={15} />公益共创码</h4>
+      <h4><ZwIcon name="ticket" size={15} />共创邀请码</h4>
       <div className="zw-box">
         <div className="zw-note u-mb8">
-          共创码只是公益影像档案馆的邀请标记，用来领取后续公益模板内容；它不解锁任何付费功能，核心画布、无限镜头、SOP 与成片导出始终免费。
+          共创码是造物社区的邀请标记，用来领取后续创作者模板内容；它不解锁任何付费功能，核心画布、无限镜头、SOP 与成片导出始终免费。
         </div>
 
         {appState?.giftCode?.verified ? (
           <div>
             <div className="zw-kv">
-              <span className="zw-badge ok">已激活公益共创码</span>
+              <span className="zw-badge ok">已激活共创邀请码</span>
               <span className="zw-code">{appState.giftCode.code}</span>
             </div>
             <div className="zw-note" style={{ margin: '8px 0 10px' }}>
-              感谢关注公益影像。进阶模板包将在后续内容包推送时解锁；当前版本暂无额外内容。
+              感谢关注造物社区。进阶模板包将在后续内容包推送时解锁；当前版本暂无额外内容。
             </div>
             <button
               type="button"
@@ -185,7 +185,7 @@ export default function AboutGiftPage({ appState, onStateChange }) {
                 className="zw-inp zw-mono"
                 value={giftInput}
                 onChange={(e) => setGiftInput(e.target.value)}
-                placeholder="输入公益共创码（如 ZW26-XXXX-XXXX-XXXX）"
+                placeholder="输入共创邀请码（如 ZW26-XXXX-XXXX-XXXX）"
                 spellCheck={false}
               />
               <button type="submit" className="zw-btn sm pri">
@@ -194,9 +194,9 @@ export default function AboutGiftPage({ appState, onStateChange }) {
               <button
                 type="button"
                 className="zw-btn sm ghost"
-                onClick={() => window.zaowuAPI?.openExternal?.('https://psa-archive.pages.dev/zaowu#gift')}
+                onClick={() => window.zaowuAPI?.openExternal?.('https://github.com/wqe1212/zaowu')}
               >
-                去官网领取共创码
+                查看造物社区
               </button>
             </div>
             <div className="zw-kv u-mt8">
@@ -205,7 +205,7 @@ export default function AboutGiftPage({ appState, onStateChange }) {
                   {giftStatus.text}
                 </span>
               ) : (
-                <span className="zw-note">示例码：<span className="zw-code">ZW26-PSA1-2026-LAMP</span></span>
+                <span className="zw-note">示例码：<span className="zw-code">ZW26-ED4D-QHZY-C5LT</span></span>
               )}
             </div>
           </form>

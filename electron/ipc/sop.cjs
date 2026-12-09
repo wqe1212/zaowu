@@ -2,6 +2,9 @@
 /**
  * 主进程 IPC 通道域：sop
  */
+const sopHistory = require('../services/sop-history.cjs');
+const deliveryPackage = require('../services/delivery-package.cjs');
+
 function registerSopIpc(ctx) {
   const {
     ipcMain,
@@ -17,11 +20,30 @@ function registerSopIpc(ctx) {
     getMainWindow,
     getConfigPath,
     getUserWorkflowsDir,
+    getOutputBaseDir,
+    getDefaultOutputBaseDir,
+    getInfiniteBoardsDir,
+    getSessionsDir,
+    getProjectsDir,
     isPathInsideDir,
     getSeedWorkflowsDir,
     cryptoCodec,
     getPublicAppState,
   } = ctx;
+
+  const allowedSopDirs = () => {
+    const cfg = configStore.loadRawConfig(getConfigPath());
+    return [getUserWorkflowsDir(), cfg.customWorkflowDir].filter(Boolean);
+  };
+
+  const resolveSopPath = (filePath) => {
+    const clean = path.resolve(String(filePath || ''));
+    if (!/\.sop\.json$/i.test(clean)) return { ok: false, error: '只能操作 .sop.json 工作流文件' };
+    const allowed = allowedSopDirs().some((dir) => isPathInsideDir(dir, clean));
+    if (!allowed) return { ok: false, error: '只能操作工作流目录内的 .sop.json 文件' };
+    if (!fs.existsSync(clean)) return { ok: false, error: '工作流文件不存在' };
+    return { ok: true, filePath: clean };
+  };
 
   ipcMain.handle('sop:createBlank', (_event, { name, category } = {}) => (
     sopMarketplace.createBlankSop({ userDir: getUserWorkflowsDir(), name, category })
@@ -59,7 +81,7 @@ function registerSopIpc(ctx) {
     };
   });
 
-  ipcMain.handle('sop:save', (_event, { filePath, sop } = {}) => {
+  ipcMain.handle('sop:save', (_event, { filePath, sop, note, estimatedCost } = {}) => {
     if (!filePath || !sop) return { ok: false, errors: ['缺少文件路径或工作流内容。'] };
     // 只允许写进工作流目录里的 .sop.json，防止这个接口被借来覆盖本机任意文件
     const cfg = configStore.loadRawConfig(getConfigPath());
@@ -67,7 +89,7 @@ function registerSopIpc(ctx) {
     if (!/\.sop\.json$/i.test(filePath) || !allowedDirs.some((dir) => isPathInsideDir(dir, filePath))) {
       return { ok: false, errors: ['只能保存到工作流目录内的 .sop.json 文件。'] };
     }
-    return sopRepo.saveWorkflow(filePath, sop);
+    return sopRepo.saveWorkflow(filePath, sop, { note, estimatedCost });
   });
 
   ipcMain.handle('sop:clone', (_event, { sop, newName } = {}) => {
@@ -137,6 +159,88 @@ function registerSopIpc(ctx) {
     if (allowMediaRoot) allowMediaRoot(dir);
     configStore.saveConfigPatch(getConfigPath(), { customWorkflowDir: dir }, cryptoCodec);
     return { canceled: false, dir, state: getPublicAppState() };
+  });
+
+  ipcMain.handle('sop:history:list', (_event, { filePath } = {}) => {
+    const target = resolveSopPath(filePath);
+    if (!target.ok) return target;
+    return sopHistory.listVersions(target.filePath);
+  });
+
+  ipcMain.handle('sop:history:snapshot', (_event, { filePath, note, createdBy } = {}) => {
+    const target = resolveSopPath(filePath);
+    if (!target.ok) return target;
+    return sopHistory.snapshotFile(target.filePath, { note, createdBy });
+  });
+
+  ipcMain.handle('sop:history:diff', (_event, { filePath, fromVersion, toVersion } = {}) => {
+    const target = resolveSopPath(filePath);
+    if (!target.ok) return target;
+    return sopHistory.diffVersions(target.filePath, fromVersion, toVersion);
+  });
+
+  ipcMain.handle('sop:history:restore', (_event, { filePath, version } = {}) => {
+    const target = resolveSopPath(filePath);
+    if (!target.ok) return target;
+    const restored = sopHistory.restoreVersion(target.filePath, version);
+    if (!restored.ok) return restored;
+    const saved = sopRepo.saveWorkflow(target.filePath, restored.sop, {
+      note: `回滚到 v${restored.version}`,
+      createdBy: '本地用户',
+    });
+    return { ...saved, restoredFrom: restored.version };
+  });
+
+  ipcMain.handle('sop:history:reviewLog', (_event, { filePath, version } = {}) => {
+    const target = resolveSopPath(filePath);
+    if (!target.ok) return target;
+    const v = Number(version) || sopHistory.getLatestVersion(target.filePath);
+    if (!v) return { ok: true, version: 0, records: [] };
+    return { ok: true, version: v, records: sopHistory.readReviewLog(target.filePath, v) };
+  });
+
+  ipcMain.handle('sop:history:setEstimatedCost', (_event, { filePath, version, estimatedCost } = {}) => {
+    const target = resolveSopPath(filePath);
+    if (!target.ok) return target;
+    return sopHistory.setVersionEstimatedCost(target.filePath, version, estimatedCost);
+  });
+
+  ipcMain.handle('sop:delivery:export', async (_event, {
+    filePath, version, artifacts = [], projectTitle = '', outDir = '', demoMode = false, ffmpegMissing = false,
+  } = {}) => {
+    const target = resolveSopPath(filePath);
+    if (!target.ok) return target;
+    const v = Number(version) || sopHistory.getLatestVersion(target.filePath);
+    if (!v) return { ok: false, error: '还没有版本快照，请先保存一次 SOP' };
+    const versionRes = sopHistory.readVersion(target.filePath, v);
+    if (!versionRes.ok) return versionRes;
+    const allowedRoots = [
+      ...allowedSopDirs(),
+      typeof getOutputBaseDir === 'function' ? getOutputBaseDir() : '',
+      typeof getDefaultOutputBaseDir === 'function' ? getDefaultOutputBaseDir() : '',
+      typeof getInfiniteBoardsDir === 'function' ? getInfiniteBoardsDir() : '',
+      typeof getSessionsDir === 'function' ? getSessionsDir() : '',
+      typeof getProjectsDir === 'function' ? getProjectsDir() : '',
+    ].filter(Boolean);
+    const baseOut = outDir || path.join(getOutputBaseDir ? getOutputBaseDir() : path.dirname(target.filePath), 'deliveries');
+    let versionDiff = null;
+    if (v > 1) {
+      const diff = sopHistory.diffVersions(target.filePath, v - 1, v);
+      if (diff?.ok) versionDiff = diff;
+    }
+    return deliveryPackage.exportDeliveryPackage({
+      projectTitle: projectTitle || versionRes.sop?.meta?.name || '造物交付包',
+      sop: versionRes.sop,
+      sopVersion: v,
+      manifest: versionRes.manifest,
+      reviewLog: sopHistory.readReviewLog(target.filePath, v),
+      artifacts,
+      outDir: baseOut,
+      allowedRoots,
+      demoMode: demoMode === true,
+      ffmpegMissing: ffmpegMissing === true,
+      versionDiff,
+    });
   });
 
 }

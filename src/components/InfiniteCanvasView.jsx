@@ -56,6 +56,8 @@ export default function InfiniteCanvasView({
   onRequestConfirm,
   onDismissHint,
   onMuteHints,
+  onSelectedNodeChange,
+  clearSelectionSignal = 0,
 }) {
   const hasElectron = typeof window !== 'undefined' && Boolean(window.zaowuAPI?.loadInfiniteBoard);
   const [boardsList, setBoardsList] = useState([]);
@@ -203,12 +205,14 @@ export default function InfiniteCanvasView({
       })
       .filter(Boolean);
     const audioPaths = up.filter((n) => normalizeNodeKind(n.type) === 'audio' && n.data?.audioPath).map((n) => n.data.audioPath);
+    const upstreamAudioMode = up.find((n) => n.data?.audioMode)?.data?.audioMode || '';
     const s3d = up.find((n) => normalizeNodeKind(n.type) === 'stage3d');
     return {
       notes,
       imagePaths,
       videoPaths,
       audioPaths,
+      audioMode: upstreamAudioMode,
       stage3d: s3d ? {
         shotType: s3d.data?.shotType,
         focalMm: s3d.data?.focalMm,
@@ -1250,6 +1254,31 @@ export default function InfiniteCanvasView({
 
   const selectedNode = useMemo(() => renderedNodes.find((n) => n.id === selectedId) || null, [renderedNodes, selectedId]);
   const selectedKind = selectedNode ? normalizeNodeKind(selectedNode.type) : '';
+  const onSelectedNodeChangeRef = useRef(onSelectedNodeChange);
+  onSelectedNodeChangeRef.current = onSelectedNodeChange;
+
+  useEffect(() => {
+    if (!clearSelectionSignal) return;
+    setSelectedId('');
+  }, [clearSelectionSignal]);
+
+  useEffect(() => {
+    if (typeof onSelectedNodeChangeRef.current !== 'function') return;
+    if (!selectedNode) {
+      onSelectedNodeChangeRef.current(null);
+      return;
+    }
+    const kindMeta = CARD_TYPE_META?.[selectedKind] || {};
+    onSelectedNodeChangeRef.current({
+      id: selectedNode.id,
+      boardId: boardMeta?.id || 'default-board',
+      boardTitle: boardMeta?.title || '无限画布',
+      title: selectedNode.data?.title || kindMeta.label || selectedNode.id,
+      kind: selectedKind || selectedNode.type || 'card',
+      kindLabel: kindMeta.label || selectedKind || '画布卡',
+      canvas: 'infinite',
+    });
+  }, [selectedNode?.id, selectedNode?.data?.title, selectedKind, boardMeta?.id, boardMeta?.title]);
   const selectedNodeModelOptions = useMemo(
     () => buildNodeModelOptions(selectedKind, appState, selectedNode?.data?.model || '', selectedNode?.data?.modelProviderId || ''),
     [selectedKind, appState, selectedNode?.data?.model, selectedNode?.data?.modelProviderId],

@@ -2,9 +2,19 @@
 /**
  * AIGC 无限画布工程文件仓库（M4.1 起启用，存放在 userData/infinite-boards/）。
  * 支持自由创建画板、保存节点摆位/连线、3D 机位配置快照与版本对比结果。
+ *
+ * 性能说明（v6 模块三）：
+ * - 主进程 IPC 走 *Async 版本，内部全部使用 fs.promises + 原子 rename，热路径零同步 IO；
+ * - 旧的同步 API 作为单测/历史调用方兼容层保留，统一标注 [legacy-sync]。
  */
 const fs = require('fs');
+const fsp = fs.promises;
 const path = require('path');
+const {
+  DEFAULT_AUDIO_MODE,
+  normalizeAudioMode,
+  normalizeVoiceCast,
+} = require('../../shared/voice-cast.cjs');
 
 function safeBoardId(raw) {
   return String(raw || 'default-board')
@@ -21,6 +31,8 @@ function createDefaultBoard(boardId = 'default-board', title = '主视觉创作�
     linkedSopId: '',
     linkedNodeId: '',
     linkedNodeTitle: '',
+    voiceCast: [],
+    audioMode: DEFAULT_AUDIO_MODE,
     nodes: [
       {
         id: 'inf_note_1',
@@ -64,79 +76,183 @@ function createDefaultBoard(boardId = 'default-board', title = '主视觉创作�
   };
 }
 
-function listBoards(boardsDir) {
-  fs.mkdirSync(boardsDir, { recursive: true });
-  const files = fs.readdirSync(boardsDir).filter((f) => f.endsWith('.board.json'));
-  const items = [];
-  for (const f of files) {
-    try {
-      const parsed = JSON.parse(fs.readFileSync(path.join(boardsDir, f), 'utf8'));
-      if (parsed && parsed.id) {
-        items.push({
-          id: parsed.id,
-          title: parsed.title || parsed.id,
-          updatedAt: parsed.updatedAt || '',
-          nodeCount: Array.isArray(parsed.nodes) ? parsed.nodes.length : 0,
-          linkedNodeTitle: parsed.linkedNodeTitle || '',
-        });
-      }
-    } catch {}
-  }
-  if (items.length === 0) {
-    const def = saveBoard(boardsDir, createDefaultBoard());
-    items.push({
-      id: def.id,
-      title: def.title,
-      updatedAt: def.updatedAt,
-      nodeCount: def.nodes.length,
-      linkedNodeTitle: '',
-    });
-  }
-  return items.sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''));
+function normalizeBoardMeta(board) {
+  const raw = board && typeof board === 'object' ? board : {};
+  return {
+    ...raw,
+    voiceCast: normalizeVoiceCast(raw.voiceCast),
+    audioMode: normalizeAudioMode(raw.audioMode),
+  };
 }
 
-function loadBoard(boardsDir, boardId, fallbackTitle = '') {
-  fs.mkdirSync(boardsDir, { recursive: true });
-  const cleanId = safeBoardId(boardId);
-  const filePath = path.join(boardsDir, `${cleanId}.board.json`);
-  if (!fs.existsSync(filePath)) {
-    return saveBoard(boardsDir, createDefaultBoard(cleanId, fallbackTitle || '主视觉创作无限画布'));
-  }
-  try {
-    const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
-    if (parsed && Array.isArray(parsed.nodes) && Array.isArray(parsed.edges)) {
-      return parsed;
-    }
-  } catch {}
-  try { fs.renameSync(filePath, `${filePath}.corrupt-${Date.now()}`); } catch {}
-  return saveBoard(boardsDir, createDefaultBoard(cleanId, fallbackTitle || '主视觉创作无限画布'));
-}
-
-function saveBoard(boardsDir, board) {
-  fs.mkdirSync(boardsDir, { recursive: true });
+function normalizeBoardForSave(board) {
   const cleanId = safeBoardId(board?.id || 'default-board');
-  const next = {
-    ...board,
+  return {
+    ...normalizeBoardMeta(board),
     id: cleanId,
     title: String(board?.title || '未命名视觉画布'),
     updatedAt: new Date().toISOString(),
     nodes: Array.isArray(board?.nodes) ? board.nodes : [],
     edges: Array.isArray(board?.edges) ? board.edges : [],
   };
-  const dest = path.join(boardsDir, `${cleanId}.board.json`);
-  const tmp = `${dest}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(next, null, 2), 'utf8');
+}
+
+function toBoardSummary(parsed) {
+  const meta = normalizeBoardMeta(parsed);
+  return {
+    id: meta.id,
+    title: meta.title || meta.id,
+    updatedAt: meta.updatedAt || '',
+    nodeCount: Array.isArray(meta.nodes) ? meta.nodes.length : 0,
+    linkedNodeTitle: meta.linkedNodeTitle || '',
+    voiceCastCount: meta.voiceCast.length,
+    audioMode: meta.audioMode,
+  };
+}
+
+/* ------------------------------- 异步主路径 ------------------------------- */
+
+async function listBoardsAsync(boardsDir) {
+  await fsp.mkdir(boardsDir, { recursive: true });
+  const files = (await fsp.readdir(boardsDir)).filter((f) => f.endsWith('.board.json'));
+  const items = [];
+  for (const f of files) {
+    try {
+      const parsed = JSON.parse(await fsp.readFile(path.join(boardsDir, f), 'utf8'));
+      if (parsed && parsed.id) items.push(toBoardSummary(parsed));
+    } catch {}
+  }
+  if (items.length === 0) {
+    const def = await saveBoardAsync(boardsDir, createDefaultBoard());
+    items.push(toBoardSummary(def));
+  }
+  return items.sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''));
+}
+
+async function loadBoardAsync(boardsDir, boardId, fallbackTitle = '') {
+  await fsp.mkdir(boardsDir, { recursive: true });
+  const cleanId = safeBoardId(boardId);
+  const filePath = path.join(boardsDir, `${cleanId}.board.json`);
   try {
-    fs.renameSync(tmp, dest);
+    const parsed = JSON.parse(await fsp.readFile(filePath, 'utf8'));
+    if (parsed && Array.isArray(parsed.nodes) && Array.isArray(parsed.edges)) {
+      return normalizeBoardMeta(parsed);
+    }
+  } catch (err) {
+    if (err && err.code === 'ENOENT') {
+      return saveBoardAsync(boardsDir, createDefaultBoard(cleanId, fallbackTitle || '主视觉创作无限画布'));
+    }
+  }
+  try { await fsp.rename(filePath, `${filePath}.corrupt-${Date.now()}`); } catch {}
+  return saveBoardAsync(boardsDir, createDefaultBoard(cleanId, fallbackTitle || '主视觉创作无限画布'));
+}
+
+async function saveBoardAsync(boardsDir, board) {
+  await fsp.mkdir(boardsDir, { recursive: true });
+  const next = normalizeBoardForSave(board);
+  const dest = path.join(boardsDir, `${next.id}.board.json`);
+  const tmp = `${dest}.${process.pid}.${Date.now()}.tmp`;
+  const payload = JSON.stringify(next); // 紧凑 JSON，去掉缩进冗余
+  await fsp.writeFile(tmp, payload, 'utf8');
+  try {
+    await fsp.rename(tmp, dest);
   } catch {
-    fs.copyFileSync(tmp, dest);
-    try { fs.unlinkSync(tmp); } catch {}
+    await fsp.copyFile(tmp, dest);
+    try { await fsp.unlink(tmp); } catch {}
+  }
+  return next;
+}
+
+async function renameBoardAsync(boardsDir, boardId, newTitle) {
+  await fsp.mkdir(boardsDir, { recursive: true });
+  const cleanId = safeBoardId(boardId);
+  const existing = await loadBoardAsync(boardsDir, cleanId);
+  const nextTitle = String(newTitle || '').trim() || '未命名视觉画布';
+  const saved = await saveBoardAsync(boardsDir, { ...existing, title: nextTitle });
+  return {
+    ok: true,
+    board: saved,
+    boards: await listBoardsAsync(boardsDir),
+  };
+}
+
+async function deleteBoardAsync(boardsDir, boardId) {
+  await fsp.mkdir(boardsDir, { recursive: true });
+  const cleanId = safeBoardId(boardId);
+  const filePath = path.join(boardsDir, `${cleanId}.board.json`);
+  let existed = false;
+  try {
+    await fsp.access(filePath);
+    existed = true;
+  } catch {}
+  if (existed) {
+    try { await fsp.unlink(filePath); } catch {}
+  }
+  const boards = await listBoardsAsync(boardsDir);
+  const fallbackId = boards[0]?.id || 'default-board';
+  const nextBoard = await loadBoardAsync(boardsDir, fallbackId);
+  return {
+    ok: true,
+    deletedId: cleanId,
+    existed,
+    boards: await listBoardsAsync(boardsDir),
+    nextBoard,
+  };
+}
+
+/* ------------------------- 同步兼容层（单测/旧调用方） ------------------------- */
+
+function listBoards(boardsDir) {
+  fs.mkdirSync(boardsDir, { recursive: true }); // [legacy-sync] 兼容层
+  const files = fs.readdirSync(boardsDir).filter((f) => f.endsWith('.board.json')); // [legacy-sync]
+  const items = [];
+  for (const f of files) {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(path.join(boardsDir, f), 'utf8')); // [legacy-sync]
+      if (parsed && parsed.id) items.push(toBoardSummary(parsed));
+    } catch {}
+  }
+  if (items.length === 0) {
+    const def = saveBoard(boardsDir, createDefaultBoard());
+    items.push(toBoardSummary(def));
+  }
+  return items.sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''));
+}
+
+function loadBoard(boardsDir, boardId, fallbackTitle = '') {
+  fs.mkdirSync(boardsDir, { recursive: true }); // [legacy-sync] 兼容层
+  const cleanId = safeBoardId(boardId);
+  const filePath = path.join(boardsDir, `${cleanId}.board.json`);
+  if (!fs.existsSync(filePath)) { // [legacy-sync]
+    return saveBoard(boardsDir, createDefaultBoard(cleanId, fallbackTitle || '主视觉创作无限画布'));
+  }
+  try {
+    const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8')); // [legacy-sync]
+    if (parsed && Array.isArray(parsed.nodes) && Array.isArray(parsed.edges)) {
+      return normalizeBoardMeta(parsed);
+    }
+  } catch {}
+  try { fs.renameSync(filePath, `${filePath}.corrupt-${Date.now()}`); } catch {} // [legacy-sync]
+  return saveBoard(boardsDir, createDefaultBoard(cleanId, fallbackTitle || '主视觉创作无限画布'));
+}
+
+function saveBoard(boardsDir, board) {
+  fs.mkdirSync(boardsDir, { recursive: true }); // [legacy-sync] 兼容层
+  const next = normalizeBoardForSave(board);
+  const dest = path.join(boardsDir, `${next.id}.board.json`);
+  const tmp = `${dest}.${process.pid}.${Date.now()}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(next), 'utf8'); // [legacy-sync]
+  try {
+    fs.renameSync(tmp, dest); // [legacy-sync]
+  } catch {
+    fs.copyFileSync(tmp, dest); // [legacy-sync]
+    try { fs.unlinkSync(tmp); } catch {} // [legacy-sync]
   }
   return next;
 }
 
 function renameBoard(boardsDir, boardId, newTitle) {
-  fs.mkdirSync(boardsDir, { recursive: true });
+  fs.mkdirSync(boardsDir, { recursive: true }); // [legacy-sync]
   const cleanId = safeBoardId(boardId);
   const existing = loadBoard(boardsDir, cleanId);
   const nextTitle = String(newTitle || '').trim() || '未命名视觉画布';
@@ -149,12 +265,12 @@ function renameBoard(boardsDir, boardId, newTitle) {
 }
 
 function deleteBoard(boardsDir, boardId) {
-  fs.mkdirSync(boardsDir, { recursive: true });
+  fs.mkdirSync(boardsDir, { recursive: true }); // [legacy-sync]
   const cleanId = safeBoardId(boardId);
   const filePath = path.join(boardsDir, `${cleanId}.board.json`);
-  const existed = fs.existsSync(filePath);
+  const existed = fs.existsSync(filePath); // [legacy-sync]
   if (existed) {
-    try { fs.unlinkSync(filePath); } catch {}
+    try { fs.unlinkSync(filePath); } catch {} // [legacy-sync]
   }
   const boards = listBoards(boardsDir);
   const fallbackId = boards[0]?.id || 'default-board';
@@ -171,6 +287,14 @@ function deleteBoard(boardsDir, boardId) {
 module.exports = {
   safeBoardId,
   createDefaultBoard,
+  normalizeBoardMeta,
+  // 异步主路径（IPC 优先使用）
+  listBoardsAsync,
+  loadBoardAsync,
+  saveBoardAsync,
+  renameBoardAsync,
+  deleteBoardAsync,
+  // 同步兼容层
   listBoards,
   loadBoard,
   saveBoard,

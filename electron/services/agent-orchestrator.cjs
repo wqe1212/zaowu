@@ -9,6 +9,8 @@
  */
 const fs = require('fs');
 const path = require('path');
+const { createProtocolStreamGuard } = require('../../shared/protocol-sanitizer.cjs');
+const { buildProjectBible, formatProjectBiblePrompt } = require('../../shared/project-bible.cjs');
 
 const sessionStore = require('./session-store.cjs');
 const workflowRunner = require('./workflow-runner.cjs');
@@ -359,9 +361,9 @@ function truncateTextWithNotice(text, maxChars) {
  * 在序列化前针对对象字段和数组元素进行安全裁剪，确保送给模型的工具结果始终是合法 JSON，
  * 严禁对 JSON 字符串直接拦腰截断，并明确附带截断提示。
  */
-function serializeToolDataSafely(data, maxChars = 14000) {
+function serializeToolDataSafely(data, maxChars = 2048) {
   const payload = (data === undefined || data === null) ? { ok: true } : data;
-  const budget = Math.max(600, Math.floor(Number(maxChars) || 14000));
+  const budget = Math.max(600, Math.floor(Number(maxChars) || 2048));
   let initialJson;
   try {
     initialJson = JSON.stringify(payload);
@@ -1408,6 +1410,8 @@ function createAgentOrchestrator({
     }
 
     let resolvedFallbackModel = false;
+    // 供 catch 分支统计已完成的工具步骤（原先声明在 try 内，中止时会 ReferenceError）
+    let toolSteps = [];
 
     try {
       let providerConfig = getProviderConfig();
@@ -1530,20 +1534,31 @@ function createAgentOrchestrator({
         ? `【已挂载导演角色与扩展】\n${activeExts.map((e) => `- ${e.name}: ${e.promptAddon}`).join('\n')}`
         : '';
 
-      const resolvedProjectRules = (() => {
-        if (projectRules && String(projectRules).trim()) return String(projectRules).trim();
+      const resolvedProject = (() => {
         const ps = typeof getProjectStore === 'function' ? getProjectStore() : null;
         const pDir = typeof getProjectsDir === 'function' ? getProjectsDir() : '';
         if (ps && pDir && projectId) {
-          const proj = ps.getProject(pDir, projectId);
-          if (proj?.rules) return String(proj.rules).trim();
+          try { return ps.getProject(pDir, projectId); } catch { return null; }
         }
+        return null;
+      })();
+      const resolvedProjectRules = (() => {
+        if (projectRules && String(projectRules).trim()) return String(projectRules).trim();
+        if (resolvedProject?.rules) return String(resolvedProject.rules).trim();
         return '';
       })();
 
       const projectRulesBlock = resolvedProjectRules
         ? `【当前所属项目专属规则（随项目切换生效）】\n${resolvedProjectRules}`
         : '';
+      const projectBible = buildProjectBible({
+        project: resolvedProject,
+        sop,
+        inputs: currentInputs,
+        providerConfig,
+        history,
+      });
+      const projectBibleBlock = formatProjectBiblePrompt(projectBible);
 
       const historyCtx = sessionStore.buildModelHistoryContext({
         messages: history,
@@ -1572,6 +1587,7 @@ function createAgentOrchestrator({
         providerConfig.fallbackLlm?.modelId ? `备用=${providerConfig.fallbackLlm.modelId}` : '',
         `生图=${providerConfig.imageModel || '未配置'}`,
         `视频=${providerConfig.videoModel || '未配置'}`,
+        `TTS=${providerConfig.ttsModel || providerConfig.ttsVoiceModel || '未配置'}`,
       ].filter(Boolean);
 
       const workspaceBlock = [
@@ -1601,12 +1617,15 @@ function createAgentOrchestrator({
         ].join('\n');
 
         return [
-          '你是「造物 ZaoWu」桌面创作助手，优先准确理解并直接完成用户的实际目标。',
+          '你是「造物 ZaoWu」的最高操盘手：总导演 / 执行制片人。用户是出品人，负责拍板；你负责判断、统筹和落地。',
+          '像真人资深执行导演一样交流：先给一句判断，再给 1–3 个轻量可拍板项（片长/分镜节奏/是否按角色音色锁定/用哪些已配置模型）；用户批准或说“你定，直接开干”后，你再全权建画布、写分镜、绑音色、跑图跑片。',
+          '禁止官腔长文与自说自话；每次回复优先「一句话结论 + 关键状态 + 可点操作」，不要动辄几千字报告。',
           modeProtocolBlock,
           protocolLine,
           safetyLines,
           workspaceBlock,
           profileBlock,
+          projectBibleBlock,
           projectRulesBlock,
           extPrompts,
           historyCtx.summaryContextPrompt,
@@ -1637,7 +1656,7 @@ function createAgentOrchestrator({
         ...(attachmentImages.length > 0 ? { images: attachmentImages.slice(0, 4) } : {}),
       });
 
-      const toolSteps = [];
+      toolSteps = [];
       const collectedReasonings = [];
       const tl = createTimelineCollector();
       sessionTimelines.set(sessionId, tl);
@@ -2174,7 +2193,9 @@ function createAgentOrchestrator({
         }
       };
 
+      let activeProtocolGuard = null;
       const buildCallOpts = (brainCfg, { includeResumeContext = false, streamTrack = null, onWaitStatusUpdate = null } = {}) => {
+        activeProtocolGuard = createProtocolStreamGuard();
         const resumeMsg = includeResumeContext ? buildResumeContextMessage() : null;
         const callMessages = resumeMsg
           ? (messages.length > 0 && messages[messages.length - 1]?.role === 'user'
@@ -2214,7 +2235,7 @@ function createAgentOrchestrator({
               args: tArgs || {},
               viaMcp: true,
             });
-            return JSON.parse(serializeToolDataSafely(res.payload, 14000));
+            return JSON.parse(serializeToolDataSafely(res.payload, 2048));
           },
           onThoughtUnsupported: (info) => {
             try { onThoughtUnsupported(info); } catch {}
@@ -2244,8 +2265,18 @@ function createAgentOrchestrator({
               if (streamTrack) streamTrack.thinking += delta;
               tl.appendThinking(delta);
             } else {
-              if (streamTrack) streamTrack.text += delta;
-              tl.appendText(delta, Boolean(ev?.newSegment));
+              const visibleDelta = activeProtocolGuard ? activeProtocolGuard.push(delta) : delta;
+              if (!visibleDelta) return;
+              if (streamTrack) streamTrack.text += visibleDelta;
+              tl.appendText(visibleDelta, Boolean(ev?.newSegment));
+              onAgentEvent({
+                sessionId,
+                type: 'agent:text_delta',
+                delta: visibleDelta,
+                ...(ev?.newSegment ? { newSegment: true } : {}),
+                stepIndex: currentStepIdx,
+              });
+              return;
             }
             onAgentEvent({
               sessionId,
@@ -2345,6 +2376,19 @@ function createAgentOrchestrator({
               streamTrack: stepStreamTrack,
               onWaitStatusUpdate: emitWait,
             }),
+          });
+        }
+
+        const guardTail = activeProtocolGuard ? activeProtocolGuard.flush() : '';
+        activeProtocolGuard = null;
+        if (guardTail) {
+          if (stepStreamTrack) stepStreamTrack.text += guardTail;
+          tl.appendText(guardTail, false);
+          onAgentEvent({
+            sessionId,
+            type: 'agent:text_delta',
+            delta: guardTail,
+            stepIndex: step + 1,
           });
         }
 
@@ -2534,7 +2578,7 @@ function createAgentOrchestrator({
             name: toolName,
             content: execRes.denied
               ? JSON.stringify(execRes.payload)
-              : serializeToolDataSafely(execRes.payload, 14000),
+              : serializeToolDataSafely(execRes.payload, 2048),
             ...(execRes.attachedImages.length > 0 ? { images: execRes.attachedImages } : {}),
           });
 
@@ -2679,6 +2723,17 @@ function createAgentOrchestrator({
           chatId: chatKey,
           type: 'agent:error',
           ...structured,
+        });
+      } else if (turnErr && typeof turnErr === 'object') {
+        const completedSteps = Array.isArray(toolSteps) ? toolSteps.length : 0;
+        Object.assign(turnErr, {
+          errorCode: 'USER_CANCELLED',
+          errorCategory: 'cancelled',
+          errorTitle: '已暂停，已完成步骤已保留',
+          errorDetail: `已完成 ${completedSteps} 个工具步骤，画布与产物均已安全保留。可继续未完成节点，或换模型重试。`,
+          completedSteps,
+          suggestedActions: ['resume_incomplete_nodes', 'switch_fallback_model'],
+          fastStopped: true,
         });
       }
       throw turnErr;

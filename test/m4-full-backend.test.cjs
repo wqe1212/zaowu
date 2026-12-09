@@ -7,12 +7,15 @@ const path = require('path');
 
 const schema = require('../shared/sop-schema.cjs');
 const ffmpegFinder = require('../electron/services/ffmpeg-finder.cjs');
+const { requireFfmpeg } = require('./helpers/ffmpeg-test-env.cjs');
 const infiniteRunner = require('../electron/services/infinite-runner.cjs');
 const architectDirector = require('../electron/services/architect-director.cjs');
 const { createLanHostManager } = require('../electron/services/collab-host.cjs');
 const { createCollabClient } = require('../electron/services/collab-client.cjs');
 
-test('M4.2 infinite-runner 能保存 3D 快照、抽取 2 套视觉对比图并 FFmpeg 渲染真实运镜 MP4', async () => {
+test('M4.2 infinite-runner 能保存 3D 快照、抽取 2 套视觉对比图并 FFmpeg 渲染真实运镜 MP4', async (t) => {
+  const ffmpeg = requireFfmpeg(t);
+  if (!ffmpeg) return;
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'zaowu-m42-inf-'));
   try {
     const pngB64 = infiniteRunner.createSolidPngBuffer(64, 36, 40, 70, 120).toString('base64');
@@ -41,8 +44,6 @@ test('M4.2 infinite-runner 能保存 3D 快照、抽取 2 套视觉对比图并 
     assert.ok(fs.existsSync(drawRes.variants[0].path));
     assert.ok(fs.existsSync(drawRes.variants[1].path));
 
-    const ffmpeg = ffmpegFinder.detectFfmpeg();
-    assert.equal(ffmpeg.ok, true);
     const vidRes = await infiniteRunner.runInfiniteVideoClip({
       boardId: 'test-b1',
       nodeId: 'nvid',

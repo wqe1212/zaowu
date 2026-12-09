@@ -339,7 +339,8 @@ export async function executeInfiniteCanvasNode({
         runToken,
         nodeType: 'audio',
         text: voiceText,
-        voice: target.data?.voice || 'zh-CN-XiaoxiaoNeural',
+        voice: target.data?.voice || '',
+        roleName: target.data?.roleName || target.data?.speaker || target.data?.title || '',
         model: nodeModel,
         modelProviderId: nodeProviderId,
       });
@@ -365,6 +366,7 @@ export async function executeInfiniteCanvasNode({
         nodeType: 'compose',
         videoPaths: up.videoPaths,
         audioPaths: up.audioPaths,
+        audioMode: target.data?.audioMode || up.audioMode || '',
         aspectRatio: target.data?.ratio || '',
       });
       if (!canCommit()) return;

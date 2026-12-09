@@ -32,11 +32,11 @@ const mockCodec = {
   decrypt: (c) => Buffer.from(String(c).replace(/^ENC:/, ''), 'base64').toString('utf8'),
 };
 
-test('U01: config-store 多服务商独立存储、老配置自动迁移及幽灵模型/tts 槽位清除', () => {
+test('U01: config-store 多服务商独立存储、老配置自动迁移及幽灵模型清除并恢复旧 tts 槽位', () => {
   const dir = makeTmp('zaowu-u01-');
   const cfgPath = path.join(dir, 'config.json');
   try {
-    // 写入含老式单 provider、tts 槽位、thinkingDepth 与幽灵网页反代模型的遗留配置
+    // 写入含老式单 provider、旧 tts 槽位、thinkingDepth 与幽灵网页反代模型的遗留配置
     fs.writeFileSync(cfgPath, JSON.stringify({
       provider: {
         baseUrl: 'https://api.deepseek.com/v1',
@@ -66,11 +66,15 @@ test('U01: config-store 多服务商独立存储、老配置自动迁移及幽�
     assert.equal(loaded.slotBindings.llm.modelId, 'deepseek-chat');
     assert.equal(loaded.slotBindings.image.modelId, '', '幽灵模型 gemini-web-imagen 必须被清除');
     assert.equal(loaded.slotBindings.video.modelId, '', '幽灵模型 google-flow-veo-3 必须被清除');
-    assert.equal(loaded.slotBindings.tts, undefined, 'tts 槽位必须彻底移除');
+    assert.equal(loaded.slotBindings.tts.modelId, 'edge-tts-free', '旧 slots.tts 必须迁移回 tts 槽位');
+    assert.equal(loaded.slotBindings.tts.providerId, '', '旧免费 TTS 不得误绑定到 LLM 服务商');
+    assert.equal(loaded.slotBindings.tts.speed, 1);
     assert.equal(loaded.uiPrefs.agentPrefs.thinkingDepth, undefined, 'thinkingDepth 旧字段必须清除');
 
     const pub = configStore.toPublicState(loaded, true);
-    assert.equal(pub.slots.tts, undefined);
+    assert.equal(pub.slots.tts, 'edge-tts-free');
+    assert.equal(pub.slotBindings.tts.modelId, 'edge-tts-free');
+    assert.equal(pub.ttsProtocolCatalog.length, 4);
     assert.equal(pub.providers.deepseek.hasSavedKey, true);
     assert.equal(pub.providers.openrouter.hasSavedKey, false);
 
