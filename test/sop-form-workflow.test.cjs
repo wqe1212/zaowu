@@ -593,7 +593,7 @@ test('5B. NO_VIDEO_MODEL 触发错误恢复三路径全通：原地重试 / 本�
 
 test('6. 后台运行关窗不丢状态、侧栏 SOP 运行徽标汇总与多会话严格隔离', () => {
   const sopAlpha = {
-    meta: { id: 'sop-alpha', name: '公益短片 SOP' },
+    meta: { id: 'sop-alpha', name: '短片 SOP' },
     nodes: [
       { id: 'a1', title: '01 剧本', kind: 'llm' },
       { id: 'a2', title: '02 分镜图', kind: 'image' },
@@ -626,11 +626,11 @@ test('6. 后台运行关窗不丢状态、侧栏 SOP 运行徽标汇总与多会
     runId: 'run_alpha',
     sessionId: 'chat_A',
     sopId: 'sop-alpha',
-    sopName: '公益短片 SOP',
+    sopName: '短片 SOP',
     totalSteps: 4,
     totalNodes: 4,
     nodeIds: ['a1', 'a2', 'a3', 'a4'],
-  }, { runToSessionMap: runToSession, activeSessionId: 'chat_B', runMeta: { sop: sopAlpha, sopId: 'sop-alpha', sopName: '公益短片 SOP' } });
+  }, { runToSessionMap: runToSession, activeSessionId: 'chat_B', runMeta: { sop: sopAlpha, sopId: 'sop-alpha', sopName: '短片 SOP' } });
 
   map = reduceWorkflowSessionState(map, {
     type: 'node:done',

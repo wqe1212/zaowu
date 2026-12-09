@@ -78,7 +78,7 @@ test('M5 全源资料读取：零外部软件真实解压并解析 .docx / .pptx
   try {
     // 1. 生成最小合法 .docx
     const docxZip = new JSZip();
-    docxZip.file('word/document.xml', '<w:document><w:body><w:p><w:r><w:t>公益广告策划案：乡村守望</w:t></w:r></w:p></w:body></w:document>');
+    docxZip.file('word/document.xml', '<w:document><w:body><w:p><w:r><w:t>品牌广告策划案：乡村守望</w:t></w:r></w:p></w:body></w:document>');
     const docxPath = path.join(tmpDir, 'brief.docx');
     fs.writeFileSync(docxPath, await docxZip.generateAsync({ type: 'nodebuffer' }));
     const rDocx = await contextIngest.ingestContextSource({ source: docxPath, outDir: tmpDir });

@@ -9,6 +9,7 @@ const fs = require('fs');
 const { pathToFileURL } = require('url');
 const { toSizedPng, renderHtmlToPngWithWindow } = require('./services/html-renderer.cjs');
 const { buildSplashHtml } = require('./splash-html.cjs');
+const { createSplashFailureRelay } = require('./splash-failure-relay.cjs');
 
 const gift = require('../shared/giftcode.cjs');
 const schema = require('../shared/sop-schema.cjs');
@@ -921,7 +922,7 @@ function resolveWindowIconPath() {
 function createSplashWindow({ dark = false } = {}) {
   const splash = new BrowserWindow({
     width: 380,
-    height: 220,
+    height: 250,
     frame: false,
     resizable: false,
     movable: true,
@@ -978,7 +979,26 @@ function createWindow() {
 
   const splash = hideWindow ? null : createSplashWindow({ dark: isDarkInit });
   let mainWindowReady = false;
+  let splashReady = false;
+  const splashFailureRelay = (splash && !splash.isDestroyed())
+    ? createSplashFailureRelay({
+      isReady: () => splashReady,
+      isAlive: () => splash && !splash.isDestroyed(),
+      send: (message) => {
+        splash.webContents.executeJavaScript(
+          `window.__zwShowFailure(${JSON.stringify(message)});`,
+        ).catch(() => {});
+      },
+    })
+    : null;
   if (splash && !splash.isDestroyed()) {
+    // 主窗口可能早于加载窗首帧失败：先缓冲提示，DOM 就绪后再补发，避免静默丢失。
+    const markSplashReady = () => {
+      splashReady = true;
+      if (splashFailureRelay) splashFailureRelay.markReady();
+    };
+    splash.webContents.on('dom-ready', markSplashReady);
+    splash.webContents.on('did-finish-load', markSplashReady);
     // 用户在主窗口就绪前手动关闭加载窗，说明放弃启动：连同隐藏主窗口一起退出，避免僵尸进程。
     splash.once('closed', () => {
       if (mainWindowReady) return;
@@ -1000,12 +1020,10 @@ function createWindow() {
 
   mainWindow.webContents.on('did-fail-load', (_event, errorCode, errorDescription, _url, isMainFrame) => {
     if (!isMainFrame) return;
-    if (splash && !splash.isDestroyed()) {
+    if (splashFailureRelay) {
       const reason = errorDescription || `错误码 ${errorCode}`;
       const message = `工作台没能加载完成（${reason}）。请点「关闭退出」，然后重新打开造物。`;
-      splash.webContents.executeJavaScript(
-        `window.__zwShowFailure(${JSON.stringify(message)});`,
-      ).catch(() => {});
+      splashFailureRelay.push(message);
     }
   });
 

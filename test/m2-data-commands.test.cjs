@@ -253,7 +253,7 @@ describe('M2-P03 & X-24: SOP 增量局部修改不丢未改动与锁定节点', 
   it('在现有 SOP 中间插入节点并修改标题后，其余节点坐标、Prompt、锁定态与已有连线 100% 保留', () => {
     const baseSop = {
       schemaVersion: '1.0',
-      meta: { id: 'sop_demo', name: '公益短片原型流' },
+      meta: { id: 'sop_demo', name: '短片原型流' },
       nodes: [
         { id: 'n_in', title: '需求录入', kind: 'input', position: { x: 100, y: 200 }, systemPrompt: 'P1' },
         { id: 'n_script', title: '导演剧本', kind: 'llm', slot: 'llm', position: { x: 420, y: 200 }, systemPrompt: '保留此精密Prompt', locked: true },

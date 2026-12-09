@@ -162,7 +162,7 @@ test('U502: 多行 XLSX 解析附带全表统计 summary（突破 80 行预览�
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'zaowu-u502-xlsx-'));
   try {
     const zip = new JSZip();
-    const sharedStrings = ['category', 'amount', '公益短片', '科普动画', '纪录片'];
+    const sharedStrings = ['category', 'amount', '城市短片', '科普动画', '纪录片'];
     const sstXml = `<sst>${sharedStrings.map((s) => `<si><t>${s}</t></si>`).join('')}</sst>`;
 
     const rowXmls = ['<row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><v>1</v></c></row>'];
@@ -195,7 +195,7 @@ test('U502: 多行 XLSX 解析附带全表统计 summary（突破 80 行预览�
     assert.equal(byName.amount.avg, Number((sumAmount / totalRows).toFixed(4)));
 
     assert.equal(byName.category.type, 'text');
-    assert.deepEqual(byName.category.topValues[0], { value: '公益短片', count: 90 });
+    assert.deepEqual(byName.category.topValues[0], { value: '城市短片', count: 90 });
     assert.deepEqual(byName.category.topValues[1], { value: '科普动画', count: 40 });
     assert.ok(res.summary.sampleRows.length >= 3);
   } finally {

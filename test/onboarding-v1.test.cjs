@@ -18,7 +18,7 @@ const schema = require('../shared/sop-schema.cjs');
 const TEMPLATE_PATH = path.join(ROOT, 'workflows', 'emotion-short-30s.sop.json');
 const FORBIDDEN = [
   ['psa', 'short', 'classic'].join('-'),
-  '公益' + '影像档案馆',
+  '公益' + '影像' + '档案' + '馆',
   ['妈妈', '洗脚'].join('，'),
   ['筷子', '篇'].join(''),
   ['psa', 'archive'].join('-'),

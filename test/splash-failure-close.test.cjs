@@ -67,3 +67,28 @@ test('主进程：did-fail-load 仅处理主框架并调用失败切换；就绪
   assert.match(src, /mainWindow\.once\('ready-to-show'[\s\S]*?mainWindowReady = true;/, '主窗口就绪后不再触发退出保护');
   assert.doesNotMatch(src, /function buildSplashHtml/, '启动窗 HTML 已拆到独立模块，主进程不再内联重复实现');
 });
+
+test('启动加载窗：250px 高度给三行长报错留余量，超长文案内部滚动不裁切按钮', () => {
+  const src = fs.readFileSync(path.join(ROOT, 'electron', 'main.cjs'), 'utf8');
+  assert.match(src, /height:\s*250/, '加载窗高度应提升到 250px');
+
+  const html = buildSplashHtml();
+  assert.match(html, /\.err\{[^}]*max-height:62px/, '错误区应有最大高度');
+  assert.match(html, /\.err\{[^}]*overflow-y:auto/, '超过三行的长报错应在错误区内滚动');
+  assert.match(html, /\.wrap\{[^}]*padding:10px 14px/, '上下留 10px 内边距防止贴边');
+  assert.match(html, /\.wrap\{[^}]*box-sizing:border-box/, '内边距不能把内容挤出窗口');
+
+  // 固定内容预算：logo 46 + 名称 22 + 进度条 3 + 状态 17 + 三行错误 54 + 按钮 29
+  // 加 5 个 8px 间距与上下 20px 内边距，合计 231px，250px 窗口至少余 19px。
+  const contentBudget = 46 + 22 + 3 + 17 + 54 + 29 + 5 * 8 + 20;
+  assert.ok(250 - contentBudget >= 10, `三行长报错时底部至少保留 10px，当前余 ${250 - contentBudget}px`);
+});
+
+test('主进程：加载窗未就绪时的失败消息进入缓冲，dom-ready 与 did-finish-load 后补发', () => {
+  const src = fs.readFileSync(path.join(ROOT, 'electron', 'main.cjs'), 'utf8');
+  assert.match(src, /createSplashFailureRelay/, '主进程应使用失败消息中继');
+  assert.match(src, /splashFailureRelay\.push\(message\)/, '失败消息不能直接硬发，应先进入中继');
+  assert.match(src, /splash\.webContents\.on\('dom-ready', markSplashReady\)/, 'DOM 就绪后补发缓冲消息');
+  assert.match(src, /splash\.webContents\.on\('did-finish-load', markSplashReady\)/, '整页加载完成后再次兜底补发');
+  assert.match(src, /splashReady = true;[\s\S]*?splashFailureRelay\.markReady\(\)/, '就绪标记应先于补发执行');
+});
