@@ -18,7 +18,7 @@
 
 **Honest caveats before you download:**
 - **Three platforms, all unsigned**: Windows x64 (Setup & Portable), macOS Apple Silicon & Intel `.dmg`, Linux x64 AppImage. No paid code-signing certificate yet.
-- **First-launch prompts are expected**: Windows SmartScreen → *More info → Run anyway*. macOS → right-click the app → *Open*, or run `xattr -cr /Applications/ZaoWu.app` once. Linux → `chmod +x ZaoWu-*.AppImage && ./ZaoWu-*.AppImage`.
+- **First-launch prompts are expected**: Windows SmartScreen → *More info → Run anyway*. macOS → right-click the app → *Open*, or run `xattr -cr "/Applications/造物 ZaoWu.app"` once. Linux → `chmod +x ZaoWu-*.AppImage && ./ZaoWu-*.AppImage`.
 - **100% BYOK**: no bundled cloud credits. Works with OpenAI-compatible APIs, Anthropic, Gemini, DashScope, or local Ollama—and includes a zero-key Demo Delivery Pack so you can test the workflow loop in 2 minutes.
 
 ### Downloads
@@ -26,7 +26,7 @@
 | Platform | File | First-run note |
 | :--- | :--- | :--- |
 | Windows x64 | `ZaoWu-0.0.7-x64-Setup.exe` / `ZaoWu-0.0.7-x64-Portable.exe` | SmartScreen: *More info → Run anyway* |
-| macOS Apple Silicon | `ZaoWu-0.0.7-arm64.dmg` | Unsigned: right-click → *Open*, or `xattr -cr /Applications/ZaoWu.app` |
+| macOS Apple Silicon | `ZaoWu-0.0.7-arm64.dmg` | Unsigned: right-click → *Open*, or `xattr -cr "/Applications/造物 ZaoWu.app"` |
 | macOS Intel | `ZaoWu-0.0.7-x64.dmg` | Same as above |
 | Linux x64 | `ZaoWu-0.0.7-x64.AppImage` | `chmod +x` then run |
 

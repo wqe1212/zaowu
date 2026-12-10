@@ -2827,7 +2827,7 @@ export default function DirectorPanel({
               ))}
 
               {sop && (
-                <span className="zw-att is-sop" title="点击编辑当前 SOP 流程输入参数">
+                <span className="zw-att is-sop" title={isEn ? 'Click to edit workflow input parameters' : '点击编辑当前 SOP 流程输入参数'}>
                   <button
                     type="button"
                     className="zw-att-main"
@@ -2837,14 +2837,14 @@ export default function DirectorPanel({
                     }}
                   >
                     <ZwIcon name="workflow" size={12} />
-                    <span>{sop.meta?.name || '已选用 SOP'}</span>
-                    {sopInputList.length > 0 && <span>· {sopInputList.length} 参数</span>}
+                    <span>{sop.meta?.name || (isEn ? 'Active SOP' : '已选用 SOP')}</span>
+                    {sopInputList.length > 0 && <span>· {sopInputList.length} {isEn ? 'params' : '参数'}</span>}
                   </button>
                   {onClearSopForSession && (
                     <button
                       type="button"
                       onClick={() => onClearSopForSession()}
-                      title="取消挂载当前 SOP（回到自由对话）"
+                      title={isEn ? 'Detach current SOP (return to free chat)' : '取消挂载当前 SOP（回到自由对话）'}
                     >
                       <ZwIcon name="x" size={11} />
                     </button>

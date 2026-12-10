@@ -28,7 +28,7 @@
 
 > **坦诚交代当前边界（省得你白下载）**：
 > - 三端都已打包：**Windows x64**（安装版 / 免安装便携版）、**macOS**（Apple 芯片 / Intel `.dmg`）、**Linux x64 AppImage**；全部为未签名开源构建。
-> - 首次启动的系统提示属正常：Windows SmartScreen 点 **「更多信息 → 仍要运行」**；macOS 右键应用 → **打开**，或执行一次 `xattr -cr /Applications/ZaoWu.app`；Linux 先 `chmod +x` 再运行 AppImage。
+> - 首次启动的系统提示属正常：Windows SmartScreen 点 **「更多信息 → 仍要运行」**；macOS 右键应用 → **打开**，或执行一次 `xattr -cr "/Applications/造物 ZaoWu.app"`；Linux 先 `chmod +x` 再运行 AppImage。
 > - 纯本地软件（BYOK），不赠送免费云端算力额度；同一镜头多版本历史留存仍在后续版本排期中。
 
 ### 三个能被复验的瞬间
