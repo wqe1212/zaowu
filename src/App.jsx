@@ -1,5 +1,4 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
-import { TIER_PRESETS } from './constants.js';
 import { emptyRunState } from './app/flow-helpers.js';
 import { extractEnvelopeSessionId, shouldApplyRemoteCommandEnvelope } from './app/run-reducer.js';
 import { useToast } from './hooks/useToast.js';
@@ -862,7 +861,7 @@ export default function App() {
         onSaveTeamCollab={async (patch) => { const next = await window.zaowuAPI?.saveTeamCollab?.(patch); if (next) setAppState(next); }}
         onRefreshCollab={refreshCollabStatus} onUseSharedSop={handleUseSharedSop}
         onSaveFeishu={async (patch) => { const next = await window.zaowuAPI?.saveFeishuConfig?.(patch); if (next) setAppState(next); }}
-        onApplyTier={async (tierKey) => { await updateUiPrefs({ applyTier: tierKey, onboarded: true }); showToast(`已切换至「${TIER_PRESETS[tierKey]?.name || tierKey}」工作台档位`, 'ok'); }}
+        onApplyTier={async (tierKey) => { await updateUiPrefs({ applyTier: tierKey, onboarded: true }); showToast(t('tier.switchedToast', { name: t(`tier.${tierKey}.name`) }), 'ok'); }}
         onToggleBlock={async (blockKey, enabled) => { await updateUiPrefs({ blocks: { [blockKey]: enabled }, onboarded: true }); }}
         onOpenOnboarding={() => setOnboardingOpen(true)} onAskAgentCreateExt={(promptText) => handleSendAgentMessage(promptText)}
         onRefreshState={() => refreshAll('', true)} onShowToast={showToast}
@@ -897,8 +896,8 @@ export default function App() {
       />
 
       <OnboardingModal
-        open={onboardingOpen} currentTier={uiPrefs.tier}
-        onSelectTier={async (tierKey) => { await updateUiPrefs({ applyTier: tierKey, onboarded: true }); setOnboardingOpen(false); showToast(`已启用「${TIER_PRESETS[tierKey]?.name || tierKey}」工作台档位`, 'ok'); }}
+        open={onboardingOpen} currentTier={uiPrefs.tier} language={language}
+        onSelectTier={async (tierKey) => { await updateUiPrefs({ applyTier: tierKey, onboarded: true }); setOnboardingOpen(false); showToast(t('tier.enabledToast', { name: t(`tier.${tierKey}.name`) }), 'ok'); }}
         onOpenBlocks={() => { setOnboardingOpen(false); setSettingsModal({ open: true, page: 'layout', teamTab: 'connect' }); }}
         onDismiss={async () => { setOnboardingOpen(false); await updateUiPrefs({ onboarded: true }); }}
       />

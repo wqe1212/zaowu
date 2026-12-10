@@ -573,7 +573,14 @@ export default function FirstRunWizard({
                       <div className="u-fs12 u-c3">
                         {t('onboarding.acceptanceReport', {
                           file: deliveryResult.acceptanceReport.fileName,
-                          verdict: deliveryResult.acceptanceReport.verdict,
+                          verdict: (() => {
+                            const raw = String(deliveryResult.acceptanceReport.verdict || '');
+                            if (!isEn) return raw;
+                            if (raw.includes('尚无审校记录')) return 'No review records yet (this report is not an acceptance pass)';
+                            if (raw.includes('最后一次审核为通过')) return 'Last review approved (an approval action, not client acceptance)';
+                            if (raw.includes('最后一次审核为驳回')) return 'Last review rejected (see notes and retry history)';
+                            return raw;
+                          })(),
                         })}
                       </div>
                     )}

@@ -349,9 +349,9 @@ export default function GeneralPage({
             className={`zw-tierc${uiPrefs?.tier === preset.id ? ' on' : ''}`}
             onClick={() => onApplyTier?.(preset.id)}
           >
-            <span className="zw-badge">{preset.badge}</span>
-            <b>{preset.name}</b>
-            <span>{preset.subtitle}</span>
+            <span className="zw-badge">{t(`tier.${preset.id}.badge`)}</span>
+            <b>{t(`tier.${preset.id}.name`)}</b>
+            <span>{t(`tier.${preset.id}.subtitle`)}</span>
           </button>
         ))}
       </div>

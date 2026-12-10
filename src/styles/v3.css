@@ -2280,6 +2280,7 @@
 
 .zw-spane {
   flex: 1;
+  min-width: 0;
   overflow: auto;
   padding: 26px 34px 40px;
   position: relative;
@@ -2751,7 +2752,7 @@
 .zw-chip.pick:hover { color: var(--text); background: var(--surface-3); }
 .zw-chip.pick.on { background: var(--accent-soft); border-color: var(--accent-ring); color: var(--accent); font-weight: 500; }
 
-.zw-tiersc { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin-bottom: 6px; }
+.zw-tiersc { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin-bottom: 6px; }
 .zw-tierc {
   text-align: left;
   border: 1px solid var(--line-strong);
@@ -2762,6 +2763,8 @@
   display: flex;
   flex-direction: column;
   gap: 4px;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 .zw-tierc:hover { border-color: var(--text-3); }
 .zw-tierc.on { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-ring); }
