@@ -429,7 +429,7 @@ test('U08: docs/product-philosophy.md、README.md 与零 CC Switch/喜鹊/Cookie
   assert.match(philo, /替高阶玩家减负/);
 
   const readme = fs.readFileSync(path.join(ROOT, 'README.md'), 'utf8');
-  assert.match(readme, /把流程交还造物，把时间还给创意/);
+  assert.match(readme, /把团队内容流程写成明文/);
 
   const cliBridgeSrc = fs.readFileSync(path.join(ROOT, 'electron/services/cli-bridge.cjs'), 'utf8');
   const cliBridgeCode = cliBridgeSrc.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '');

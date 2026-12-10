@@ -16,7 +16,8 @@ export default function GeneralPage({
   onClose,
 }) {
   const t = typeof tProp === 'function' ? tProp : (k) => k;
-  const activeLanguage = (uiPrefs?.language === 'en-US' || language === 'en-US') ? 'en-US' : 'zh-CN';
+  const rawLanguage = uiPrefs?.language || 'zh-CN';
+  const activeLanguage = (rawLanguage === 'en-US' || language === 'en-US') ? 'en-US' : 'zh-CN';
   const isWindows = /^win/i.test(String(navigator.platform || '')) || /\.exe$/i.test(String(appState?.ffmpegRecommendedPath || ''));
   const ffmpegBinaryName = isWindows ? 'ffmpeg.exe' : 'ffmpeg';
   const translateThinkingOn = uiPrefs?.agentPrefs?.translateThinkingToZh !== false;
@@ -207,8 +208,16 @@ export default function GeneralPage({
           <div className="zw-seg">
             <button
               type="button"
+              data-testid="lang-switch-system"
+              className={rawLanguage === 'system' ? 'on' : ''}
+              onClick={() => onSaveUiPrefs?.({ language: 'system' })}
+            >
+              {t('settings.lang.system')}
+            </button>
+            <button
+              type="button"
               data-testid="lang-switch-zh"
-              className={activeLanguage === 'zh-CN' ? 'on' : ''}
+              className={rawLanguage === 'zh-CN' ? 'on' : ''}
               onClick={() => onSaveUiPrefs?.({ language: 'zh-CN' })}
             >
               {t('settings.lang.zh')}
@@ -216,7 +225,7 @@ export default function GeneralPage({
             <button
               type="button"
               data-testid="lang-switch-en"
-              className={activeLanguage === 'en-US' ? 'on' : ''}
+              className={rawLanguage === 'en-US' ? 'on' : ''}
               onClick={() => onSaveUiPrefs?.({ language: 'en-US' })}
             >
               {t('settings.lang.en')}

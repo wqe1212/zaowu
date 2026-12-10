@@ -2589,7 +2589,8 @@ export default function DirectorPanel({
                 pending={runState.reviewPending}
                 sop={sop}
                 nodeOutputs={runState?.nodeOutputs || {}}
-                reviewerName={uiPrefs?.userProfile?.name || '我'}
+                reviewerName={uiPrefs?.userProfile?.name || ''}
+                language={uiPrefs?.language || 'zh-CN'}
                 onConfirm={onResumeReview}
                 onCancel={onCancelRun}
                 onInspectNode={(nodeId) => {

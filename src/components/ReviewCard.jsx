@@ -7,6 +7,7 @@ import {
   hasReusableNonPlaceholderOutput,
 } from '../../shared/reject-impact.cjs';
 import { toMediaUrl } from '../utils/output-format.js';
+import { useI18n } from '../hooks/useI18n.js';
 
 function summarizePalette(pal) {
   if (!pal) return [];
@@ -18,11 +19,13 @@ export default function ReviewCard({
   pending,
   sop,
   nodeOutputs = {},
-  reviewerName = '我',
+  reviewerName = '',
+  language = 'zh-CN',
   onConfirm,
   onCancel,
   onInspectNode,
 }) {
+  const { t } = useI18n(language);
   const [draft, setDraft] = useState({});
   const [dirty, setDirty] = useState(false);
   const [rejectNote, setRejectNote] = useState('');
@@ -57,7 +60,7 @@ export default function ReviewCard({
         .slice(0, Math.max(0, (sop?.nodes || []).findIndex((n) => n.id === pending?.nodeId)))
         .filter((n) => !['compose', 'review'].includes(n.kind))
         .slice(-3)
-        .map((n) => ({ targetNodeId: n.id, targetTitle: n.title, label: '打回重做' }));
+        .map((n) => ({ targetNodeId: n.id, targetTitle: n.title, label: t('review.rejectTargetLabel') }));
 
   useEffect(() => {
     setDraft(pending?.output ? JSON.parse(JSON.stringify(pending.output)) : {});
@@ -100,24 +103,13 @@ export default function ReviewCard({
 
   const friendlyLabel = (k) => {
     if (labelMap.has(k)) return labelMap.get(k);
-    const dict = {
-      title: '片名',
-      episodeTitle: '首集标题',
-      hookLine: '前 3 秒钩子',
-      acts: '分场故事梗概',
-      beats: '节奏与反转桥段',
-      dialogues: '对白台词',
-      endingLine: '结尾留白文案',
-      sloganLine: '片尾口号',
-      shots: '逐镜分镜清单',
-      voScript: '完整口播稿',
-      styleOptions: '渲染风格方案（直观预览选择）',
-      sellingPoints: '核心卖点',
-      storyline: '叙事主线',
-      chosenStyle: '选定风格',
-      summary: '任务摘要',
-    };
-    return dict[k] || k;
+    const known = [
+      'title', 'episodeTitle', 'hookLine', 'acts', 'beats', 'dialogues', 'endingLine',
+      'sloganLine', 'shots', 'voScript', 'styleOptions', 'sellingPoints', 'storyline',
+      'chosenStyle', 'summary',
+    ];
+    if (known.includes(k)) return t(`review.field.${k}`);
+    return k;
   };
 
   const updateField = (key, rawVal, original) => {
@@ -202,8 +194,8 @@ export default function ReviewCard({
     if (redoShots.length === 0) return;
     const targetId = selectedTarget || upstreamChoices[0]?.targetNodeId || pending.nodeId;
     const summaryNote = redoShots
-      .map((r) => `第 ${r.shotNo} 镜：${r.note || '重新生成画面'}`)
-      .join('；');
+      .map((r) => t('review.shotNoteSummary', { no: r.shotNo, note: r.note || t('review.redoDefaultNote') }))
+      .join('; ');
     onConfirm?.({
       ...draft,
       __rejected: true,
@@ -222,7 +214,7 @@ export default function ReviewCard({
       <div key="shotAssets" className="u-grid u-g8">
         <div className="u-flex u-ac u-jb u-wrap u-g8">
           <div className="u-fs12 u-c3 zw-num">
-            逐镜视觉审核（共 {assets.length} 镜 · 已确认 {approvedCount} 镜 · 待重做 {redoCount} 镜）
+            {t('review.shotsTitle', { total: assets.length, approved: approvedCount, redo: redoCount })}
           </div>
           <div className="u-flex u-g6">
             <button
@@ -239,7 +231,7 @@ export default function ReviewCard({
               }}
             >
               <ZwIcon name="check" size={12} />
-              <span>全部确认</span>
+              <span>{t('review.approveAll')}</span>
             </button>
           </div>
         </div>
@@ -253,7 +245,11 @@ export default function ReviewCard({
             const isVid = /\.(mp4|mov|webm|mkv)$/i.test(fp);
             const isPh = Boolean(asset?._placeholder === true || asset?.isPlaceholder === true);
             const badgeCls = dec.status === 'approved' ? 'ok' : dec.status === 'redo' ? 'warn' : (asset?.status === 'failed' ? 'err' : '');
-            const badgeText = dec.status === 'approved' ? '已确认' : dec.status === 'redo' ? '待重做' : (asset?.status === 'failed' ? '失败' : '待确认');
+            const badgeText = dec.status === 'approved'
+              ? t('review.approved')
+              : dec.status === 'redo'
+                ? t('review.redo')
+                : (asset?.status === 'failed' ? t('review.failed') : t('review.pending'));
 
             return (
               <div key={sIdx} className="u-bd u-r10 u-p8 u-bg u-grid u-g6">
@@ -264,20 +260,20 @@ export default function ReviewCard({
                     ) : (
                       <img
                         src={toMediaUrl(fp)}
-                        alt={`镜 ${shotNo}`}
+                        alt={t('review.shotAlt', { no: shotNo })}
                         className="u-w100 u-h100 u-cover u-block u-ptr"
-                        onClick={() => setZoomImg({ path: fp, label: `镜 ${shotNo}` })}
+                        onClick={() => setZoomImg({ path: fp, label: t('review.shotLabel', { no: shotNo }) })}
                       />
                     )
                   ) : (
-                    <div className="u-h100 u-grid u-pc u-fs11 u-c3">暂无预览文件</div>
+                    <div className="u-h100 u-grid u-pc u-fs11 u-c3">{t('review.noPreview')}</div>
                   )}
                 </div>
 
                 <div className="u-flex u-ac u-g6 u-wrap">
-                  <b className="u-fs12 zw-num">镜 {String(shotNo).padStart(2, '0')}</b>
+                  <b className="u-fs12 zw-num">{t('review.shotLabel', { no: String(shotNo).padStart(2, '0') })}</b>
                   <span className={`zw-badge ${badgeCls}`}>{badgeText}</span>
-                  {isPh && <span className="zw-badge warn">占位内容</span>}
+                  {isPh && <span className="zw-badge warn">{t('review.placeholderBadge')}</span>}
                 </div>
 
                 {asset?.prompt && (
@@ -293,7 +289,7 @@ export default function ReviewCard({
                     onClick={() => setShotDecision(sIdx, { status: 'approved', note: '' })}
                   >
                     <ZwIcon name="check" size={12} />
-                    <span>确认此镜</span>
+                    <span>{t('review.approveShot')}</span>
                   </button>
                   <button
                     type="button"
@@ -301,7 +297,7 @@ export default function ReviewCard({
                     onClick={() => setShotDecision(sIdx, { status: dec.status === 'redo' ? 'generated' : 'redo' })}
                   >
                     <ZwIcon name="rotate-ccw" size={12} />
-                    <span>重做此镜</span>
+                    <span>{t('review.redoShot')}</span>
                   </button>
                 </div>
 
@@ -310,7 +306,7 @@ export default function ReviewCard({
                     type="text"
                     className="zw-inp u-fs12"
                     value={dec.note || ''}
-                    placeholder="输入本镜修改意见（如：光线更暖、人物面向镜头）..."
+                    placeholder={t('review.shotNotePlaceholder')}
                     onChange={(e) => setShotDecision(sIdx, { status: 'redo', note: e.target.value })}
                   />
                 )}
@@ -327,7 +323,7 @@ export default function ReviewCard({
       onConfirm?.(draft);
       return;
     }
-    const label = opt.name || `方案 ${opt.id || String.fromCharCode(65 + idx)}`;
+    const label = opt.name || t('review.planDefault', { id: opt.id || String.fromCharCode(65 + idx) });
     const matchedPreview = opt.previewPath || previewImgList[idx]?.path || '';
     onConfirm?.({
       ...draft,
@@ -342,14 +338,14 @@ export default function ReviewCard({
     return (
       <div key="styleOptions">
         <label className="u-block u-fs12 u-c3 u-mb8">
-          渲染风格方案对比（共 {opts.length} 套，点选卡片查看高清样张并拍板确认）
+          {t('review.stylePickerTitle', { count: opts.length })}
         </label>
         <div className="zw-rv-styles">
           {opts.map((opt, idx) => {
             const isSel = idx === selectedStyleIdx;
             const optId = opt?.id || String.fromCharCode(65 + idx);
-            const name = opt?.name || `方案 ${optId}`;
-            const summary = opt?.summary || opt?.motion || (Array.isArray(opt?.whyFit) ? opt.whyFit[0] : '') || '高清代码动效与界面实操推镜结合';
+            const name = opt?.name || t('review.planDefault', { id: optId });
+            const summary = opt?.summary || opt?.motion || (Array.isArray(opt?.whyFit) ? opt.whyFit[0] : '') || t('review.styleFallback');
             const previewPath = opt?.previewPath || previewImgList[idx]?.path || '';
             const swatches = summarizePalette(opt?.palette);
             return (
@@ -381,15 +377,15 @@ export default function ReviewCard({
                   ) : (
                     <div className="zw-rv-style-fallback" style={{ background: swatches[0] || 'var(--media-backdrop)', color: 'var(--text-inverse)' }}>
                       <b>{name}</b>
-                      <span>{swatches.join(' · ') || '配色方案预览'}</span>
+                      <span>{swatches.join(' · ') || t('review.stylePalette')}</span>
                     </div>
                   )}
-                  {opt?.recommended && <span className="zw-rv-rec">推荐</span>}
+                  {opt?.recommended && <span className="zw-rv-rec">{t('review.recommended')}</span>}
                   {previewPath && (
                     <button
                       type="button"
                       className="zw-rv-zoom"
-                      title="放大查看样张"
+                      title={t('review.zoom')}
                       onClick={(e) => {
                         e.stopPropagation();
                         setZoomImg({ path: previewPath, label: name });
@@ -416,7 +412,7 @@ export default function ReviewCard({
                     }}
                   >
                     <ZwIcon name="check" size={13} />
-                    <span>选定「{name.slice(0, 12)}」并生成成片</span>
+                    <span>{t('review.chooseStyle', { name: name.slice(0, 12) })}</span>
                   </button>
                 </div>
               </div>
@@ -425,7 +421,7 @@ export default function ReviewCard({
         </div>
         {chosenOpt && (
           <div className="u-mt8 u-fs12 u-c2">
-            当前拟采用：<b>{chosenOpt.name || `方案 ${chosenOpt.id || selectedStyleIdx + 1}`}</b>
+            {t('review.currentChoice')}<b>{chosenOpt.name || t('review.planDefault', { id: chosenOpt.id || selectedStyleIdx + 1 })}</b>
           </div>
         )}
       </div>
@@ -440,19 +436,19 @@ export default function ReviewCard({
         </span>
         <div className="u-minw0">
           <div className="u-flex u-ac u-g6 u-wrap">
-            <b>人工确认卡点 · {pending.nodeTitle}</b>
+            <b>{t('review.title', { title: pending.nodeTitle })}</b>
             {outputHasPlaceholder && (
-              <span className="zw-badge warn" title={pending.output?.placeholderReason || '当前审核内容包含占位示意'}>
-                占位内容
+              <span className="zw-badge warn" title={pending.output?.placeholderReason || t('review.placeholderReason')}>
+                {t('review.placeholder')}
               </span>
             )}
           </div>
           <div className="u-fs12 u-c3">
             {styleOptions.length > 0
-              ? '点选下方渲染风格样张并确认，工作流将立即按该风格渲染 1080P 成片'
+              ? t('review.subtitleStyle')
               : shotAssets.length > 0
-                ? '可逐镜确认或标记单镜重做，已确认镜头重跑时将被保留不重复生成'
-                : '可以直接修改下面内容，点确认后就会带着你的修改继续合成画面与成片'}
+                ? t('review.subtitleShots')
+                : t('review.subtitleDefault')}
           </div>
         </div>
         <span className="u-f1" />
@@ -463,7 +459,7 @@ export default function ReviewCard({
             onClick={() => onInspectNode(pending.nodeId)}
           >
             <ZwIcon name="zw-expert" size={13} />
-            <span>在专家画布查看</span>
+            <span>{t('review.inspect')}</span>
           </button>
         )}
       </div>
@@ -499,7 +495,7 @@ export default function ReviewCard({
               return (
                 <div key={key}>
                   <label className="u-block u-fs12 u-c3 u-mb6">
-                    {title}（共 {list.length} 条，可直接修改每镜口播文案）
+                    {t('review.shotsFieldLabel', { title, count: list.length })}
                   </label>
                   <div className="zw-rv-shots">
                     {list.map((rawShot, idx) => {
@@ -507,7 +503,7 @@ export default function ReviewCard({
                       return (
                         <div key={norm.shotNo || idx} className="zw-rv-shot">
                           <b>
-                            镜 {String(norm.shotNo || idx + 1).padStart(2, '0')}
+                            {t('review.shotLabel', { no: String(norm.shotNo || idx + 1).padStart(2, '0') })}
                             <em style={{ float: 'right', fontStyle: 'normal', opacity: 0.72 }}>{norm.durationSec}s</em>
                           </b>
                           <input
@@ -515,7 +511,7 @@ export default function ReviewCard({
                             className="zw-inp"
                             style={{ padding: '4px 6px', fontSize: 'var(--fs-12)', marginTop: 4 }}
                             value={norm.narration}
-                            placeholder="本镜口播文案..."
+                            placeholder={t('review.shotNarrationPlaceholder')}
                             onChange={(e) => {
                               const nextVal = e.target.value;
                               setDirty(true);
@@ -535,7 +531,7 @@ export default function ReviewCard({
                           />
                           {norm.visualPrompt && (
                             <div className="u-ellipsis u-fs11 u-c3 u-mt4" title={norm.visualPrompt}>
-                              画面：{norm.visualPrompt}
+                              {t('review.visual', { prompt: norm.visualPrompt })}
                             </div>
                           )}
                         </div>
@@ -548,7 +544,7 @@ export default function ReviewCard({
             return (
               <div key={key}>
                 <label className="u-block u-fs12 u-c3 u-mb5">
-                  {title}（共 {orig.length} 条）
+                  {t('review.arrayFieldLabel', { title, count: orig.length })}
                 </label>
                 <textarea
                   className="zw-ta"
@@ -572,7 +568,9 @@ export default function ReviewCard({
           return (
             <div key={key}>
               <label className="u-block u-fs12 u-c3 u-mb5">
-                {title}{Array.isArray(orig) ? `（共 ${orig.length} 条，每行一条）` : ''}
+                {Array.isArray(orig)
+                  ? t('review.arrayFieldEachLine', { title, count: orig.length })
+                  : title}
               </label>
               {isShortSingle ? (
                 <input
@@ -604,13 +602,13 @@ export default function ReviewCard({
         <div style={{ padding: '0 14px 12px', display: 'grid', gap: 8 }}>
           <div>
             <label className="u-block u-fs12 u-c3 u-mb5">
-              退回修改要求（将携带此意见跳回目标环节重跑）
+              {t('review.rejectLabel')}
             </label>
             <textarea
               className={`zw-ta${noteError ? ' bad' : ''}`}
               style={{ minHeight: 52 }}
               value={rejectNote}
-              placeholder="如：视频上限提高到 90s，每个分镜介绍一个功能并搭配实操录屏..."
+              placeholder={t('review.rejectPlaceholder')}
               onChange={(e) => {
                 setRejectNote(e.target.value);
                 if (e.target.value.trim()) setNoteError(false);
@@ -618,50 +616,50 @@ export default function ReviewCard({
             />
             {noteError && (
               <div key={`err-${shakeSeq}`} className="u-fs12 u-cerr u-mt4 zw-shake">
-                请先写下退回修改要求
+                {t('review.rejectRequired')}
               </div>
             )}
           </div>
           <div className="u-flex u-ac u-g8">
-            <span className="u-fs12 u-c3">跳回</span>
+            <span className="u-fs12 u-c3">{t('review.jumpBack')}</span>
             <select
               className="zw-sel"
               style={{ width: 'auto', minWidth: 160 }}
               value={selectedTarget}
               onChange={(e) => setSelectedTarget(e.target.value)}
             >
-              {upstreamChoices.map((t) => (
-                <option key={t.targetNodeId} value={t.targetNodeId}>
-                  {t.targetTitle}
+              {upstreamChoices.map((tChoice) => (
+                <option key={tChoice.targetNodeId} value={tChoice.targetNodeId}>
+                  {tChoice.targetTitle}
                 </option>
               ))}
             </select>
             <span className="u-f1" />
             <button type="button" className="zw-btn sm ghost" onClick={() => setShowRejectBox(false)}>
-              取消
+              {t('review.cancel')}
             </button>
             <button type="button" className="zw-btn sm" onClick={handleSubmitSendBack}>
               <ZwIcon name="corner-up-left" size={13} />
-              <span>退回</span>
+              <span>{t('review.sendBack')}</span>
             </button>
           </div>
           {rejectImpactPreview.ok ? (
             <div className="u-grid u-cols2 u-g8">
               <div style={{ border: '1px solid var(--line)', borderRadius: 8, padding: '8px 10px', background: 'var(--surface-2)' }}>
                 <div className="u-fs12 u-cwarn" style={{ marginBottom: 4 }}>
-                  将重跑 · 会调用模型（{resetTitles.length}）
+                  {t('review.willRerun', { count: resetTitles.length })}
                 </div>
-                <div className="u-fs12 u-c2">{resetTitles.join('、') || '—'}</div>
+                <div className="u-fs12 u-c2">{resetTitles.join(', ') || '—'}</div>
               </div>
               <div style={{ border: '1px solid var(--line)', borderRadius: 8, padding: '8px 10px', background: 'var(--surface-2)' }}>
                 <div className="u-fs12 u-c3" style={{ marginBottom: 4 }}>
-                  将复用 · 不重复扣费（{reusedTitles.length}）
+                  {t('review.willReuse', { count: reusedTitles.length })}
                 </div>
-                <div className="u-fs12 u-c2">{reusedTitles.join('、') || '无（无已完成可复用节点）'}</div>
+                <div className="u-fs12 u-c2">{reusedTitles.join(', ') || t('review.noReuse')}</div>
               </div>
             </div>
           ) : previewTargetId ? (
-            <div className="u-fs12 u-cerr">{rejectImpactPreview.error || '无法计算退回影响范围'}</div>
+            <div className="u-fs12 u-cerr">{rejectImpactPreview.error || t('review.impactError')}</div>
           ) : null}
         </div>
       )}
@@ -669,32 +667,32 @@ export default function ReviewCard({
       <div className="zw-rv-f">
         <span className="who">
           {dirty ? (
-            <span className="u-cwarn">已修改 · 确认时一起提交</span>
+            <span className="u-cwarn">{t('review.edited')}</span>
           ) : (
             <>
               <span className="zw-avatar u-w20 u-h20 u-fs11">
-                {String(reviewerName || '我').slice(0, 1)}
+                {String(reviewerName || t('review.defaultReviewer')).slice(0, 1)}
               </span>
-              <span>审核人：{reviewerName}</span>
+              <span>{t('review.reviewer', { name: reviewerName || t('review.defaultReviewer') })}</span>
             </>
           )}
         </span>
         <button type="button" className="zw-btn sm ghost danger" onClick={onCancel}>
-          中止
+          {t('review.abort')}
         </button>
         {upstreamChoices.length > 0 && (
           <>
             <button
               type="button"
               className="zw-btn sm ghost"
-              title="先展开将重跑 / 将复用预览，确认后再退回"
+              title={t('review.rejectUpstreamTitle')}
               onClick={() => {
                 setSelectedTarget(upstreamChoices[0].targetNodeId);
                 setShowRejectBox(true);
               }}
             >
               <ZwIcon name="rotate-ccw" size={13} />
-              <span>打回上游重做</span>
+              <span>{t('review.rejectUpstream')}</span>
             </button>
             <button
               type="button"
@@ -702,7 +700,7 @@ export default function ReviewCard({
               onClick={() => setShowRejectBox((v) => !v)}
             >
               <ZwIcon name="corner-up-left" size={13} />
-              <span>退回修改要求</span>
+              <span>{t('review.rejectRequest')}</span>
             </button>
           </>
         )}
@@ -713,7 +711,7 @@ export default function ReviewCard({
             onClick={handleConfirmShotRedo}
           >
             <ZwIcon name="rotate-ccw" size={13} />
-            <span>重做选中的 {curRedoShots.length} 个镜头（保留 {curApprovedShots.length} 镜）</span>
+            <span>{t('review.redoSelected', { redo: curRedoShots.length, approved: curApprovedShots.length })}</span>
           </button>
         ) : (
           <button
@@ -736,7 +734,7 @@ export default function ReviewCard({
             }}
           >
             <ZwIcon name="check" size={13} />
-            <span>{styleOptions.length > 0 ? '确认选定风格并继续' : '确认通过并继续'}</span>
+            <span>{styleOptions.length > 0 ? t('review.confirmStyle') : t('review.confirm')}</span>
           </button>
         )}
       </div>

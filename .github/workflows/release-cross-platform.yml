@@ -1,0 +1,54 @@
+name: Cross-Platform Build (manual)
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Branch or tag to build"
+        required: false
+        default: "main"
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: build-${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            script: pack:win
+            pattern: |
+              release/ZaoWu-*-x64-Setup.exe
+              release/ZaoWu-*-x64-Portable.exe
+              release/ZaoWu-*-x64-Setup.exe.blockmap
+              release/latest.yml
+          - os: macos-latest
+            script: pack:mac
+            pattern: |
+              release/ZaoWu-*.dmg
+          - os: ubuntu-latest
+            script: pack:linux
+            pattern: |
+              release/ZaoWu-*.AppImage
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.ref }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm install --no-audit --no-fund
+      - run: npm run ${{ matrix.script }}
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: "false"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: zaowu-${{ matrix.os }}
+          path: ${{ matrix.pattern }}
+          if-no-files-found: error

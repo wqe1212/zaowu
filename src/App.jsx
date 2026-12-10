@@ -150,7 +150,10 @@ export default function App() {
     }
   }, []);
   const { uiPrefs, slots, slotsRef, blocks, themePrefs, ideLayout, updateUiPrefs, handleToggleTheme } = useAppearance({ appState, setAppState, hasElectron, showToast });
-  const { language, t } = useI18n(uiPrefs?.language);
+  const resolvedLanguage = uiPrefs?.language === 'system'
+    ? (/^en/i.test((typeof navigator !== 'undefined' && navigator.language) || '') ? 'en-US' : 'zh-CN')
+    : uiPrefs?.language;
+  const { language, t } = useI18n(resolvedLanguage);
   const { sidebarOpen, setSidebarOpen, openLeft, setOpenLeft, openRight, setOpenRight, maxPanel, setMaxPanel, activeCanvasTarget, setActiveCanvasTarget, panelPx, isResizing, startSplitDrag, resetSplitRatio, stageRef, toggleLeftCanvas, toggleRightCanvas, stageClass, expertActive, infiniteActive } = useShellLayout({ blocks, updateUiPrefs });
   const [focusedInfiniteNode, setFocusedInfiniteNode] = useState(null);
   const [clearInfiniteSelSeq, setClearInfiniteSelSeq] = useState(0);
@@ -877,6 +880,7 @@ export default function App() {
       <FirstRunWizard
         open={firstRunOpen}
         appState={appState}
+        language={language}
         slots={slots}
         workflowItems={workflowItems}
         activeSop={activeSop}

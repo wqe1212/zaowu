@@ -14,6 +14,7 @@ import {
   collectRunArtifacts,
 } from '../../shared/onboarding-plan.cjs';
 import { explainError } from '../../shared/error-explain.cjs';
+import { useI18n } from '../hooks/useI18n.js';
 
 const PANEL_STYLE = {
   width: 'min(780px, 94vw)',
@@ -38,13 +39,6 @@ const CODE_STYLE = {
   fontSize: 12,
 };
 
-function fmtSeconds(ms) {
-  if (!ms) return '0 秒';
-  const sec = Math.round(ms / 1000);
-  if (sec < 60) return `${sec} 秒`;
-  return `${Math.floor(sec / 60)} 分 ${sec % 60} 秒`;
-}
-
 function stepBadgeStyle(active, done) {
   return {
     display: 'inline-flex',
@@ -68,6 +62,7 @@ export default function FirstRunWizard({
   activeSop,
   activePath,
   runState,
+  language = 'zh-CN',
   onLoadTemplate,
   onStartRun,
   onResumeReview,
@@ -77,6 +72,7 @@ export default function FirstRunWizard({
   onShowToast,
   onDone,
 }) {
+  const { t } = useI18n(language);
   const [state, setState] = useState(() => createOnboardingState());
   const [probeData, setProbeData] = useState(null);
   const [probeBusy, setProbeBusy] = useState(false);
@@ -89,6 +85,13 @@ export default function FirstRunWizard({
   const [reviewBusy, setReviewBusy] = useState(false);
   const probeRequestedRef = useRef(false);
 
+  const formatSeconds = useCallback((ms) => {
+    if (!ms) return t('onboarding.sec0');
+    const sec = Math.round(ms / 1000);
+    if (sec < 60) return t('onboarding.sec', { n: sec });
+    return t('onboarding.minSec', { m: Math.floor(sec / 60), s: sec % 60 });
+  }, [t]);
+
   const runInfo = useMemo(() => summarizeRun(runState), [runState]);
   const loaded = isTemplateLoaded(activeSop, activePath);
   const templateItem = useMemo(
@@ -100,11 +103,11 @@ export default function FirstRunWizard({
   const errorCard = useMemo(() => {
     if (runInfo.phase !== 'error') return null;
     return explainError({
-      message: runInfo.error || '模型调用失败',
+      message: runInfo.error || t('onboarding.modelCallFailed'),
       providerName: appState?.provider?.name || '',
       baseUrl: appState?.provider?.baseUrl || '',
     });
-  }, [runInfo.phase, runInfo.error, appState]);
+  }, [runInfo.phase, runInfo.error, appState, t]);
 
   const modelPathText = useMemo(() => {
     const bindings = appState?.slotBindings || {};
@@ -112,35 +115,37 @@ export default function FirstRunWizard({
     const llm = bindings.llm?.modelId || slots?.llm || '';
     const image = bindings.image?.modelId || slots?.image || '';
     const tts = bindings.tts?.modelId || slots?.tts || '';
-    if (llm) parts.push(`创作大脑：${llm}`);
-    if (image) parts.push(`生图：${image}`);
-    if (tts) parts.push(`配音：${tts}`);
-    return parts.length ? parts.join(' · ') : '本机本地保底（未绑定外部模型）';
-  }, [appState, slots]);
+    if (llm) parts.push(t('onboarding.modelBrain', { model: llm }));
+    if (image) parts.push(t('onboarding.modelImage', { model: image }));
+    if (tts) parts.push(t('onboarding.modelVoice', { model: tts }));
+    return parts.length ? parts.join(' · ') : t('onboarding.localFallback');
+  }, [appState, slots, t]);
 
   const artifactList = useMemo(() => collectRunArtifacts(runState), [runState]);
-  const runSeconds = runStartedAt ? fmtSeconds((runInfo.phase === 'running' ? nowTick : Date.now()) - runStartedAt) : '0 秒';
+  const runSeconds = runStartedAt
+    ? formatSeconds((runInfo.phase === 'running' ? nowTick : Date.now()) - runStartedAt)
+    : t('onboarding.sec0');
 
   const runProbe = useCallback(async () => {
     setProbeBusy(true);
     setProbeError('');
     try {
       if (!window.zaowuAPI?.probeOnboarding) {
-        setProbeError('当前环境不支持自动探测，可直接点「下一步」继续。');
+        setProbeError(t('onboarding.detectUnsupported'));
         return;
       }
       const data = await window.zaowuAPI.probeOnboarding();
       if (!data?.ok) {
-        setProbeError(data?.error || '探测失败，可直接点「下一步」继续。');
+        setProbeError(data?.error || t('onboarding.detectFailed'));
         return;
       }
       setProbeData(summarizeProbe(data));
     } catch (err) {
-      setProbeError(`探测失败：${err?.message || err}。可直接点「下一步」继续。`);
+      setProbeError(t('onboarding.detectFailedDetail', { err: err?.message || err }));
     } finally {
       setProbeBusy(false);
     }
-  }, []);
+  }, [t]);
 
   useEffect(() => {
     if (!open) {
@@ -186,7 +191,7 @@ export default function FirstRunWizard({
 
   const handleLoadTemplate = useCallback(() => {
     if (!templateItem) {
-      onShowToast?.('本地工作流目录里没有找到通用模板，请在模板市场重新安装', 'err');
+      onShowToast?.(t('onboarding.templateMissingToast'), 'err');
       return;
     }
     onLoadTemplate?.(templateItem);
@@ -194,16 +199,16 @@ export default function FirstRunWizard({
       ...goToStep(prev, 3),
       template: { status: 'loaded', filePath: templateItem.filePath || '', error: '' },
     }));
-  }, [templateItem, onLoadTemplate, onShowToast]);
+  }, [templateItem, onLoadTemplate, onShowToast, t]);
 
   const handleExport = useCallback(async (demo = false) => {
     const filePath = activePath || templateItem?.filePath || '';
     if (!filePath) {
-      setDeliveryError('还没有可导出的工作流文件，请先在第 2 步载入模板。');
+      setDeliveryError(t('onboarding.noFile'));
       return;
     }
     if (!window.zaowuAPI?.exportSopDeliveryPackage) {
-      setDeliveryError('当前环境不支持导出交付包，请在桌面客户端中操作。');
+      setDeliveryError(t('onboarding.exportUnsupported'));
       return;
     }
     setDeliveryBusy(true);
@@ -214,26 +219,23 @@ export default function FirstRunWizard({
       if (!versions?.ok || !Array.isArray(versions.versions) || versions.versions.length === 0) {
         const snap = await window.zaowuAPI.snapshotSopVersion?.({
           filePath,
-          note: demo ? '首启向导 · 演示交付包（Demo Data）' : '首启向导 · 我的第一支片',
-          createdBy: '首启向导',
+          note: demo ? t('onboarding.snapshotNoteDemo') : t('onboarding.snapshotNoteRun'),
+          createdBy: t('onboarding.createdBy'),
         });
-        if (snap && snap.ok === false) throw new Error(snap.error || '版本快照失败');
+        if (snap && snap.ok === false) throw new Error(snap.error || t('onboarding.snapshotFailed'));
       }
+      const baseTitle = activeSop?.meta?.name || t('onboarding.filmTitle');
       const res = await window.zaowuAPI.exportSopDeliveryPackage({
         filePath,
-        projectTitle: demo
-          ? `${activeSop?.meta?.name || '我的第一支片'}（Demo Data 演示样本）`
-          : (activeSop?.meta?.name || '我的第一支片'),
+        projectTitle: demo ? `${baseTitle} (${t('onboarding.demoSample')})` : baseTitle,
         artifacts: demo ? [] : collectRunArtifacts(runState),
         demoMode: demo === true,
         ffmpegMissing: appState?.ffmpeg?.ok === false,
       });
-      if (!res?.ok) throw new Error(res?.error || '导出交付包失败');
+      if (!res?.ok) throw new Error(res?.error || t('onboarding.exportFailed'));
       setDeliveryResult({ ...res, demoMode: demo === true });
       onShowToast?.(
-        demo
-          ? '演示交付包已生成：包内明确标注 Demo Data，不调用模型'
-          : '交付包已导出，可用 checksums.txt 校验',
+        demo ? t('onboarding.demoToast') : t('onboarding.exportToast'),
         'ok',
       );
     } catch (err) {
@@ -241,7 +243,7 @@ export default function FirstRunWizard({
     } finally {
       setDeliveryBusy(false);
     }
-  }, [activePath, templateItem, activeSop, runState, onShowToast, appState]);
+  }, [activePath, templateItem, activeSop, runState, onShowToast, appState, t]);
 
   if (!open) return null;
 
@@ -250,14 +252,14 @@ export default function FirstRunWizard({
   const needsSetup = route && !route.ready;
 
   return (
-    <div className="zw-ov" data-state="open" role="dialog" aria-modal="true" aria-label="首启 3 步开箱向导">
+    <div className="zw-ov" data-state="open" role="dialog" aria-modal="true" aria-label={t('onboarding.title')}>
       <div className="zw-big" style={PANEL_STYLE}>
         <div className="zw-big-h">
           <ZwIcon name="sparkles" size={20} />
-          <b>我的第一支片 · 3 步开箱</b>
-          <span>先跑通，再谈规模化。全程只用本机已配置的模型，不替你发任何外网请求。</span>
+          <b>{t('onboarding.title')}</b>
+          <span>{t('onboarding.subtitle')}</span>
           <span className="sp" />
-          <button type="button" className="zw-ib" onClick={onDone} title="跳过向导，直接进入工作台">
+          <button type="button" className="zw-ib" onClick={onDone} title={t('onboarding.skip')}>
             <ZwIcon name="x" size={18} />
           </button>
         </div>
@@ -268,7 +270,7 @@ export default function FirstRunWizard({
               <React.Fragment key={item.id}>
                 <span style={stepBadgeStyle(step === item.index, step > item.index)}>
                   <ZwIcon name={step > item.index ? 'circle-check' : 'circle-dashed'} size={13} />
-                  {item.index}. {item.title}
+                  {item.index}. {t(`onboarding.step${item.index}`)}
                 </span>
                 {idx < ONBOARDING_STEPS.length - 1 && <ZwIcon name="chevron-right" size={13} />}
               </React.Fragment>
@@ -278,61 +280,66 @@ export default function FirstRunWizard({
           {step === 1 && (
             <>
               <div className="zw-note">
-                只探测本机 <span style={CODE_STYLE}>127.0.0.1:11434</span> 与本地已保存的 Key，3 秒严格超时；不读取 Key 内容、不写入磁盘、不发外网请求。
+                {t('onboarding.probeNote')}
               </div>
 
               <div className="u-bd u-r14 u-p16 u-grid u-g10">
                 <div style={ROW_STYLE}>
                   <ZwIcon name="cpu" size={16} />
                   <div className="u-f1">
-                    <b>本机 Ollama</b>
+                    <b>{t('onboarding.localOllama')}</b>
                     <div className="u-fs12 u-c3">
-                      {probeBusy ? '正在探测 127.0.0.1:11434 …' : probeData?.ollama.online
-                        ? `已连接，${probeData.ollama.modelCount} 个模型，耗时 ${probeData.ollama.elapsedMs} ms`
-                        : (probeData?.ollama.error || '尚未探测')}
+                      {probeBusy ? t('onboarding.detecting') : probeData?.ollama.online
+                        ? t('onboarding.connected', { count: probeData.ollama.modelCount, ms: probeData.ollama.elapsedMs })
+                        : (probeData?.ollama.error || t('onboarding.notProbed'))}
                     </div>
                   </div>
                   <span className={`zw-badge ${probeData?.ollama.online ? 'ok' : ''}`}>
-                    {probeData?.ollama.online ? '可用' : '未检测到'}
+                    {probeData?.ollama.online ? t('onboarding.ready') : t('onboarding.notFound')}
                   </span>
                 </div>
 
                 <div style={ROW_STYLE}>
                   <ZwIcon name="key" size={16} />
                   <div className="u-f1">
-                    <b>已保存的模型 Key</b>
+                    <b>{t('onboarding.savedKeys')}</b>
                     <div className="u-fs12 u-c3">
                       {probeData?.providers.hasKey
-                        ? `已配置 ${probeData.providers.count} 个可用服务商${probeData.providers.activeName ? `，当前：${probeData.providers.activeName}` : ''}`
-                        : '还没有可用 Key；也可以先装本机 Ollama，0 API 费用'}
+                        ? t('onboarding.keysConfigured', {
+                          count: probeData.providers.count,
+                          name: probeData.providers.activeName
+                            ? t('onboarding.keysConfiguredName', { name: probeData.providers.activeName })
+                            : '',
+                        })
+                        : t('onboarding.noKey')}
                     </div>
                   </div>
                   <span className={`zw-badge ${probeData?.providers.hasKey ? 'ok' : ''}`}>
-                    {probeData?.providers.hasKey ? '已配置' : '未配置'}
+                    {probeData?.providers.hasKey ? t('onboarding.configured') : t('onboarding.notConfigured')}
                   </span>
                 </div>
 
                 <div className="u-fs12 u-c3">
-                  {route?.headline || '正在给出最低成本路径…'}
-                  {needsSetup ? '。两条路径任选一条；不配置也能先载入模板看结构。' : ''}
+                  {route?.headline || t('onboarding.pathHint')}
+                  {needsSetup ? t('onboarding.pathPick') : ''}
                 </div>
 
                 {needsSetup && (
                   <div className="u-grid u-g8">
                     <div className="u-bd u-r12 u-p12">
-                      <b className="u-fs13">路径 A：本机 Ollama（0 API 费用）</b>
+                      <b className="u-fs13">{t('onboarding.pathA')}</b>
                       <div className="u-fs12 u-c3 u-mt4">
-                        安装后执行 <span style={CODE_STYLE}>ollama pull qwen2.5:7b</span>，再点「重新探测」。
+                        {t('onboarding.pathACommand', { cmd: 'ollama pull qwen2.5:7b' })}
                       </div>
                     </div>
                     <div className="u-bd u-r12 u-p12">
-                      <b className="u-fs13">路径 B：最便宜的 BYOK Key</b>
+                      <b className="u-fs13">{t('onboarding.pathB')}</b>
                       <div className="u-fs12 u-c3 u-mt4">
-                        适合不想装本机模型：用 DeepSeek 等低价文本模型，按量付费，Key 只保存在本机加密配置里。
+                        {t('onboarding.pathBDesc')}
                       </div>
                       <button type="button" className="zw-btn sm ghost u-mt8" onClick={() => onOpenSettings?.('model')}>
                         <ZwIcon name="settings" size={13} />
-                        打开模型中心
+                        {t('onboarding.openModelHub')}
                       </button>
                     </div>
                   </div>
@@ -343,11 +350,11 @@ export default function FirstRunWizard({
                 <div className="u-flex u-g8">
                   <button type="button" className="zw-btn sm" onClick={runProbe} disabled={probeBusy}>
                     <ZwIcon name="refresh-cw" size={13} />
-                    {probeBusy ? '探测中…' : '重新探测'}
+                    {probeBusy ? t('onboarding.detectingShort') : t('onboarding.redetect')}
                   </button>
                   <span className="sp" />
                   <button type="button" className="zw-btn pri" onClick={() => setState((prev) => nextStep(prev))}>
-                    下一步：载入模板
+                    {t('onboarding.nextLoad')}
                     <ZwIcon name="arrow-right" size={14} />
                   </button>
                 </div>
@@ -360,34 +367,34 @@ export default function FirstRunWizard({
               <div className="u-bd u-r14 u-p16 u-grid u-g10">
                 <div className="u-flex u-ac u-g10">
                   <ZwIcon name="clapperboard" size={18} />
-                  <b>{templateItem?.sop?.meta?.name || '情绪短片 · 30 秒三幕通用模板'}</b>
+                  <b>{templateItem?.sop?.meta?.name || t('onboarding.templateName')}</b>
                   <span className="sp" />
-                  <span className={`zw-badge ${loaded ? 'ok' : ''}`}>{loaded ? '已载入' : '待载入'}</span>
+                  <span className={`zw-badge ${loaded ? 'ok' : ''}`}>{loaded ? t('onboarding.loaded') : t('onboarding.notLoaded')}</span>
                 </div>
                 <div className="u-fs12 u-c3">
-                  {templateItem?.sop?.meta?.description || '日常细节开场 → 情绪转折 → 温暖留白收尾；支持本机 Ollama，无视频模型时显式降级为脚本、分镜表、字幕与占位图。'}
+                  {templateItem?.sop?.meta?.description || t('onboarding.templateDesc')}
                 </div>
                 <div className="u-fs12 u-c3">
-                  文件名：<span style={CODE_STYLE}>{templateItem?.fileName || DEFAULT_TEMPLATE_FILE}</span>
-                  {rowCount > 0 ? ` · 当前 ${rowCount} 个环节` : ''}
+                  {t('onboarding.fileName')}<span style={CODE_STYLE}>{templateItem?.fileName || DEFAULT_TEMPLATE_FILE}</span>
+                  {rowCount > 0 ? t('onboarding.stepsCount', { count: rowCount }) : ''}
                 </div>
                 {!templateItem && (
                   <div className="zw-badge warn" style={{ height: 'auto', padding: '8px 10px' }}>
-                    本地工作流目录暂时没有这个模板。打开模板市场重新安装，或先跳过向导。
+                    {t('onboarding.templateMissing')}
                   </div>
                 )}
                 <div className="u-flex u-g8">
                   <button type="button" className="zw-btn ghost" onClick={() => setState((prev) => prevStep(prev))}>
                     <ZwIcon name="chevron-left" size={14} />
-                    上一步
+                    {t('onboarding.prev')}
                   </button>
                   <span className="sp" />
                   <button type="button" className="zw-btn sm ghost" onClick={onOpenMarket}>
-                    打开模板市场
+                    {t('onboarding.openMarket')}
                   </button>
                   <button type="button" className="zw-btn pri" onClick={handleLoadTemplate} disabled={!templateItem}>
                     <ZwIcon name="play" size={13} />
-                    一键载入并继续
+                    {t('onboarding.loadContinue')}
                   </button>
                 </div>
               </div>
@@ -399,56 +406,56 @@ export default function FirstRunWizard({
               <div className="u-bd u-r14 u-p16 u-grid u-g10">
                 <div className="u-flex u-ac u-g10">
                   <ZwIcon name="play" size={16} />
-                  <b>一键跑通</b>
+                  <b>{t('onboarding.runTitle')}</b>
                   <span className="sp" />
                   <span className={`zw-badge ${runInfo.phase === 'completed' ? 'ok' : (runInfo.phase === 'error' ? 'warn' : '')}`}>
-                    {runInfo.phase === 'idle' && '等待启动'}
-                    {runInfo.phase === 'running' && '运行中'}
-                    {runInfo.phase === 'waiting_review' && '等待审校'}
-                    {runInfo.phase === 'completed' && '已完成'}
-                    {runInfo.phase === 'error' && '需要处理'}
-                    {runInfo.phase === 'cancelled' && '已取消'}
+                    {runInfo.phase === 'idle' && t('onboarding.statusIdle')}
+                    {runInfo.phase === 'running' && t('onboarding.statusRunning')}
+                    {runInfo.phase === 'waiting_review' && t('onboarding.statusReview')}
+                    {runInfo.phase === 'completed' && t('onboarding.statusCompleted')}
+                    {runInfo.phase === 'error' && t('onboarding.statusError')}
+                    {runInfo.phase === 'cancelled' && t('onboarding.statusCancelled')}
                   </span>
                 </div>
 
                 {runInfo.phase === 'idle' && (
                   <>
                     <div className="u-fs12 u-c3">
-                      两条路任选：已配好本机 Ollama / API Key 就跑真实项目；暂时没有模型也能先生成演示交付包，1 分钟内看清造物到底交付什么。
+                      {t('onboarding.runIntro')}
                     </div>
                     <div className="u-grid u-cols2 u-g8">
                       <div className="u-bd u-r12 u-p12">
-                        <b className="u-fs13">路径 A · 跑真实项目</b>
+                        <b className="u-fs13">{t('onboarding.pathRun')}</b>
                         <div className="u-fs12 u-c3 u-mt4">
                           {needsSetup
-                            ? '当前还没有可用模型；仍可运行，但文本与画面会按本地模板占位，不会冒充 AI 成片。'
-                            : `当前模型：${modelPathText}`}
+                            ? t('onboarding.noModelNote')
+                            : t('onboarding.currentModels', { path: modelPathText })}
                         </div>
                         <button type="button" className="zw-btn pri u-mt8" onClick={handleStartRun}>
                           <ZwIcon name="play" size={13} />
-                          一键跑通（约 30 秒模板）
+                          {t('onboarding.runNow')}
                         </button>
                       </div>
                       <div className="u-bd u-r12 u-p12" style={{ borderColor: 'var(--warn)' }}>
-                        <b className="u-fs13">路径 B · 演示交付包（Demo Data）</b>
+                        <b className="u-fs13">{t('onboarding.pathDemo')}</b>
                         <div className="u-fs12 u-c3 u-mt4">
-                          0 API、0 联网、不跑模型：直接生成带 Demo Data 标注的交付包，含明文 SOP、审校账本骨架、成本未配置说明、验收报告与 checksums。
+                          {t('onboarding.demoDesc')}
                         </div>
                         <button type="button" className="zw-btn u-mt8" onClick={() => handleExport(true)} disabled={deliveryBusy}>
                           <ZwIcon name="box" size={13} />
-                          {deliveryBusy ? '正在打包…' : '一键生成演示包'}
+                          {deliveryBusy ? t('onboarding.packing') : t('onboarding.generateDemo')}
                         </button>
                       </div>
                     </div>
                     {appState?.ffmpeg?.ok === false && (
                       <div className="zw-badge warn" style={{ height: 'auto', padding: '8px 10px' }}>
-                        未检测到 FFmpeg：真实运行只到脚本/分镜，不会合成视频；交付包仍可导出，README 与验收报告会明确标注「未合成（缺少 FFmpeg）」。
+                        {t('onboarding.ffmpegMissing')}
                       </div>
                     )}
                     <div className="u-flex u-g8">
                       <button type="button" className="zw-btn ghost" onClick={() => setState((prev) => prevStep(prev))}>
                         <ZwIcon name="chevron-left" size={14} />
-                        上一步
+                        {t('onboarding.prev')}
                       </button>
                     </div>
                   </>
@@ -457,23 +464,23 @@ export default function FirstRunWizard({
                 {(runInfo.phase === 'running' || runInfo.phase === 'waiting_review') && (
                   <>
                     <div className="u-fs12 u-c3">
-                      已用 {runSeconds} · {runInfo.done}/{runInfo.total || '?'} 个环节完成
+                      {t('onboarding.progress', { time: runSeconds, done: runInfo.done, total: runInfo.total || '?' })}
                     </div>
                     <div style={{ height: 8, borderRadius: 999, background: 'var(--line)', overflow: 'hidden' }}>
                       <div style={{ width: `${runInfo.percent}%`, height: '100%', background: 'var(--accent)', transition: 'width .3s' }} />
                     </div>
                     {runInfo.phase === 'waiting_review' && (
                       <div className="u-bd u-r12 u-p12 u-grid u-g8">
-                        <b className="u-fs13">人工审校卡点：{runInfo.reviewPending?.nodeTitle || '脚本审校'}</b>
+                        <b className="u-fs13">{t('onboarding.reviewCheckpoint', { title: runInfo.reviewPending?.nodeTitle || t('onboarding.scriptReview') })}</b>
                         <div className="u-fs12 u-c3">
-                          这是「人工审校驳回账本」的入口：通过后继续出片；驳回可带修改意见退回上一环节重做。
+                          {t('onboarding.reviewNote')}
                         </div>
                         <div className="u-flex u-g8">
                           <button type="button" className="zw-btn pri" onClick={handleApproveReview} disabled={reviewBusy}>
                             <ZwIcon name="circle-check" size={13} />
-                            {reviewBusy ? '正在继续…' : '通过审校并继续'}
+                            {reviewBusy ? t('onboarding.continuing') : t('onboarding.approve')}
                           </button>
-                          <button type="button" className="zw-btn ghost" onClick={onCancelRun}>取消本次运行</button>
+                          <button type="button" className="zw-btn ghost" onClick={onCancelRun}>{t('onboarding.cancelRun')}</button>
                         </div>
                       </div>
                     )}
@@ -482,12 +489,18 @@ export default function FirstRunWizard({
 
                 {runInfo.phase === 'completed' && (
                   <div className="u-grid u-g8">
-                    <div className="zw-badge ok" style={{ height: 'auto', padding: '8px 10px' }}>我的第一支片 · 已跑通</div>
-                    <div className="u-fs13">耗时：{runStartedAt ? fmtSeconds(Date.now() - runStartedAt) : '本次会话未记录'}</div>
-                    <div className="u-fs12 u-c3">模型路径：{modelPathText}</div>
-                    <div className="u-fs12 u-c3">产物：{artifactList.length ? artifactList.map((x) => x.path.split(/[\\/]/).pop()).join('、') : '脚本 / 分镜 / 字幕已在本会话中，可在画布查看'}</div>
+                    <div className="zw-badge ok" style={{ height: 'auto', padding: '8px 10px' }}>{t('onboarding.doneBadge')}</div>
+                    <div className="u-fs13">{t('onboarding.elapsed', { time: runStartedAt ? formatSeconds(Date.now() - runStartedAt) : t('onboarding.notRecorded') })}</div>
+                    <div className="u-fs12 u-c3">{t('onboarding.modelPath', { path: modelPathText })}</div>
                     <div className="u-fs12 u-c3">
-                      如实说明：没有视频生成模型时，画面来自本地占位图，结果为「分镜预演占位片」；接入正式视频模型后可替换画面重新合成。
+                      {t('onboarding.artifacts', {
+                        list: artifactList.length
+                          ? artifactList.map((x) => x.path.split(/[\\/]/).pop()).join(', ')
+                          : t('onboarding.artifactsFallback'),
+                      })}
+                    </div>
+                    <div className="u-fs12 u-c3">
+                      {t('onboarding.honestNote')}
                     </div>
                   </div>
                 )}
@@ -497,7 +510,7 @@ export default function FirstRunWizard({
                     <b className="u-fs13">{errorCard.card.headline}</b>
                     <div className="u-fs12 u-c3">{errorCard.summary}</div>
                     <div className="u-fs12">
-                      <b>下一步：</b>
+                      <b>{t('onboarding.nextLabel')}</b>
                       <ol style={{ margin: '4px 0 0 18px', padding: 0 }}>
                         {errorCard.nextActions.map((action) => <li key={action}>{action}</li>)}
                       </ol>
@@ -505,24 +518,24 @@ export default function FirstRunWizard({
                     <div className="u-flex u-g8">
                       <button type="button" className="zw-btn sm" onClick={() => onOpenSettings?.('model')}>
                         <ZwIcon name="settings" size={13} />
-                        去模型中心
+                        {t('onboarding.openModelHub')}
                       </button>
-                      <button type="button" className="zw-btn sm ghost" onClick={handleStartRun}>再试一次</button>
+                      <button type="button" className="zw-btn sm ghost" onClick={handleStartRun}>{t('onboarding.tryAgain')}</button>
                     </div>
                   </div>
                 )}
 
                 {runInfo.phase === 'cancelled' && (
-                  <div className="u-fs12 u-c3">本次运行已取消，可以从头再跑，或直接导出当前 SOP 的交付包骨架。</div>
+                  <div className="u-fs12 u-c3">{t('onboarding.cancelledNote')}</div>
                 )}
 
                 {runInfo.phase === 'completed' && (
                   <div className="u-flex u-g8">
-                    <button type="button" className="zw-btn ghost" onClick={handleStartRun}>再跑一次</button>
+                    <button type="button" className="zw-btn ghost" onClick={handleStartRun}>{t('onboarding.runAgain')}</button>
                     <span className="sp" />
                     <button type="button" className="zw-btn pri" onClick={() => handleExport(false)} disabled={deliveryBusy}>
                       <ZwIcon name="download" size={13} />
-                      {deliveryBusy ? '正在打包…' : '导出「我的第一支片」交付包'}
+                      {deliveryBusy ? t('onboarding.packing') : t('onboarding.exportFirstFilm')}
                     </button>
                   </div>
                 )}
@@ -531,45 +544,52 @@ export default function FirstRunWizard({
               <div className="u-bd u-r14 u-p16 u-grid u-g8">
                 <div className="u-flex u-ac u-g8">
                   <ZwIcon name="box" size={15} />
-                  <b className="u-fs13">交付证据（即使审校账本为空也可导出）</b>
+                  <b className="u-fs13">{t('onboarding.evidenceTitle')}</b>
                   <span className="sp" />
                   <button type="button" className="zw-btn sm" onClick={() => handleExport(false)} disabled={deliveryBusy}>
-                    {deliveryBusy ? '打包中…' : '导出交付包'}
+                    {deliveryBusy ? t('onboarding.packingShort') : t('onboarding.exportPack')}
                   </button>
                 </div>
                 <div className="u-fs12 u-c3">
-                  包内包含：明文 SOP、review-log.json/csv、cost-report.csv（没有价格数据时留空，不编造）、final/ 产物与 checksums.txt（SHA-256）。
+                  {t('onboarding.packContains')}
                 </div>
                 {deliveryError && <div className="zw-badge warn" style={{ height: 'auto', padding: '8px 10px' }}>{deliveryError}</div>}
                 {deliveryResult && (
                   <div className="u-grid u-g6">
                     {deliveryResult.demoMode && (
                       <div className="zw-badge warn" style={{ height: 'auto', padding: '8px 10px' }}>
-                        Demo Data（演示样本）· 非真人审校、非真实 AI 成片
+                        {t('onboarding.demoBadge')}
                       </div>
                     )}
-                    <div className="u-fs12"><b>已生成：</b><span style={{ wordBreak: 'break-all' }}>{deliveryResult.zipPath}</span></div>
+                    <div className="u-fs12"><b>{t('onboarding.generated')}</b><span style={{ wordBreak: 'break-all' }}>{deliveryResult.zipPath}</span></div>
                     <div className="u-fs12 u-c3">
-                      文件 {deliveryResult.files?.length || 0} 个 · 校验清单 {deliveryResult.checksums?.length || 0} 项 · SHA-256 {String(deliveryResult.zipSha256 || '').slice(0, 16)}…
+                      {t('onboarding.fileStats', {
+                        files: deliveryResult.files?.length || 0,
+                        checksums: deliveryResult.checksums?.length || 0,
+                        hash: String(deliveryResult.zipSha256 || '').slice(0, 16),
+                      })}
                     </div>
                     {deliveryResult.acceptanceReport && (
                       <div className="u-fs12 u-c3">
-                        验收报告：{deliveryResult.acceptanceReport.fileName} · {deliveryResult.acceptanceReport.verdict}
+                        {t('onboarding.acceptanceReport', {
+                          file: deliveryResult.acceptanceReport.fileName,
+                          verdict: deliveryResult.acceptanceReport.verdict,
+                        })}
                       </div>
                     )}
                     <button type="button" className="zw-btn sm ghost" onClick={() => window.zaowuAPI?.showInFolder?.(deliveryResult.zipPath)}>
                       <ZwIcon name="folder-open" size={13} />
-                      打开所在文件夹
+                      {t('onboarding.openFolder')}
                     </button>
                   </div>
                 )}
               </div>
 
               <div className="u-flex u-g8">
-                <button type="button" className="zw-btn ghost" onClick={() => setState((prev) => prevStep(prev))}>上一步</button>
+                <button type="button" className="zw-btn ghost" onClick={() => setState((prev) => prevStep(prev))}>{t('onboarding.prev')}</button>
                 <span className="sp" />
                 <button type="button" className="zw-btn pri" onClick={onDone}>
-                  完成，进入工作台
+                  {t('onboarding.finish')}
                   <ZwIcon name="arrow-right" size={14} />
                 </button>
               </div>
