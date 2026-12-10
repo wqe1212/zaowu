@@ -28,7 +28,7 @@
 | Windows x64 | `ZaoWu-0.0.7-x64-Setup.exe` / `ZaoWu-0.0.7-x64-Portable.exe` | SmartScreen: *More info → Run anyway* |
 | macOS Apple Silicon | `ZaoWu-0.0.7-arm64.dmg` | Unsigned: right-click → *Open*, or `xattr -cr "/Applications/造物 ZaoWu.app"` |
 | macOS Intel | `ZaoWu-0.0.7-x64.dmg` | Same as above |
-| Linux x64 | `ZaoWu-0.0.7-x64.AppImage` | `chmod +x` then run |
+| Linux x64 | `ZaoWu-0.0.7-x86_64.AppImage` | `chmod +x` then run |
 
 Every release also ships `SHA256SUMS.txt`; verify downloads before running them.
 
