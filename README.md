@@ -2,29 +2,56 @@
 
 # 造物 · ZaoWu
 
-**把流程交还造物，把时间还给创意。**  
-*Desktop multi-agent studio for image and video creation, with plain-text workflow files and human review loops.*
+**把团队内容流程写成明文，打回只重跑该改的那几步。**  
+*Open-source desktop studio for plain-text `.sop.json` expert workflows, human review loops, and verifiable delivery packs.*
 
-**v0.0.06** · Windows x64 · Apache-2.0
+**v0.0.06** · Windows x64 · Apache-2.0 · Local-First & BYOK
 
-[**下载 v0.0.06（Setup / Portable）**](https://github.com/wqe1212/zaowu/releases/tag/v0.0.06) · [English](./README.en.md) · [产品哲学](./docs/product-philosophy.md) · [用户手册](./docs/user-manual.md) · [更新日志](./CHANGELOG.md)
+[**下载 v0.0.06（安装版 / 免安装便携版）**](https://github.com/wqe1212/zaowu/releases/tag/v0.0.06) · [English](./README.en.md) · [8 套开源工作流](./workflows) · [产品哲学](./docs/product-philosophy.md) · [更新日志](./CHANGELOG.md)
 
-> **核心差异化：专家工作流编排（Plain-text Expert Workflows + Human Review Loops）。**  
-> 先把人类专家能读懂、能直接改、能版本管理的明文 SOP 定清楚——每个岗位交付什么、哪一步必须人工审核、驳回后回到哪一节点；再让多模型、无限画布与本地 FFmpeg 导出沿同一条确定性产线执行。不是黑盒抽卡，也不是先学一遍节点连线。
-
-![造物 ZaoWu 核心工作流演示（v0.0.03 录制）](./docs/assets/zaowu-v0.0.03-readme-demo.gif)
+![造物 ZaoWu v0.0.06 核心演示：3 步开箱 · 局部打回防重扣 · 可验收交付包](./docs/assets/zaowu-v0.0.06-readme-demo.gif)
 
 </div>
 
-> **首次运行**：SmartScreen 提示时点「更多信息 → 仍要运行」；也可克隆源码本地构建。造物为本地优先、BYOK，不附带云端算力，支持 OpenAI 兼容接口 / Anthropic / Gemini / 阿里云百炼 / 本地 Ollama，内置 FFmpeg 直出 1080P。
+> **别把造物当成又一个无限画布或抽卡网页。**  
+> 无限画布在造物里只是呈现和逐镜微调层；造物真正的底座是**明文白盒的专家工作流（`.sop.json`）**——把企业或创作者的策划、分镜、审校、合成环节沉淀为可读、可改、可版本回滚的 JSON 产线。编排专家节点本身就是创意，流程文件归你自己，随时换模型、随时带走。
 
-> **v0.0.06 更新摘要**：新增 3 步首启向导（无需先配模型即可用演示包跑通首条成片）；局部审校打回仅重跑真实下游节点，并行分支与已锁定节点直接复用；支持一键导出含校验清单与离线验收报告的交付包；加固启动窗失败态可关闭，全量 389 项测试通过。
+### 10 秒看懂造物和常见工具的差别
+
+| 关注点 | 云端一键成片 / 画布工具（即梦、可灵等） | 节点连线工具（ComfyUI 等） | 云账号一体桌面端（如 LibTV 桌面端） | 造物 ZaoWu（开源 Apache-2.0） |
+| :--- | :---: | :---: | :---: | :--- |
+| **流程文件归属权** | 平台黑盒，换平台重来 | 本地 JSON，偏底层模型算子 | 绑定云账号与云积分体系 | **明文 `.sop.json`，Git 可管理、可脱离软件带走** |
+| **人工审核与打回** | 抽卡不满意手动重来 | 节点手动改参数重跑 | 偏生成与素材协同 | **内置审校卡点；打回前明列「将重跑 / 将复用」，并行与锁定分支零重复扣费** |
+| **无算力 3 分钟上手** | 需充值 / 领每日积分 | 需配环境与大模型权重 | 需登录账号与算力配置 | **自带 3 步开箱与无模型演示包，零密钥即可验整条流程** |
+| **给甲方/老板交差** | 导出单条视频 | 导出产物图片/视频 | 平台内查看 | **一键导出交付包（明文 SOP + 审校账本 + 费用表 + SHA-256 校验清单 + 验收报告）** |
+| **模型与密钥边界** | 绑定自家模型 | 本地算力优先 | 平台积分 + 指定模型 | **100% BYOK，本机 `safeStorage` 加密，支持 OpenAI / Anthropic / Gemini / 百炼 / 本地 Ollama** |
+
+> **坦诚交代当前边界（省得你白下载）**：
+> - 仅打包了 **Windows x64**（提供安装版与免安装便携版；源码为 Electron + React 19，macOS / Linux 欢迎源码运行或提 PR）；
+> - 开源个人构建暂未购买商业代码签名证书，首次运行若遇 Windows SmartScreen 拦截，点 **「更多信息 → 仍要运行」** 或直接克隆源码 `npm install && npm run dev`；
+> - 纯本地软件（BYOK），不赠送免费云端算力额度；`v0.0.06` 暂未内置同一镜头多版本历史留存（已排入 `v0.0.07`）。
+
+### 三个能被复验的瞬间
+
+**① 没有 API Key，也能先跑通一条完整产线**
+
+![造物 3 步开箱：环境探测、一键载入模板、演示交付包](./docs/assets/01-onboarding-3step.png)
+
+首启向导只探测本机 `127.0.0.1:11434` 与已保存的 Key，3 秒严格超时，不读取 Key 内容、不写入磁盘、不发外网请求。没有模型时，路径 B 会生成带黄色 `Demo Data` 标注的演示交付包，零密钥跑通整条流程，不冒充 AI 成片。
+
+**② 打回之前，先把账算清**
+
+![造物审校卡点：打回前实时显示将重跑与将复用两列](./docs/assets/02-partial-reject-billing-guard.png)
+
+审校卡点点「打回上游重做」会先展开影响范围：左列是**将重跑 · 会调用模型**，右列是**将复用 · 不重复扣费**。与驳回目标无依赖关系的并行分支、已锁定且有有效产出的节点不会跟着重跑，BYOK 场景下不白烧模型费用。
+
+**③ 交付不是一条视频，是可验收的一包证据**
+
+![造物交付包：导出路径、文件数、SHA-256 与验收报告](./docs/assets/03-verifiable-delivery-pack.png)
+
+一键导出交付包：明文 `.sop.json`、`review-log.json/csv`、`cost-report.csv`、`checksums.txt`（SHA-256）与 `acceptance-report.html`。没有价格数据时费用表留空，不编造；演示样本会明确标注 `Demo Data`，验收报告也不会把「没有审校记录」写成「验收通过」。
 
 > **早鸟捉虫**：[报 Bug](https://github.com/wqe1212/zaowu/issues/new?template=01-bug-report.yml) · [提体验建议](https://github.com/wqe1212/zaowu/issues/new?template=02-ux-feedback.yml) · [讨论区 #1](https://github.com/wqe1212/zaowu/discussions/1) · [兼容性实测 #3](https://github.com/wqe1212/zaowu/issues/3)
-
-| 默认浅色纸感「造物 Agent」首页 | 三档工作台按需展开 |
-| :---: | :---: |
-| ![造物 Agent 浅色纸感首屏](./docs/assets/02-zaowu-home-paper-ui.png) | ![造物三档工作台模式选择](./docs/assets/01-zaowu-mode-selector.png) |
 
 ---
 

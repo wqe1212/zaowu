@@ -1,30 +1,47 @@
 <div align="center">
 
-# ZaoWu
+# ZaoWu (造物)
 
-**Hand the workflow to ZaoWu. Keep the time for ideas.**  
-Desktop multi-agent studio for image and video creation, with plain-text workflow files and human review loops.
+**Own your content workflow as plain text. Reject one step without paying to rerun everything.**  
+*Local-first, Apache-2.0 desktop studio for plain-text `.sop.json` expert workflows, DAG partial-reject review gates, and SHA-256 verifiable delivery packs.*
 
-**v0.0.06** · Windows x64 · Apache-2.0
+**v0.0.06** · Windows x64 · Apache-2.0 · Local-First & BYOK
 
-[**Download v0.0.06 (Setup / Portable)**](https://github.com/wqe1212/zaowu/releases/tag/v0.0.06) · [简体中文](./README.md) · [Brand Philosophy](./docs/BRAND-PHILOSOPHY.md) · [User Manual (ZH)](./docs/user-manual.md) · [Changelog](./CHANGELOG.md)
+[**Download v0.0.06 (Setup / Portable)**](https://github.com/wqe1212/zaowu/releases/tag/v0.0.06) · [简体中文](./README.md) · [8 Open `.sop.json` Templates](./workflows) · [Changelog](./CHANGELOG.md)
 
-> **What makes ZaoWu different: plain-text expert workflows with human review loops.**  
-> You define the SOP in readable, editable, versionable plain text—who delivers what, which step needs a human sign-off, and which node a rejection returns to. Then multiple models, the infinite canvas, and local FFmpeg rendering run along the same deterministic pipeline. It is not a black-box slot machine, and it does not make you learn a node graph first.
-
-![ZaoWu workflow demo (recorded on v0.0.03)](./docs/assets/zaowu-v0.0.03-readme-demo.gif)
+![ZaoWu v0.0.06 Demo: 3-Step Onboarding, Partial-Reject Preview, and Verifiable Delivery Pack](./docs/assets/zaowu-v0.0.06-readme-demo.gif)
 
 </div>
 
-> **First run**: If SmartScreen prompts, click "More info → Run anyway"; or build from source. ZaoWu is local-first and BYOK—no bundled cloud credits. Connect OpenAI-compatible APIs, Anthropic, Gemini, Alibaba DashScope, or local Ollama, and render 1080p locally via FFmpeg.
+> **Not another infinite canvas wrapper.**  
+> The canvas is just the visual tweaking layer. ZaoWu's core is **white-box expert workflow orchestration (`.sop.json`)**: plain-text production lines with human review gates (`requiresReview` + `edgeType: "reject"`). When a reviewer sends a step back, ZaoWu computes the exact downstream DAG impact—showing which nodes will rerun and which parallel or locked nodes will be reused with zero duplicate API billing.
 
-> **v0.0.06 highlights**: 3-step first-run wizard (run your first demo film before configuring any API key); surgical review rejection that reruns only true DAG downstream nodes while reusing parallel branches and locked nodes; one-click delivery package export with SHA-256 manifest and offline HTML acceptance report; closable splash error state (389 tests passing).
+**Honest caveats before you download:**
+- **Windows x64 binaries only** right now (Setup & Portable; source is Electron + React 19).
+- **Unsigned open-source builds**: Windows SmartScreen will prompt on first run (click *More info → Run anyway*, or build from source).
+- **100% BYOK**: no bundled cloud credits. Works with OpenAI-compatible APIs, Anthropic, Gemini, DashScope, or local Ollama—and includes a zero-key Demo Delivery Pack so you can test the workflow loop in 2 minutes.
+
+### Three moments you can verify yourself
+
+**1. No API key, yet the whole pipeline still runs**
+
+![ZaoWu 3-step onboarding: probe, load a template, generate the demo pack](./docs/assets/01-onboarding-3step.png)
+
+The first-run wizard only probes `127.0.0.1:11434` and locally saved keys, with a hard 3-second timeout. It never reads key contents, never writes them to disk, and makes no outbound request. With no model configured, Path B produces a demo delivery pack clearly marked `Demo Data`, so you can walk the whole loop without pretending it is an AI cut.
+
+**2. The bill is calculated before a step is sent back**
+
+![ZaoWu review gate: live "will rerun" and "will reuse" columns](./docs/assets/02-partial-reject-billing-guard.png)
+
+Clicking "reject to upstream" first expands the impact set: the left column lists nodes that **will rerun and call the model**, the right column lists nodes that **will be reused with no duplicate billing**. Parallel branches with no dependency on the rejection target, plus locked nodes with valid output, are skipped instead of being regenerated.
+
+**3. The deliverable is not a video; it is a verifiable pack**
+
+![ZaoWu delivery pack: export path, file count, SHA-256, and acceptance report](./docs/assets/03-verifiable-delivery-pack.png)
+
+One click exports the delivery pack: the plain-text `.sop.json`, `review-log.json/csv`, `cost-report.csv`, a `checksums.txt` (SHA-256), and `acceptance-report.html`. When price data is missing the cost table stays empty instead of inventing numbers; demo samples are marked `Demo Data`, and an empty review log is never reported as "accepted".
 
 > **Early testing**: [Report a bug](https://github.com/wqe1212/zaowu/issues/new?template=01-bug-report.yml) · [Share UX feedback](https://github.com/wqe1212/zaowu/issues/new?template=02-ux-feedback.yml) · [Discussion #1](https://github.com/wqe1212/zaowu/discussions/1) · [Provider test call #3](https://github.com/wqe1212/zaowu/issues/3)
-
-| Calm Conversation-First Agent Home | Progressive Workspace Presets |
-| :---: | :---: |
-| ![ZaoWu Agent Paper-Light Home](./docs/assets/02-zaowu-home-paper-ui.png) | ![ZaoWu Workspace Mode Selector](./docs/assets/01-zaowu-mode-selector.png) |
 
 ---
 
