@@ -7,6 +7,7 @@ import { useAppearance } from './hooks/useAppearance.js';
 import { useI18n } from './hooks/useI18n.js';
 import { useShellLayout } from './hooks/useShellLayout.js';
 import { useSopLibrary } from './hooks/useSopLibrary.js';
+import { localizeSop } from '../shared/sop-localize.cjs';
 import { useWorkflowRun } from './hooks/useWorkflowRun.js';
 import { useSessions } from './hooks/useSessions.js';
 import { useAgentTurn } from './hooks/useAgentTurn.js';
@@ -187,7 +188,7 @@ export default function App() {
     appendMessagesToTargetSession, loadSessionWithPaging, handleCompressMemory, handleCreateSession,
     handleDeleteSession, handleSelectProject,
   } = useSessions({
-    hasElectron, appState, projects, activeProjectId, setActiveProjectId, activeSession, setActiveSession,
+    hasElectron, appState, projects, activeProjectId, setActiveProjectId, activeSession, setActiveSession, language,
     setRunRecords, runStatesBySessionRef, setRunStatesBySession, setRunStateForSession, setRunState,
     setAgentCanvasFocus, setActiveCanvasTarget, setActivePath, setActiveSop, setSopInputs, setFlowNodes, setFlowEdges,
     setSelectedNodeId, clearActiveSop, workflowItemsRef, handleQuickRerunNode, slotsRef, restoreRunRef, agentStatesRef,
@@ -221,7 +222,7 @@ export default function App() {
     agentState, queuedMessages, runningChatIds, updateChatAgentState, handleSendAgentMessage, handleRespondInteraction,
     handleResolvePermission, handleSteerAgent, handleQueueMessage, handleCancelQueuedMessage, handleAbortAgent,
   } = useAgentTurn({
-    hasElectron, setAppState, activeProjectId, activeSessionRef, setActiveSession, activeSessionId,
+    hasElectron, setAppState, activeProjectId, activeSessionRef, setActiveSession, activeSessionId, language,
     defaultChatMode: uiPrefs?.agentPrefs?.chatMode || 'agent',
     onSessionChatModeChange: (cid, mode) => handleSessionChatModeChange(cid, mode, false),
     activeSopRef, sopInputs, setSopInputs, slots, ideLayout, agentStatesBySession, setAgentStatesBySession,
@@ -230,6 +231,7 @@ export default function App() {
     followAgentRef, handleApplyPatchedSop, handleApplyBlueprint, handleStartRun, refreshAllRef, showToast,
   });
 
+  const rawWorkflowItemsRef = useRef([]);
   const refreshAll = useCallback(async (keepPath = '', preserveSession = false) => {
     if (!hasElectron) return;
     const [st, sopRes, projList] = await Promise.all([
@@ -237,7 +239,16 @@ export default function App() {
       window.zaowuAPI.listSops(),
       window.zaowuAPI.listProjects?.().catch(() => []) || [],
     ]);
-    const items = sopRes?.items || [];
+    const rawItems = sopRes?.items || [];
+    rawWorkflowItemsRef.current = rawItems;
+    const effectiveLanguage = st?.uiPrefs ? (() => {
+      const pref = String(st.uiPrefs.language || '');
+      if (pref === 'system') return (/^en/i.test((typeof navigator !== 'undefined' && navigator.language) || '') ? 'en-US' : 'zh-CN');
+      return /^en/i.test(pref) ? 'en-US' : 'zh-CN';
+    })() : resolvedLanguage;
+    const items = rawItems.map((item) => (
+      item?.sop ? { ...item, sop: localizeSop(item.sop, effectiveLanguage) } : item
+    ));
     workflowItemsRef.current = items;
     setWorkflowItems(items);
     setAppState(st);
@@ -258,8 +269,26 @@ export default function App() {
       clearActiveSop();
     }
     refreshRunRecords();
-  }, [hasElectron, activeProjectId, activePath, workflowItemsRef, setWorkflowItems, setSidebarOpen, selectWorkflowItem, clearActiveSop, refreshRunRecords]);
+  }, [hasElectron, activeProjectId, activePath, workflowItemsRef, setWorkflowItems, setSidebarOpen, selectWorkflowItem, clearActiveSop, refreshRunRecords, resolvedLanguage]);
   refreshAllRef.current = refreshAll;
+
+  const languageRef = useRef(resolvedLanguage);
+  useEffect(() => {
+    const prev = languageRef.current;
+    languageRef.current = resolvedLanguage;
+    if (!hasElectron || prev === resolvedLanguage) return;
+    const raw = rawWorkflowItemsRef.current || [];
+    if (!raw.length) return;
+    const items = raw.map((item) => (
+      item?.sop ? { ...item, sop: localizeSop(item.sop, resolvedLanguage) } : item
+    ));
+    workflowItemsRef.current = items;
+    setWorkflowItems(items);
+    const target = items.find((item) => item.filePath === activePath);
+    if (target?.sop) {
+      selectWorkflowItem(target, appState?.slots, { preserveRunningState: true });
+    }
+  }, [resolvedLanguage, hasElectron, activePath, appState?.slots, selectWorkflowItem, setWorkflowItems]);
 
   useEffect(() => {
     refreshAll();
@@ -454,11 +483,15 @@ export default function App() {
       if (!isSameSop) {
         if (!switchedSession && dirty) {
           const ok = await requestConfirm({
-            title: '切换工作流？',
-            message: '当前画布有未保存改动，切换后未保存修改将丢失，确定切换吗？',
-            detail: `目标工作流：${item.sop?.meta?.name || item.fileName || '未命名 SOP'}`,
-            confirmLabel: '确定切换',
-            cancelLabel: '继续编辑',
+            title: language === 'en-US' ? 'Switch workflow?' : '切换工作流？',
+            message: language === 'en-US'
+              ? 'The current canvas has unsaved changes. Switching will lose them. Continue?'
+              : '当前画布有未保存改动，切换后未保存修改将丢失，确定切换吗？',
+            detail: language === 'en-US'
+              ? `Target workflow: ${item.sop?.meta?.name || item.fileName || 'Untitled SOP'}`
+              : `目标工作流：${item.sop?.meta?.name || item.fileName || '未命名 SOP'}`,
+            confirmLabel: language === 'en-US' ? 'Switch' : '确定切换',
+            cancelLabel: language === 'en-US' ? 'Keep editing' : '继续编辑',
             tone: 'warn',
           });
           if (!ok) return;
@@ -602,17 +635,21 @@ export default function App() {
         onSelectSop={async (item) => {
           if (dirty) {
             const ok = await requestConfirm({
-              title: '切换工作流？',
-              message: '未保存改动将丢失，确定切换工作流吗？',
-              detail: `目标工作流：${item.sop?.meta?.name || item.fileName || '未命名 SOP'}`,
-              confirmLabel: '确定切换',
-              cancelLabel: '继续编辑',
+              title: language === 'en-US' ? 'Switch workflow?' : '切换工作流？',
+              message: language === 'en-US'
+                ? 'Unsaved changes will be lost. Switch workflows anyway?'
+                : '未保存改动将丢失，确定切换工作流吗？',
+              detail: language === 'en-US'
+                ? `Target workflow: ${item.sop?.meta?.name || item.fileName || 'Untitled SOP'}`
+                : `目标工作流：${item.sop?.meta?.name || item.fileName || '未命名 SOP'}`,
+              confirmLabel: language === 'en-US' ? 'Switch' : '确定切换',
+              cancelLabel: language === 'en-US' ? 'Keep editing' : '继续编辑',
               tone: 'warn',
             });
             if (!ok) return;
           }
           handleSelectSopForSession(item); setActiveCanvasTarget('expert'); toggleLeftCanvas(true);
-          showToast(`已载入 SOP「${item.sop?.meta?.name || item.fileName}」`, 'ok');
+          showToast(language === 'en-US' ? `SOP loaded: "${item.sop?.meta?.name || item.fileName}"` : `已载入 SOP「${item.sop?.meta?.name || item.fileName}」`, 'ok');
         }}
         onOpenSopForm={handleOpenSopForm}
         onDeleteSop={handleDeleteSop}
@@ -672,7 +709,7 @@ export default function App() {
                 onNodesChange={onNodesChange} onEdgesChange={onEdgesChange} onConnect={onConnect}
                 onSelectNode={(id) => setSelectedNodeId(id)} selectedNode={selectedNode} selectedNodeIndex={selectedNodeIndex}
                 openInspectorSignal={openInspectorSignal} openFormBuilderSignal={openFormBuilderSignal}
-                runState={runState} slots={slots} uiPrefs={uiPrefs} dirty={dirty} saving={saving}
+                runState={runState} slots={slots} uiPrefs={uiPrefs} language={language} dirty={dirty} saving={saving}
                 maximized={maxPanel === 'L'} isTriMode={false} canDrillInfinite={blocks.infiniteCanvas !== false} runRecords={runRecords}
                 onToggleMax={() => setMaxPanel((m) => (m === 'L' ? '' : 'L'))}
                 onClosePanel={() => { setMaxPanel(''); setOpenLeft(false); }}
@@ -852,6 +889,7 @@ export default function App() {
         onImportFromUrl={handleImportSopUrl} onShareCurrent={handleShareSop}
         onInstalledSop={async (res) => { if (res?.filePath) { await refreshAll(res.filePath); toggleLeftCanvas(true); } }}
         onClose={() => setSopMarketModal({ open: false, tab: 'local' })}
+        language={language}
       />
 
       <SettingsModal

@@ -12,6 +12,8 @@ export default function ResultSummary({
   onSaveAsSop,
   onShowToast,
 }) {
+  const isEn = typeof document !== 'undefined' && document.documentElement.lang === 'en-US';
+  const tr = (zh, en) => (isEn ? en : zh);
   const [viewerKind, setViewerKind] = useState(''); // '' | 'sheet' | 'vtt'
   const [copied, setCopied] = useState(false);
   const viewerPresence = usePresence(Boolean(viewerKind), 170);
@@ -81,25 +83,31 @@ export default function ResultSummary({
 
       <div className="zw-res-m">
         <div className="u-flex u-ac u-g8 u-wrap">
-          <b>{mp4Path ? `1080P 成片已生成 · ${title || '成片'}` : (title || '脚本与分镜已就绪')}</b>
+          <b>{mp4Path
+            ? (isEn ? `1080P film ready · ${title || 'Film'}` : `1080P 成片已生成 · ${title || '成片'}`)
+            : (title || tr('脚本与分镜已就绪', 'Script and storyboard ready'))}</b>
           {hasPlaceholderContent && (
             <span
               className="zw-badge warn"
-              title={placeholderNodes.length > 0 ? `以下环节使用了本地占位内容：${placeholderNodes.join('、')}` : '部分画面或文本为本地占位内容'}
+              title={placeholderNodes.length > 0
+                ? (isEn ? `Local placeholders used in: ${placeholderNodes.join(', ')}` : `以下环节使用了本地占位内容：${placeholderNodes.join('、')}`)
+                : tr('部分画面或文本为本地占位内容', 'Some visuals or text are local placeholders')}
             >
-              占位内容
+              {tr('占位内容', 'Placeholder')}
             </span>
           )}
         </div>
         <span className="zw-num">
-          {totalDurationSec ? `视频 ${totalDurationSec} 秒` : ''}
-          {shots.length > 0 ? ` · 镜头 ${shots.length}` : ''}
-          {vttCount > 0 ? ` · 字幕 ${vttCount} 条` : ''}
-          {chosenStyle ? ` · 风格：${chosenStyle}` : ''}
+          {totalDurationSec ? (isEn ? `Video ${totalDurationSec}s` : `视频 ${totalDurationSec} 秒`) : ''}
+          {shots.length > 0 ? (isEn ? ` · ${shots.length} shots` : ` · 镜头 ${shots.length}`) : ''}
+          {vttCount > 0 ? (isEn ? ` · ${vttCount} subtitles` : ` · 字幕 ${vttCount} 条`) : ''}
+          {chosenStyle ? (isEn ? ` · Style: ${chosenStyle}` : ` · 风格：${chosenStyle}`) : ''}
         </span>
         {hasPlaceholderContent && (
           <div className="u-fs11 u-cwarn u-mt4">
-            提示：本轮产出含占位内容{placeholderNodes.length > 0 ? `（${placeholderNodes.join('、')}）` : ''}，配置对应模型后可重新生成替换为正式素材。
+            {isEn
+              ? `Note: this run contains placeholders${placeholderNodes.length > 0 ? ` (${placeholderNodes.join(', ')})` : ''}. Configure the matching model and rerun to replace them with final assets.`
+              : `提示：本轮产出含占位内容${placeholderNodes.length > 0 ? `（${placeholderNodes.join('、')}）` : ''}，配置对应模型后可重新生成替换为正式素材。`}
           </div>
         )}
       </div>
@@ -109,11 +117,11 @@ export default function ResultSummary({
           <span className={`zw-copy-ic${copied ? ' is-copied' : ''}`}>
             <ZwIcon name={copied ? 'check' : 'copy'} size={14} />
           </span>
-          <span style={copied ? { color: 'var(--ok)' } : undefined}>{copied ? '已复制脚本' : '复制脚本'}</span>
+          <span style={copied ? { color: 'var(--ok)' } : undefined}>{copied ? tr('已复制脚本', 'Copied script') : tr('复制脚本', 'Copy script')}</span>
         </button>
         <button type="button" onClick={onExportMarkdown}>
           <ZwIcon name="file-text" size={14} />
-          <span>导出文稿</span>
+          <span>{tr("导出文稿", "Export document")}</span>
         </button>
         {mp4Path && (
           <button
@@ -122,18 +130,18 @@ export default function ResultSummary({
               const api = window.zaowuAPI?.saveFileAs;
               if (!api) return;
               const res = await api({ filePath: mp4Path, suggestedName: title || 'zaowu-film' });
-              if (res?.ok) onShowToast?.(`已保存到「${res.fileName || '成片'}」`, 'ok');
-              else if (!res?.canceled) onShowToast?.(`下载失败：${res?.error || '未知错误'}`, 'err');
+              if (res?.ok) onShowToast?.(isEn ? `Saved to "${res.fileName || 'film'}"` : `已保存到「${res.fileName || '成片'}」`, 'ok');
+              else if (!res?.canceled) onShowToast?.(isEn ? `Download failed: ${res?.error || 'unknown error'}` : `下载失败：${res?.error || '未知错误'}`, 'err');
             }}
           >
             <ZwIcon name="download" size={14} />
-            <span>下载到本地</span>
+            <span>{tr("下载到本地", "Download")}</span>
           </button>
         )}
         {mp4Path && (
           <button type="button" onClick={() => window.zaowuAPI?.openFile?.(mp4Path)}>
             <ZwIcon name="play" size={14} />
-            <span>系统播放器打开</span>
+            <span>{tr("系统播放器打开", "Open in player")}</span>
           </button>
         )}
         <button
@@ -147,18 +155,18 @@ export default function ResultSummary({
           }}
         >
           <ZwIcon name="calendar-clock" size={14} />
-          <span>打开拍摄通告单</span>
+          <span>{tr("打开拍摄通告单", "Open call sheet")}</span>
         </button>
         {mp4Path && (
           <button type="button" onClick={() => window.zaowuAPI?.showInFolder?.(mp4Path)}>
             <ZwIcon name="folder-open" size={14} />
-            <span>打开成片位置</span>
+            <span>{tr("打开成片位置", "Show film file")}</span>
           </button>
         )}
         {vttText && (
           <button type="button" onClick={() => setViewerKind('vtt')}>
             <ZwIcon name="type" size={14} />
-            <span>WebVTT 字幕</span>
+            <span>{tr("WebVTT 字幕", "WebVTT subtitles")}</span>
           </button>
         )}
       </div>
@@ -180,14 +188,14 @@ export default function ResultSummary({
               {vf.mediaKind === 'image' && (
                 <img
                   src={toMediaUrl(vf.path)}
-                  alt={`镜 ${vf.shotNo}`}
+                  alt={isEn ? `Shot ${vf.shotNo}` : `镜 ${vf.shotNo}`}
                   style={{ width: '100%', height: 52, objectFit: 'cover', display: 'block' }}
                 />
               )}
               <div className="u-fs11 u-c3 u-p4-6 u-flex u-ac u-jb u-g4">
-                <span>镜 {vf.shotNo}</span>
+                <span>{isEn ? `Shot ${vf.shotNo}` : `镜 ${vf.shotNo}`}</span>
                 {(vf._placeholder === true || vf.isPlaceholder === true) && (
-                  <span className="u-cwarn">占位</span>
+                  <span className="u-cwarn">{tr("占位", "Placeholder")}</span>
                 )}
               </div>
             </div>
@@ -197,7 +205,7 @@ export default function ResultSummary({
 
       {endingLine && (
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '2px 16px 10px', fontSize: 'var(--fs-12)', color: 'var(--text-3)' }}>
-          <span>片尾落版：</span>
+          <span>{tr("片尾落版：", "End card:")}</span>
           <b style={{ fontWeight: 500, color: 'var(--text-2)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
             {endingLine}
           </b>
@@ -208,13 +216,13 @@ export default function ResultSummary({
         {onOpenInfinite && (
           <button type="button" className="zw-btn sm" onClick={onOpenInfinite}>
             <ZwIcon name="zw-infinite" size={13} />
-            <span>前往「无限画布」查看 →</span>
+            <span>{tr('前往「无限画布」查看 →', 'Open Infinite Canvas →')}</span>
           </button>
         )}
         {onSaveAsSop && (
           <button type="button" className="zw-btn sm ghost" onClick={onSaveAsSop}>
             <ZwIcon name="workflow" size={13} />
-            <span>把这次流程存为 SOP</span>
+            <span>{tr("把这次流程存为 SOP", "Save this flow as SOP")}</span>
           </button>
         )}
       </div>
@@ -225,13 +233,17 @@ export default function ResultSummary({
           <div className="zw-big" data-state={viewerPresence.state} onClick={(e) => e.stopPropagation()}>
             <div className="zw-big-h">
               <ZwIcon name={activeViewerKind === 'vtt' ? 'type' : 'calendar-clock'} size={17} />
-              <b>{activeViewerKind === 'vtt' ? '同步生成的 WebVTT 字幕文件' : `拍摄通告单 · ${title || '成片'}`}</b>
-              <span>{activeViewerKind === 'vtt' ? `共 ${vttCount} 条时间轴字幕` : `共 ${shots.length} 镜 · ${totalDurationSec || 0} 秒`}</span>
+              <b>{activeViewerKind === 'vtt'
+                ? tr('同步生成的 WebVTT 字幕文件', 'Generated WebVTT subtitle file')
+                : (isEn ? `Call sheet · ${title || 'Film'}` : `拍摄通告单 · ${title || '成片'}`)}</b>
+              <span>{activeViewerKind === 'vtt'
+                ? (isEn ? `${vttCount} timed subtitles` : `共 ${vttCount} 条时间轴字幕`)
+                : (isEn ? `${shots.length} shots · ${totalDurationSec || 0}s` : `共 ${shots.length} 镜 · ${totalDurationSec || 0} 秒`)}</span>
               <span className="sp" />
               {activeViewerKind === 'sheet' && onExportMarkdown && (
                 <button type="button" className="zw-btn sm" onClick={onExportMarkdown}>
                   <ZwIcon name="download" size={13} />
-                  <span>导出文稿</span>
+                  <span>{tr("导出文稿", "Export document")}</span>
                 </button>
               )}
               <button type="button" className="zw-ib" onClick={() => setViewerKind('')}>
@@ -247,21 +259,21 @@ export default function ResultSummary({
                 <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 'var(--fs-13)' }}>
                   <thead>
                     <tr style={{ borderBottom: '1px solid var(--line)', color: 'var(--text-3)', textAlign: 'left' }}>
-                      <th className="u-p8-10">镜号</th>
-                      <th className="u-p8-10">内容 / 画面说明</th>
-                      <th className="u-p8-10">景别 · 运镜</th>
-                      <th className="u-p8-10">时长</th>
-                      <th className="u-p8-10">台词 / 旁白</th>
+                      <th className="u-p8-10">{tr("镜号", "Shot")}</th>
+                      <th className="u-p8-10">{tr("内容 / 画面说明", "Content / visual")}</th>
+                      <th className="u-p8-10">{tr("景别 · 运镜", "Framing · camera")}</th>
+                      <th className="u-p8-10">{tr("时长", "Duration")}</th>
+                      <th className="u-p8-10">{tr("台词 / 旁白", "Dialogue / VO")}</th>
                     </tr>
                   </thead>
                   <tbody>
                     {shots.map((s, i) => (
                       <tr key={s.shotNo || i} className="u-bb">
-                        <td className="u-p8-10 u-mono">镜 {s.shotNo || i + 1}</td>
+                        <td className="u-p8-10 u-mono">{isEn ? `Shot ${s.shotNo || i + 1}` : `镜 ${s.shotNo || i + 1}`}</td>
                         <td className="u-p8-10">{s.visualPrompt || s.scene || '-'}</td>
                         <td className="u-p8-10 u-c2">{[s.shotType, s.camera].filter(Boolean).join(' · ') || '-'}</td>
                         <td className="u-p8-10 u-mono">{s.durationSec || 5}s</td>
-                        <td className="u-p8-10 u-c2">{s.narration || s.dialogue || '（无旁白）'}</td>
+                        <td className="u-p8-10 u-c2">{s.narration || s.dialogue || tr('（无旁白）', '(no voice-over)')}</td>
                       </tr>
                     ))}
                   </tbody>

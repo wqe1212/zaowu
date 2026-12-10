@@ -16,6 +16,7 @@ export default function SopMarketplaceModal({
   onShareCurrent,
   onInstalledSop,
   onClose,
+  language = 'zh-CN',
 }) {
   const [tab, setTab] = useState(initialTab); // 'local' | 'new' | 'market'
   const [blankName, setBlankName] = useState('');
@@ -148,6 +149,7 @@ export default function SopMarketplaceModal({
               onBack={() => setVersionItem(null)}
               onStatus={(msg) => setStatusMsg(msg)}
               onRestored={async () => { await onInstalledSop?.({ filePath: versionItem.filePath }); }}
+              language={language}
             />
           ) : (
             <>

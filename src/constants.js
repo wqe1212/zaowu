@@ -1,14 +1,14 @@
 import { ACCENT_PRESETS } from './styles/theme-tokens.js';
 
 export const NODE_KIND_META = {
-  input: { label: '需求整理', color: 'var(--k-input)', tint: 'var(--k-input-soft)' },
-  data: { label: '数据与资料', color: 'var(--k-data)', tint: 'var(--k-data-soft)' },
-  llm: { label: 'AI 创作思考', color: 'var(--k-llm)', tint: 'var(--k-llm-soft)' },
-  image: { label: '画面与出图', color: 'var(--k-image)', tint: 'var(--k-image-soft)' },
-  video: { label: '动态视频', color: 'var(--k-video)', tint: 'var(--k-video-soft)' },
-  tts: { label: '配音与字幕', color: 'var(--k-tts)', tint: 'var(--k-tts-soft)' },
-  compose: { label: '成片渲染', color: 'var(--k-compose)', tint: 'var(--k-compose-soft)' },
-  review: { label: '人工审核', color: 'var(--k-review)', tint: 'var(--k-review-soft)' },
+  input: { label: '需求整理', labelEn: 'Brief intake', color: 'var(--k-input)', tint: 'var(--k-input-soft)' },
+  data: { label: '数据与资料', labelEn: 'Data & research', color: 'var(--k-data)', tint: 'var(--k-data-soft)' },
+  llm: { label: 'AI 创作思考', labelEn: 'AI creative reasoning', color: 'var(--k-llm)', tint: 'var(--k-llm-soft)' },
+  image: { label: '画面与出图', labelEn: 'Visual generation', color: 'var(--k-image)', tint: 'var(--k-image-soft)' },
+  video: { label: '动态视频', labelEn: 'Motion video', color: 'var(--k-video)', tint: 'var(--k-video-soft)' },
+  tts: { label: '配音与字幕', labelEn: 'Voice & subtitles', color: 'var(--k-tts)', tint: 'var(--k-tts-soft)' },
+  compose: { label: '成片渲染', labelEn: 'Final render', color: 'var(--k-compose)', tint: 'var(--k-compose-soft)' },
+  review: { label: '人工审核', labelEn: 'Human review', color: 'var(--k-review)', tint: 'var(--k-review-soft)' },
 };
 
 /** 团队自定义工种角色快捷标签，同时也允许用户直接输入任意名称 */

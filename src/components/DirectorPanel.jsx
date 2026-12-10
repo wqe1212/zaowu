@@ -724,6 +724,7 @@ export default function DirectorPanel({
   if (floatMenu) lastFloatMenuRef.current = floatMenu;
 
   const { language, t } = useI18n(uiPrefs?.language);
+  const isEn = language === 'en-US';
   const translateThinkingToZh = uiPrefs?.agentPrefs?.translateThinkingToZh !== false;
 
   const currentChatMode = normalizeChatMode(chatMode || activeSession?.chatMode || uiPrefs?.agentPrefs?.chatMode || 'agent');
@@ -2912,12 +2913,12 @@ export default function DirectorPanel({
             <div className="u-flex u-g6 u-mb8" style={{ alignItems: 'center', flexWrap: 'wrap' }}>
               <button type="button" className="zw-btn sm ghost" onClick={() => setVoiceCastOpen(true)}>
                 <ZwIcon name="audio-lines" size={13} />
-                <span>角色音色表</span>
+                <span>{isEn ? 'Cast voice map' : '角色音色表'}</span>
               </button>
               <span className="u-fs12 u-c3">
                 {Array.isArray(activeProject.voiceCast) && activeProject.voiceCast.length > 0
-                  ? `已绑定 ${activeProject.voiceCast.length} 个角色 · 全剧声线一致`
-                  : '按角色锁定 TTS 音色，跨镜保持一致'}
+                  ? (isEn ? `${activeProject.voiceCast.length} characters mapped · consistent across the series` : `已绑定 ${activeProject.voiceCast.length} 个角色 · 全剧声线一致`)
+                  : (isEn ? 'Lock a TTS voice per character, consistent across shots' : '按角色锁定 TTS 音色，跨镜保持一致')}
               </span>
             </div>
           )}

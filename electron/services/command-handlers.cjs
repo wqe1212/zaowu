@@ -342,20 +342,22 @@ function createM2CommandHandlers({
       if (!restored.ok) return restored;
       return sopRepo.saveWorkflow(targetPath, restored.sop, { note: `回滚到 v${restored.version}` });
     },
-    'workflow.delivery.export': async ({ filePath, version, artifacts = [], projectTitle = '', outDir = '' } = {}) => {
+    'workflow.delivery.export': async ({ filePath, version, artifacts = [], projectTitle = '', outDir = '', locale = '' } = {}) => {
       const targetPath = resolveWorkflowFile(filePath);
+      const resolvedLocale = /^en/i.test(String(locale)) ? 'en-US' : 'zh-CN';
       const v = Number(version) || sopHistory.getLatestVersion(targetPath);
-      if (!v) return { ok: false, error: '还没有版本快照，请先保存一次 SOP' };
+      if (!v) return { ok: false, error: resolvedLocale === 'en-US' ? 'No version snapshot yet. Save the SOP once first.' : '还没有版本快照，请先保存一次 SOP' };
       const versionRes = sopHistory.readVersion(targetPath, v);
       if (!versionRes.ok) return versionRes;
       return deliveryPackage.exportDeliveryPackage({
-        projectTitle: projectTitle || versionRes.sop?.meta?.name || '造物交付包',
+        projectTitle: projectTitle || versionRes.sop?.meta?.name || (resolvedLocale === 'en-US' ? 'ZaoWu Delivery' : '造物交付包'),
         sop: versionRes.sop,
         sopVersion: v,
         manifest: versionRes.manifest,
         reviewLog: sopHistory.readReviewLog(targetPath, v),
         artifacts,
         outDir: outDir || path.join(getUserWorkflowsDir(), 'deliveries'),
+        locale: resolvedLocale,
       });
     },
     'workflow.patchNodes': ({ sop, sopId, sopPath, operations, persist = false } = {}) => {

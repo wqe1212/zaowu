@@ -5,9 +5,9 @@
 **把团队内容流程写成明文，打回只重跑该改的那几步。**  
 *Open-source desktop studio for plain-text `.sop.json` expert workflows, human review loops, and verifiable delivery packs.*
 
-**v0.0.06** · Windows x64 · Apache-2.0 · Local-First & BYOK
+**v0.0.07** · Windows x64 · macOS（Apple 芯片 / Intel）· Linux AppImage · Apache-2.0 · Local-First & BYOK
 
-[**下载 v0.0.06（安装版 / 免安装便携版）**](https://github.com/wqe1212/zaowu/releases/tag/v0.0.06) · [English](./README.en.md) · [8 套开源工作流](./workflows) · [产品哲学](./docs/product-philosophy.md) · [更新日志](./CHANGELOG.md)
+[**下载 v0.0.07**](https://github.com/wqe1212/zaowu/releases/latest) · [English](./README.en.md) · [8 套开源工作流](./workflows) · [产品哲学](./docs/product-philosophy.md) · [更新日志](./CHANGELOG.md)
 
 ![造物 ZaoWu v0.0.06 核心演示：3 步开箱 · 局部打回防重扣 · 可验收交付包](./docs/assets/zaowu-v0.0.06-readme-demo.gif)
 
@@ -27,9 +27,9 @@
 | **模型与密钥边界** | 绑定自家模型 | 本地算力优先 | 平台积分 + 指定模型 | **100% BYOK，本机 `safeStorage` 加密，支持 OpenAI / Anthropic / Gemini / 百炼 / 本地 Ollama** |
 
 > **坦诚交代当前边界（省得你白下载）**：
-> - 仅打包了 **Windows x64**（提供安装版与免安装便携版；源码为 Electron + React 19，macOS / Linux 欢迎源码运行或提 PR）；
-> - 开源个人构建暂未购买商业代码签名证书，首次运行若遇 Windows SmartScreen 拦截，点 **「更多信息 → 仍要运行」** 或直接克隆源码 `npm install && npm run dev`；
-> - 纯本地软件（BYOK），不赠送免费云端算力额度；`v0.0.06` 暂未内置同一镜头多版本历史留存（已排入 `v0.0.07`）。
+> - 三端都已打包：**Windows x64**（安装版 / 免安装便携版）、**macOS**（Apple 芯片 / Intel `.dmg`）、**Linux x64 AppImage**；全部为未签名开源构建。
+> - 首次启动的系统提示属正常：Windows SmartScreen 点 **「更多信息 → 仍要运行」**；macOS 右键应用 → **打开**，或执行一次 `xattr -cr /Applications/ZaoWu.app`；Linux 先 `chmod +x` 再运行 AppImage。
+> - 纯本地软件（BYOK），不赠送免费云端算力额度；同一镜头多版本历史留存仍在后续版本排期中。
 
 ### 三个能被复验的瞬间
 

@@ -231,6 +231,7 @@ export default function FirstRunWizard({
         artifacts: demo ? [] : collectRunArtifacts(runState),
         demoMode: demo === true,
         ffmpegMissing: appState?.ffmpeg?.ok === false,
+        locale: isEn ? 'en-US' : 'zh-CN',
       });
       if (!res?.ok) throw new Error(res?.error || t('onboarding.exportFailed'));
       setDeliveryResult({ ...res, demoMode: demo === true });

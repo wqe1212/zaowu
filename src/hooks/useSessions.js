@@ -17,6 +17,7 @@ export function useSessions({
   activeSession,
   setActiveSession,
   setRunRecords,
+  language = 'zh-CN',
   runStatesBySessionRef,
   setRunStatesBySession,
   setRunStateForSession,
@@ -44,6 +45,7 @@ export function useSessions({
   sessionDataCacheRef: externalSessionCacheRef,
   showToast,
 }) {
+  const defaultSessionTitle = /^en(-|$)/i.test(String(language || '')) ? 'New creative chat' : '新建创作对话';
   const [sessionsList, setSessionsList] = useState([]);
 
   const startupSessionInitRef = useRef(false);
@@ -90,7 +92,7 @@ export function useSessions({
       baseSess = fallbackSessObj || {
         id: targetChatId,
         projectId: activeProjectId || 'proj_ungrouped',
-        title: '新建创作对话',
+        title: defaultSessionTitle,
         messages: [],
         sopId: '',
         sopName: '',
@@ -267,7 +269,7 @@ export function useSessions({
         id: `chat_${Date.now().toString(36)}`,
         projectId: pid,
         chatMode: defaultChatMode,
-        title: '新建创作对话',
+        title: defaultSessionTitle,
         messages: [],
         sopId: '',
         sopName: '',
@@ -283,7 +285,7 @@ export function useSessions({
       else setRunState(emptyRunState());
       return;
     }
-    const createdRaw = await window.zaowuAPI.createSession({ title: '新建创作对话', projectId: pid, chatMode: defaultChatMode });
+    const createdRaw = await window.zaowuAPI.createSession({ title: defaultSessionTitle, projectId: pid, chatMode: defaultChatMode });
     if (createdRaw) {
       const created = {
         ...createdRaw,

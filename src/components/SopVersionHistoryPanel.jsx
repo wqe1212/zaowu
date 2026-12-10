@@ -16,7 +16,7 @@ function shortHash(value) {
   return String(value || '').slice(0, 12);
 }
 
-export default function SopVersionHistoryPanel({ filePath, sopName, onBack, onRestored, onStatus }) {
+export default function SopVersionHistoryPanel({ filePath, sopName, onBack, onRestored, onStatus, language = 'zh-CN' }) {
   const [loading, setLoading] = useState(false);
   const [versions, setVersions] = useState([]);
   const [error, setError] = useState('');
@@ -122,7 +122,11 @@ export default function SopVersionHistoryPanel({ filePath, sopName, onBack, onRe
     setBusy('export');
     setError('');
     try {
-      const res = await window.zaowuAPI.exportSopDeliveryPackage({ filePath, projectTitle: sopName });
+      const res = await window.zaowuAPI.exportSopDeliveryPackage({
+        filePath,
+        projectTitle: sopName,
+        locale: /^en/i.test(String(language)) ? 'en-US' : 'zh-CN',
+      });
       if (!res?.ok) {
         setError(res?.error || '导出交付包失败');
         return;

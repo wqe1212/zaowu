@@ -56,7 +56,11 @@ export function useAppearance({ appState, setAppState, hasElectron, showToast })
 
       const fsScale = FONT_SCALE_MAP[themePrefs.fontSize] || '1';
       document.documentElement.style.setProperty('--fs-scale', fsScale);
-      document.documentElement.lang = uiPrefs?.language === 'en-US' ? 'en-US' : 'zh-CN';
+      const prefLang = String(uiPrefs?.language || '');
+      const effectiveLang = prefLang === 'system'
+        ? (/^en/i.test((typeof navigator !== 'undefined' && navigator.language) || '') ? 'en-US' : 'zh-CN')
+        : (prefLang === 'en-US' ? 'en-US' : 'zh-CN');
+      document.documentElement.lang = effectiveLang;
 
       if (hasElectron && window.zaowuAPI?.setWindowThemeOverlay) {
         window.zaowuAPI.setWindowThemeOverlay({ theme: resolved, dark: resolved === 'dark' });

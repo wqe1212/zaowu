@@ -2,6 +2,21 @@
 
 本文件记录 **造物 ZaoWu** 的重要版本变更。
 
+## v0.0.07 (包内 SemVer: 0.0.7) — 待发布（三端打包、英文全链路与英文交付包）
+
+本版聚焦海外开发者与 Mac / Linux 创作者，补齐三端安装包与英文全链路。
+
+### 新增与体验升级
+- **三端打包**：Windows x64（安装版 / 免安装版）、macOS `.dmg`（Apple Silicon + Intel，未签名）、Linux x64 AppImage；全部为未签名开源构建，并附 `SHA256SUMS.txt`。
+- **英文全链路**：设置页可选「跟随系统 / 中文 / English」；8 套官方模板在英文模式下自动加载英文模板名、输入项、节点标题、输出字段与连线标签；默认演示模板 `emotion-short-30s` 的模型提示词也已英文化，Demo 输出不再夹中文。
+- **英文交付包**：English 模式导出的 `README.md`、`acceptance-report.html`、`review-log.csv`、`cost-report.csv` 均为英文；中文模式保持原中文输出，零回归。
+- **英文主页**：`README.en.md` 更换英文界面截图，补齐三端下载与首次打开指引。
+
+### 工程与构建验证
+- 新增 `test/i18n-english-release.test.cjs`，覆盖模板英文化完整性、双语交付包、SHA-256 校验与中文零回归。
+- 全量自动化测试 **395 项**（394 通过 / 0 失败 / 1 跳过）；`npm run build` 通过。
+- 新增 tag 触发的三端发布工作流 `release-all-platforms.yml`，统一汇总 `SHA256SUMS.txt` 并上传 GitHub Release。
+
 ## v0.0.06 (包内 SemVer: 0.0.6) — 2026-12-09（首启向导、局部审校精准重跑与离线验收交付包）
 
 本版聚焦开箱即用、审校精准重跑与交付可验收。**覆盖 v0.0.01–v0.0.05 用户，支持安装版应用内一键检查更新。**

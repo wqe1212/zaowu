@@ -16,6 +16,7 @@ export default function ContextualHint({
   if (!hintKey || !text) return null;
   if (tone !== 'err' && uiPrefs?.muteHints) return null;
   if (tone !== 'err' && (uiPrefs?.dismissedHints || []).includes(hintKey)) return null;
+  const isEn = typeof document !== 'undefined' && document.documentElement.lang === 'en-US';
 
   return (
     <div className={`zw-ctx-hint${tone === 'err' ? ' err' : ''}`} role="status">
@@ -33,11 +34,11 @@ export default function ContextualHint({
       )}
       {tone !== 'err' && onMuteAll && (
         <button type="button" className="zw-btn sm ghost" onClick={onMuteAll}>
-          不再提示
+          {isEn ? 'Do not show again' : '不再提示'}
         </button>
       )}
       {tone !== 'err' && onDismiss && (
-        <button type="button" className="zw-ib" onClick={() => onDismiss(hintKey)} title="关闭此条提示">
+        <button type="button" className="zw-ib" onClick={() => onDismiss(hintKey)} title={isEn ? 'Dismiss this hint' : '关闭此条提示'}>
           <ZwIcon name="x" size={12} />
         </button>
       )}

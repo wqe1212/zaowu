@@ -206,12 +206,15 @@ function registerSopIpc(ctx) {
   });
 
   ipcMain.handle('sop:delivery:export', async (_event, {
-    filePath, version, artifacts = [], projectTitle = '', outDir = '', demoMode = false, ffmpegMissing = false,
+    filePath, version, artifacts = [], projectTitle = '', outDir = '', demoMode = false, ffmpegMissing = false, locale = '',
   } = {}) => {
     const target = resolveSopPath(filePath);
     if (!target.ok) return target;
+    const cfg = configStore.loadRawConfig(getConfigPath());
+    const preferred = String(locale || cfg?.uiPrefs?.language || '');
+    const resolvedLocale = /^en/i.test(preferred) ? 'en-US' : 'zh-CN';
     const v = Number(version) || sopHistory.getLatestVersion(target.filePath);
-    if (!v) return { ok: false, error: '还没有版本快照，请先保存一次 SOP' };
+    if (!v) return { ok: false, error: resolvedLocale === 'en-US' ? 'No version snapshot yet. Save the SOP once first.' : '还没有版本快照，请先保存一次 SOP' };
     const versionRes = sopHistory.readVersion(target.filePath, v);
     if (!versionRes.ok) return versionRes;
     const allowedRoots = [
@@ -229,7 +232,7 @@ function registerSopIpc(ctx) {
       if (diff?.ok) versionDiff = diff;
     }
     return deliveryPackage.exportDeliveryPackage({
-      projectTitle: projectTitle || versionRes.sop?.meta?.name || '造物交付包',
+      projectTitle: projectTitle || versionRes.sop?.meta?.name || (resolvedLocale === 'en-US' ? 'ZaoWu Delivery' : '造物交付包'),
       sop: versionRes.sop,
       sopVersion: v,
       manifest: versionRes.manifest,
@@ -240,6 +243,7 @@ function registerSopIpc(ctx) {
       demoMode: demoMode === true,
       ffmpegMissing: ffmpegMissing === true,
       versionDiff,
+      locale: resolvedLocale,
     });
   });
 

@@ -236,6 +236,7 @@ export function useAgentTurn({
   activeSessionRef,
   setActiveSession,
   activeSessionId,
+  language = 'zh-CN',
   defaultChatMode = 'agent',
   onSessionChatModeChange,
   activeSopRef,
@@ -262,6 +263,7 @@ export function useAgentTurn({
   refreshAllRef,
   showToast,
 }) {
+  const defaultSessionTitle = /^en(-|$)/i.test(String(language || '')) ? 'New creative chat' : '新建创作对话';
   const turnToChatIdRef = useRef(new Map());
   const turnErrorMapRef = useRef(new Map());
   const abortedTurnIdsRef = useRef(new Set());
@@ -552,7 +554,7 @@ export function useAgentTurn({
   // 主对话发消息（严格按当前发起对话 ID 绑定，哪怕运行途中新建或切走对话也绝不串消息！）
   const handleSendAgentMessage = useCallback(async (rawText, forceFallback = false) => {
     const text = String(rawText || '').trim();
-    const curSess = activeSessionRef.current || { id: `chat_${Date.now().toString(36)}`, projectId: activeProjectId || 'proj_ungrouped', title: '新建创作对话', messages: [] };
+    const curSess = activeSessionRef.current || { id: `chat_${Date.now().toString(36)}`, projectId: activeProjectId || 'proj_ungrouped', title: defaultSessionTitle, messages: [] };
     const targetChatId = curSess.id;
     const curAgentState = agentStatesRef.current[targetChatId] || EMPTY_AGENT_STATE;
     const curAtts = curAgentState.attachments || [];
@@ -567,7 +569,7 @@ export function useAgentTurn({
       return;
     }
 
-    const nextTitle = curSess.title === '新建创作对话' && text
+    const nextTitle = (curSess.title === '新建创作对话' || curSess.title === 'New creative chat') && text
       ? text.replace(/\s+/g, ' ').slice(0, 22)
       : (curSess.title || '新建创作对话');
 

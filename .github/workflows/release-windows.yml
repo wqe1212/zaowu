@@ -1,9 +1,9 @@
-name: Build Windows Release
+name: Build Windows Release (manual)
+
+# Tag 触发的正式发布已统一由 release-all-platforms.yml 负责（三端 + SHA256SUMS 汇总）。
+# 本工作流仅保留手动补发 Windows 资产的能力。
 
 on:
-  push:
-    tags:
-      - "v*"
   workflow_dispatch:
     inputs:
       release_tag:

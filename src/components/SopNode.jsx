@@ -26,22 +26,24 @@ const KIND_VAR = {
 };
 
 const STATUS_LABELS = {
-  running: '运行中…',
-  waiting_review: '待你拍板',
-  done: '已完成',
-  error: '异常',
-  stale: '需重跑',
+  running: ['运行中…', 'Running…'],
+  waiting_review: ['待你拍板', 'Waiting for you'],
+  done: ['已完成', 'Done'],
+  error: ['异常', 'Error'],
+  stale: ['需重跑', 'Needs rerun'],
 };
 
 function SopNode({ id, data, selected }) {
+  const isEn = typeof document !== 'undefined' && document.documentElement.lang === 'en-US';
+  const tr = (zh, en) => (isEn ? en : zh);
   const kind = data.kind || 'llm';
   const meta = NODE_KIND_META[kind] || NODE_KIND_META.llm;
-  const roleTitle = (data.roleLabel && String(data.roleLabel).trim()) || meta.label;
+  const roleTitle = (data.roleLabel && String(data.roleLabel).trim()) || (isEn ? meta.labelEn : meta.label);
   const hasSlot = data.slot && data.slot !== 'none';
   const boundModel = hasSlot ? data.boundModel : null;
   const engineHint = hasSlot
-    ? (boundModel || (kind === 'tts' ? '内置中文语音' : '本地智能引擎'))
-    : '本地管线';
+    ? (boundModel || (kind === 'tts' ? tr('内置中文语音', 'Built-in voice') : tr('本地智能引擎', 'Local engine')))
+    : tr('本地管线', 'Local pipeline');
 
   const status = data.runStatus || '';
   const statusCls = status === 'running'
@@ -61,22 +63,22 @@ function SopNode({ id, data, selected }) {
 
   const ioSummary = data.previewCaption
     ? data.previewCaption
-    : (data.hasOutput ? '已产出本轮结果' : `${Array.isArray(data.outputSchema) ? data.outputSchema.length : 0} 项产出`);
+    : (data.hasOutput ? tr('已产出本轮结果', 'Output ready') : (isEn ? `${Array.isArray(data.outputSchema) ? data.outputSchema.length : 0} output fields` : `${Array.isArray(data.outputSchema) ? data.outputSchema.length : 0} 项产出`));
 
   return (
     <div
       className={`zw-wf${selected ? ' is-sel' : ''}${statusCls ? ` ${statusCls}` : ''}${data.locked ? ' is-lock' : ''}`}
     >
       {data.locked && (
-        <span className="zw-wf-gate is-lock" title="产物已锁定，整体重跑时保持不变">
+        <span className="zw-wf-gate is-lock" title={tr('产物已锁定，整体重跑时保持不变', 'Output locked; kept during a full rerun')}>
           <ZwIcon name="lock" size={10} />
-          <span>已锁定</span>
+          <span>{tr('已锁定', 'Locked')}</span>
         </span>
       )}
       {data.requiresReview && (
-        <span className="zw-wf-gate" title="执行到此步骤将暂停等待人工确认">
+        <span className="zw-wf-gate" title={tr('执行到此步骤将暂停等待人工确认', 'Pauses here for human confirmation')}>
           <ZwIcon name="clipboard-check" size={10} />
-          <span>人工卡点</span>
+          <span>{tr('人工卡点', 'Review gate')}</span>
         </span>
       )}
 
@@ -94,7 +96,7 @@ function SopNode({ id, data, selected }) {
         </span>
 
         <div className="zw-wf-tt">
-          <b>{data.title || '未命名步骤'}</b>
+          <b>{data.title || tr('未命名步骤', 'Untitled step')}</b>
           <span>{roleTitle} · {engineHint}</span>
         </div>
 
@@ -138,7 +140,7 @@ function SopNode({ id, data, selected }) {
             size={12}
             className={status === 'running' ? 'zw-spin' : ''}
           />
-          <span>{STATUS_LABELS[status] || '未开始'}</span>
+          <span>{(STATUS_LABELS[status] && STATUS_LABELS[status][isEn ? 1 : 0]) || tr('未开始', 'Not started')}</span>
         </span>
 
         <span
@@ -161,7 +163,7 @@ function SopNode({ id, data, selected }) {
             type="button"
             className="zw-ib nodrag"
             style={{ width: 20, height: 20, borderRadius: 5 }}
-            title={data.isWorkflowRunning ? '工作流运行中，暂不可重跑' : '从此步骤重跑'}
+            title={data.isWorkflowRunning ? tr('工作流运行中，暂不可重跑', 'Workflow running; rerun disabled') : tr('从此步骤重跑', 'Rerun from this step')}
             disabled={Boolean(data.isWorkflowRunning)}
             onClick={(e) => {
               e.stopPropagation();

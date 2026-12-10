@@ -5,9 +5,9 @@
 **Own your content workflow as plain text. Reject one step without paying to rerun everything.**  
 *Local-first, Apache-2.0 desktop studio for plain-text `.sop.json` expert workflows, DAG partial-reject review gates, and SHA-256 verifiable delivery packs.*
 
-**v0.0.06** · Windows x64 · Apache-2.0 · Local-First & BYOK
+**v0.0.07** · Windows x64 · macOS (Apple Silicon & Intel) · Linux AppImage · Apache-2.0 · Local-First & BYOK
 
-[**Download v0.0.06 (Setup / Portable)**](https://github.com/wqe1212/zaowu/releases/tag/v0.0.06) · [简体中文](./README.md) · [8 Open `.sop.json` Templates](./workflows) · [Changelog](./CHANGELOG.md)
+[**Download v0.0.07**](https://github.com/wqe1212/zaowu/releases/latest) · [简体中文](./README.md) · [8 Open `.sop.json` Templates](./workflows) · [Changelog](./CHANGELOG.md)
 
 ![ZaoWu v0.0.06 Demo: 3-Step Onboarding, Partial-Reject Preview, and Verifiable Delivery Pack](./docs/assets/zaowu-v0.0.06-readme-demo.gif)
 
@@ -17,29 +17,42 @@
 > The canvas is just the visual tweaking layer. ZaoWu's core is **white-box expert workflow orchestration (`.sop.json`)**: plain-text production lines with human review gates (`requiresReview` + `edgeType: "reject"`). When a reviewer sends a step back, ZaoWu computes the exact downstream DAG impact—showing which nodes will rerun and which parallel or locked nodes will be reused with zero duplicate API billing.
 
 **Honest caveats before you download:**
-- **Windows x64 binaries only** right now (Setup & Portable; source is Electron + React 19).
-- **Unsigned open-source builds**: Windows SmartScreen will prompt on first run (click *More info → Run anyway*, or build from source).
+- **Three platforms, all unsigned**: Windows x64 (Setup & Portable), macOS Apple Silicon & Intel `.dmg`, Linux x64 AppImage. No paid code-signing certificate yet.
+- **First-launch prompts are expected**: Windows SmartScreen → *More info → Run anyway*. macOS → right-click the app → *Open*, or run `xattr -cr /Applications/ZaoWu.app` once. Linux → `chmod +x ZaoWu-*.AppImage && ./ZaoWu-*.AppImage`.
 - **100% BYOK**: no bundled cloud credits. Works with OpenAI-compatible APIs, Anthropic, Gemini, DashScope, or local Ollama—and includes a zero-key Demo Delivery Pack so you can test the workflow loop in 2 minutes.
+
+### Downloads
+
+| Platform | File | First-run note |
+| :--- | :--- | :--- |
+| Windows x64 | `ZaoWu-0.0.7-x64-Setup.exe` / `ZaoWu-0.0.7-x64-Portable.exe` | SmartScreen: *More info → Run anyway* |
+| macOS Apple Silicon | `ZaoWu-0.0.7-arm64.dmg` | Unsigned: right-click → *Open*, or `xattr -cr /Applications/ZaoWu.app` |
+| macOS Intel | `ZaoWu-0.0.7-x64.dmg` | Same as above |
+| Linux x64 | `ZaoWu-0.0.7-x64.AppImage` | `chmod +x` then run |
+
+Every release also ships `SHA256SUMS.txt`; verify downloads before running them.
 
 ### Three moments you can verify yourself
 
 **1. No API key, yet the whole pipeline still runs**
 
-![ZaoWu 3-step onboarding: probe, load a template, generate the demo pack](./docs/assets/01-onboarding-3step.png)
+![ZaoWu 3-step onboarding: probe, load a template, generate the demo pack](./docs/assets/en-01-onboarding.png)
 
 The first-run wizard only probes `127.0.0.1:11434` and locally saved keys, with a hard 3-second timeout. It never reads key contents, never writes them to disk, and makes no outbound request. With no model configured, Path B produces a demo delivery pack clearly marked `Demo Data`, so you can walk the whole loop without pretending it is an AI cut.
 
 **2. The bill is calculated before a step is sent back**
 
-![ZaoWu review gate: live "will rerun" and "will reuse" columns](./docs/assets/02-partial-reject-billing-guard.png)
+![ZaoWu review gate: live "will rerun" and "will reuse" columns](./docs/assets/en-03-partial-reject.png)
 
 Clicking "reject to upstream" first expands the impact set: the left column lists nodes that **will rerun and call the model**, the right column lists nodes that **will be reused with no duplicate billing**. Parallel branches with no dependency on the rejection target, plus locked nodes with valid output, are skipped instead of being regenerated.
 
 **3. The deliverable is not a video; it is a verifiable pack**
 
-![ZaoWu delivery pack: export path, file count, SHA-256, and acceptance report](./docs/assets/03-verifiable-delivery-pack.png)
+![ZaoWu delivery pack: export path, file count, SHA-256, and acceptance report](./docs/assets/en-04-delivery-pack.png)
 
 One click exports the delivery pack: the plain-text `.sop.json`, `review-log.json/csv`, `cost-report.csv`, a `checksums.txt` (SHA-256), and `acceptance-report.html`. When price data is missing the cost table stays empty instead of inventing numbers; demo samples are marked `Demo Data`, and an empty review log is never reported as "accepted".
+
+![ZaoWu English acceptance report: project, review verdict, cost and checksum table](./docs/assets/en-05-acceptance-report.png)
 
 > **Early testing**: [Report a bug](https://github.com/wqe1212/zaowu/issues/new?template=01-bug-report.yml) · [Share UX feedback](https://github.com/wqe1212/zaowu/issues/new?template=02-ux-feedback.yml) · [Discussion #1](https://github.com/wqe1212/zaowu/discussions/1) · [Provider test call #3](https://github.com/wqe1212/zaowu/issues/3)
 
@@ -79,10 +92,14 @@ Switch seamlessly across three workspaces from the frameless top bar while shari
 - **Native Function Calling & ACP Bridge**: ~30 built-in tools plus ACP external coding-agent integration, covering structured planning, full-source context ingestion (drag-and-drop documents, folders, `Ctrl+V` images, FFmpeg video keyframe extraction, web/GitHub/Feishu links), SOP generation/patching, infinite canvas orchestration, and 1080p rendering.
 - **Bilingual UI & Free Local Offline Thought Translation**: Full Simplified Chinese / English UI switching plus built-in **Mozilla Firefox Bergamot Translator (WASM)** for translating English model reasoning into Chinese completely offline—on-demand ~36 MB SHA-256 verified pack, **zero extra installer size, zero API token cost, never rate-limited**.
 
+![ZaoWu settings: follow system / 中文 / English, with the full English workflow UI](./docs/assets/en-02-home.png)
+
 ### 2. Expert Canvas (White-Box SOP Orchestration & Closed-Loop Review)
 - **Glass Box Film Cards**: Built on `@xyflow/react`, each node exposes its role, live status, visual/text preview, inline system-prompt editing, localized node re-run, shot-level redo, and locked-node protection during incremental patches (`sop-patch.cjs`).
 - **Closed-Loop Rejection Routing**: Attach human review gates (`requiresReview`) and `edgeType: "reject"` return edges so rejected stages loop cleanly back to specific upstream nodes for revision.
 - **Dual Views & Batch Output**: Directors design and tune pipelines on the Expert Canvas; teammates switch to **Employee SOP Form Mode** (`EmployeeFormView`) to trigger standardized production with minimal inputs, backed by a **Batch Queue** and GitHub-backed SOP Marketplace.
+
+![ZaoWu Expert Canvas in English: localized node titles, roles and review gates](./docs/assets/en-08-expert-canvas.png)
 
 ### 3. Infinite Canvas & 3D Stage (Visual Exploration & Camera Previz)
 - **Unbounded Visual Board & One-Click Downloads**: Connect reference imagery, notes, visual draws, video shots, and audio freely—drill in from the Expert Canvas and sync approved assets back. **Right-click any card (or use the floating toolbar, 50%–300% zoomable fullscreen lightbox, or assets drawer) to Download File or Show in Folder** across image, video, audio, and text cards. Exports accept local artifacts, embedded `data:` URIs, and controlled `http/https` sources, guarded by workspace allowlists, magic-byte validation, size caps, and atomic `.part` writes, with bilingual success / cancel / failure feedback.
@@ -160,7 +177,7 @@ All 8 production workflows ship as readable `.sop.json` templates—free, uncrip
 ## 6. Getting Started
 
 ### Prerequisites
-- **OS**: Windows (current packaging targets Windows NSIS & portable builds)
+- **OS**: Windows 10/11 x64, macOS 12+ (Apple Silicon or Intel), or Linux x64 (AppImage)
 - **Runtime**: Node.js `20+` (`22` or `24` recommended)
 - **Optional**: Local `FFmpeg` (auto-discovered on PATH / common locations for video keyframe extraction and 1080p composition)
 
@@ -171,13 +188,13 @@ git clone https://github.com/wqe1212/zaowu.git
 cd zaowu
 
 npm install
-npm test        # Run all 277 automated tests, including billing-safety, security & design gates
+npm test        # Run all automated tests, including billing-safety, security & design gates
 npm run dev     # Launch Vite renderer + Electron desktop window
 ```
 
 > Note: Core capabilities (OS key encryption, local file ingestion, FFmpeg composition, headless frame rendering) depend on the Electron main process. Always run ZaoWu via `npm run dev` or a packaged desktop build rather than opening the Vite URL directly in a browser.
 
-### 2. Packaging for Windows
+### 2. Packaging for Desktop
 
 ```bash
 # Build renderer bundle
@@ -191,9 +208,13 @@ npm run pack:preview
 
 # Build Windows NSIS installer and portable executable
 npm run pack:win
+
+# Build macOS .dmg (x64 + arm64) and Linux AppImage
+npm run pack:mac
+npm run pack:linux
 ```
 
-> **Windows SmartScreen Note**: This early open-source MVP is not yet signed with a commercial EV certificate. If Windows Defender SmartScreen displays an unrecognized publisher prompt on first launch, click **More info → Run anyway**. You can verify file integrity against the accompanying `SHA256SUMS.txt`.
+> **Unsigned build note**: Windows SmartScreen will prompt on first launch (click **More info → Run anyway**). On macOS, right-click the app → **Open**, or run `xattr -cr /Applications/ZaoWu.app` once. On Linux, `chmod +x` the AppImage before running it. Verify file integrity against the accompanying `SHA256SUMS.txt`.
 
 ### 3. Self-Hosted Team Sync Server (Optional)
 

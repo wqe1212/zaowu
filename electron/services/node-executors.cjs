@@ -769,41 +769,65 @@ async function runNodeStep({
     && (providerConfig.baseUrl || cliBridge.parseCliTarget(providerConfig.baseUrl, providerConfig.llmModel, providerConfig.apiProtocol))
   );
   const usesLlm = node.kind === 'llm' || ((node.kind === 'review' || node.kind === 'input') && node.slot === 'llm');
+  const nodeLanguage = /^en(-|$)/i.test(String(sop?.meta?.locale || ''));
   if (usesLlm && hasLiveLlm) {
-    emitProgress(1, 1, `正在生成「${node.title || node.id}」内容`, 'llm');
-    const renderedSystem = safeInterpolate(node.systemPrompt || '请根据上下文完成创作任务。', context);
+    emitProgress(1, 1, nodeLanguage ? `Generating "${node.title || node.id}"` : `正在生成「${node.title || node.id}」内容`, 'llm');
+    const renderedSystem = safeInterpolate(node.systemPrompt || (nodeLanguage ? 'Complete the creative task based on the context.' : '请根据上下文完成创作任务。'), context);
     const schemaFields = (node.outputSchema || []).map((f) => `- "${f.key}" (${f.type || 'string'}): ${f.label || f.key}`).join('\n');
     const rejInfo = context.__nodeRejectionNotes?.[node.id];
     const prevDraft = context.__rejectedPrevOutputs?.[node.id];
     const cleanPrevDraft = prevDraft ? stripInternalFields(prevDraft) : null;
     const activeRejectionNote = rejInfo?.note || context.inputs?.__reviewRejectionNote || '';
 
-    const systemPrompt = [
-      renderedSystem,
-      extraPromptOverride ? `\n【用户补充修改要求】\n${extraPromptOverride}` : '',
-      '',
-      '【输出格式要求】',
-      '必须严格输出一个合法 JSON 对象，字段名与含义如下：',
-      schemaFields || '- "result" (string): 本环节输出正文',
-    ].filter(Boolean).join('\n');
+    const systemPrompt = nodeLanguage
+      ? [
+          renderedSystem,
+          extraPromptOverride ? `\n[Additional revision request from the user]\n${extraPromptOverride}` : '',
+          '',
+          '[Output format]',
+          'Return one valid JSON object only. Field names and meanings:',
+          schemaFields || '- "result" (string): output text for this step',
+        ].filter(Boolean).join('\n')
+      : [
+          renderedSystem,
+          extraPromptOverride ? `\n【用户补充修改要求】\n${extraPromptOverride}` : '',
+          '',
+          '【输出格式要求】',
+          '必须严格输出一个合法 JSON 对象，字段名与含义如下：',
+          schemaFields || '- "result" (string): 本环节输出正文',
+        ].filter(Boolean).join('\n');
 
     const rejectionBlock = activeRejectionNote
-      ? [
+      ? (nodeLanguage ? [
+          `[Human review rejection - rework attempt ${rejInfo?.attempt || 1}, highest priority]`,
+          rejInfo?.fromTitle ? `Review gate "${rejInfo.fromTitle}" sent back the previous output of this step. The operator's revision request:` : 'The operator sent this step back for rework. Revision request:',
+          `"${activeRejectionNote}"`,
+          cleanPrevDraft ? `Previous rejected draft (revise it strictly according to the notes above, e.g. longer duration, more shots or stronger product proof):\n${JSON.stringify(cleanPrevDraft, null, 2)}` : '',
+        ].filter(Boolean).join('\n') : [
           `【人工审核驳回重做指令（第 ${rejInfo?.attempt || 1} 次返工 · 最高优先级）】`,
           rejInfo?.fromTitle ? `审核卡点「${rejInfo.fromTitle}」退回了本环节的上一版产出，站长明确修改要求如下：` : '站长审核后退回重做，明确修改要求如下：',
           `"${activeRejectionNote}"`,
           cleanPrevDraft ? `上一版被退回的原稿如下（请务必在此基础上严格按上述意见修改完善，例如延长时长、增加分镜或深化产品优势）：\n${JSON.stringify(cleanPrevDraft, null, 2)}` : '',
-        ].filter(Boolean).join('\n')
+        ].filter(Boolean).join('\n'))
       : '';
 
     const cleanInputsForPrompt = stripInternalFields(context.inputs || {});
-    const userPrompt = [
-      rejectionBlock,
-      extraPromptOverride ? `【本次重跑补充指令】\n${extraPromptOverride}` : '',
-      `当前环节：${node.title}`,
-      `工作流输入参数：\n${JSON.stringify(cleanInputsForPrompt, null, 2)}`,
-      `本环节直接引用参数：\n${JSON.stringify(mappedInputs, null, 2)}`,
-    ].filter(Boolean).join('\n\n');
+    const userPrompt = nodeLanguage
+      ? [
+          rejectionBlock,
+          extraPromptOverride ? `[Additional instruction for this rerun]\n${extraPromptOverride}` : '',
+          `Current step: ${node.title}`,
+          `Workflow input parameters:\n${JSON.stringify(cleanInputsForPrompt, null, 2)}`,
+          `Directly mapped parameters:\n${JSON.stringify(mappedInputs, null, 2)}`,
+          'Write all user-facing text in English.',
+        ].filter(Boolean).join('\n\n')
+      : [
+          rejectionBlock,
+          extraPromptOverride ? `【本次重跑补充指令】\n${extraPromptOverride}` : '',
+          `当前环节：${node.title}`,
+          `工作流输入参数：\n${JSON.stringify(cleanInputsForPrompt, null, 2)}`,
+          `本环节直接引用参数：\n${JSON.stringify(mappedInputs, null, 2)}`,
+        ].filter(Boolean).join('\n\n');
 
     const res = await callChatCompletion({
       baseUrl: providerConfig.baseUrl,

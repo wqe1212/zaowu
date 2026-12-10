@@ -286,7 +286,7 @@ test('estimatedCost 空值保持 null，填写后才写入 manifest 且不伪造
   }
 });
 
-test('全仓隔离扫描：workflows/shared/electron/src/test/scripts/docs 零公益站名与旧片名', () => {
+test('全仓隔离扫描：workflows/shared/electron/src/test/scripts/docs 零隔离站点名与旧片名', () => {
   const scanDirs = ['workflows', 'shared', 'electron', 'src', 'test', 'scripts', 'docs'].map((d) => path.join(ROOT, d));
   const hits = [];
   for (const file of scanDirs.flatMap((dir) => walkFiles(dir))) {

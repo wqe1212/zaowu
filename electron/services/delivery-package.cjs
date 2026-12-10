@@ -64,78 +64,92 @@ function copyArtifact(srcPath, destDir, usedNames, fallbackName = '', allowedRoo
   return { ok: true, source: srcPath, name, dest, bytes: fs.statSync(dest).size, sha256: sha256File(dest) };
 }
 
-function buildReadme({ projectTitle, sop, sopVersion, manifest, reviewSummary, artifacts, costRows, createdAt, demoMode = false, ffmpegMissing = false, versionDiff = null }) {
+function buildReadme({ projectTitle, sop, sopVersion, manifest, reviewSummary, artifacts, costRows, createdAt, demoMode = false, ffmpegMissing = false, versionDiff = null, locale = 'zh-CN' }) {
+  const en = /^en(-|$)/i.test(String(locale || ''));
+  const t = (zh, english) => (en ? english : zh);
   const lines = [
-    `# ${projectTitle || sop?.meta?.name || '造物交付包'}`,
+    `# ${projectTitle || sop?.meta?.name || t('造物交付包', 'ZaoWu Delivery Package')}`,
     '',
   ];
   if (demoMode) {
     lines.push(
-      '> **Demo Data（演示样本）**',
+      t('> **Demo Data（演示样本）**', '> **Demo Data (sample)**'),
       '>',
-      '> 本包用于演示交付流程与证据结构，**非真人审校、非真实 AI 成片**；不调用任何模型 API，不代表真实项目验收结果。',
+      t('> 本包用于演示交付流程与证据结构，**非真人审校、非真实 AI 成片**；不调用任何模型 API，不代表真实项目验收结果。', '> This package demonstrates the delivery flow and evidence structure. It is **not a human review and not a real AI film**; no model API is called and it does not represent real project acceptance.'),
       '',
     );
   }
   lines.push(
-    `- 生成时间：${createdAt}`,
-    `- SOP：${sop?.meta?.name || '未命名'}（${sop?.meta?.id || '无 ID'}）`,
-    `- SOP 版本：v${sopVersion}`,
-    `- SOP SHA-256：${manifest?.sha256 || '(未记录)'}`,
-    `- 审校记录：${reviewSummary.total} 条（通过 ${reviewSummary.approves} / 驳回 ${reviewSummary.rejects}）`,
-    `- 版本变化：${versionDiff?.summaryText ? `v${versionDiff.from} → v${versionDiff.to} · ${versionDiff.summaryText}` : '无上一版（首版）'}`,
+    en ? `- Generated at: ${createdAt}` : `- 生成时间：${createdAt}`,
+    en
+      ? `- SOP: ${sop?.meta?.name || 'Untitled'} (${sop?.meta?.id || 'No ID'})`
+      : `- SOP：${sop?.meta?.name || '未命名'}（${sop?.meta?.id || '无 ID'}）`,
+    en ? `- SOP version: v${sopVersion}` : `- SOP 版本：v${sopVersion}`,
+    en ? `- SOP SHA-256: ${manifest?.sha256 || '(not recorded)'}` : `- SOP SHA-256：${manifest?.sha256 || '(未记录)'}`,
+    en
+      ? `- Review records: ${reviewSummary.total} (approved ${reviewSummary.approves} / rejected ${reviewSummary.rejects})`
+      : `- 审校记录：${reviewSummary.total} 条（通过 ${reviewSummary.approves} / 驳回 ${reviewSummary.rejects}）`,
+    en
+      ? `- Version change: ${versionDiff?.summaryText ? `v${versionDiff.from} → v${versionDiff.to} · ${versionDiff.summaryText}` : 'No previous version (first version)'}`
+      : `- 版本变化：${versionDiff?.summaryText ? `v${versionDiff.from} → v${versionDiff.to} · ${versionDiff.summaryText}` : '无上一版（首版）'}`,
     '',
   );
   if (ffmpegMissing) {
     lines.push(
-      '## 未合成项',
+      t('## 未合成项', '## Not composed'),
       '',
-      '- 视频未合成：本机缺少 FFmpeg。',
-      '- SOP、审校账本与文件哈希不受影响，仍可正常校验。',
-      '- 安装 FFmpeg 后可在造物中重新运行合成；也可把 ffmpeg.exe 放入应用数据目录的 bin 文件夹。',
+      t('- 视频未合成：本机缺少 FFmpeg。', '- Video not composed: FFmpeg is missing on this machine.'),
+      t('- SOP、审校账本与文件哈希不受影响，仍可正常校验。', '- The SOP, review ledger and file hashes are unaffected and remain verifiable.'),
+      t('- 安装 FFmpeg 后可在造物中重新运行合成；也可把 ffmpeg.exe 放入应用数据目录的 bin 文件夹。', '- Install FFmpeg and rerun composition in ZaoWu, or place ffmpeg.exe in the bin folder of the app data directory.'),
       '',
     );
   }
   lines.push(
-    '## 文件说明',
+    t('## 文件说明', '## Package contents'),
     '',
-    '- `sop/`：本版明文工作流 `.sop.json`，可直接文本编辑或进 Git。',
-    '- `review-log.json`：审校账本，记录审校节点、驳回理由、重试次数、输出哈希。',
-    '- `review-log.csv`：同一账本的表格版，便于客户/财务查看。',
-    '- `cost-report.csv`：本版成本估算/实际记录（没有价格数据时留空，不编造）。',
-    '- `acceptance-report.html`：离线验收报告，含审校结论、成本、版本变化、产物与校验清单，可直接打印或存档。',
-    '- `final/`：成片/图片/音频等交付物。',
-    '- `checksums.txt`：所有文件的 SHA-256，可用 `sha256sum -c checksums.txt` 校验。',
+    t('- `sop/`：本版明文工作流 `.sop.json`，可直接文本编辑或进 Git。', '- `sop/`: the plain-text workflow `.sop.json` for this version; edit directly or commit to Git.'),
+    t('- `review-log.json`：审校账本，记录审校节点、驳回理由、重试次数、输出哈希。', '- `review-log.json`: the review ledger with review gates, rejection reasons, retry counts and output hashes.'),
+    t('- `review-log.csv`：同一账本的表格版，便于客户/财务查看。', '- `review-log.csv`: the same ledger as a spreadsheet for clients and finance.'),
+    t('- `cost-report.csv`：本版成本估算/实际记录（没有价格数据时留空，不编造）。', '- `cost-report.csv`: estimated/actual cost for this version (left empty when no price data exists, never fabricated).'),
+    t('- `acceptance-report.html`：离线验收报告，含审校结论、成本、版本变化、产物与校验清单，可直接打印或存档。', '- `acceptance-report.html`: offline acceptance report with verdict, cost, version change, artifacts and checksums; print or archive it directly.'),
+    t('- `final/`：成片/图片/音频等交付物。', '- `final/`: films, images, audio and other deliverables.'),
+    t('- `checksums.txt`：所有文件的 SHA-256，可用 `sha256sum -c checksums.txt` 校验。', '- `checksums.txt`: SHA-256 for every file; verify with `sha256sum -c checksums.txt`.'),
     '',
-    '## 校验方法',
+    t('## 校验方法', '## How to verify'),
     '',
-    'Windows PowerShell：',
+    t('Windows PowerShell：', 'Windows PowerShell:'),
     '```powershell',
-    'Get-FileHash .\\final\\<文件名> -Algorithm SHA256',
+    t('Get-FileHash .\\final\\<文件名> -Algorithm SHA256', 'Get-FileHash .\\final\\<file-name> -Algorithm SHA256'),
     '```',
     '',
-    'macOS / Linux：',
+    t('macOS / Linux：', 'macOS / Linux:'),
     '```bash',
     'sha256sum -c checksums.txt',
     '```',
     '',
-    '## 成本',
+    t('## 成本', '## Cost'),
     '',
   );
   if (Array.isArray(costRows) && costRows.length) {
-    lines.push('| 项目 | SOP 版本 | 模型槽位 | 估算 | 实际 | 备注 |');
+    lines.push(t('| 项目 | SOP 版本 | 模型槽位 | 估算 | 实际 | 备注 |', '| Item | SOP version | Model slot | Estimated | Actual | Note |'));
     lines.push('|---|---|---|---|---|---|');
     costRows.forEach((row) => {
       lines.push(`| ${row.item || ''} | ${row.sopVersion || `v${sopVersion}`} | ${row.modelSlot || ''} | ${row.estimatedCost ?? ''} | ${row.actualCost ?? ''} | ${row.note || ''} |`);
     });
   } else {
-    lines.push('本包未提供成本明细；造物不会在缺少价格数据时编造金额。');
+    lines.push(t('本包未提供成本明细；造物不会在缺少价格数据时编造金额。', 'No cost breakdown was provided; ZaoWu never fabricates amounts without price data.'));
   }
-  lines.push('', '## 审校摘要', '');
-  lines.push(`- 最后决定：${reviewSummary.lastDecision || '无'}`);
-  lines.push(`- 最后时间：${reviewSummary.lastAt || '无'}`);
-  lines.push(`- 被驳回节点：${reviewSummary.rejectedNodeIds.length ? reviewSummary.rejectedNodeIds.join('、') : '无'}`);
-  lines.push('', '> 本交付包由造物 ZaoWu 生成；SOP 与审校记录是交付证据，不替代客户/平台的最终验收。');
+  lines.push('', t('## 审校摘要', '## Review summary'), '');
+  lines.push(en
+    ? `- Last decision: ${reviewSummary.lastDecision || 'None'}`
+    : `- 最后决定：${reviewSummary.lastDecision || '无'}`);
+  lines.push(en
+    ? `- Last time: ${reviewSummary.lastAt || 'None'}`
+    : `- 最后时间：${reviewSummary.lastAt || '无'}`);
+  lines.push(en
+    ? `- Rejected nodes: ${reviewSummary.rejectedNodeIds.length ? reviewSummary.rejectedNodeIds.join(', ') : 'None'}`
+    : `- 被驳回节点：${reviewSummary.rejectedNodeIds.length ? reviewSummary.rejectedNodeIds.join('、') : '无'}`);
+  lines.push('', t('> 本交付包由造物 ZaoWu 生成；SOP 与审校记录是交付证据，不替代客户/平台的最终验收。', '> Generated by ZaoWu. The SOP and review records are delivery evidence, not a substitute for customer or platform acceptance.'));
   return lines.join('\n') + '\n';
 }
 
@@ -153,11 +167,14 @@ async function exportDeliveryPackage({
   demoMode = false,
   ffmpegMissing = false,
   versionDiff = null,
+  locale = 'zh-CN',
 } = {}) {
-  if (!sop || typeof sop !== 'object') return { ok: false, error: '缺少 SOP 内容' };
-  if (!outDir) return { ok: false, error: '缺少交付包输出目录' };
+  const en = /^en(-|$)/i.test(String(locale || ''));
+  const t = (zh, english) => (en ? english : zh);
+  if (!sop || typeof sop !== 'object') return { ok: false, error: t('缺少 SOP 内容', 'Missing SOP content') };
+  if (!outDir) return { ok: false, error: t('缺少交付包输出目录', 'Missing delivery package output directory') };
   if (!isInsideAllowedRoots(outDir, allowedRoots)) {
-    return { ok: false, error: '交付包输出目录超出项目允许目录范围' };
+    return { ok: false, error: t('交付包输出目录超出项目允许目录范围', 'Delivery package output directory is outside the allowed project roots') };
   }
   const root = ensureDir(path.resolve(outDir));
   const workDir = ensureDir(path.join(root, `.delivery-${Date.now().toString(36)}`));
@@ -182,14 +199,16 @@ async function exportDeliveryPackage({
   fs.writeFileSync(path.join(workDir, 'review-log.json'), JSON.stringify(reviewLog, null, 2) + '\n', 'utf8');
   fs.writeFileSync(path.join(workDir, 'review-log.csv'), reviewLogToCsv(reviewLog), 'utf8');
 
-  const costHeader = '项目,SOP版本,模型槽位,估算费用,实际费用,备注\n';
+  const costHeader = en
+    ? 'Item,SOP version,Model slot,Estimated cost,Actual cost,Note\n'
+    : '项目,SOP版本,模型槽位,估算费用,实际费用,备注\n';
   const costBody = (Array.isArray(costRows) && costRows.length ? costRows : [{
-    item: projectTitle || sop?.meta?.name || '项目',
+    item: projectTitle || sop?.meta?.name || t('项目', 'Project'),
     sopVersion: `v${sopVersion}`,
     modelSlot: manifest?.modelSlots?.join(' / ') || '',
     estimatedCost: manifest?.estimatedCost ?? '',
     actualCost: '',
-    note: '未提供逐项成本数据',
+    note: t('未提供逐项成本数据', 'No itemized cost data provided'),
   }]).map((row) => [
     row.item, row.sopVersion, row.modelSlot, row.estimatedCost ?? '', row.actualCost ?? '', row.note || '',
   ].map((v) => {
@@ -200,7 +219,7 @@ async function exportDeliveryPackage({
 
   fs.writeFileSync(path.join(workDir, 'README.md'), buildReadme({
     projectTitle, sop, sopVersion, manifest, reviewSummary, artifacts: copied, costRows, createdAt,
-    demoMode, ffmpegMissing, versionDiff,
+    demoMode, ffmpegMissing, versionDiff, locale,
   }), 'utf8');
 
   // 验收报告在最终 checksums.txt 之前生成：报告内列出其余文件的哈希，自身哈希由 checksums.txt 收录。
@@ -232,6 +251,7 @@ async function exportDeliveryPackage({
     demoMode,
     ffmpegMissing,
     createdAt,
+    locale,
   });
   fs.writeFileSync(path.join(workDir, acceptanceReport.fileName), acceptanceReport.html, 'utf8');
 
