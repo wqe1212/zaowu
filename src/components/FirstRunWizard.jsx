@@ -72,7 +72,7 @@ export default function FirstRunWizard({
   onShowToast,
   onDone,
 }) {
-  const { t } = useI18n(language);
+  const { t, isEn } = useI18n(language);
   const [state, setState] = useState(() => createOnboardingState());
   const [probeData, setProbeData] = useState(null);
   const [probeBusy, setProbeBusy] = useState(false);
@@ -291,7 +291,7 @@ export default function FirstRunWizard({
                     <div className="u-fs12 u-c3">
                       {probeBusy ? t('onboarding.detecting') : probeData?.ollama.online
                         ? t('onboarding.connected', { count: probeData.ollama.modelCount, ms: probeData.ollama.elapsedMs })
-                        : (probeData?.ollama.error || t('onboarding.notProbed'))}
+                        : (isEn ? t('onboarding.ollamaOffline') : (probeData?.ollama.error || t('onboarding.notProbed')))}
                     </div>
                   </div>
                   <span className={`zw-badge ${probeData?.ollama.online ? 'ok' : ''}`}>
@@ -320,8 +320,8 @@ export default function FirstRunWizard({
                 </div>
 
                 <div className="u-fs12 u-c3">
-                  {route?.headline || t('onboarding.pathHint')}
-                  {needsSetup ? t('onboarding.pathPick') : ''}
+                  {isEn ? t('onboarding.routeHint') : (route?.headline || t('onboarding.pathHint'))}
+                  {!isEn && needsSetup ? t('onboarding.pathPick') : ''}
                 </div>
 
                 {needsSetup && (
