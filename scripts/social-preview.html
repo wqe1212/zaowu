@@ -1,0 +1,134 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body { width: 1280px; height: 640px; overflow: hidden; }
+  body {
+    font-family: "Segoe UI", "Microsoft YaHei", Arial, sans-serif;
+    background:
+      radial-gradient(900px 520px at 88% 8%, rgba(255, 178, 92, 0.20), transparent 62%),
+      radial-gradient(760px 560px at 6% 100%, rgba(120, 160, 190, 0.10), transparent 60%),
+      linear-gradient(135deg, #FBF9F3 0%, #F4F0E6 58%, #EFEADF 100%);
+    color: #15140F;
+    position: relative;
+  }
+  .grid {
+    position: absolute; inset: 0;
+    background-image:
+      linear-gradient(rgba(60, 52, 38, 0.045) 1px, transparent 1px),
+      linear-gradient(90deg, rgba(60, 52, 38, 0.045) 1px, transparent 1px);
+    background-size: 44px 44px;
+    mask-image: radial-gradient(900px 600px at 30% 40%, #000 30%, transparent 78%);
+    -webkit-mask-image: radial-gradient(900px 600px at 30% 40%, #000 30%, transparent 78%);
+  }
+  .grain {
+    position: absolute; inset: 0; opacity: 0.5;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='2'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='0.055'/%3E%3C/svg%3E");
+  }
+  .left {
+    position: absolute; left: 72px; top: 62px; width: 640px;
+  }
+  .brand { display: flex; align-items: center; gap: 14px; }
+  .logo {
+    width: 46px; height: 46px; border-radius: 13px;
+    background: #171610; color: #FAF7EF;
+    display: flex; align-items: center; justify-content: center;
+    font-size: 25px; font-weight: 800; letter-spacing: -1px;
+    box-shadow: 0 8px 22px rgba(23, 22, 16, 0.22);
+  }
+  .brandname { font-size: 25px; font-weight: 750; letter-spacing: 0.2px; }
+  .brandname small { font-size: 14px; font-weight: 650; color: #7A7264; margin-left: 8px; letter-spacing: 2.4px; }
+  .tag {
+    margin-left: 20px; font-size: 10px; font-weight: 700; letter-spacing: 1.5px;
+    color: #7C7365; border: 1px solid rgba(80, 70, 52, 0.22);
+    padding: 7px 11px; border-radius: 999px; background: rgba(255,255,255,0.35);
+  }
+  h1 {
+    margin-top: 58px;
+    font-size: 82px; line-height: 0.95; letter-spacing: -3.2px; font-weight: 800;
+  }
+  h1 .thin { font-weight: 420; color: #4E483C; }
+  .claim {
+    margin-top: 30px; font-size: 29px; line-height: 1.32; font-weight: 620;
+    color: #3B362C; letter-spacing: -0.4px;
+  }
+  .claim b { color: #B4551B; font-weight: 720; }
+  .rule {
+    margin-top: 30px; width: 92px; height: 3px; background: #B4551B; border-radius: 2px;
+  }
+  .meta {
+    margin-top: 26px; font-size: 11.5px; font-weight: 650; letter-spacing: 1.5px;
+    color: #8B8375; text-transform: uppercase;
+  }
+  .visual {
+    position: absolute; right: -20px; top: 54px; width: 640px;
+    transform: rotate(-1.4deg);
+  }
+  .shot {
+    width: 620px; height: 502px; border-radius: 18px;
+    background-color: #FCFBF7;
+    background-image: url("../docs/assets/02-partial-reject-billing-guard.png");
+    background-size: 1080px auto;
+    background-position: -266px -62px;
+    background-repeat: no-repeat;
+    border: 1px solid rgba(60, 50, 35, 0.16);
+    box-shadow:
+      0 42px 70px rgba(40, 33, 22, 0.22),
+      0 12px 26px rgba(40, 33, 22, 0.12),
+      inset 0 0 0 1px rgba(255,255,255,0.55);
+  }
+  .chips { position: absolute; left: 24px; bottom: -16px; display: flex; gap: 10px; }
+  .chip {
+    font-size: 12px; font-weight: 750; letter-spacing: 1.2px;
+    padding: 9px 14px; border-radius: 999px; color: #FFF;
+    box-shadow: 0 8px 18px rgba(40, 33, 22, 0.18);
+  }
+  .chip.rerun { background: #C4621F; }
+  .chip.reuse { background: #3F6B4A; }
+  .chip small { font-weight: 600; opacity: 0.8; margin-left: 4px; letter-spacing: 0.4px; }
+  .footer {
+    position: absolute; left: 72px; bottom: 40px;
+    font-size: 12.5px; font-weight: 650; color: #837A6B; letter-spacing: 0.4px;
+  }
+  .footer span { color: #B4551B; }
+  .corner {
+    position: absolute; left: 72px; bottom: 14px;
+    font-size: 10px; font-weight: 700; letter-spacing: 2px; color: #9A9182;
+  }
+</style>
+</head>
+<body>
+  <div class="grid"></div>
+  <div class="grain"></div>
+
+  <div class="left">
+    <div class="brand">
+      <div class="logo">Z</div>
+      <div class="brandname">造物 <small>ZAOWU</small></div>
+      <div class="tag">OPEN SOURCE · LOCAL-FIRST</div>
+    </div>
+
+    <h1>Plain-Text<br><span class="thin">Expert Workflows</span></h1>
+
+    <div class="claim">
+      Partial Reject Without<br><b>Duplicate Billing</b>
+    </div>
+
+    <div class="rule"></div>
+    <div class="meta">Apache-2.0 · Windows · Bring Your Own Key</div>
+  </div>
+
+  <div class="visual">
+    <div class="shot"></div>
+    <div class="chips">
+      <span class="chip rerun">RERUN 2 <small>model calls</small></span>
+      <span class="chip reuse">REUSE 2 <small>no re-billing</small></span>
+    </div>
+  </div>
+
+  <div class="footer">github.com/<span>wqe1212</span>/zaowu</div>
+  <div class="corner">.SOP.JSON · HUMAN REVIEW · LOCAL FIRST</div>
+</body>
+</html>
