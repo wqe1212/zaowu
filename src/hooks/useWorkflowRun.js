@@ -151,7 +151,7 @@ export function buildRunProgressSummary(runState, sop = null) {
     completedCount,
     totalCount,
     percent,
-    stepText: totalCount > 0 ? `${completedCount}/${totalCount} 步` : '',
+    stepText: totalCount > 0 ? `${completedCount}/${totalCount} ${/^en/i.test(String(typeof document !== 'undefined' ? document.documentElement.lang : '')) ? 'steps' : '步'}` : '',
     shortStepText: totalCount > 0 ? `${completedCount}/${totalCount}` : '',
     currentNodeId,
     currentNodeTitle,
@@ -311,7 +311,9 @@ export function reduceWorkflowSessionState(prevMap, ev, options = {}) {
       total: safeTotal,
       percent,
       stage: String(ev.stage || ''),
-      label: String(ev.label || (safeTotal > 1 ? `第 ${safeCurrent}/${safeTotal} 步执行中` : '执行中')),
+      label: String(ev.label || (safeTotal > 1
+      ? (/^en/i.test(String(typeof document !== 'undefined' ? document.documentElement.lang : '')) ? `Running step ${safeCurrent}/${safeTotal}` : `第 ${safeCurrent}/${safeTotal} 步执行中`)
+      : (/^en/i.test(String(typeof document !== 'undefined' ? document.documentElement.lang : '')) ? 'Running' : '执行中'))),
       updatedAt: Date.now(),
     };
     const nextProgress = nodeId
@@ -610,7 +612,10 @@ export function useWorkflowRun({
 
       if (ev.type === 'run:started' && ev.modeUsed === 'local_render' && ev.textNodeCount > 0) {
         if (isForeground) {
-          showToast('未接入文本模型：本次不调用模型，缺少的脚本与旁白按模板占位（演示模式）');
+          const uiEn = typeof document !== 'undefined' && /^en/i.test(String(document.documentElement.lang || ''));
+          showToast(uiEn
+            ? 'No text model connected: nothing is called this run. Missing script or narration uses template placeholders (demo mode).'
+            : '未接入文本模型：本次不调用模型，缺少的脚本与旁白按模板占位（演示模式）');
         }
       }
 

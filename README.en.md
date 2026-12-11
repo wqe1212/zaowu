@@ -9,7 +9,7 @@
 
 [**Download v0.0.07**](https://github.com/wqe1212/zaowu/releases/latest) · [简体中文](./README.md) · [8 Open `.sop.json` Templates](./workflows) · [Changelog](./CHANGELOG.md)
 
-![ZaoWu v0.0.06 Demo: 3-Step Onboarding, Partial-Reject Preview, and Verifiable Delivery Pack](./docs/assets/zaowu-v0.0.06-readme-demo.gif)
+![ZaoWu v0.0.07 Demo: 3-Step Onboarding, Partial-Reject Impact Preview, and a Verifiable Delivery Pack](./docs/assets/zaowu-v0.0.07-en-demo.gif)
 
 </div>
 

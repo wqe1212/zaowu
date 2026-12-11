@@ -9,7 +9,7 @@
 
 [**下载 v0.0.07**](https://github.com/wqe1212/zaowu/releases/latest) · [English](./README.en.md) · [8 套开源工作流](./workflows) · [产品哲学](./docs/product-philosophy.md) · [更新日志](./CHANGELOG.md)
 
-![造物 ZaoWu v0.0.06 核心演示：3 步开箱 · 局部打回防重扣 · 可验收交付包](./docs/assets/zaowu-v0.0.06-readme-demo.gif)
+![造物 ZaoWu v0.0.07 核心演示：3 步开箱 · 局部打回防重扣 · 可验收交付包](./docs/assets/zaowu-v0.0.06-readme-demo.gif)
 
 </div>
 

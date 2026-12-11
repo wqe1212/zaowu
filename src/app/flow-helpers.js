@@ -278,33 +278,40 @@ export function extractNodeCardPreview(out) {
     : (Array.isArray(out.videoPaths) ? out.videoPaths.length : 0);
   const voiceLen = Array.isArray(out.voiceTracks) ? out.voiceTracks.length : 0;
 
+  const en = /^en/i.test(String(typeof document !== 'undefined' ? document.documentElement.lang : ''));
   let caption = '';
   if (out.mp4Path) {
-    caption = durRounded > 0 ? `成片 ${durRounded}s 已就绪` : '成片 MP4 已就绪';
+    caption = en
+      ? (durRounded > 0 ? `Film ready · ${durRounded}s` : 'Film MP4 ready')
+      : (durRounded > 0 ? `成片 ${durRounded}s 已就绪` : '成片 MP4 已就绪');
   } else if (vidLen > 0) {
     const vidDur = Array.isArray(out.videoClips)
       ? Math.round(out.videoClips.reduce((acc, c) => acc + (Number(c?.durationSec) || 0), 0))
       : durRounded;
-    caption = `已生成 ${vidLen} 段视频${vidDur > 0 ? ` · ${vidDur}s` : ''}`;
+    caption = en
+      ? `${vidLen} video clip(s)${vidDur > 0 ? ` · ${vidDur}s` : ''}`
+      : `已生成 ${vidLen} 段视频${vidDur > 0 ? ` · ${vidDur}s` : ''}`;
   } else if (imgLen > 0) {
-    caption = `已生成 ${imgLen} 张画面`;
+    caption = en ? `${imgLen} frame(s) generated` : `已生成 ${imgLen} 张画面`;
   } else if (voiceLen > 0) {
     const ttsDur = out.voiceTracks.reduce((acc, t) => acc + (Number(t?.durationSec) || 0), 0);
-    caption = `配音 ${voiceLen} 条${ttsDur > 0 ? ` · ${ttsDur.toFixed(1)}s` : ''}`;
+    caption = en
+      ? `${voiceLen} voice track(s)${ttsDur > 0 ? ` · ${ttsDur.toFixed(1)}s` : ''}`
+      : `配音 ${voiceLen} 条${ttsDur > 0 ? ` · ${ttsDur.toFixed(1)}s` : ''}`;
   } else if (titleText && shotsLen > 0) {
-    caption = `${titleText} · ${shotsLen} 镜分镜`;
+    caption = en ? `${titleText} · ${shotsLen} shots` : `${titleText} · ${shotsLen} 镜分镜`;
   } else if (shotsLen > 0) {
-    caption = `已输出 ${shotsLen} 镜分镜`;
+    caption = en ? `${shotsLen} storyboard shots` : `已输出 ${shotsLen} 镜分镜`;
   } else if (titleText) {
-    caption = `片名：${titleText}`;
+    caption = en ? `Title: ${titleText}` : `片名：${titleText}`;
   } else if (Array.isArray(out.stylePreviewImages) && out.stylePreviewImages.length > 0) {
-    caption = `已生成 ${out.stylePreviewImages.length} 套风格方案`;
+    caption = en ? `${out.stylePreviewImages.length} style option(s)` : `已生成 ${out.stylePreviewImages.length} 套风格方案`;
   } else if (Array.isArray(out.styles) && out.styles.length > 0) {
-    caption = `已拟定 ${out.styles.length} 套视觉风格`;
+    caption = en ? `${out.styles.length} visual style(s) drafted` : `已拟定 ${out.styles.length} 套视觉风格`;
   } else if (out.chosenStyle) {
-    caption = `已选定风格：${out.chosenStyle}`;
+    caption = en ? `Style: ${out.chosenStyle}` : `已选定风格：${out.chosenStyle}`;
   } else if (Number(out.recordCount) > 0) {
-    caption = `已读取 ${out.recordCount} 条记录`;
+    caption = en ? `${out.recordCount} record(s) read` : `已读取 ${out.recordCount} 条记录`;
   } else {
     caption = out.summary || out.endingLine || out.rawSummary || '';
   }

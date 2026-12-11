@@ -128,7 +128,7 @@ export default function InspectorDrawer({
     if (!sop) return [];
     const sources = [{
       id: 'inputs',
-      title: '最初提交的创作参数 / 资料',
+      title: isEn ? 'Original creative brief and inputs' : '最初提交的创作参数 / 资料',
       fields: (sop.inputs || []).map((f) => ({ key: f.key, label: f.label })),
     }];
     const ancestors = new Set();
@@ -168,9 +168,9 @@ export default function InspectorDrawer({
     const [, srcId, fieldKey] = m;
     const src = upstreamSources.find((s) => s.id === srcId);
     if (!src) return fieldKey || srcId;
-    if (!fieldKey) return `来自「${src.title}」的全部成果`;
+    if (!fieldKey) return isEn ? `All outputs from "${src.title}"` : `来自「${src.title}」的全部成果`;
     const f = src.fields.find((item) => item.key === fieldKey);
-    return `来自「${src.title}」的「${f ? f.label : fieldKey}」`;
+    return isEn ? `"${f ? f.label : fieldKey}" from "${src.title}"` : `来自「${src.title}」的「${f ? f.label : fieldKey}」`;
   };
 
   const sopInputFields = useMemo(
@@ -294,23 +294,23 @@ export default function InspectorDrawer({
   };
 
   return (
-    <aside className="zw-insp" data-state={drawerState} aria-label="环节检查器">
+    <aside className="zw-insp" data-state={drawerState} aria-label={isEn ? 'Step inspector' : '环节检查器'}>
       <div className="u-flex u-ac u-g8 u-p12-14">
         <div className="u-minw0 u-f1">
           <div className="u-fs11 u-c3">
-            第 <span className="zw-num">{String(nodeIndex + 1).padStart(2, '0')}</span> 步 · {node.roleLabel || '环节设置'}
+            {isEn ? 'Step ' : '第 '}<span className="zw-num">{String(nodeIndex + 1).padStart(2, '0')}</span>{isEn ? ' · ' : ' 步 · '}{node.roleLabel || (isEn ? 'Step settings' : '环节设置')}
           </div>
           <b className="u-ellipsis u-fs14 u-block">
-            {node.title || '未命名环节'}
+            {node.title || (isEn ? 'Untitled step' : '未命名环节')}
           </b>
         </div>
         {outputIsPlaceholder && (
-          <span className="zw-badge warn" title={nodeOutput?.placeholderReason || '本环节产出包含本地占位内容，接入真实模型后可重跑替换'}>
-            占位内容
+          <span className="zw-badge warn" title={nodeOutput?.placeholderReason || (isEn ? 'This step produced local placeholder content. Connect a real model and rerun to replace it.' : '本环节产出包含本地占位内容，接入真实模型后可重跑替换')}>
+            {isEn ? 'Placeholder' : '占位内容'}
           </span>
         )}
-        {dirty && <span className="zw-badge warn">有改动</span>}
-        <button type="button" className="zw-ib" onClick={onClose} title="收起检查器">
+        {dirty && <span className="zw-badge warn">{isEn ? 'Unsaved' : '有改动'}</span>}
+        <button type="button" className="zw-ib" onClick={onClose} title={isEn ? 'Collapse inspector' : '收起检查器'}>
           <ZwIcon name="x" size={16} />
         </button>
       </div>
@@ -318,13 +318,13 @@ export default function InspectorDrawer({
       {/* 三页签：环节设置 / 本轮结果 / 运行记录 (X-13) */}
       <div className="zw-tabs">
         <button type="button" className={tab === 'edit' ? 'on' : ''} onClick={() => setTab('edit')}>
-          环节设置
+          {isEn ? 'Step settings' : '环节设置'}
         </button>
         <button type="button" className={tab === 'output' ? 'on' : ''} onClick={() => setTab('output')}>
-          本轮结果{nodeOutput ? '' : ' (空)'}
+          {isEn ? 'This run' : '本轮结果'}{nodeOutput ? '' : (isEn ? ' (empty)' : ' (空)')}
         </button>
         <button type="button" className={tab === 'log' ? 'on' : ''} onClick={() => setTab('log')}>
-          运行记录 (<span className="zw-num">{runRecords.length}</span>)
+          {isEn ? 'Run history' : '运行记录'} (<span className="zw-num">{runRecords.length}</span>)
         </button>
       </div>
 
@@ -333,10 +333,10 @@ export default function InspectorDrawer({
           <div className="zw-err-card u-m0 u-p12">
             <div className="u-flex u-ac u-g6 u-cerr u-fw6 u-fs13">
               <ZwIcon name="triangle-alert" size={14} />
-              <span>{isVideoModelError ? '视频环节未就绪或生成失败' : '本环节执行异常中断'}</span>
+              <span>{isVideoModelError ? (isEn ? 'Video step is not ready or failed' : '视频环节未就绪或生成失败') : (isEn ? 'This step was interrupted' : '本环节执行异常中断')}</span>
             </div>
             <div className="zw-err-detail zw-mono u-m6-0">
-              {nodeError || (isVideoModelError ? '未配置视频生成模型（NO_VIDEO_MODEL）' : '节点执行遇到网络或模型异常')}
+              {nodeError || (isVideoModelError ? (isEn ? 'No video model configured (NO_VIDEO_MODEL)' : '未配置视频生成模型（NO_VIDEO_MODEL）') : (isEn ? 'The node hit a network or model error' : '节点执行遇到网络或模型异常'))}
             </div>
             {isVideoModelError ? (
               <div className="u-grid u-g8">
@@ -347,7 +347,7 @@ export default function InspectorDrawer({
                     onClick={handleOpenVideoModelSettings}
                   >
                     <ZwIcon name="settings" size={12} />
-                    <span>去配置视频模型</span>
+                    <span>{isEn ? 'Configure video model' : '去配置视频模型'}</span>
                   </button>
                   <button
                     type="button"
@@ -358,12 +358,12 @@ export default function InspectorDrawer({
                       : onRerunFromNode?.(node.id, { singleNodeOnly: false, forceLocal: true, skipVideoFallback: true }))}
                   >
                     <ZwIcon name="image" size={12} />
-                    <span>跳过视频，改用静态图合成</span>
+                    <span>{isEn ? 'Skip video, compose from stills' : '跳过视频，改用静态图合成'}</span>
                   </button>
                 </div>
                 {videoConfigHint && (
                   <div className="u-fs11 u-c2 u-lh15">
-                    请点击主界面右上角「设置」→「模型中心」，为视频槽位绑定可用视频模型或授权网页会员通道后重试。
+                    {isEn ? 'Open Settings → Model Hub in the top right, bind a working video model (or authorize a web member session) to the video slot, then retry.' : '请点击主界面右上角「设置」→「模型中心」，为视频槽位绑定可用视频模型或授权网页会员通道后重试。'}
                   </div>
                 )}
               </div>
@@ -376,7 +376,7 @@ export default function InspectorDrawer({
                   onClick={() => (onRetryNodeWithOptions ? onRetryNodeWithOptions(node.id, { forceLocal: false }) : onRerunFromNode?.(node.id, { singleNodeOnly: false }))}
                 >
                   <ZwIcon name="refresh-cw" size={12} />
-                  <span>原地重试此步</span>
+                  <span>{isEn ? 'Retry this step' : '原地重试此步'}</span>
                 </button>
                 {onRetryNodeWithOptions && (
                   <button
@@ -386,7 +386,7 @@ export default function InspectorDrawer({
                     onClick={() => onRetryNodeWithOptions(node.id, { forceLocal: true })}
                   >
                     <ZwIcon name="shield-check" size={12} />
-                    <span>本地引擎保底跑通</span>
+                    <span>{isEn ? 'Run with local engine' : '本地引擎保底跑通'}</span>
                   </button>
                 )}
               </div>
@@ -397,7 +397,7 @@ export default function InspectorDrawer({
         {tab === 'output' && (
           !nodeOutput ? (
             <div className="u-fs12 u-c3 u-p14 u-bd-dash u-r10">
-              本轮运行尚未产出此环节结果，可点击下方「从此步重跑」或发起主流程运行。
+              {isEn ? 'This step has no output yet. Use "Rerun from this step" below, or start the full run.' : '本轮运行尚未产出此环节结果，可点击下方「从此步重跑」或发起主流程运行。'}
             </div>
           ) : (
             <div className="u-grid u-g12">
@@ -423,25 +423,25 @@ export default function InspectorDrawer({
               )}
               {outputIsPlaceholder && (
                 <div className="u-flex u-ac u-g8 u-p8-10 u-r8 u-bd u-bg u-fs12">
-                  <span className="zw-badge warn">占位内容</span>
+                  <span className="zw-badge warn">{isEn ? 'Placeholder' : '占位内容'}</span>
                   <span className="u-c2 u-f1 u-lh145">
-                    {nodeOutput?.placeholderReason || '本环节包含本地占位示意产出，配置对应模型后可重新运行替换为真实生成结果。'}
+                    {nodeOutput?.placeholderReason || (isEn ? 'This step produced local placeholder output. Bind the matching model and rerun to replace it with a real result.' : '本环节包含本地占位示意产出，配置对应模型后可重新运行替换为真实生成结果。')}
                   </span>
                 </div>
               )}
               {Object.entries(nodeOutput).map(([key, val]) => {
                 if (key.startsWith('_') || key === 'placeholderReason') return null;
                 const cnTitle = outputLabelMap.get(key)
-                  || (key === 'mp4Path' ? '合成成片'
-                    : key === 'visualFrames' ? '各镜视觉画面'
-                      : key === 'shotAssets' ? '逐镜素材资产'
-                        : key === 'vttText' ? '中文字幕时间轴'
-                          : key === 'callSheetPath' ? '拍摄通告单' : key);
+                  || (key === 'mp4Path' ? (isEn ? 'Final film' : '合成成片')
+                    : key === 'visualFrames' ? (isEn ? 'Shot visuals' : '各镜视觉画面')
+                      : key === 'shotAssets' ? (isEn ? 'Shot assets' : '逐镜素材资产')
+                        : key === 'vttText' ? (isEn ? 'Subtitle timeline' : '中文字幕时间轴')
+                          : key === 'callSheetPath' ? (isEn ? 'Call sheet' : '拍摄通告单') : key);
 
                 if (key === 'mp4Path' && typeof val === 'string' && val.endsWith('.mp4')) {
                   return (
                     <div key={key} className="u-grid u-g8">
-                      <div className="u-fs12 u-fw5 u-c3">成片预览（1080P MP4）</div>
+                      <div className="u-fs12 u-fw5 u-c3">{isEn ? 'Final film (1080P MP4)' : '成片预览（1080P MP4）'}</div>
                       <video
                         controls
                         preload="metadata"
@@ -472,11 +472,11 @@ export default function InspectorDrawer({
                     <div key={key} className="u-grid u-g8">
                       <div className="u-flex u-ac u-jb">
                         <span className="u-fs12 u-fw5 u-c3">
-                          {cnTitle}（{val.length} 张）
+                          {cnTitle}{isEn ? ` (${val.length})` : `（${val.length} 张）`}
                         </span>
                         {onDrillToInfiniteCanvas && (
                           <button type="button" className="zw-btn sm ghost" onClick={() => onDrillToInfiniteCanvas(node, nodeOutput)}>
-                            在无限画布中查看这 {val.length} 张
+                            {isEn ? `View these ${val.length} on the Infinite Canvas` : `在无限画布中查看这 ${val.length} 张`}
                           </button>
                         )}
                       </div>
@@ -486,19 +486,19 @@ export default function InspectorDrawer({
                             {vf.mediaKind === 'image' ? (
                               <img
                                 src={toMediaUrl(vf.path)}
-                                alt={`第 ${vf.shotNo || idx + 1} 镜`}
+                                alt={isEn ? `Shot ${vf.shotNo || idx + 1}` : `第 ${vf.shotNo || idx + 1} 镜`}
                                 className="u-w100 u-r8 u-cover u-block u-surf2"
                                 style={{ height: 74 }}
                               />
                             ) : (
                               <div className="u-r8 u-surf2 u-grid u-pc u-fs11 u-c3" style={{ height: 74 }}>
-                                视频片段
+                                {isVid ? (isEn ? 'Video clip' : '视频片段') : (isEn ? 'No frame yet' : '暂无画面')}
                               </div>
                             )}
                             <figcaption className="u-fs11 u-c3 u-mt3 u-flex u-ac u-g4 u-wrap">
-                              <span className="u-f1 u-minw0 u-ellipsis">镜 {vf.shotNo || idx + 1} · {vf.note || vf.source}</span>
+                              <span className="u-f1 u-minw0 u-ellipsis">{isEn ? 'Shot ' : '镜 '}{vf.shotNo || idx + 1} · {vf.note || vf.source}</span>
                               {(vf._placeholder === true || vf.isPlaceholder === true) && (
-                                <span className="zw-badge warn">占位</span>
+                                <span className="zw-badge warn">{isEn ? 'Placeholder' : '占位'}</span>
                               )}
                               {vf.path && window.zaowuAPI?.saveFileAs && (
                                 <button
@@ -524,11 +524,11 @@ export default function InspectorDrawer({
                     <div key={key} className="u-grid u-g8">
                       <div className="u-flex u-ac u-jb">
                         <span className="u-fs12 u-fw5 u-c3">
-                          {cnTitle}（{val.length} 镜）
+                          {cnTitle}{isEn ? ` (${val.length} shots)` : `（${val.length} 镜）`}
                         </span>
                         {onDrillToInfiniteCanvas && !Array.isArray(nodeOutput.visualFrames) && (
                           <button type="button" className="zw-btn sm ghost" onClick={() => onDrillToInfiniteCanvas(node, nodeOutput)}>
-                            在无限画布中查看这 {val.length} 张
+                            {isEn ? `View these ${val.length} on the Infinite Canvas` : `在无限画布中查看这 ${val.length} 张`}
                           </button>
                         )}
                       </div>
@@ -542,18 +542,18 @@ export default function InspectorDrawer({
                               {fp && !isVid ? (
                                 <img
                                   src={toMediaUrl(fp)}
-                                  alt={`第 ${(sa?.shotIndex ?? idx) + 1} 镜`}
+                                  alt={isEn ? `Shot ${(sa?.shotIndex ?? idx) + 1}` : `第 ${(sa?.shotIndex ?? idx) + 1} 镜`}
                                   className="u-w100 u-r8 u-cover u-block u-surf2"
                                   style={{ height: 74 }}
                                 />
                               ) : (
                                 <div className="u-r8 u-surf2 u-grid u-pc u-fs11 u-c3" style={{ height: 74 }}>
-                                  {isVid ? '视频片段' : '暂无画面'}
+                                  {isVid ? (isEn ? 'Video clip' : '视频片段') : (isEn ? 'No frame yet' : '暂无画面')}
                                 </div>
                               )}
                               <figcaption className="u-fs11 u-c3 u-mt3 u-flex u-ac u-g4 u-wrap">
-                                <span>镜 {(sa?.shotIndex ?? idx) + 1} · {sa?.status === 'approved' ? '已确认' : sa?.status === 'failed' ? '失败' : '已生成'}</span>
-                                {isPh && <span className="zw-badge warn">占位内容</span>}
+                                <span>{isEn ? 'Shot ' : '镜 '}{(sa?.shotIndex ?? idx) + 1} · {sa?.status === 'approved' ? (isEn ? 'Confirmed' : '已确认') : sa?.status === 'failed' ? (isEn ? 'Failed' : '失败') : (isEn ? 'Generated' : '已生成')}</span>
+                                {isPh && <span className="zw-badge warn">{isEn ? 'Placeholder' : '占位内容'}</span>}
                                 {fp && window.zaowuAPI?.saveFileAs && (
                                   <button
                                     type="button"
@@ -577,10 +577,10 @@ export default function InspectorDrawer({
                 if (key === 'shots' && Array.isArray(val)) {
                   return (
                     <div key={key} className="u-grid u-g6">
-                      <div className="u-fs12 u-fw5 u-c3">{cnTitle}（{val.length} 镜）</div>
+                      <div className="u-fs12 u-fw5 u-c3">{cnTitle}{isEn ? ` (${val.length} shots)` : `（${val.length} 镜）`}</div>
                       {val.map((s, idx) => (
                         <div key={s.shotNo || idx} className="u-bd u-r8 u-p8 u-bg u-fs12">
-                          <b>镜 {s.shotNo || idx + 1} · {s.shotType || '镜头'} ({s.durationSec || 5}s)</b>
+                          <b>{isEn ? 'Shot ' : '镜 '}{s.shotNo || idx + 1} · {s.shotType || (isEn ? 'Shot' : '镜头')} ({s.durationSec || 5}s)</b>
                           {s.visualPrompt && <div className="u-c2 u-mt2">{s.visualPrompt}</div>}
                           {(s.narration || s.dialogue) && <div className="u-c3 u-mt2">“{s.narration || s.dialogue}”</div>}
                         </div>
@@ -601,7 +601,7 @@ export default function InspectorDrawer({
                         <span className={`zw-copy-ic${copiedKey === key ? ' is-copied' : ''}`}>
                           <ZwIcon name={copiedKey === key ? 'check' : 'copy'} size={11} />
                         </span>
-                        <span style={copiedKey === key ? { color: 'var(--ok)' } : undefined}>{copiedKey === key ? '已复制' : '复制'}</span>
+                        <span style={copiedKey === key ? { color: 'var(--ok)' } : undefined}>{copiedKey === key ? (isEn ? 'Copied' : '已复制') : (isEn ? 'Copy' : '复制')}</span>
                       </button>
                     </div>
                     <pre className="u-m0 u-prewrap u-font-inh u-fs12 u-c2 u-lh16">
@@ -617,11 +617,11 @@ export default function InspectorDrawer({
         {tab === 'log' && (
           <div className="u-grid u-g10">
             <div className="u-fs12 u-c3 u-lh16">
-              从此步重跑保留上游产物，只重新生成后续步骤，原记录不会被覆盖。
+              {isEn ? 'Rerun from this step keeps upstream outputs, regenerates only downstream steps, and never overwrites the original records.' : '从此步重跑保留上游产物，只重新生成后续步骤，原记录不会被覆盖。'}
             </div>
             {runRecords.length === 0 ? (
               <div className="u-fs12 u-c3 u-p14 u-bd-dash u-r10">
-                暂无关联运行记录，启动一次工作流后将自动记录每轮输入与产出。
+                {isEn ? 'No linked runs yet. Each run records its inputs and outputs automatically.' : '暂无关联运行记录，启动一次工作流后将自动记录每轮输入与产出。'}
               </div>
             ) : (
               runRecords.map((rec) => (
@@ -648,24 +648,24 @@ export default function InspectorDrawer({
         {tab === 'edit' && (
           <>
             <div>
-              <label className="u-block u-fs12 u-c3 u-mb4">环节名称</label>
+              <label className="u-block u-fs12 u-c3 u-mb4">{isEn ? 'Step name' : '环节名称'}</label>
               <input
                 type="text"
                 className="zw-inp"
                 value={node.title || ''}
                 onChange={(e) => updateField('title', e.target.value)}
-                placeholder="例如：编导审核与投流校准"
+                placeholder={isEn ? 'e.g. Director review & ad calibration' : '例如：编导审核与投流校准'}
               />
             </div>
 
             <div>
-              <label className="u-block u-fs12 u-c3 u-mb4">自定义角色分工标签</label>
+              <label className="u-block u-fs12 u-c3 u-mb4">{isEn ? 'Custom role label' : '自定义角色分工标签'}</label>
               <input
                 type="text"
                 className="zw-inp"
                 value={node.roleLabel || ''}
                 onChange={(e) => updateField('roleLabel', e.target.value)}
-                placeholder="例如：编导审核 / 投流数据复盘 / 视觉总监"
+                placeholder={isEn ? 'e.g. Director review / Ad data review / Visual lead' : '例如：编导审核 / 投流数据复盘 / 视觉总监'}
               />
               <div className="u-flex u-wrap u-g5 u-mt6">
                 {ROLE_PRESETS.map((preset) => (
@@ -683,7 +683,7 @@ export default function InspectorDrawer({
             </div>
 
             <div>
-              <label className="u-block u-fs12 u-c3 u-mb4">这一步主要做什么？</label>
+              <label className="u-block u-fs12 u-c3 u-mb4">{isEn ? 'What does this step do?' : '这一步主要做什么？'}</label>
               <select
                 className="zw-sel"
                 value={node.kind || 'llm'}
@@ -695,7 +695,7 @@ export default function InspectorDrawer({
               </select>
               {node.slot && node.slot !== 'none' && (
                 <div className="u-fs12 u-c3 u-mt5">
-                  已配模型：{currentSlotModel || '自动启用内置引擎处理'}
+                  {isEn ? 'Model: ' : '已配模型：'}{currentSlotModel || (isEn ? 'Built-in engine' : '自动启用内置引擎处理')}
                 </div>
               )}
             </div>
@@ -704,8 +704,8 @@ export default function InspectorDrawer({
             <div className="u-grid u-g10 u-pt10 u-pb8 u-bt u-bb">
               <div className="u-flex u-ac u-jb u-g10">
                 <div>
-                  <div className="u-fs13 u-fw5">人工审核卡点</div>
-                  <div className="u-fs11 u-c3">执行到此暂停，等你确认再往下走</div>
+                  <div className="u-fs13 u-fw5">{isEn ? 'Human review gate' : '人工审核卡点'}</div>
+                  <div className="u-fs11 u-c3">{isEn ? 'Pauses here until you confirm.' : '执行到此暂停，等你确认再往下走'}</div>
                 </div>
                 <button
                   type="button"
@@ -718,11 +718,11 @@ export default function InspectorDrawer({
 
               {node.requiresReview && (
                 <div>
-                  <label className="u-block u-fs11 u-c3 u-mb3">审核岗位</label>
+                  <label className="u-block u-fs11 u-c3 u-mb3">{isEn ? 'Review role' : '审核岗位'}</label>
                   <input
                     type="text"
                     className="zw-inp"
-                    value={node.reviewRole || node.roleLabel || '我'}
+                    value={node.reviewRole || node.roleLabel || (isEn ? 'Me' : '我')}
                     onChange={(e) => updateField('reviewRole', e.target.value)}
                   />
                 </div>
@@ -731,26 +731,26 @@ export default function InspectorDrawer({
               {['video', 'audio', 'compose'].includes(node.kind) && (
                 <div className="u-flex u-ac u-jb u-g10">
                   <div>
-                    <div className="u-fs13 u-fw5">音频模式</div>
-                    <div className="u-fs11 u-c3">覆盖配音 / 保留原生声 / 原生声混 BGM</div>
+                    <div className="u-fs13 u-fw5">{isEn ? 'Audio mode' : '音频模式'}</div>
+                    <div className="u-fs11 u-c3">{isEn ? 'Override voice-over / keep native audio / mix native with BGM' : '覆盖配音 / 保留原生声 / 原生声混 BGM'}</div>
                   </div>
                   <select
                     className="zw-sel xs"
                     value={node.audioMode || ''}
                     onChange={(e) => updateField('audioMode', e.target.value)}
                   >
-                    <option value="">跟随项目</option>
-                    <option value="tts_override">外置 TTS 覆盖</option>
-                    <option value="keep_native">保留原生声</option>
-                    <option value="mix_native_bgm">原生声 + BGM</option>
+                    <option value="">{isEn ? 'Follow project' : '跟随项目'}</option>
+                    <option value="tts_override">{isEn ? 'External TTS override' : '外置 TTS 覆盖'}</option>
+                    <option value="keep_native">{isEn ? 'Keep native audio' : '保留原生声'}</option>
+                    <option value="mix_native_bgm">{isEn ? 'Native audio + BGM' : '原生声 + BGM'}</option>
                   </select>
                 </div>
               )}
 
               <div className="u-flex u-ac u-jb u-g10">
                 <div>
-                  <div className="u-fs13 u-fw5">锁定产出</div>
-                  <div className="u-fs11 u-c3">整条重跑或 Agent 增量修改时复用已有非占位结果</div>
+                  <div className="u-fs13 u-fw5">{isEn ? 'Lock output' : '锁定产出'}</div>
+                  <div className="u-fs11 u-c3">{isEn ? 'Reuse existing non-placeholder output on full reruns or Agent edits.' : '整条重跑或 Agent 增量修改时复用已有非占位结果'}</div>
                 </div>
                 <button
                   type="button"
@@ -762,58 +762,58 @@ export default function InspectorDrawer({
               </div>
 
               <div className="u-flex u-ac u-jb u-g10">
-                <span className="u-fs13">失败自动重试</span>
+                <span className="u-fs13">{isEn ? 'Auto-retry on failure' : '失败自动重试'}</span>
                 <select
                   className="zw-sel xs"
                   value={failurePolicy.retryCount}
                   onChange={(e) => updateFailurePolicy({ retryCount: Number(e.target.value) || 0 })}
                 >
-                  <option value={0}>不重试</option>
-                  <option value={1}>自动重试 1 次</option>
-                  <option value={2}>自动重试 2 次</option>
+                  <option value={0}>{isEn ? 'No retry' : '不重试'}</option>
+                  <option value={1}>{isEn ? 'Retry once' : '自动重试 1 次'}</option>
+                  <option value={2}>{isEn ? 'Retry twice' : '自动重试 2 次'}</option>
                 </select>
               </div>
 
               <div className="u-flex u-ac u-jb u-g10">
-                <span className="u-fs13">失败后策略</span>
+                <span className="u-fs13">{isEn ? 'On failure' : '失败后策略'}</span>
                 <select
                   className="zw-sel xs"
                   value={failurePolicy.onFailure}
                   onChange={(e) => updateFailurePolicy({ onFailure: e.target.value === 'skip' ? 'skip' : 'stop' })}
                 >
-                  <option value="stop">停止并报错</option>
-                  <option value="skip">跳过继续下一步</option>
+                  <option value="stop">{isEn ? 'Stop and report' : '停止并报错'}</option>
+                  <option value="skip">{isEn ? 'Skip and continue' : '跳过继续下一步'}</option>
                 </select>
               </div>
             </div>
 
             <div>
               <div className="u-flex u-ac u-jb u-mb4">
-                <label className="u-fs12 u-c3">给这一步的具体工作要求</label>
+                <label className="u-fs12 u-c3">{isEn ? 'Instructions for this step' : '给这一步的具体工作要求'}</label>
                 <button
                   type="button"
                   className="zw-btn sm ghost"
                   style={{ height: 22, padding: '0 6px' }}
                   onClick={() => handleCopyText('__system_prompt__', node.systemPrompt || '')}
-                  title="复制这一步的工作提示词"
+                  title={isEn ? 'Copy this step prompt' : '复制这一步的工作提示词'}
                 >
                   <span className={`zw-copy-ic${copiedKey === '__system_prompt__' ? ' is-copied' : ''}`}>
                     <ZwIcon name={copiedKey === '__system_prompt__' ? 'check' : 'copy'} size={11} />
                   </span>
                   <span style={copiedKey === '__system_prompt__' ? { color: 'var(--ok)' } : undefined}>
-                    {copiedKey === '__system_prompt__' ? '已复制' : '复制提示词'}
+                    {copiedKey === '__system_prompt__' ? (isEn ? 'Copied' : '已复制') : (isEn ? 'Copy prompt' : '复制提示词')}
                   </span>
                 </button>
               </div>
 
               {/* 表单变量一键插入胶囊区：表单项 -> 节点提示词/输入映射 */}
-              <div className="zw-var-bar" aria-label="插入 SOP 表单变量">
+              <div className="zw-var-bar" aria-label={isEn ? 'Insert SOP form variables' : '插入 SOP 表单变量'}>
                 <div className="u-flex u-ac u-jb u-g6 u-mb4">
                   <span className="u-fs11 u-c3">
-                    点选表单字段一键插入提示词
+                    {isEn ? 'Click a form field to insert it into the prompt.' : '点选表单字段一键插入提示词'}
                     {sopInputFields.length > 0 && (
                       <span className="zw-num u-ml4">
-                        （本步已绑 {sopInputFields.filter((f) => boundInputKeys.has(f.key)).length}/{sopInputFields.length}）
+                        {isEn ? ' (' : '（本步已绑 '}{sopInputFields.filter((f) => boundInputKeys.has(f.key)).length}/{sopInputFields.length}{isEn ? ' bound)' : '）'}
                       </span>
                     )}
                   </span>
@@ -823,13 +823,13 @@ export default function InspectorDrawer({
                       className="zw-var-link"
                       onClick={onOpenFormBuilder}
                     >
-                      配置表单
+                      {isEn ? 'Configure form' : '配置表单'}
                     </button>
                   )}
                 </div>
                 {sopInputFields.length === 0 ? (
                   <div className="u-fs11 u-c3 u-lh145">
-                    当前 SOP 尚未定义表单字段，可先打开「表单配置」新增参数项。
+                    {isEn ? 'This SOP has no form fields yet. Open "Form settings" to add parameters.' : '当前 SOP 尚未定义表单字段，可先打开「表单配置」新增参数项。'}
                   </div>
                 ) : (
                   <div className="u-flex u-wrap u-g5">
@@ -841,7 +841,7 @@ export default function InspectorDrawer({
                           key={f.key}
                           type="button"
                           className={`zw-var-pill${isBound ? ' is-bound' : ''}${justInserted ? ' is-flash' : ''}`}
-                          title={`点击在光标处插入 {{inputs.${f.key}}}（${f.label || f.key}）`}
+                          title={isEn ? `Insert {{inputs.${f.key}}} at the cursor (${f.label || f.key})` : `点击在光标处插入 {{inputs.${f.key}}}（${f.label || f.key}）`}
                           onClick={() => handleInsertInputVariable(f)}
                         >
                           <ZwIcon name={justInserted || isBound ? 'check' : 'plus'} size={11} />
@@ -860,12 +860,12 @@ export default function InspectorDrawer({
                 rows={5}
                 value={node.systemPrompt || ''}
                 onChange={(e) => updateField('systemPrompt', e.target.value)}
-                placeholder="写下你的要求，例如：围绕 {{inputs.topic}} 创作，重点把前 3 秒开场改得更抓人..."
+                placeholder={isEn ? 'Write your instructions, e.g. use {{inputs.topic}} and make the first 3 seconds harder to scroll past...' : '写下你的要求，例如：围绕 {{inputs.topic}} 创作，重点把前 3 秒开场改得更抓人...'}
               />
             </div>
 
             <div>
-              <label className="u-block u-fs12 u-c3 u-mb4">参考前面步骤的成果</label>
+              <label className="u-block u-fs12 u-c3 u-mb4">{isEn ? 'Reference earlier step outputs' : '参考前面步骤的成果'}</label>
               <div className="u-flex u-wrap u-g6 u-mb6">
                 {(node.inputMapping || []).map((item, idx) => (
                   <span key={`${item.key}-${idx}`} className="zw-badge">
@@ -888,7 +888,7 @@ export default function InspectorDrawer({
                   <select className="zw-sel" value={pickedFieldKey} onChange={(e) => setPickedFieldKey(e.target.value)}>
                     {activeSourceObj.fields.map((f) => <option key={f.key} value={f.key}>{f.label}</option>)}
                   </select>
-                  <button type="button" className="zw-ib" onClick={handleAddVisualMapping} title="加入参考">
+                  <button type="button" className="zw-ib" onClick={handleAddVisualMapping} title={isEn ? 'Add reference' : '加入参考'}>
                     <ZwIcon name="plus" size={14} />
                   </button>
                 </div>
@@ -896,7 +896,7 @@ export default function InspectorDrawer({
             </div>
 
             <div>
-              <label className="u-block u-fs12 u-c3 u-mb4">希望这一步产出哪些结果？</label>
+              <label className="u-block u-fs12 u-c3 u-mb4">{isEn ? 'What should this step produce?' : '希望这一步产出哪些结果？'}</label>
               <div className="u-flex u-wrap u-g6 u-mb6">
                 {(node.outputSchema || []).map((item, idx) => (
                   <span key={`${item.key}-${idx}`} className="zw-badge">
@@ -915,11 +915,11 @@ export default function InspectorDrawer({
                 <input
                   type="text"
                   className="zw-inp"
-                  placeholder="输入产出项名称，如：投流升级版开场白"
+                  placeholder={isEn ? 'Output field name, e.g. ad-optimized opening line' : '输入产出项名称，如：投流升级版开场白'}
                   value={newOutLabel}
                   onChange={(e) => setNewOutLabel(e.target.value)}
                 />
-                <button type="button" className="zw-ib" onClick={addOutputField} title="添加产出项">
+                <button type="button" className="zw-ib" onClick={addOutputField} title={isEn ? 'Add output field' : '添加产出项'}>
                   <ZwIcon name="plus" size={14} />
                 </button>
               </div>
@@ -927,20 +927,20 @@ export default function InspectorDrawer({
 
             {canDrillInfinite && onDrillToInfiniteCanvas && ['image', 'video', 'llm'].includes(node.kind) && (
               <div className="u-p12 u-r12 u-bds u-bg u-grid u-g8">
-                <div className="u-fs12 u-fw5">在 AIGC 无限画布精调本步骤画面 / 3D 机位</div>
+                <div className="u-fs12 u-fw5">{isEn ? 'Fine-tune this step on the Infinite Canvas / 3D stage' : '在 AIGC 无限画布精调本步骤画面 / 3D 机位'}</div>
                 <button
                   type="button"
                   className="zw-btn sm"
                   onClick={() => onDrillToInfiniteCanvas(node, nodeOutput)}
                 >
                   <ZwIcon name="zw-infinite" size={13} />
-                  <span>进入无限画布精调 →</span>
+                  <span>{isEn ? 'Open in Infinite Canvas →' : '进入无限画布精调 →'}</span>
                 </button>
               </div>
             )}
 
             <details className="u-fs12 u-c3">
-              <summary className="u-ptr">底层数据结构参考（折叠）</summary>
+              <summary className="u-ptr">{isEn ? 'Raw data structure (collapsed)' : '底层数据结构参考（折叠）'}</summary>
               <pre className="u-mt8 u-m0 u-ova u-mono u-fs11 u-bg u-bd u-r8 u-p8" style={{ maxHeight: 180 }}>
                 {JSON.stringify({ id: node.id, kind: node.kind, slot: node.slot, locked: Boolean(node.locked), failurePolicy, inputMapping: node.inputMapping, outputSchema: node.outputSchema }, null, 2)}
               </pre>
@@ -954,14 +954,14 @@ export default function InspectorDrawer({
           type="button"
           className="zw-btn sm ghost danger"
           disabled={isRunning}
-          title={isRunning ? '工作流运行中，暂不可删除环节' : '删除此环节'}
+          title={isRunning ? (isEn ? 'Workflow running; cannot delete this step' : '工作流运行中，暂不可删除环节') : (isEn ? 'Delete this step' : '删除此环节')}
           onClick={() => {
             if (isRunning) return;
             onDeleteNode?.(node.id);
           }}
         >
           <ZwIcon name="trash" size={13} />
-          <span>删除</span>
+          <span>{isEn ? 'Delete' : '删除'}</span>
         </button>
         <span className="u-f1" />
         {(onRunSingleNode || onRerunFromNode) && (
@@ -970,10 +970,10 @@ export default function InspectorDrawer({
             className="zw-btn sm ghost"
             onClick={() => (onRunSingleNode ? onRunSingleNode(node.id, { singleNodeOnly: true }) : onRerunFromNode?.(node.id, { singleNodeOnly: true }))}
             disabled={isRunning}
-            title="保留上下游已有产物，仅运行这单一步骤"
+            title={isEn ? 'Keep existing upstream and downstream outputs; run only this step' : '保留上下游已有产物，仅运行这单一步骤'}
           >
             <ZwIcon name="play" size={12} />
-            <span>运行此步</span>
+            <span>{isEn ? 'Run this step' : '运行此步'}</span>
           </button>
         )}
         <button
@@ -981,10 +981,10 @@ export default function InspectorDrawer({
           className="zw-btn sm"
           onClick={() => onRerunFromNode?.(node.id, { singleNodeOnly: false })}
           disabled={isRunning}
-          title="保留上游产物，从此步向后重新生成"
+          title={isEn ? 'Keep upstream outputs and regenerate from this step' : '保留上游产物，从此步向后重新生成'}
         >
           <ZwIcon name="refresh-cw" size={12} />
-          <span>从此步重跑</span>
+          <span>{isEn ? 'Rerun from here' : '从此步重跑'}</span>
         </button>
         <button
           type="button"
@@ -992,7 +992,7 @@ export default function InspectorDrawer({
           onClick={onSaveFile}
           disabled={!dirty || saving}
         >
-          {saving ? '保存中…' : dirty ? '保存' : '已保存'}
+          {saving ? (isEn ? 'Saving…' : '保存中…') : dirty ? (isEn ? 'Save' : '保存') : (isEn ? 'Saved' : '已保存')}
         </button>
       </div>
     </aside>

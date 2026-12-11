@@ -270,16 +270,16 @@ export default function Sidebar({
                           <button
                             type="button"
                             className="zw-sb-item-del"
-                            title="删除对话"
+                            title={t('sidebar.deleteChatTitle')}
                             onClick={async (e) => {
                               e.stopPropagation();
                               if (onRequestConfirm) {
                                 const ok = await onRequestConfirm({
-                                  title: '删除对话？',
-                                  message: `确定删除对话「${chatTitle}」吗？`,
-                                  detail: '该对话的全部聊天记录与局部上下文将被移除，删除后无法恢复。',
-                                  confirmLabel: '删除对话',
-                                  cancelLabel: '保留',
+                                  title: t('sidebar.deleteChatConfirmTitle'),
+                                  message: t('sidebar.deleteChatMsg', { title: chatTitle }),
+                                  detail: t('sidebar.deleteChatDetail'),
+                                  confirmLabel: t('sidebar.deleteChatConfirm'),
+                                  cancelLabel: t('sidebar.deleteChatCancel'),
                                   tone: 'danger',
                                 });
                                 if (!ok) return;

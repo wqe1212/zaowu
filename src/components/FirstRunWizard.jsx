@@ -332,6 +332,28 @@ export default function FirstRunWizard({
                       <div className="u-fs12 u-c3 u-mt4">
                         {t('onboarding.pathACommand', { cmd: 'ollama pull qwen2.5:7b' })}
                       </div>
+                      {probeData?.ollama?.online && (probeData.ollama.models || []).length === 0 && (
+                        <div className="u-grid u-g6 u-mt8">
+                          <div className="u-fs12 u-cwarn u-lh145">{t('onboarding.ollamaNoModel')}</div>
+                          <div>
+                            <button
+                              type="button"
+                              className="zw-btn sm ghost"
+                              onClick={async () => {
+                                try {
+                                  await navigator.clipboard.writeText('ollama pull qwen2.5:7b');
+                                  onShowToast?.(t('onboarding.commandCopied'), 'ok');
+                                } catch {
+                                  onShowToast?.('ollama pull qwen2.5:7b', 'ok');
+                                }
+                              }}
+                            >
+                              <ZwIcon name="copy" size={13} />
+                              {t('onboarding.copyCommand')}
+                            </button>
+                          </div>
+                        </div>
+                      )}
                     </div>
                     <div className="u-bd u-r12 u-p12">
                       <b className="u-fs13">{t('onboarding.pathB')}</b>

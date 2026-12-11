@@ -254,7 +254,7 @@ export default function PromptToolbar({
         {activeKind === 'stage3d' && (
           <button type="button" className="zw-btn sm pri" onClick={() => onEditStage3D(activeNode.id)}>
             <ZwIcon name="box" size={12} />
-            <span>全屏打开 3D 导演台</span>
+            <span>{isEn ? 'Open 3D stage fullscreen' : '全屏打开 3D 导演台'}</span>
           </button>
         )}
         {isImageKind && (
@@ -514,7 +514,9 @@ export default function PromptToolbar({
           </div>
         ) : activeKind === 'stage3d' ? (
           <div className="u-fs12 u-c2 u-lh15">
-            点击上方「全屏打开 3D 导演台」或直接单击卡片，即可在 2D 俯视图画运镜轨迹、摆人物道具并一键回传高清首尾帧与运镜预演 MP4。
+            {isEn
+              ? 'Click "Open 3D stage fullscreen" above or click the card to draw camera paths on the 2D plan, place characters and props, then send HD first/last frames and a motion-preview MP4 back to the canvas.'
+              : '点击上方「全屏打开 3D 导演台」或直接单击卡片，即可在 2D 俯视图画运镜轨迹、摆人物道具并一键回传高清首尾帧与运镜预演 MP4。'}
           </div>
         ) : (
           <textarea
@@ -798,7 +800,7 @@ export default function PromptToolbar({
           {activeKind === 'stage3d' ? (
             <button type="button" className="zw-btn sm pri" onClick={() => onEditStage3D(activeNode.id)}>
               <ZwIcon name="box" size={12} />
-              <span>打开 3D 导演台</span>
+              <span>{isEn ? 'Open 3D stage' : '打开 3D 导演台'}</span>
             </button>
           ) : (activeNode.data?.isBusy || activeNode.data?.status === 'running') ? (
             <button

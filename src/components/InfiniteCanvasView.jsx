@@ -59,9 +59,10 @@ export default function InfiniteCanvasView({
   onSelectedNodeChange,
   clearSelectionSignal = 0,
 }) {
+  const { t } = useI18n(uiPrefs?.language || 'zh-CN');
   const hasElectron = typeof window !== 'undefined' && Boolean(window.zaowuAPI?.loadInfiniteBoard);
   const [boardsList, setBoardsList] = useState([]);
-  const [boardMeta, setBoardMeta] = useState({ id: 'default-board', title: '主视觉创作无限画布' });
+  const [boardMeta, setBoardMeta] = useState({ id: 'default-board', title: t('infinite.defaultBoard') });
   const [nodes, setNodes] = useState([]);
   const [edges, setEdges] = useState([]);
   const [selectedId, setSelectedId] = useState('');
@@ -146,7 +147,7 @@ export default function InfiniteCanvasView({
       const live = boardMetaRef.current;
       const meta = live?.id === boardAtSchedule?.id ? live : boardAtSchedule;
       Promise.resolve(window.zaowuAPI.saveInfiniteBoard({
-        ...(meta || { id: 'default-board', title: '主视觉创作无限画布' }),
+        ...(meta || { id: 'default-board', title: t('infinite.defaultBoard') }),
         nodes: cleanNodes,
         edges: nextEdges.map((e) => ({ id: e.id, source: e.source, target: e.target, label: e.label || '' })),
       })).then(() => setSaveFailed(false), () => setSaveFailed(true));
@@ -682,11 +683,11 @@ export default function InfiniteCanvasView({
     const targetTitle = boardsList.find((b) => b.id === targetBoardId)?.title || targetBoardId;
     if (onRequestConfirm) {
       const ok = await onRequestConfirm({
-        title: '删除无限画板？',
-        message: `确定彻底删除无限画板「${targetTitle}」及其内部分镜卡片吗？`,
-        detail: '该画板内全部参考图、生成卡与连线将被清空，操作不可撤销。',
-        confirmLabel: '彻底删除',
-        cancelLabel: '保留画板',
+        title: t('infinite.deleteBoardTitle'),
+        message: t('infinite.deleteBoardMsg', { title: targetTitle }),
+        detail: t('infinite.deleteBoardDetail'),
+        confirmLabel: t('infinite.deleteBoardConfirm'),
+        cancelLabel: t('infinite.deleteBoardCancel'),
         tone: 'danger',
       });
       if (!ok) return;
@@ -776,14 +777,14 @@ export default function InfiniteCanvasView({
   deriveNextStepRef.current = (sourceNodeId, actionKind) => {
     const srcNode = nodesRef.current.find((n) => n.id === sourceNodeId);
     if (!srcNode) return;
-    const baseTitle = srcNode.data?.title || '卡片';
+    const baseTitle = srcNode.data?.title || t('infinite.card');
     if (actionKind === 'text_to_image') {
       const promptText = srcNode.data?.textResult || srcNode.data?.prompt || srcNode.data?.content || '';
       const created = appendSideCards(srcNode, [{
         type: 'image',
-        edgeLabel: '衍生画面',
+        edgeLabel: t('infinite.edgeDerived'),
         data: {
-          title: `${baseTitle} · 画面分镜`,
+          title: t('infinite.derivedCard', { title: baseTitle }),
           ratio: '16:9',
           count: 1,
           prompt: promptText,
@@ -795,9 +796,9 @@ export default function InfiniteCanvasView({
     if (actionKind === 'image_to_video') {
       const created = appendSideCards(srcNode, [{
         type: 'video',
-        edgeLabel: '转动态片',
+        edgeLabel: t('infinite.edgeMotion'),
         data: {
-          title: `${baseTitle} · 视频分镜`,
+          title: t('infinite.motionCard', { title: baseTitle }),
           ratio: srcNode.data?.ratio || '16:9',
           route: 'auto',
           prompt: srcNode.data?.prompt || srcNode.data?.cameraMove || '',
@@ -826,7 +827,7 @@ export default function InfiniteCanvasView({
           type: 'compose',
           position: { x: Math.max(1580, Math.round(maxVideoX + 380)), y: Math.round(avgY) },
           data: {
-            title: '成片合成输出',
+            title: t('infinite.composeOut'),
             ratio: srcNode.data?.ratio || '16:9',
           },
         });
@@ -842,7 +843,7 @@ export default function InfiniteCanvasView({
           id: `ie_${vn.id}_${composeNode.id}`,
           source: vn.id,
           target: composeNode.id,
-          label: '合入成片',
+          label: t('infinite.mergeFilm'),
           style: { stroke: 'var(--rf-edge)', strokeWidth: 1.7 },
         });
       });
@@ -919,7 +920,7 @@ export default function InfiniteCanvasView({
           type: f.isVid ? 'video' : 'image',
           position: { x: 100 + col * 340, y: startY + row * 230 },
           data: {
-            title: `${drillContext.nodeTitle || '分镜'} · 镜 ${f.shotNo}`,
+            title: t('infinite.drillShot', { node: drillContext.nodeTitle || t('infinite.storyboard'), no: f.shotNo }),
             drillNodeId: drillContext.nodeId,
             drillShotIndex: f.shotIndex,
             drillShotNo: f.shotNo,
@@ -948,7 +949,7 @@ export default function InfiniteCanvasView({
       return;
     }
 
-    const title = `精调 · ${drillContext.nodeTitle || '分镜画面'}`;
+    const title = t('infinite.finetune', { node: drillContext.nodeTitle || t('infinite.storyboardFrame') });
     const exists = nodesRef.current.find((n) => n.data?.drillNodeId === drillContext.nodeId);
     if (!exists) {
       const created = decorateNodeHandlers({
@@ -993,11 +994,11 @@ export default function InfiniteCanvasView({
         type: 'image',
         position: { x: 100 + idx * 340, y: startY },
         data: {
-          title: im.label || im.fileName || `风格样张 ${idx + 1}`,
+          title: im.label || im.fileName || t('infinite.styleSample', { n: idx + 1 }),
           ratio: '16:9',
           imagePath: im.path,
           status: 'done',
-          prompt: `来自造物 Agent 渲染预览样张：${im.label || im.fileName}`,
+          prompt: t('infinite.styleSampleFrom', { name: im.label || im.fileName }),
         },
       }));
       setNodes((prev) => {
@@ -1132,17 +1133,17 @@ export default function InfiniteCanvasView({
     // D-20：回传在无限画布并排新增首帧、尾帧、运镜预演视频卡并连线
     if (s3dNode && !d3Meta?.webglFallbackOnly) {
       const durStr = `${d3Meta?.durationSec || 4}.0s`;
-      const baseTitle = s3dNode.data?.title || '3D 机位';
+      const baseTitle = s3dNode.data?.title || t('infinite.stage3d');
       const specs = [];
       if (savedStartPath) {
         specs.push({
           type: 'image',
-          edgeLabel: '首帧',
+          edgeLabel: t('infinite.firstFrame'),
           data: {
-            title: `${baseTitle} · 首帧 0.0s`,
+            title: t('infinite.firstFrameCard', { title: baseTitle }),
             ratio: '16:9',
             imagePath: savedStartPath,
-            badgeText: '3D 导演台首帧',
+            badgeText: t('infinite.firstFrameBadge'),
             status: 'done',
           },
         });
@@ -1150,12 +1151,12 @@ export default function InfiniteCanvasView({
       if (savedEndPath) {
         specs.push({
           type: 'image',
-          edgeLabel: '尾帧',
+          edgeLabel: t('infinite.lastFrame'),
           data: {
-            title: `${baseTitle} · 尾帧 ${durStr}`,
+            title: t('infinite.lastFrameCard', { title: baseTitle, dur: durStr }),
             ratio: '16:9',
             imagePath: savedEndPath,
-            badgeText: '3D 导演台尾帧',
+            badgeText: t('infinite.lastFrameBadge'),
             status: 'done',
           },
         });
@@ -1163,14 +1164,14 @@ export default function InfiniteCanvasView({
       if (d3Meta?.previsMp4Path) {
         specs.push({
           type: 'video',
-          edgeLabel: '运镜预演',
+          edgeLabel: t('infinite.movePreview'),
           data: {
-            title: `${baseTitle} · 运镜预演`,
+            title: t('infinite.movePreviewCard', { title: baseTitle }),
             ratio: '16:9',
             videoPath: d3Meta.previsMp4Path,
             durationSec: d3Meta.durationSec || 4,
             route: 'motion',
-            badgeText: '3D 导演台运镜 MP4',
+            badgeText: t('infinite.movePreviewBadge'),
             status: 'done',
           },
         });
@@ -1206,7 +1207,7 @@ export default function InfiniteCanvasView({
           if (!pathVal) return null;
           return {
             nodeId: un.id,
-            title: un.data?.title || '上游画面',
+            title: un.data?.title || t('infinite.upstreamFrame'),
             path: pathVal,
             kind: normalizeNodeKind(un.type),
             actualWidth: Number(un.data?.actualWidth || 0),
@@ -1272,10 +1273,10 @@ export default function InfiniteCanvasView({
     onSelectedNodeChangeRef.current({
       id: selectedNode.id,
       boardId: boardMeta?.id || 'default-board',
-      boardTitle: boardMeta?.title || '无限画布',
+      boardTitle: boardMeta?.title || t('infinite.board'),
       title: selectedNode.data?.title || kindMeta.label || selectedNode.id,
       kind: selectedKind || selectedNode.type || 'card',
-      kindLabel: kindMeta.label || selectedKind || '画布卡',
+      kindLabel: kindMeta.label || selectedKind || t('infinite.canvasCard'),
       canvas: 'infinite',
     });
   }, [selectedNode?.id, selectedNode?.data?.title, selectedKind, boardMeta?.id, boardMeta?.title]);
@@ -1499,7 +1500,7 @@ export default function InfiniteCanvasView({
           flushSave();
           const bid = `board_${Date.now().toString(36)}`;
           const isEnLang = uiPrefs?.language === 'en-US';
-          const newMeta = { id: bid, title: `${isEnLang ? 'Canvas Board' : '新创作画板'} ${boardsList.length + 1}` };
+          const newMeta = { id: bid, title: t('infinite.newBoard', { n: boardsList.length + 1 }) };
           setBoardMeta(newMeta);
           boardMetaRef.current = newMeta;
           nodesRef.current = [];
@@ -1560,7 +1561,7 @@ export default function InfiniteCanvasView({
                 if (info.ratio) ratio = info.ratio;
               }
             }
-            const cleanName = String(f.name || '本地图片').replace(/\.[^.]+$/, '') || '本地图片';
+            const cleanName = String(f.name || t('infinite.localImage')).replace(/\.[^.]+$/, '') || t('infinite.localImage');
             newCards.push(decorateNodeHandlers({
               id: `image_${Date.now().toString(36)}_${i}`,
               type: 'image',
@@ -1588,7 +1589,7 @@ export default function InfiniteCanvasView({
       >
         <ContextualHint
           hintKey="m6-infinite-intro"
-          text="双击空白处新增节点 · 双击卡片标题重命名 · 连线后可共享上游参考与风格"
+          text={t('infinite.emptyHint')}
           uiPrefs={uiPrefs}
           onDismiss={onDismissHint}
           onMuteAll={onMuteHints}
@@ -1806,7 +1807,7 @@ export default function InfiniteCanvasView({
         {uiPrefs?.language === 'en-US' ? (
           <span><span className="zw-num">{nodes.length}</span> cards · <span className="zw-num">{edges.length}</span> edges</span>
         ) : (
-          <span>共 <span className="zw-num">{nodes.length}</span> 张创作卡 · <span className="zw-num">{edges.length}</span> 条引用连线</span>
+          <span>{t('infinite.boardStats', { nodes: nodes.length, edges: edges.length })}</span>
         )}
         {saveFailed && <span className="u-cerr u-ml10">{uiPrefs?.language === 'en-US' ? 'Failed to save board' : '画板保存失败，请检查磁盘空间或权限'}</span>}
         <span className="sp" />

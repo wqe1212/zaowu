@@ -855,6 +855,7 @@ export default function App() {
         projectId={activeProjectId}
         collabConnected={Boolean(collabState?.client?.connected)}
         pendingTaskCount={sidebarTodos.filter((t) => t.kind === 'collab_task').length}
+        language={language}
         inputs={sopInputs} runState={runState} runningRunsBySopId={runningRunsBySopId}
         onInputsChange={handleInputsChangeForSession}
         onSwitchSop={handleOpenSopForm}
@@ -912,6 +913,7 @@ export default function App() {
         onSelectProject={handleSelectProject} onSelectSession={(id) => loadSessionWithPaging(id)}
         onSelectSop={(item) => { handleSelectSopForSession(item); toggleLeftCanvas(true); }}
         onClose={() => setCmdOpen(false)}
+        language={language}
       />
 
       <FirstRunWizard

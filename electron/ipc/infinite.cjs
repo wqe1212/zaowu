@@ -108,7 +108,13 @@ function registerInfiniteIpc(ctx) {
     getRuntimeProvider,
     renderHtmlToPng,
     captureAnimationFrames,
+    getPublicAppState,
   } = ctx;
+
+  const uiLocale = () => {
+    try { return getPublicAppState?.()?.uiPrefs?.language || 'zh-CN'; } catch { return 'zh-CN'; }
+  };
+  const isEnUi = () => /^en(-|$)/i.test(String(uiLocale()));
 
   const activeInfiniteNodes = new Map();
   const remoteTaskService = createRemoteTaskService({
@@ -124,8 +130,8 @@ function registerInfiniteIpc(ctx) {
 
   ipcMain.handle('stage3d:pickModelFile', async () => {
     const res = await dialog.showOpenDialog(getMainWindow(), {
-      title: '导入 3D 人物/商品/场景模型（GLB / GLTF / OBJ / FBX）',
-      filters: [{ name: '3D 模型', extensions: ['glb', 'gltf', 'obj', 'fbx'] }],
+      title: isEnUi() ? 'Import a 3D character, prop, or scene (GLB / GLTF / OBJ / FBX)' : '导入 3D 人物/商品/场景模型（GLB / GLTF / OBJ / FBX）',
+      filters: [{ name: isEnUi() ? '3D models' : '3D 模型', extensions: ['glb', 'gltf', 'obj', 'fbx'] }],
       properties: ['openFile'],
     });
     if (res.canceled || !res.filePaths.length) return { canceled: true, path: '' };
@@ -217,10 +223,10 @@ function registerInfiniteIpc(ctx) {
     };
   });
 
-  ipcMain.handle('infinite:listBoards', () => infiniteBoardRepo.listBoardsAsync(getInfiniteBoardsDir()));
+  ipcMain.handle('infinite:listBoards', () => infiniteBoardRepo.listBoardsAsync(getInfiniteBoardsDir(), uiLocale()));
 
   ipcMain.handle('infinite:loadBoard', async (_event, { boardId, fallbackTitle } = {}) => {
-    const board = await infiniteBoardRepo.loadBoardAsync(getInfiniteBoardsDir(), boardId, fallbackTitle);
+    const board = await infiniteBoardRepo.loadBoardAsync(getInfiniteBoardsDir(), boardId, fallbackTitle, uiLocale());
     if (board && allowMediaPathsFromObject) allowMediaPathsFromObject(board);
     return board;
   });

@@ -10,22 +10,30 @@ const mediaGen = require('./media-gen.cjs');
 const textCreativeEngine = require('./text-creative-engine.cjs');
 const { normalizeShotsList } = require('../../shared/shot-normalizer.cjs');
 
-function parseScriptLinesToShots(scriptText, fallbackTopic = '短片故事') {
+function parseScriptLinesToShots(scriptText, fallbackTopic = '短片故事', en = false) {
   const lines = String(scriptText || '')
     .split(/\r?\n+/)
     .map((s) => s.trim())
     .filter(Boolean);
   if (lines.length === 0) return [];
-  const types = ['特写', '中景', '近景', '特写', '中全景', '全景'];
-  const cams = ['固定稳镜', '轻微推近', '缓慢横移', '浅景深聚焦', '跟拍移动', '缓慢拉远留白'];
+  const types = en
+    ? ['Close-up', 'Medium shot', 'Medium close-up', 'Close-up', 'Medium wide', 'Wide shot']
+    : ['特写', '中景', '近景', '特写', '中全景', '全景'];
+  const cams = en
+    ? ['Locked-off', 'Slow push-in', 'Slow truck left', 'Shallow focus', 'Tracking move', 'Slow pull-back']
+    : ['固定稳镜', '轻微推近', '缓慢横移', '浅景深聚焦', '跟拍移动', '缓慢拉远留白'];
   return lines.map((line, i) => ({
     shotNo: i + 1,
     shotType: types[i % types.length],
     durationSec: Math.max(3, Math.min(8, Math.ceil(line.length / 5) + 1)),
     camera: cams[i % cams.length],
-    visualPrompt: `真实生活电影质感画面，契合台词意境：「${line}」（主题：${fallbackTopic}）`,
+    visualPrompt: en
+      ? `Cinematic, lived-in realism matching the line: "${line}" (topic: ${fallbackTopic})`
+      : `真实生活电影质感画面，契合台词意境：「${line}」（主题：${fallbackTopic}）`,
     narration: line,
-    sfx: i === 0 ? '环境自然底噪起' : '柔和环境音',
+    sfx: en
+      ? (i === 0 ? 'Natural room tone' : 'Soft ambience')
+      : (i === 0 ? '环境自然底噪起' : '柔和环境音'),
   }));
 }
 
@@ -240,9 +248,11 @@ function parseDurationSecFromText(rawText, fallbackSec = 30) {
 /** 构造贴合主题与现有脚本的分镜及剧本兜底（未接 LLM 或单步本地保底时仍真实驱动后续出图配音与 FFmpeg 成片） */
 function buildStructuredTextOutput(node, sop, context) {
   const inputs = context.inputs || {};
-  const topic = inputs.projectTitle || inputs.topic || inputs.brandName || inputs.productName || inputs.logline || sop.meta?.name || '短片主题';
+  const EN = /^en(-|$)/i.test(String(sop?.meta?.locale || ''));
+  const pick = (zh, en) => (EN ? en : zh);
+  const topic = inputs.projectTitle || inputs.topic || inputs.brandName || inputs.productName || inputs.logline || sop.meta?.name || pick('短片主题', 'Untitled short film');
   // 受众只认用户填的「受众」；不能拿调性、题材来顶替，否则会拼出「面向悬疑强反转输出方案」这种不通的句子
-  const audience = inputs.audience || '目标观众';
+  const audience = inputs.audience || pick('目标观众', 'your target viewers');
   const targetSec = parseDurationSecFromText(inputs.durationSec, 30);
   const rejInfo = context.__nodeRejectionNotes?.[node.id];
   const rejectHint = String(rejInfo?.note || inputs.__reviewRejectionNote || '').trim();
@@ -253,18 +263,33 @@ function buildStructuredTextOutput(node, sop, context) {
   };
 
   if (node.kind === 'input') {
-    const parsedLines = parseScriptLinesToShots(inputs.scriptText, topic).map((s) => s.narration);
+    const parsedLines = parseScriptLinesToShots(inputs.scriptText, topic, EN).map((s) => s.narration);
     const assetCount = inputs.assetFolder ? mediaGen.scanAssetFolder(inputs.assetFolder).length : 0;
     const out = {
-      summary: `围绕「${topic}」面向${audience}输出 ${targetSec} 秒视频方案`,
-      coreMessage: `用真实细节打动${audience}，聚焦「${topic}」`,
-      tone: inputs.extraNote ? `克制纪实 · ${inputs.extraNote}` : '真实自然、不喊口号的生活质感',
-      brandKeyword: `${topic} · 质感陪伴`,
-      visualMood: String(inputs.tone || '自然光电影感'),
-      openingHook: `前 3 秒聚焦「${topic}」的一个真实微表情或冲突物件`,
-      cliffhanger: '片尾留下耐人寻味的动作反转与悬念',
-      parsedLines: parsedLines.length > 0 ? parsedLines : [`围绕「${topic}」建立开场`, '用关键细节完成反转', '克制收尾留白'],
-      assetSummary: assetCount > 0 ? `已扫入本地素材目录共 ${assetCount} 个实拍文件，将自动对齐分配至分镜` : '未指定实拍文件夹，将按分镜内容自动出图/渲染动态分镜帧',
+      summary: pick(
+        `围绕「${topic}」面向${audience}输出 ${targetSec} 秒视频方案`,
+        `A ${targetSec}-second video plan around "${topic}" for ${audience}`,
+      ),
+      coreMessage: pick(
+        `用真实细节打动${audience}，聚焦「${topic}」`,
+        `Win ${audience} with concrete detail, not adjectives. Keep the focus on "${topic}".`,
+      ),
+      tone: inputs.extraNote
+        ? pick(`克制纪实 · ${inputs.extraNote}`, `Restrained documentary · ${inputs.extraNote}`)
+        : pick('真实自然、不喊口号的生活质感', 'Natural, lived-in realism. No slogans.'),
+      brandKeyword: pick(`${topic} · 质感陪伴`, `${topic} · quiet companionship`),
+      visualMood: String(inputs.tone || pick('自然光电影感', 'Natural-light cinematic')),
+      openingHook: pick(
+        `前 3 秒聚焦「${topic}」的一个真实微表情或冲突物件`,
+        `Open the first 3 seconds on one real micro-expression or object tied to "${topic}"`,
+      ),
+      cliffhanger: pick('片尾留下耐人寻味的动作反转与悬念', 'Close on an unresolved gesture that stays with the viewer'),
+      parsedLines: parsedLines.length > 0
+        ? parsedLines
+        : [pick(`围绕「${topic}」建立开场`, `Open on "${topic}"`), pick('用关键细节完成反转', 'Turn on one concrete detail'), pick('克制收尾留白', 'End restrained')],
+      assetSummary: assetCount > 0
+        ? pick(`已扫入本地素材目录共 ${assetCount} 个实拍文件，将自动对齐分配至分镜`, `Found ${assetCount} local footage files. ZaoWu will assign them across the shot list.`)
+        : pick('未指定实拍文件夹，将按分镜内容自动出图/渲染动态分镜帧', 'No footage folder selected. ZaoWu will render animated storyboard frames from the shot descriptions.'),
     };
     const picked = pickBySchema(node.outputSchema, out);
     return node.slot === 'llm' ? markPlaceholder(picked) : picked;
@@ -277,11 +302,14 @@ function buildStructuredTextOutput(node, sop, context) {
   if (schemaKeys.has('sellingPoints') || schemaKeys.has('storyline')) {
     const out = {
       sellingPoints: [
-        { point: `围绕「${topic}」最常见的使用场景展开，不堆砌形容词`, basis: '来自需求入口填写的主题' },
-        { point: `说清楚它为${audience}解决了哪一个具体麻烦`, basis: '来自需求入口填写的受众' },
-        { point: '给出一个看得见的前后对比或使用结果', basis: '占位内容：接入文本模型后由模型按资料提炼' },
+        { point: pick(`围绕「${topic}」最常见的使用场景展开，不堆砌形容词`, `Lead with the everyday use case around "${topic}". No adjective stacking.`), basis: pick('来自需求入口填写的主题', 'From the topic entered in the brief') },
+        { point: pick(`说清楚它为${audience}解决了哪一个具体麻烦`, `Name the one concrete problem it solves for ${audience}.`), basis: pick('来自需求入口填写的受众', 'From the audience entered in the brief') },
+        { point: pick('给出一个看得见的前后对比或使用结果', 'Show a visible before/after or a real usage result.'), basis: pick('占位内容：接入文本模型后由模型按资料提炼', 'Placeholder: a text model will refine this from your sources') },
       ],
-      storyline: `痛点切入（${audience}遇到的具体麻烦） → 方案演示（「${topic}」如何解决） → 结果对比 → 行动号召`,
+      storyline: pick(
+        `痛点切入（${audience}遇到的具体麻烦） → 方案演示（「${topic}」如何解决） → 结果对比 → 行动号召`,
+        `Pain point for ${audience} → live demo ("${topic}" in use) → before/after → call to action`,
+      ),
     };
     return markPlaceholder(pickBySchema(node.outputSchema, out));
   }
@@ -291,21 +319,21 @@ function buildStructuredTextOutput(node, sop, context) {
       styleOptions: [
         {
           id: 'A',
-          name: '深色科技胶片 (Dark Cinema)',
-          palette: '深炭黑 #0D1117 + 松石青 #2C6E69 + 冷白排版',
-          motion: '扫描线微光 + 关键句逐字浮现 + 150ms 克制弹性推镜',
+          name: pick('深色科技胶片 (Dark Cinema)', 'Dark Cinema'),
+          palette: pick('深炭黑 #0D1117 + 松石青 #2C6E69 + 冷白排版', 'Charcoal black #0D1117 · teal #2C6E69 · cool white type'),
+          motion: pick('扫描线微光 + 关键句逐字浮现 + 150ms 克制弹性推镜', 'Subtle scanlines · key line appears word by word · restrained 150ms push'),
         },
         {
           id: 'B',
-          name: '极简工程蓝图 (Engineering Blueprint)',
-          palette: '纸白 #F6F7F9 + 细点阵网格 + 等宽技术字标',
-          motion: '流程图连线生长动画 + 虚线卡点脉冲高亮',
+          name: pick('极简工程蓝图 (Engineering Blueprint)', 'Engineering Blueprint'),
+          palette: pick('纸白 #F6F7F9 + 细点阵网格 + 等宽技术字标', 'Paper white #F6F7F9 · fine dot grid · mono technical labels'),
+          motion: pick('流程图连线生长动画 + 虚线卡点脉冲高亮', 'Flow-chart lines grow in · dashed gate pulses'),
         },
         {
           id: 'C',
-          name: '暖色手作质感 (Warm Studio Paper)',
-          palette: '米纸底 #F4EFE6 + 墨黑宋体 + 朱红印章点缀',
-          motion: '柔和纸张推拉 + 手写批注逐帧显影',
+          name: pick('暖色手作质感 (Warm Studio Paper)', 'Warm Studio Paper'),
+          palette: pick('米纸底 #F4EFE6 + 墨黑宋体 + 朱红印章点缀', 'Rice paper #F4EFE6 · ink serif · cinnabar stamp accents'),
+          motion: pick('柔和纸张推拉 + 手写批注逐帧显影', 'Soft paper push · handwritten notes develop frame by frame'),
         },
       ],
     }));
@@ -314,14 +342,14 @@ function buildStructuredTextOutput(node, sop, context) {
   if (isShotsNode) {
     // 如果编导已经直投了现成台词或文稿，完整保留原有台词并优化前 3 秒！
     if (inputs.scriptText && String(inputs.scriptText).trim()) {
-      const directShots = parseScriptLinesToShots(inputs.scriptText, topic);
+      const directShots = parseScriptLinesToShots(inputs.scriptText, topic, EN);
       if (directShots.length > 0) {
         const painHints = findArrayInContext(context, 'painPoints', sop);
         if (painHints.length > 0 && directShots[0]) {
-          directShots[0].camera = '强特写急推（按投流数据强化前3秒停留）';
+          directShots[0].camera = pick('强特写急推（按投流数据强化前3秒停留）', 'Hard close-up, fast push (keeps viewers past 3s per ad data)');
         }
         return markPlaceholder(pickBySchema(node.outputSchema, {
-          title: `《${topic}》`,
+          title: pick(`《${topic}》`, `"${topic}"`),
           shots: directShots,
           voScript: directShots.map((s) => s.narration).filter(Boolean).join(' '),
         }));
@@ -331,14 +359,16 @@ function buildStructuredTextOutput(node, sop, context) {
     const count = Math.max(4, Math.min(18, Math.round(targetSec / 6)));
     const avgDur = Math.max(4, Math.round(targetSec / count));
     const actHints = findArrayInContext(context, 'acts', sop);
-    const detailSuffix = rejectHint ? `（已按修改要求强化：${rejectHint.slice(0, 36)}）` : '';
+    const detailSuffix = rejectHint
+      ? pick(`（已按修改要求强化：${rejectHint.slice(0, 36)}）`, ` (revised per note: ${rejectHint.slice(0, 36)})`)
+      : '';
     const stages = [
-      { t: '特写', cam: '微晃手持跟拍', act: actHints[0] || `开场直击「${topic}」的核心冲突`, line: `这是「${String(topic).slice(0, 20)}」的开场，先用一个具体画面抓住${audience}。${detailSuffix}`, sfx: '真实环境底噪' },
-      { t: '中景', cam: '缓慢横移推镜', act: '交代主体是谁、此刻最想要什么', line: '接着交代主角是谁，此刻最想要的是什么。', sfx: '柔和转场音' },
-      { t: '近景', cam: '聚焦关键动作', act: actHints[1] || '阻碍出现，矛盾升级', line: '然后阻碍出现，矛盾在这里升级。', sfx: '环境音渐强' },
-      { t: '特写', cam: '浅景深静止聚焦', act: '用一个关键细节完成转折', line: '一个关键细节，让局面发生转折。', sfx: '单音旋律铺底' },
-      { t: '中全景', cam: '平稳拉远', act: actHints[2] || '把情绪推到最高点', line: '情绪被推到最高点。', sfx: '节奏鼓点渐强' },
-      { t: '全景', cam: '稳镜落版定格', act: '收尾与行动号召', line: `最后一句收束，回到「${String(topic).slice(0, 16)}」。`, sfx: '音乐自然淡出' },
+      { t: pick('特写', 'Close-up'), cam: pick('微晃手持跟拍', 'Handheld, slight sway'), act: actHints[0] || pick(`开场直击「${topic}」的核心冲突`, `Open straight on the core conflict of "${topic}"`), line: pick(`这是「${String(topic).slice(0, 20)}」的开场，先用一个具体画面抓住${audience}。${detailSuffix}`, `We open on "${String(topic).slice(0, 20)}" with one concrete image that hooks ${audience}.${detailSuffix}`), sfx: pick('真实环境底噪', 'Natural room tone') },
+      { t: pick('中景', 'Medium shot'), cam: pick('缓慢横移推镜', 'Slow lateral push'), act: pick('交代主体是谁、此刻最想要什么', 'Establish who this is and what they want right now'), line: pick('接着交代主角是谁，此刻最想要的是什么。', 'Next, we learn who the lead is and what they want right now.'), sfx: pick('柔和转场音', 'Soft transition') },
+      { t: pick('近景', 'Medium close-up'), cam: pick('聚焦关键动作', 'Focus on the action'), act: actHints[1] || pick('阻碍出现，矛盾升级', 'The obstacle arrives; the tension rises'), line: pick('然后阻碍出现，矛盾在这里升级。', 'Then the obstacle lands and the tension rises here.'), sfx: pick('环境音渐强', 'Ambience swells') },
+      { t: pick('特写', 'Close-up'), cam: pick('浅景深静止聚焦', 'Static shallow focus'), act: pick('用一个关键细节完成转折', 'One key detail turns the scene'), line: pick('一个关键细节，让局面发生转折。', 'One key detail turns the situation around.'), sfx: pick('单音旋律铺底', 'Single-note bed') },
+      { t: pick('中全景', 'Medium wide'), cam: pick('平稳拉远', 'Steady pull-back'), act: actHints[2] || pick('把情绪推到最高点', 'Push the emotion to its peak'), line: pick('情绪被推到最高点。', 'The emotion reaches its peak.'), sfx: pick('节奏鼓点渐强', 'Drums build') },
+      { t: pick('全景', 'Wide shot'), cam: pick('稳镜落版定格', 'Locked-off final frame'), act: pick('收尾与行动号召', 'Close and call to action'), line: pick(`最后一句收束，回到「${String(topic).slice(0, 16)}」。`, `The last line lands and returns to "${String(topic).slice(0, 16)}".`), sfx: pick('音乐自然淡出', 'Music fades naturally') },
     ];
     let accSec = 0;
     const shots = Array.from({ length: count }, (_, i) => {
@@ -354,39 +384,48 @@ function buildStructuredTextOutput(node, sop, context) {
         shotType: tpl.t,
         durationSec: d,
         camera: tpl.cam,
-        visualPrompt: `高清动态分镜画面，${tpl.t}，${tpl.act}，围绕「${topic}」真实细节呈现`,
+        visualPrompt: pick(
+          `高清动态分镜画面，${tpl.t}，${tpl.act}，围绕「${topic}」真实细节呈现`,
+          `Hi-res animated storyboard frame, ${tpl.t.toLowerCase()}, ${tpl.act}, grounded in real detail around "${topic}"`,
+        ),
         narration: tpl.line,
         sfx: tpl.sfx,
       };
     });
     return markPlaceholder(pickBySchema(node.outputSchema, {
-      title: `《${topic}》`,
+      title: pick(`《${topic}》`, `"${topic}"`),
       shots,
       voScript: shots.map((s) => s.narration).filter(Boolean).join(' '),
     }));
   }
 
-  const isEmotionStory = Boolean(refFilm) || /等待|回家|陪伴|电话|陌生人|善意|早餐|雨伞|距离|思念|亲情|友情/.test(`${topic} ${sop?.meta?.name || ''}`);
-  const motifProp = isEmotionStory ? findMotif(refFilm || topic).propAnchor : `${String(topic).slice(0, 12)}真实工作现场与实操画面`;
+  const isEmotionStory = Boolean(refFilm) || /等待|回家|陪伴|电话|陌生人|善意|早餐|雨伞|距离|思念|亲情|友情/.test(`${topic} ${sop?.meta?.name || ''}`)
+    || /wait|home|family|call|stranger|kindness|breakfast|umbrella|distance|miss|mother|father|friend|love|answer/i.test(`${topic} ${sop?.meta?.name || ''}`);
+  const motifProp = isEmotionStory
+    ? pick(findMotif(refFilm || topic).propAnchor, 'one small physical detail that carries the feeling')
+    : pick(`${String(topic).slice(0, 12)}真实工作现场与实操画面`, `real workplace footage of ${String(topic).slice(0, 12)}`);
   const out = {
-    title: `《${String(topic).slice(0, 16)}》`,
-    episodeTitle: `第 1 集：${String(topic).slice(0, 14)}`,
-    hookLine: `前 3 秒先声夺人：从「${topic}」最直击痛点的一刻直接切入`,
-    structure: '前 3 秒场景痛点 → 核心方案演示 → 克制闭环落版',
+    title: pick(`《${String(topic).slice(0, 16)}》`, `"${String(topic).slice(0, 16)}"`),
+    episodeTitle: pick(`第 1 集：${String(topic).slice(0, 14)}`, `Episode 1: ${String(topic).slice(0, 14)}`),
+    hookLine: pick(`前 3 秒先声夺人：从「${topic}」最直击痛点的一刻直接切入`, `Hook in the first 3 seconds: cut straight into the sharpest moment of "${topic}."`),
+    structure: pick('前 3 秒场景痛点 → 核心方案演示 → 克制闭环落版', '0–3s pain point → live demo → restrained close'),
     acts: [
-      `第一幕：围绕「${audience}」常见的使用阻力建立代入，聚焦核心锚点「${motifProp}」。`,
-      '第二幕：避免空洞口号，用一个看得见的动作或前后对比把核心信息讲清楚。',
-      `第三幕：用一句清晰有力的行动号召，完成「${topic}」的成果落地。`,
+      pick(`第一幕：围绕「${audience}」常见的使用阻力建立代入，聚焦核心锚点「${motifProp}」。`, `Act 1: start from the friction ${audience} already feels, anchored on ${motifProp}.`),
+      pick('第二幕：避免空洞口号，用一个看得见的动作或前后对比把核心信息讲清楚。', 'Act 2: skip slogans. Use one visible action or a before/after to make the point.'),
+      pick(`第三幕：用一句清晰有力的行动号召，完成「${topic}」的成果落地。`, `Act 3: land "${topic}" with one clear, quiet call to action.`),
     ],
     beats: [
-      `00–10 秒：围绕「${topic}」建立强冲突开场`,
-      '10–35 秒：核心细节展开，讲透优势与场景价值',
-      '35–60 秒：情绪落地并给出清晰行动号召',
+      pick(`00–10 秒：围绕「${topic}」建立强冲突开场`, `00–10s: open on the core tension of "${topic}"`),
+      pick('10–35 秒：核心细节展开，讲透优势与场景价值', '10–35s: expand the one detail that carries the value'),
+      pick('35–60 秒：情绪落地并给出清晰行动号召', '35–60s: resolve the feeling, then one clear call to action'),
     ],
-    dialogues: ['“等等，这件事不对劲。”', '“你到底还瞒着我什么？”'],
-    endingLine: `「${String(topic).slice(0, 18)}」，从这一刻开始。`,
+    dialogues: pick(['“等等，这件事不对劲。”', '“你到底还瞒着我什么？”'], ['"Wait. Something is off."', '"What are you not telling me?"']),
+    endingLine: pick(`「${String(topic).slice(0, 18)}」，从这一刻开始。`, `"${String(topic).slice(0, 18)}" starts right here.`),
     sloganLine: String(inputs.coreValue || topic),
-    assetBible: `角色与视觉设定（占位）：围绕「${topic}」与受众「${audience}」，基调「${String(inputs.tone || inputs.genre || inputs.ratio || '纪实自然光')}」，接入文本模型后将自动细化角色与场景定妆提示词。`,
+    assetBible: pick(
+      `角色与视觉设定（占位）：围绕「${topic}」与受众「${audience}」，基调「${String(inputs.tone || inputs.genre || inputs.ratio || '纪实自然光')}」，接入文本模型后将自动细化角色与场景定妆提示词。`,
+      `Character and visual bible (placeholder): built around "${topic}" for ${audience}, in a "${String(inputs.tone || inputs.genre || inputs.ratio || 'natural documentary light')}" register. Connect a text model to refine character and set prompts.`,
+    ),
   };
   return markPlaceholder(pickBySchema(node.outputSchema, out));
 }

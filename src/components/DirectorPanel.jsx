@@ -2926,8 +2926,8 @@ export default function DirectorPanel({
           {focusedNode && (
             <div className="u-flex u-g6 u-mb8" style={{ alignItems: 'center', flexWrap: 'wrap' }}>
               <span className="zw-badge acc">
-                已聚焦：{focusedNode.canvas === 'infinite' ? '无限画布 · ' : ''}{focusedNode.title || focusedNode.id}
-                {focusedNode.kindLabel ? `（${focusedNode.kindLabel}）` : ''}
+                {isEn ? 'Focused: ' : '已聚焦：'}{focusedNode.canvas === 'infinite' ? (isEn ? 'Infinite Canvas · ' : '无限画布 · ') : ''}{focusedNode.title || focusedNode.id}
+                {focusedNode.kindLabel ? (isEn ? ` (${focusedNode.kindLabel})` : `（${focusedNode.kindLabel}）`) : ''}
               </span>
               <button
                 type="button"
@@ -2937,19 +2937,19 @@ export default function DirectorPanel({
                   requestAnimationFrame(() => composerInputRef.current?.focus());
                 }}
               >
-                @节点改拍
+                {isEn ? '@Retake this node' : '@节点改拍'}
               </button>
               {onClearFocusedNode && (
                 <button
                   type="button"
                   className="zw-btn sm ghost"
-                  title="取消画布节点聚焦"
+                  title={isEn ? 'Clear node focus' : '取消画布节点聚焦'}
                   onClick={() => onClearFocusedNode()}
                 >
-                  × 取消聚焦
+                  × {isEn ? 'Clear focus' : '取消聚焦'}
                 </button>
               )}
-              <span className="u-fs12 u-c3">局部锁定该镜，Agent 只改这一镜及其必要下游</span>
+              <span className="u-fs12 u-c3">{isEn ? 'Scoped to this node. The Agent only changes this node and its required downstream.' : '局部锁定该镜，Agent 只改这一镜及其必要下游'}</span>
             </div>
           )}
 

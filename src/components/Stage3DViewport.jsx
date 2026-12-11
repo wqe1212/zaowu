@@ -259,6 +259,7 @@ function normalizeImportedModelRoot(object3d) {
 
 /** 无限画布中的精简 3D 卡片预览 */
 export function Stage3DViewport({ data, mediaSrc, onOpenEditor }) {
+  const isEn = data?.uiLanguage === 'en-US';
   return (
     <div
       className="mac-lib-3d-box nodrag"
@@ -266,10 +267,10 @@ export function Stage3DViewport({ data, mediaSrc, onOpenEditor }) {
         e.stopPropagation();
         onOpenEditor?.();
       }}
-      title="点击打开双视图（2D 俯视画线 + 3D Gizmo 手柄 + 时间轴）全屏导演舞台"
+      title={isEn ? 'Open the full-screen stage: 2D top-down path drawing, 3D gizmos, and timeline' : '点击打开双视图（2D 俯视画线 + 3D Gizmo 手柄 + 时间轴）全屏导演舞台'}
     >
       {mediaSrc ? (
-        <img src={mediaSrc} alt="3D 机位构图" className="mac-3d-snapshot-img" />
+        <img src={mediaSrc} alt={isEn ? '3D camera framing' : '3D 机位构图'} className="mac-3d-snapshot-img" />
       ) : (
         <div className="mac-3d-empty-preview">
           <div className="mac-3d-mini-stage">
@@ -277,24 +278,24 @@ export function Stage3DViewport({ data, mediaSrc, onOpenEditor }) {
             <div className="mac-3d-mini-body" />
           </div>
           <div style={{ fontSize: 'var(--fs-12)', fontWeight: 500, color: 'var(--d3-ink)' }}>
-            双视图 3D 导演机位台
+            {isEn ? 'Dual-view 3D stage' : '双视图 3D 导演机位台'}
           </div>
           <div style={{ fontSize: 'var(--fs-11)', color: 'var(--d3-muted)' }}>
-            2D 俯视画轨 · 3D 摆位预演 · 导出首尾帧与运镜片
+            {isEn ? '2D top-down path · 3D blocking · export first/last frames and motion' : '2D 俯视画轨 · 3D 摆位预演 · 导出首尾帧与运镜片'}
           </div>
         </div>
       )}
       <div className="mac-lib-float-pill">
-        <span>{data?.shotType || '中近景'} · <span className="zw-num">{data?.focalMm || 35}mm</span></span>
+        <span>{data?.shotType || (isEn ? 'Medium close-up' : '中近景')} · <span className="zw-num">{data?.focalMm || 35}mm</span></span>
       </div>
       {data?.previsMp4Path && (
         <div className="mac-lib-float-pill" style={{ left: 'auto', right: 8, background: 'var(--d3-pill-ok)' }}>
-          <span>含 3D 运镜 MP4</span>
+          <span>{isEn ? 'Includes 3D motion MP4' : '含 3D 运镜 MP4'}</span>
         </div>
       )}
       <span className="mac-3d-open-cta">
         <ZwIcon name="box" size={12} />
-        <span>{mediaSrc ? '重调机位' : '打开 3D 导演台'}</span>
+        <span>{mediaSrc ? (isEn ? 'Reframe' : '重调机位') : (isEn ? 'Open 3D stage' : '打开 3D 导演台')}</span>
       </span>
     </div>
   );
@@ -640,6 +641,7 @@ function Floorplan2D({
  * 商业级双视图全屏 3D 导演工作台（对标 Shot Designer + FrameForge + Cine Tracer + Previs Pro）
  */
 export function Stage3DModal({ open, data, onCaptureSnapshot, onClose }) {
+  const isEn = data?.uiLanguage === 'en-US';
   const canvasHostRef = useRef(null);
   const threeRef = useRef({
     renderer: null,
@@ -1421,12 +1423,12 @@ export function Stage3DModal({ open, data, onCaptureSnapshot, onClose }) {
   };
 
   return (
-    <div className="mac-3d-fullscreen-backdrop" data-state={modalPresence.state} role="dialog" aria-modal="true" aria-label="双视图 3D 导演舞台" onClick={() => setPropMenuOpen(false)}>
+    <div className="mac-3d-fullscreen-backdrop" data-state={modalPresence.state} role="dialog" aria-modal="true" aria-label={isEn ? 'Dual-view 3D stage' : '双视图 3D 导演舞台'} onClick={() => setPropMenuOpen(false)}>
       {/* 顶部沉浸资产与功能工具栏 */}
       <div className="mac-3d-hud-top">
         <div className="mac-3d-hud-title">
-          <strong>导演台 · {data?.title || '机位规划'}</strong>
-          <span>结果回传到无限画布 · 左 2D 俯视画线定轨 · 右 3D Gizmo · 支持 GLB/OBJ/FBX 导入</span>
+          <strong>{isEn ? 'Stage' : '导演台'} · {data?.title || (isEn ? 'Camera plan' : '机位规划')}</strong>
+          <span>{isEn ? 'Sends results back to the canvas · 2D path drawing on the left · 3D gizmos on the right · GLB/OBJ/FBX import' : '结果回传到无限画布 · 左 2D 俯视画线定轨 · 右 3D Gizmo · 支持 GLB/OBJ/FBX 导入'}</span>
         </div>
 
         <div className="mac-3d-asset-dock u-rel">
@@ -1436,7 +1438,7 @@ export function Stage3DModal({ open, data, onCaptureSnapshot, onClose }) {
             onClick={() => handleAddCatalogItem(ITEM_CATALOG[0])}
           >
             <ZwIcon name="user-round" size={13} />
-            <span>+ 人物角色</span>
+            <span>{isEn ? '+ Character' : '+ 人物角色'}</span>
           </button>
 
           <button
@@ -1448,12 +1450,12 @@ export function Stage3DModal({ open, data, onCaptureSnapshot, onClose }) {
             }}
           >
             <ZwIcon name="box" size={13} />
-            <span>+ 道具与场景 (<span className="zw-num">{ITEM_CATALOG.length - 1}</span>)</span>
+            <span>{isEn ? '+ Props & set (' : '+ 道具与场景 ('}<span className="zw-num">{ITEM_CATALOG.length - 1}</span>{isEn ? ')' : ')'}</span>
           </button>
 
           {propMenuPresence.mounted && (
             <div className="zw-menu from-tl" data-state={propMenuPresence.state} style={{ position: 'absolute', top: '100%', left: 96, marginTop: 6 }} onClick={(e) => e.stopPropagation()}>
-              <h6>场景物品与道具（9 类）</h6>
+              <h6>{isEn ? 'Props and set pieces (9 kinds)' : '场景物品与道具（9 类）'}</h6>
               {ITEM_CATALOG.slice(1).map((entry) => (
                 <button
                   key={entry.kind}
@@ -1472,14 +1474,14 @@ export function Stage3DModal({ open, data, onCaptureSnapshot, onClose }) {
 
           <button type="button" className="mac-3d-dock-btn is-accent" onClick={handleImportExternalModel}>
             <ZwIcon name="upload" size={13} />
-            <span>导入 3D 模型 (.glb/obj/fbx)</span>
+            <span>{isEn ? 'Import 3D model (.glb/obj/fbx)' : '导入 3D 模型 (.glb/obj/fbx)'}</span>
           </button>
         </div>
 
         <div className="mac-3d-top-actions">
-          <button type="button" className="mac-btn mac-btn-secondary" onClick={onClose}>退出</button>
+          <button type="button" className="mac-btn mac-btn-secondary" onClick={onClose}>{isEn ? 'Exit' : '退出'}</button>
           <button type="button" className="mac-btn mac-btn-primary" disabled={exporting} onClick={handleConfirm}>
-            {exporting ? '正在压制首尾帧与运镜 MP4...' : '拍定首尾帧 + 运镜 MP4 回传画布'}
+            {exporting ? (isEn ? 'Rendering first/last frames and motion MP4...' : '正在压制首尾帧与运镜 MP4...') : (isEn ? 'Capture first/last frames + motion MP4' : '拍定首尾帧 + 运镜 MP4 回传画布')}
           </button>
         </div>
       </div>
@@ -1488,7 +1490,7 @@ export function Stage3DModal({ open, data, onCaptureSnapshot, onClose }) {
       <div className="mac-3d-dual-body">
         <div className="mac-3d-left-2d">
           <div className="u-fs11 u-c3-d3 u-mb6">
-            俯视 · 14m × 14m 场地
+            {isEn ? 'Top view · 14m × 14m set' : '俯视 · 14m × 14m 场地'}
           </div>
           <div className="mac-2d-tool-strip">
             <button
@@ -1496,14 +1498,14 @@ export function Stage3DModal({ open, data, onCaptureSnapshot, onClose }) {
               className={`mac-2d-tool${toolMode2D === 'select' ? ' is-active' : ''}`}
               onClick={() => setToolMode2D('select')}
             >
-              拖动摆位
+              {isEn ? 'Drag to place' : '拖动摆位'}
             </button>
             <button
               type="button"
               className={`mac-2d-tool${toolMode2D === 'draw_path' ? ' is-active' : ''}`}
               onClick={() => setToolMode2D('draw_path')}
             >
-              鼠标画运镜路径
+              {isEn ? 'Draw camera path' : '鼠标画运镜路径'}
             </button>
           </div>
           <Floorplan2D
@@ -1525,7 +1527,7 @@ export function Stage3DModal({ open, data, onCaptureSnapshot, onClose }) {
           <div className="u-flex u-ac u-g8 u-mt8">
             <button type="button" className="mac-3d-dock-btn" disabled={webglError} onClick={handleCaptureShot}>
               <ZwIcon name="camera" size={12} />
-              <span>生成分镜图 (<span className="zw-num">{capturedShots.length}</span>)</span>
+              <span>{isEn ? 'Storyboard frames (' : '生成分镜图 ('}<span className="zw-num">{capturedShots.length}</span>)</span>
             </button>
           </div>
           {capturedShots.length > 0 && (
@@ -1539,7 +1541,7 @@ export function Stage3DModal({ open, data, onCaptureSnapshot, onClose }) {
             </div>
           )}
           <div className="mac-2d-hint-note">
-            提示：点选「鼠标画运镜路径」后直接在上方平面图上按下画线，相机即自动沿手绘轨迹抽样关键帧。
+            {isEn ? 'Tip: choose "Draw camera path", then draw on the plan above. The camera samples keyframes along your line.' : '提示：点选「鼠标画运镜路径」后直接在上方平面图上按下画线，相机即自动沿手绘轨迹抽样关键帧。'}
           </div>
         </div>
 
@@ -1549,7 +1551,7 @@ export function Stage3DModal({ open, data, onCaptureSnapshot, onClose }) {
               <div>
                 <ZwIcon name="triangle-alert" size={24} />
                 <div style={{ marginTop: 8, fontSize: 'var(--fs-14)', color: 'var(--d3-ink)' }}>
-                  当前浏览器或环境不支持 WebGL，无法显示 3D 视图。2D 俯视图仍可摆位与画运镜。
+                  {isEn ? 'WebGL is unavailable here, so the 3D view is hidden. You can still block the 2D plan and draw camera paths.' : '当前浏览器或环境不支持 WebGL，无法显示 3D 视图。2D 俯视图仍可摆位与画运镜。'}
                 </div>
               </div>
             </div>
@@ -1561,16 +1563,16 @@ export function Stage3DModal({ open, data, onCaptureSnapshot, onClose }) {
           <div className="mac-3d-viewport-bar">
             <div className="mac-3d-pill-grp">
               <button type="button" className={viewCameraMode === 'director' ? 'is-active' : ''} onClick={() => setViewCameraMode('director')}>
-                导演机位视窗（所见即所拍）
+                {isEn ? 'Director view (what you shoot)' : '导演机位视窗（所见即所拍）'}
               </button>
               <button type="button" className={viewCameraMode === 'observer' ? 'is-active' : ''} onClick={() => setViewCameraMode('observer')}>
-                全局场记视角
+                {isEn ? 'Global set view' : '全局场记视角'}
               </button>
             </div>
             <div className="mac-3d-pill-grp">
-              <button type="button" className={gizmoMode === 'translate' ? 'is-active' : ''} onClick={() => setGizmoMode('translate')}>移动 (W)</button>
-              <button type="button" className={gizmoMode === 'rotate' ? 'is-active' : ''} onClick={() => setGizmoMode('rotate')}>旋转 (E)</button>
-              <button type="button" className={gizmoMode === 'scale' ? 'is-active' : ''} onClick={() => setGizmoMode('scale')}>缩放 (R)</button>
+              <button type="button" className={gizmoMode === 'translate' ? 'is-active' : ''} onClick={() => setGizmoMode('translate')}>{isEn ? 'Move (W)' : '移动 (W)'}</button>
+              <button type="button" className={gizmoMode === 'rotate' ? 'is-active' : ''} onClick={() => setGizmoMode('rotate')}>{isEn ? 'Rotate (E)' : '旋转 (E)'}</button>
+              <button type="button" className={gizmoMode === 'scale' ? 'is-active' : ''} onClick={() => setGizmoMode('scale')}>{isEn ? 'Scale (R)' : '缩放 (R)'}</button>
             </div>
           </div>
 
@@ -1578,7 +1580,7 @@ export function Stage3DModal({ open, data, onCaptureSnapshot, onClose }) {
           {selectedItem && (
             <div className="mac-3d-hud-inspector">
               <div className="mac-3d-ins-head">
-                <strong>选中：{selectedItem.label}</strong>
+                <strong>{isEn ? 'Selected: ' : '选中：'}{selectedItem.label}</strong>
                 {sceneItems.length > 1 && (
                   <button
                     type="button"
@@ -1589,11 +1591,11 @@ export function Stage3DModal({ open, data, onCaptureSnapshot, onClose }) {
                       setSelectedId(remain[0]?.id || '');
                     }}
                   >
-                    删除
+                    {isEn ? 'Delete' : '删除'}
                   </button>
                 )}
               </div>
-              <small className="zw-num">X: {selectedItem.x}m · Y: {selectedItem.y}m · Z: {selectedItem.z}m · 缩放 {selectedItem.scale || 1}x</small>
+              <small className="zw-num">X: {selectedItem.x}m · Y: {selectedItem.y}m · Z: {selectedItem.z}m · {isEn ? 'Scale' : '缩放'} {selectedItem.scale || 1}x</small>
 
               {selectedItem.kind === 'human' && (
                 <>
@@ -1610,7 +1612,7 @@ export function Stage3DModal({ open, data, onCaptureSnapshot, onClose }) {
                     ))}
                   </div>
                   <div className="mac-field">
-                    <label className="zw-num">头部转角 ({Math.round(((selectedItem.poseJoints?.headRotY || 0) * 180) / Math.PI)}°)</label>
+                    <label className="zw-num">{isEn ? 'Head turn' : '头部转角'} ({Math.round(((selectedItem.poseJoints?.headRotY || 0) * 180) / Math.PI)}°)</label>
                     <input
                       type="range" min={-90} max={90}
                       value={Math.round(((selectedItem.poseJoints?.headRotY || 0) * 180) / Math.PI)}
@@ -1618,7 +1620,7 @@ export function Stage3DModal({ open, data, onCaptureSnapshot, onClose }) {
                     />
                   </div>
                   <div className="mac-field">
-                    <label className="zw-num">右臂前抬 ({Math.round((-(selectedItem.poseJoints?.rArmX || 0) * 180) / Math.PI)}°)</label>
+                    <label className="zw-num">{isEn ? 'Right arm lift' : '右臂前抬'} ({Math.round((-(selectedItem.poseJoints?.rArmX || 0) * 180) / Math.PI)}°)</label>
                     <input
                       type="range" min={-45} max={150}
                       value={Math.round((-(selectedItem.poseJoints?.rArmX || 0) * 180) / Math.PI)}
@@ -1626,7 +1628,7 @@ export function Stage3DModal({ open, data, onCaptureSnapshot, onClose }) {
                     />
                   </div>
                   <div className="mac-field">
-                    <label className="zw-num">身体前倾 ({Math.round(((selectedItem.poseJoints?.torsoRotX || 0) * 180) / Math.PI)}°)</label>
+                    <label className="zw-num">{isEn ? 'Torso lean' : '身体前倾'} ({Math.round(((selectedItem.poseJoints?.torsoRotX || 0) * 180) / Math.PI)}°)</label>
                     <input
                       type="range" min={-20} max={45}
                       value={Math.round(((selectedItem.poseJoints?.torsoRotX || 0) * 180) / Math.PI)}
@@ -1651,7 +1653,7 @@ export function Stage3DModal({ open, data, onCaptureSnapshot, onClose }) {
               }}
             >
               <ZwIcon name={playing ? 'pause' : 'play'} size={13} />
-              <span>{playing ? '暂停' : '预演'}</span>
+              <span>{playing ? (isEn ? 'Pause' : '暂停') : (isEn ? 'Preview' : '预演')}</span>
             </button>
             <div className="mac-3d-tl-track">
               <div className="mac-3d-tl-marks">
@@ -1676,18 +1678,18 @@ export function Stage3DModal({ open, data, onCaptureSnapshot, onClose }) {
               <span className="zw-num">{(timelineRatio * durationSec).toFixed(1)}s / {durationSec}s</span>
             </div>
             <button type="button" className="mac-3d-hud-btn" onClick={handleAddKeyframeHere}>
-              + 在此时刻打关键帧
+              {isEn ? '+ Keyframe here' : '+ 在此时刻打关键帧'}
             </button>
             <select
               className="zw-sel xs"
               value={durationSec}
               onChange={(e) => setDurationSec(Number(e.target.value))}
-              title="运镜时长"
+              title={isEn ? 'Camera move duration' : '运镜时长'}
             >
-              <option value={3}>3 秒</option>
-              <option value={4}>4 秒</option>
-              <option value={6}>6 秒</option>
-              <option value={8}>8 秒</option>
+              <option value={3}>{isEn ? '3s' : '3 秒'}</option>
+              <option value={4}>{isEn ? '4s' : '4 秒'}</option>
+              <option value={6}>{isEn ? '6s' : '6 秒'}</option>
+              <option value={8}>{isEn ? '8s' : '8 秒'}</option>
             </select>
             <select
               className="zw-sel xs"
@@ -1698,24 +1700,24 @@ export function Stage3DModal({ open, data, onCaptureSnapshot, onClose }) {
                 setKeyframes((prev) => prev.map((k) => ({ ...k, focalMm: mm })));
               }}
             >
-              <option value={24}>24mm 广角</option>
-              <option value={35}>35mm 人文</option>
-              <option value={50}>50mm 叙事</option>
-              <option value={85}>85mm 特写</option>
+              <option value={24}>{isEn ? '24mm Wide' : '24mm 广角'}</option>
+              <option value={35}>{isEn ? '35mm Documentary' : '35mm 人文'}</option>
+              <option value={50}>{isEn ? '50mm Narrative' : '50mm 叙事'}</option>
+              <option value={85}>{isEn ? '85mm Close-up' : '85mm 特写'}</option>
             </select>
             <select className="zw-sel xs" value={framing} onChange={(e) => setFraming(e.target.value)}>
-              <option value="远景 · 全场">远景</option>
-              <option value="中景 · 人物">中景</option>
-              <option value="中近景 · 平视">中近景</option>
-              <option value="特写 · 细节">特写</option>
+              <option value="远景 · 全场">{isEn ? 'Wide' : '远景'}</option>
+              <option value="中景 · 人物">{isEn ? 'Medium' : '中景'}</option>
+              <option value="中近景 · 平视">{isEn ? 'Medium close-up' : '中近景'}</option>
+              <option value="特写 · 细节">{isEn ? 'Close-up' : '特写'}</option>
             </select>
             <select className="zw-sel xs" value={cameraMove} onChange={(e) => applyCameraMovePreset(e.target.value)}>
-              <option value="手绘自定义运镜轨迹">手绘轨迹</option>
-              <option value="缓慢前推（Dolly In）">缓慢前推（Dolly In）</option>
-              <option value="缓慢拉远（Dolly Out）">缓慢拉远（Dolly Out）</option>
-              <option value="左横移摇镜（Truck Left）">左横移摇镜（Truck Left）</option>
-              <option value="180° 环绕运镜（Orbit）">环绕运镜（Orbit）</option>
-              <option value="升格俯仰升降（Crane）">升格俯仰升降（Crane）</option>
+              <option value="手绘自定义运镜轨迹">{isEn ? 'Hand-drawn path' : '手绘轨迹'}</option>
+              <option value="缓慢前推（Dolly In）">{isEn ? 'Slow dolly in' : '缓慢前推（Dolly In）'}</option>
+              <option value="缓慢拉远（Dolly Out）">{isEn ? 'Slow dolly out' : '缓慢拉远（Dolly Out）'}</option>
+              <option value="左横移摇镜（Truck Left）">{isEn ? 'Truck left' : '左横移摇镜（Truck Left）'}</option>
+              <option value="180° 环绕运镜（Orbit）">{isEn ? 'Orbit' : '环绕运镜（Orbit）'}</option>
+              <option value="升格俯仰升降（Crane）">{isEn ? 'Crane' : '升格俯仰升降（Crane）'}</option>
             </select>
           </div>
         </div>

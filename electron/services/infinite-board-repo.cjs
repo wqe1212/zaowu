@@ -23,10 +23,12 @@ function safeBoardId(raw) {
     .slice(0, 64) || 'default-board';
 }
 
-function createDefaultBoard(boardId = 'default-board', title = '主视觉创作无限画布') {
+function createDefaultBoard(boardId = 'default-board', title = '', locale = 'zh-CN') {
+  const en = /^en(-|$)/i.test(String(locale || ''));
+  const defaultTitle = en ? 'Main visual board' : '主视觉创作无限画布';
   return {
     id: safeBoardId(boardId),
-    title,
+    title: title || defaultTitle,
     updatedAt: new Date().toISOString(),
     linkedSopId: '',
     linkedNodeId: '',
@@ -39,8 +41,10 @@ function createDefaultBoard(boardId = 'default-board', title = '主视觉创作�
         type: 'infNote',
         position: { x: 80, y: 120 },
         data: {
-          title: '创作灵感与基调',
-          content: '自然真实电影质感，避免夸张滤镜，突出生活细节与眼神光。',
+          title: en ? 'Creative direction' : '创作灵感与基调',
+          content: en
+            ? 'Natural, cinematic texture. Skip heavy filters. Keep the everyday detail and catchlight.'
+            : '自然真实电影质感，避免夸张滤镜，突出生活细节与眼神光。',
           color: '#EEF4FF',
         },
       },
@@ -49,12 +53,14 @@ function createDefaultBoard(boardId = 'default-board', title = '主视觉创作�
         type: 'infStage3d',
         position: { x: 390, y: 90 },
         data: {
-          title: '3D 导演机位台',
-          shotType: '中近景 · 平视',
+          title: en ? '3D camera stage' : '3D 导演机位台',
+          shotType: en ? 'Medium close-up · Eye level' : '中近景 · 平视',
           focalMm: 35,
-          cameraMove: '缓慢前推（Dolly In）',
-          subjectPose: '坐姿 · 手持物品略低头',
-          note: 'M4.3 接入 Three.js 实时拖拉人偶与导出线框参考帧',
+          cameraMove: en ? 'Slow dolly in' : '缓慢前推（Dolly In）',
+          subjectPose: en ? 'Seated · hands slightly low' : '坐姿 · 手持物品略低头',
+          note: en
+            ? 'Drag the mannequin in real time and export wireframe reference frames.'
+            : 'M4.3 接入 Three.js 实时拖拉人偶与导出线框参考帧',
         },
       },
       {
@@ -62,16 +68,18 @@ function createDefaultBoard(boardId = 'default-board', title = '主视觉创作�
         type: 'infImageGen',
         position: { x: 760, y: 110 },
         data: {
-          title: '视觉抽卡对比（2 版）',
-          prompt: '温暖厨房窗边光线，真实胶片颗粒感，人物自然动作',
+          title: en ? 'Visual variants (2)' : '视觉抽卡对比（2 版）',
+          prompt: en
+            ? 'Warm kitchen window light, real film grain, natural movement'
+            : '温暖厨房窗边光线，真实胶片颗粒感，人物自然动作',
           variants: [],
           selectedVariantIndex: 0,
         },
       },
     ],
     edges: [
-      { id: 'ie_note_gen', source: 'inf_note_1', target: 'inf_gen_1', label: '风格提示词' },
-      { id: 'ie_3d_gen', source: 'inf_3d_1', target: 'inf_gen_1', label: '机位与构图参考' },
+      { id: 'ie_note_gen', source: 'inf_note_1', target: 'inf_gen_1', label: en ? 'Style prompt' : '风格提示词' },
+      { id: 'ie_3d_gen', source: 'inf_3d_1', target: 'inf_gen_1', label: en ? 'Camera & framing reference' : '机位与构图参考' },
     ],
   };
 }
@@ -112,7 +120,7 @@ function toBoardSummary(parsed) {
 
 /* ------------------------------- 异步主路径 ------------------------------- */
 
-async function listBoardsAsync(boardsDir) {
+async function listBoardsAsync(boardsDir, locale = 'zh-CN') {
   await fsp.mkdir(boardsDir, { recursive: true });
   const files = (await fsp.readdir(boardsDir)).filter((f) => f.endsWith('.board.json'));
   const items = [];
@@ -123,13 +131,13 @@ async function listBoardsAsync(boardsDir) {
     } catch {}
   }
   if (items.length === 0) {
-    const def = await saveBoardAsync(boardsDir, createDefaultBoard());
+    const def = await saveBoardAsync(boardsDir, createDefaultBoard('default-board', '', locale));
     items.push(toBoardSummary(def));
   }
   return items.sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''));
 }
 
-async function loadBoardAsync(boardsDir, boardId, fallbackTitle = '') {
+async function loadBoardAsync(boardsDir, boardId, fallbackTitle = '', locale = 'zh-CN') {
   await fsp.mkdir(boardsDir, { recursive: true });
   const cleanId = safeBoardId(boardId);
   const filePath = path.join(boardsDir, `${cleanId}.board.json`);
@@ -140,11 +148,11 @@ async function loadBoardAsync(boardsDir, boardId, fallbackTitle = '') {
     }
   } catch (err) {
     if (err && err.code === 'ENOENT') {
-      return saveBoardAsync(boardsDir, createDefaultBoard(cleanId, fallbackTitle || '主视觉创作无限画布'));
+      return saveBoardAsync(boardsDir, createDefaultBoard(cleanId, fallbackTitle, locale));
     }
   }
   try { await fsp.rename(filePath, `${filePath}.corrupt-${Date.now()}`); } catch {}
-  return saveBoardAsync(boardsDir, createDefaultBoard(cleanId, fallbackTitle || '主视觉创作无限画布'));
+  return saveBoardAsync(boardsDir, createDefaultBoard(cleanId, fallbackTitle, locale));
 }
 
 async function saveBoardAsync(boardsDir, board) {
@@ -202,7 +210,7 @@ async function deleteBoardAsync(boardsDir, boardId) {
 
 /* ------------------------- 同步兼容层（单测/旧调用方） ------------------------- */
 
-function listBoards(boardsDir) {
+function listBoards(boardsDir, locale = 'zh-CN') {
   fs.mkdirSync(boardsDir, { recursive: true }); // [legacy-sync] 兼容层
   const files = fs.readdirSync(boardsDir).filter((f) => f.endsWith('.board.json')); // [legacy-sync]
   const items = [];
@@ -213,7 +221,7 @@ function listBoards(boardsDir) {
     } catch {}
   }
   if (items.length === 0) {
-    const def = saveBoard(boardsDir, createDefaultBoard());
+    const def = saveBoard(boardsDir, createDefaultBoard('default-board', '', locale));
     items.push(toBoardSummary(def));
   }
   return items.sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''));

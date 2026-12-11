@@ -490,7 +490,7 @@ function CanvasCardNode({ id, data, selected }) {
       <div className="zw-inf-card" style={{ width: dims.w }}>
         <div className="zw-inf-hd">
           <ZwIcon name="file-text" size={12} />
-          <span className="zw-inf-name">{data.title || '创作便签（只做备注）'}</span>
+          <span className="zw-inf-name">{data.title || (isEn ? 'Creative note' : '创作便签（只做备注）')}</span>
         </div>
         <div
           className={`zw-inf-body${selected ? ' is-sel' : ''}`}
@@ -500,7 +500,7 @@ function CanvasCardNode({ id, data, selected }) {
             className="zw-ta nodrag u-b0 u-bg-none u-p0 u-fs12"
             rows={4}
             value={data.content || ''}
-            placeholder="便签仅作创作备注，不参与生成调度..."
+            placeholder={isEn ? 'Notes only. Not scheduled for generation.' : '便签仅作创作备注，不参与生成调度...'}
             onChange={(e) => data.onPatchData?.(id, { content: e.target.value })}
           />
         </div>
@@ -513,7 +513,7 @@ function CanvasCardNode({ id, data, selected }) {
       {data.isAgentFocus && (
         <div className="zw-inf-agent-tag">
           <ZwIcon name="sparkles" size={11} />
-          <span>造物 Agent 正在操作{data.agentActionLabel ? ` · ${data.agentActionLabel}` : ''}</span>
+          <span>{isEn ? 'ZaoWu Agent is working' : '造物 Agent 正在操作'}{data.agentActionLabel ? ` · ${data.agentActionLabel}` : ''}</span>
         </div>
       )}
       <Handle type="target" position={Position.Left} style={{ borderColor: meta.portVar, background: 'var(--surface)' }} />
@@ -545,7 +545,7 @@ function CanvasCardNode({ id, data, selected }) {
               e.stopPropagation();
               setEditingTitle(true);
             }}
-            title="双击重命名卡片"
+            title={isEn ? 'Double-click to rename' : '双击重命名卡片'}
           >
             {data.title || meta.label}
           </span>
@@ -553,9 +553,9 @@ function CanvasCardNode({ id, data, selected }) {
         {isPlaceholder && (
           <span
             className="zw-badge acc"
-            title={data.placeholderReason || '当前使用内置高清分镜构图预演，可在设置中绑定外部模型生成实景画风'}
+            title={data.placeholderReason || (isEn ? 'Built-in HD storyboard preview. Bind an external model in Settings for live-action style.' : '当前使用内置高清分镜构图预演，可在设置中绑定外部模型生成实景画风')}
           >
-            分镜预演
+            {isEn ? 'Storyboard preview' : '分镜预演'}
           </span>
         )}
         <span className="zw-mono zw-num u-fs11 u-c3">
@@ -783,10 +783,10 @@ function CanvasCardNode({ id, data, selected }) {
                 </button>
                 <div className="u-f1 u-minw0">
                   <div className="u-ellipsis u-fs12 u-fw5">
-                    {data.engineUsed || '中文配音'}
+                    {data.engineUsed || (isEn ? 'Voice-over' : '中文配音')}
                   </div>
                   <div className="u-fs11 u-c3 zw-num">
-                    {data.durationSec ? `${Number(data.durationSec).toFixed(1)}s` : '已就绪'}
+                    {data.durationSec ? `${Number(data.durationSec).toFixed(1)}s` : (isEn ? 'Ready' : '已就绪')}
                   </div>
                 </div>
                 <audio ref={audioRef} src={audSrc} onEnded={() => setAudioPlaying(false)} className="u-none" />
@@ -852,7 +852,7 @@ function CanvasCardNode({ id, data, selected }) {
               >
                 <img
                   src={imgSrc}
-                  alt={data.title || '画布画面'}
+                  alt={data.title || (isEn ? 'Canvas frame' : '画布画面')}
                   loading="lazy"
                   decoding="async"
                   className="u-w100 u-h100 u-block zw-inf-img-contain"
@@ -874,23 +874,23 @@ function CanvasCardNode({ id, data, selected }) {
           </>
         ) : videoRouteInfo?.missingExplicitModel ? (
           <div className="u-h100 u-flex u-col u-ac u-jc u-p12 u-tc u-g6 u-bg">
-            <span className="zw-badge warn">尚未绑定外部视频模型</span>
+            <span className="zw-badge warn">{isEn ? 'No external video model' : '尚未绑定外部视频模型'}</span>
             <span className="u-fs11 u-c2 u-lh145">
-              可前往设置绑定视频模型，或直接免配置生成动态预演 MP4
+              {isEn ? 'Bind a video model in Settings, or render a local motion preview MP4 with no setup.' : '可前往设置绑定视频模型，或直接免配置生成动态预演 MP4'}
             </span>
             <div className="nodrag u-flex u-g6 u-wrap u-jc">
               <button type="button" className="zw-btn sm" onClick={(e) => { e.stopPropagation(); data.onOpenVideoConfig?.(); }}>
-                前往设置绑定视频模型
+                {isEn ? 'Bind video model' : '前往设置绑定视频模型'}
               </button>
               <button type="button" className="zw-btn sm pri" onClick={(e) => { e.stopPropagation(); data.onSwitchToAutoVideo?.(id); }}>
-                免配置生成
+                {isEn ? 'Generate locally' : '免配置生成'}
               </button>
             </div>
           </div>
         ) : status === 'prompted' ? (
           <div className="u-h100 u-flex u-col u-ac u-jc u-p14 u-tc u-g6 u-bg">
             <div className="u-flex u-ac u-g6 u-wrap u-jc">
-              <span className="zw-badge acc">已就绪</span>
+              <span className="zw-badge acc">{isEn ? 'Ready' : '已就绪'}</span>
               {videoRouteInfo && <span className="zw-badge">{videoRouteInfo.label}</span>}
             </div>
             <span style={{ fontSize: 'var(--fs-12)', color: 'var(--text-2)', lineHeight: 1.5, display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden' }}>
@@ -898,7 +898,7 @@ function CanvasCardNode({ id, data, selected }) {
             </span>
             <button type="button" className="zw-btn sm pri nodrag" onClick={(e) => { e.stopPropagation(); data.onRunNode?.(id); }}>
               <ZwIcon name="sparkles" size={11} />
-              <span>立即生成</span>
+              <span>{isEn ? 'Generate now' : '立即生成'}</span>
             </button>
           </div>
         ) : (
@@ -907,12 +907,14 @@ function CanvasCardNode({ id, data, selected }) {
               <>
                 <span>
                   {Number(data.upstreamVideoCount) > 0
-                    ? `已连入 ${data.upstreamVideoCount} 段视频${Number(data.upstreamAudioCount) > 0 ? ` · ${data.upstreamAudioCount} 段配音` : ''}`
-                    : '合成成片 · 连入左侧视频与音频卡'}
+                    ? (isEn
+                      ? `${data.upstreamVideoCount} video clip(s) linked${Number(data.upstreamAudioCount) > 0 ? ` · ${data.upstreamAudioCount} voice clip(s)` : ''}`
+                      : `已连入 ${data.upstreamVideoCount} 段视频${Number(data.upstreamAudioCount) > 0 ? ` · ${data.upstreamAudioCount} 段配音` : ''}`)
+                    : (isEn ? 'Final composition · link video and audio cards' : '合成成片 · 连入左侧视频与音频卡')}
                 </span>
                 <div className="nodrag u-flex u-g6 u-wrap u-jc">
                   <button type="button" className="zw-btn sm pri" onClick={() => data.onRunNode?.(id)}>
-                    {Number(data.upstreamVideoCount) > 0 ? '立即合成完整成片' : '连接视频与音频后合成'}
+                    {Number(data.upstreamVideoCount) > 0 ? (isEn ? 'Compose the final film' : '立即合成完整成片') : (isEn ? 'Link video and audio to compose' : '连接视频与音频后合成')}
                   </button>
                 </div>
               </>
@@ -925,17 +927,17 @@ function CanvasCardNode({ id, data, selected }) {
                 <div className="nodrag u-flex u-g6 u-wrap u-jc">
                   {(kind === 'image' || kind === 'character') ? (
                     <>
-                      <button type="button" className="zw-btn sm pri" onClick={() => data.onRunNode?.(id)}>{kind === 'character' ? '生成人物' : '生成画面'}</button>
-                      <button type="button" className="zw-btn sm" onClick={() => data.onPickLocalImage?.(id)}>上传图片</button>
+                      <button type="button" className="zw-btn sm pri" onClick={() => data.onRunNode?.(id)}>{kind === 'character' ? (isEn ? 'Generate character' : '生成人物') : (isEn ? 'Generate image' : '生成画面')}</button>
+                      <button type="button" className="zw-btn sm" onClick={() => data.onPickLocalImage?.(id)}>{isEn ? 'Upload image' : '上传图片'}</button>
                     </>
                   ) : kind === 'video' ? (
                     <button type="button" className="zw-btn sm pri" onClick={() => data.onRunNode?.(id)}>
-                      生成动态视频
+                      {isEn ? 'Generate motion video' : '生成动态视频'}
                     </button>
                   ) : kind === 'audio' ? (
-                    <button type="button" className="zw-btn sm pri" onClick={() => data.onRunNode?.(id)}>配音 (TTS)</button>
+                    <button type="button" className="zw-btn sm pri" onClick={() => data.onRunNode?.(id)}>{isEn ? 'Voice-over (TTS)' : '配音 (TTS)'}</button>
                   ) : (
-                    <button type="button" className="zw-btn sm pri" onClick={() => data.onRunNode?.(id)}>生成文本 / 分镜</button>
+                    <button type="button" className="zw-btn sm pri" onClick={() => data.onRunNode?.(id)}>{isEn ? 'Generate text / storyboard' : '生成文本 / 分镜'}</button>
                   )}
                 </div>
               </>
@@ -957,7 +959,7 @@ function CanvasCardNode({ id, data, selected }) {
             fontSize: 'var(--fs-11)',
           }}
         >
-          <span className="u-c3">下一步</span>
+          <span className="u-c3">{isEn ? 'Next step' : '下一步'}</span>
           {kind === 'text' ? (
             <button
               type="button"
@@ -969,7 +971,7 @@ function CanvasCardNode({ id, data, selected }) {
               }}
             >
               <ZwIcon name="image" size={11} />
-              <span>衍生画面卡</span>
+              <span>{isEn ? 'Derived frame card' : '衍生画面卡'}</span>
             </button>
           ) : (kind === 'image' || kind === 'character' || kind === 'stage3d') ? (
             <button
@@ -982,7 +984,7 @@ function CanvasCardNode({ id, data, selected }) {
               }}
             >
               <ZwIcon name="video" size={11} />
-              <span>生成视频分镜</span>
+              <span>{isEn ? 'Generate motion study' : '生成视频分镜'}</span>
             </button>
           ) : (
             <button
@@ -995,7 +997,7 @@ function CanvasCardNode({ id, data, selected }) {
               }}
             >
               <ZwIcon name="clapperboard" size={11} />
-              <span>连入合成成片卡</span>
+              <span>{isEn ? 'Link to composition card' : '连入合成成片卡'}</span>
             </button>
           )}
         </div>

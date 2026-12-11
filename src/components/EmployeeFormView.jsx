@@ -6,6 +6,7 @@ import ResultSummary from './ResultSummary.jsx';
 import ProjectAssetsBar from './ProjectAssetsBar.jsx';
 import BatchQueuePanel from './BatchQueuePanel.jsx';
 import WorkflowErrorRecoveryCard from './WorkflowErrorRecoveryCard.jsx';
+import { useI18n } from '../hooks/useI18n.js';
 
 export default function EmployeeFormView({
   open = true,
@@ -36,7 +37,9 @@ export default function EmployeeFormView({
   onExportMarkdown,
   onOpenCollabTasks,
   onClose,
+  language = 'zh-CN',
 }) {
+  const { t } = useI18n(language);
   const [formErr, setFormErr] = useState('');
   const [missingMap, setMissingMap] = useState({});
   const [tab, setTab] = useState('single');
@@ -108,7 +111,7 @@ export default function EmployeeFormView({
     ) {
       return {
         sopId: runState.sopId,
-        sopName: runState.sopName || '后台工作流',
+        sopName: runState.sopName || t('employee.backendWorkflow'),
         status: runState.status,
         isWaitingReview: runState.status === 'waiting_review',
         completedCount: runState.completedCount || 0,
@@ -118,7 +121,7 @@ export default function EmployeeFormView({
       };
     }
     return null;
-  }, [runningRunsBySopId, currentSopId, runState]);
+  }, [runningRunsBySopId, currentSopId, runState, t]);
 
   const reviewNodeId = effectiveRunState?.reviewPending?.nodeId || '';
   const runStatus = effectiveRunState?.status || 'idle';
@@ -209,7 +212,7 @@ export default function EmployeeFormView({
       delete nextMissing[fieldKey];
       setMissingMap(nextMissing);
       const remainLabels = Object.values(nextMissing);
-      setFormErr(remainLabels.length > 0 ? `请先填写必填项：${remainLabels.join('、')}` : '');
+      setFormErr(remainLabels.length > 0 ? t('employee.requiredMissing', { list: remainLabels.join(', ') }) : '');
     }
   };
 
@@ -228,7 +231,7 @@ export default function EmployeeFormView({
     const missingLabels = Object.values(nextMissing);
     if (missingLabels.length > 0) {
       setMissingMap(nextMissing);
-      setFormErr(`请先填写必填项：${missingLabels.join('、')}`);
+      setFormErr(t('employee.requiredMissing', { list: missingLabels.join(', ') }));
       if (firstBadKey && fieldContainerRefs.current[firstBadKey]) {
         const box = fieldContainerRefs.current[firstBadKey];
         box.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
@@ -272,16 +275,16 @@ export default function EmployeeFormView({
     || '';
 
   return (
-    <div className="zw-ov" data-state={state} role="dialog" aria-modal="true" aria-label="固定 SOP 工单发起台" onClick={onClose}>
+    <div className="zw-ov" data-state={state} role="dialog" aria-modal="true" aria-label={t('employee.ariaDialog')} onClick={onClose}>
       <div className="zw-big" data-state={state} onClick={(e) => e.stopPropagation()}>
         <div className="zw-big-h">
           <ZwIcon name="list-checks" size={18} />
-          <b className="u-nowrap">SOP 填单台</b>
+          <b className="u-nowrap">{t('employee.title')}</b>
 
           {validSops.length > 0 && onSwitchSop ? (
             <select
               className="zw-sel zw-form-sop-sel"
-              aria-label="切换 SOP 模板"
+              aria-label={t('employee.ariaSwitch')}
               value={selectedSopValue}
               onChange={handleSelectTemplateChange}
             >
@@ -292,7 +295,7 @@ export default function EmployeeFormView({
                 const sid = item.sop?.meta?.id || '';
                 const rMeta = sid ? runningRunsBySopId?.[sid] : null;
                 const runTag = rMeta
-                  ? (rMeta.isWaitingReview ? ' [待审核]' : ` [运行中 ${rMeta.stepText || ''}]`)
+                  ? (rMeta.isWaitingReview ? t('employee.runTagWaiting') : t('employee.runTagRunning', { step: rMeta.stepText || '' }))
                   : '';
                 return (
                   <option key={item.filePath} value={item.filePath}>
@@ -306,7 +309,7 @@ export default function EmployeeFormView({
           )}
 
           <span className={`u-fs11 ${collabConnected ? 'u-cok' : 'u-c3'}`}>
-            {collabConnected ? '团队协同流转' : '运行模式：本机直出成片'}
+            {collabConnected ? t('employee.collab') : t('employee.localMode')}
           </span>
 
           <span className="sp" />
@@ -316,7 +319,7 @@ export default function EmployeeFormView({
               type="button"
               className="zw-btn sm ghost"
               disabled={isRunning}
-              title="清除本 SOP 上次草稿并恢复默认参数"
+              title={t('employee.resetTitle')}
               onClick={() => {
                 setFormErr('');
                 setMissingMap({});
@@ -324,26 +327,26 @@ export default function EmployeeFormView({
               }}
             >
               <ZwIcon name="rotate-ccw" size={13} />
-              <span>重置默认</span>
+              <span>{t('employee.reset')}</span>
             </button>
           )}
 
-          <div className="zw-seg" role="tablist" aria-label="工单模式切换">
+          <div className="zw-seg" role="tablist" aria-label={t('employee.ariaTabs')}>
             <button type="button" role="tab" aria-selected={tab === 'single'} className={tab === 'single' ? 'on' : ''} onClick={() => setTab('single')}>
-              单条填单
+              {t('employee.tabSingle')}
             </button>
             <button type="button" role="tab" aria-selected={tab === 'batch'} className={tab === 'batch' ? 'on' : ''} onClick={() => setTab('batch')}>
-              批量队列
+              {t('employee.tabBatch')}
             </button>
           </div>
-          <button type="button" className="zw-ib" onClick={onClose} title="关闭窗口（后台任务照常运行）">
+          <button type="button" className="zw-ib" onClick={onClose} title={t('employee.closeTitle')}>
             <ZwIcon name="x" size={18} />
           </button>
         </div>
 
         <div className="zw-big-b">
           {tab === 'batch' ? (
-            <BatchQueuePanel sop={sop} inputs={inputs} projectId={projectId} />
+            <BatchQueuePanel sop={sop} inputs={inputs} projectId={projectId} language={language} />
           ) : (
             <div className="u-grid u-g16">
               {/* 后台其他 SOP 运行中提示条，支持 1 秒切回查看进度或审核 */}
@@ -355,9 +358,9 @@ export default function EmployeeFormView({
                     className={otherRunningEntry.isWaitingReview ? '' : 'zw-spin'}
                   />
                   <span className="u-f1 u-minw0 u-ellipsis">
-                    「{otherRunningEntry.sopName || otherRunningEntry.sopId}」正在后台
-                    {otherRunningEntry.isWaitingReview ? '等待人工审核' : '执行中'}
-                    {otherRunningEntry.stepText ? `（${otherRunningEntry.stepText} 步）` : ''}
+                    {t('employee.bgName', { name: otherRunningEntry.sopName || otherRunningEntry.sopId })}
+                    {otherRunningEntry.isWaitingReview ? t('employee.bgWaiting') : t('employee.bgExecuting')}
+                    {otherRunningEntry.stepText ? t('employee.bgSteps', { step: otherRunningEntry.stepText }) : ''}
                     {otherRunningEntry.activeProgress?.label ? ` · ${otherRunningEntry.activeProgress.label}` : ''}
                   </span>
                   <button
@@ -368,7 +371,7 @@ export default function EmployeeFormView({
                       if (targetItem) onSwitchSop(targetItem, otherRunningEntry);
                     }}
                   >
-                    <span>切回查看</span>
+                    <span>{t('employee.switchBack')}</span>
                   </button>
                 </div>
               )}
@@ -415,10 +418,8 @@ export default function EmployeeFormView({
               <form onSubmit={handleRun} className="zw-formrun-grid">
                 <div className="u-grid u-g14 u-ac-start">
                   <div className="u-fs12 u-c3 u-lh16">
-                    填写参数提交即按此固定 SOP 发起创作工单；草稿自动记忆，关窗后后台照跑不丢状态。
-                    {collabConnected
-                      ? ' 流程遇到审核卡点会自动推送给对应岗位同事批阅交棒。'
-                      : ' 流程将在审核卡点暂停等你确认，通过后直出 1080P MP4。'}
+                    {t('employee.intro')}
+                    {collabConnected ? t('employee.introCollab') : t('employee.introLocal')}
                   </div>
 
                   <ProjectAssetsBar projectId={projectId} sop={sop} inputs={inputs} onInputsChange={onInputsChange} />
@@ -427,10 +428,10 @@ export default function EmployeeFormView({
                     <div className="zw-form-empty-box">
                       <div className="u-flex u-ac u-g8">
                         <ZwIcon name="info" size={16} />
-                        <b className="u-fs13">当前 SOP 暂无表单项</b>
+                        <b className="u-fs13">{t('employee.emptyTitle')}</b>
                       </div>
                       <div className="u-fs12 u-c2 u-lh155">
-                        可直接点击右侧「一键生成 1080P 成片」立即运行，或前往专家画布配置员工填单字段。
+                        {t('employee.emptyBody')}
                       </div>
                       {onConfigureSopForm && (
                         <div>
@@ -443,7 +444,7 @@ export default function EmployeeFormView({
                             }}
                           >
                             <ZwIcon name="sliders-horizontal" size={13} />
-                            <span>去配置表单项</span>
+                            <span>{t('employee.configure')}</span>
                           </button>
                         </div>
                       )}
@@ -465,14 +466,14 @@ export default function EmployeeFormView({
                         >
                           <label className="u-flex u-ac u-g6 u-fs12 u-c2 u-mb5">
                             <span className="u-fw5">{field.label || field.key}</span>
-                            {field.required && <span className="zw-badge err">必填</span>}
+                            {field.required && <span className="zw-badge err">{t('employee.required')}</span>}
                           </label>
                           {field.type === 'textarea' ? (
                             <textarea
                               className={`zw-ta${isBad ? ' bad' : ''}`}
                               rows={field.key === 'parsedLines' ? 5 : 3}
                               value={val}
-                              placeholder={field.placeholder || `请输入${field.label || field.key}...`}
+                              placeholder={field.placeholder || t('employee.placeholder', { label: field.label || field.key })}
                               onChange={(e) => handleFieldValueChange(field.key, e.target.value)}
                             />
                           ) : field.type === 'select' && Array.isArray(field.options) && field.options.length > 0 ? (
@@ -491,26 +492,26 @@ export default function EmployeeFormView({
                                 type="text"
                                 className={`zw-inp${isBad ? ' bad' : ''}`}
                                 value={val}
-                                placeholder={field.placeholder || `请输入${field.label || field.key}...`}
+                                placeholder={field.placeholder || t('employee.placeholder', { label: field.label || field.key })}
                                 onChange={(e) => handleFieldValueChange(field.key, e.target.value)}
                               />
                               {isFolder && (
                                 <button type="button" className="zw-btn sm" onClick={() => handlePickFolder(field.key)}>
                                   <ZwIcon name="folder" size={13} />
-                                  <span>选文件夹</span>
+                                  <span>{t('employee.pickFolder')}</span>
                                 </button>
                               )}
                               {!isFolder && isFile && (
                                 <button type="button" className="zw-btn sm" onClick={() => handlePickFile(field.key)}>
                                   <ZwIcon name="file-text" size={13} />
-                                  <span>选文件</span>
+                                  <span>{t('employee.pickFile')}</span>
                                 </button>
                               )}
                             </div>
                           )}
                           {isBad && (
                             <div className="u-fs11 u-cerr u-mt4" role="alert">
-                              请先填写必填项「{field.label || field.key}」
+                              {t('employee.requiredMissingOne', { label: field.label || field.key })}
                             </div>
                           )}
                         </div>
@@ -528,24 +529,24 @@ export default function EmployeeFormView({
 
                 <div className="u-grid u-g12 u-ac-start">
                   <div className="u-bd u-r14 u-p14 u-bg">
-                    <b className="u-fs13 u-block u-mb8">将启用的成片能力</b>
+                    <b className="u-fs13 u-block u-mb8">{t('employee.capTitle')}</b>
                     <div className="u-grid u-g6 u-fs12 u-c2">
                       <div className="u-flex u-jb u-g8">
-                        <span className="u-c3 u-shrink0">文字编导</span>
-                        <span className="u-ellipsis">{slots?.llm || '内置导演规则'}</span>
+                        <span className="u-c3 u-shrink0">{t('employee.capText')}</span>
+                        <span className="u-ellipsis">{slots?.llm || t('employee.capDefaultRules')}</span>
                       </div>
                       <div className="u-flex u-jb u-g8">
-                        <span className="u-c3 u-shrink0">分镜画面</span>
-                        <span className="u-ellipsis">{slots?.image || '电影感中文分镜/实拍图'}</span>
+                        <span className="u-c3 u-shrink0">{t('employee.capImage')}</span>
+                        <span className="u-ellipsis">{slots?.image || t('employee.capImageDefault')}</span>
                       </div>
                       <div className="u-flex u-jb u-g8">
-                        <span className="u-c3 u-shrink0">动态视频</span>
-                        <span className="u-ellipsis">{slots?.video || '未配置（本机动态预演可直出）'}</span>
+                        <span className="u-c3 u-shrink0">{t('employee.capVideo')}</span>
+                        <span className="u-ellipsis">{slots?.video || t('employee.capVideoDefault')}</span>
                       </div>
                       <div className="u-flex u-jb u-g8">
-                        <span className="u-c3 u-shrink0">成片合成</span>
+                        <span className="u-c3 u-shrink0">{t('employee.capCompose')}</span>
                         <span className={ffmpegInfo?.ok ? 'u-cok' : 'u-cwarn'}>
-                          {ffmpegInfo?.ok ? '本机 FFmpeg 1080P MP4' : '等待绑定 FFmpeg'}
+                          {ffmpegInfo?.ok ? t('employee.capFfmpeg') : t('employee.capNoFfmpeg')}
                         </span>
                       </div>
                     </div>
@@ -554,7 +555,7 @@ export default function EmployeeFormView({
                   {effectiveRunState && (
                     <div className="u-bd u-r14 u-p14 u-grid u-g10">
                       <div className="u-flex u-ac u-jb u-g8">
-                        <b className="u-fs13">流程进度</b>
+                        <b className="u-fs13">{t('employee.progress')}</b>
                         <span
                           className={`zw-badge zw-num ${
                             runStatus === 'completed'
@@ -566,7 +567,7 @@ export default function EmployeeFormView({
                                   : 'acc'
                           }`}
                         >
-                          {completedSteps}/{totalSteps} 步
+                          {t('employee.steps', { done: completedSteps, total: totalSteps })}
                         </span>
                       </div>
 
@@ -606,16 +607,16 @@ export default function EmployeeFormView({
                                     ? 'circle-x'
                                     : 'circle-dashed';
                           const statusLabel = st === 'running'
-                            ? '执行中'
+                            ? t('employee.nodeRunning')
                             : st === 'waiting_review'
-                              ? '待审核'
+                              ? t('employee.nodeWaiting')
                               : st === 'done'
-                                ? '完成'
+                                ? t('employee.nodeDone')
                                 : st === 'skipped'
-                                  ? '已跳过'
+                                  ? t('employee.nodeSkipped')
                                   : st === 'error'
-                                    ? '出错'
-                                    : '排队';
+                                    ? t('employee.nodeError')
+                                    : t('employee.nodeQueued');
 
                           return (
                             <div key={n.id} className="u-grid u-g2">
@@ -652,12 +653,12 @@ export default function EmployeeFormView({
 
                   <div className="u-bd u-r14 u-p14">
                     <b className="u-fs13 u-block u-mb6">
-                      待办审批箱 ({(effectiveRunState?.reviewPending ? 1 : 0) + pendingTaskCount})
+                      {t('employee.inbox', { n: (effectiveRunState?.reviewPending ? 1 : 0) + pendingTaskCount })}
                     </b>
                     {effectiveRunState?.reviewPending ? (
                       <div className="u-grid u-g8">
                         <div className="u-fs12 u-cgate u-lh145">
-                          当前卡在：{effectiveRunState.reviewPending.nodeTitle}，已在顶部展开审核卡。
+                          {t('employee.stuckAt', { node: effectiveRunState.reviewPending.nodeTitle })}
                         </div>
                         <button
                           type="button"
@@ -665,16 +666,16 @@ export default function EmployeeFormView({
                           onClick={() => reviewAnchorRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'start' })}
                         >
                           <ZwIcon name="clipboard-check" size={13} />
-                          <span>定位到审核卡</span>
+                          <span>{t('employee.locate')}</span>
                         </button>
                       </div>
                     ) : pendingTaskCount > 0 && onOpenCollabTasks ? (
                       <button type="button" className="zw-btn sm" onClick={onOpenCollabTasks}>
-                        去团队待办审批 ({pendingTaskCount})
+                        {t('employee.collabTasks', { n: pendingTaskCount })}
                       </button>
                     ) : (
                       <div className="u-fs12 u-c3 u-lh15">
-                        暂无待办。流程遇到审核卡点会自动在顶部置顶展开。
+                        {t('employee.noTodos')}
                       </div>
                     )}
                   </div>
@@ -683,16 +684,16 @@ export default function EmployeeFormView({
                     <div className="u-grid u-g6">
                       <button type="button" className="zw-btn danger u-h38" onClick={onCancelRun}>
                         <ZwIcon name="square" size={14} />
-                        <span>中止</span>
+                        <span>{t('employee.abort')}</span>
                       </button>
                       <div className="u-fs11 u-c3 u-tc u-lh145">
-                        可随时关闭窗口处理其他任务，后台继续运行不丢进度
+                        {t('employee.keepRunning')}
                       </div>
                     </div>
                   ) : (
                     <button type="submit" className="zw-btn pri u-h38">
                       <ZwIcon name="play" size={14} />
-                      <span>一键生成 1080P 成片</span>
+                      <span>{t('employee.run')}</span>
                     </button>
                   )}
                 </div>
