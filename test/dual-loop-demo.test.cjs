@@ -118,8 +118,7 @@ test('通用 3D 白模舞台：参数化几何体、运镜与声波环可渲染�
   assert.equal(stageRenderer.normalizeStageSpec({ primitives: new Array(100).fill({ shape: 'sphere' }) }).primitives.length, 40);
 });
 
-test('动效场景规范化：显式 HTML、stageSpec 与通用回退三种来源', () => {
-  const scenes = motionRenderer.normalizeScenes([
+test('动效场景规范化：显式 HTML、stageSpec 与通用回退三种来源', () => {  const scenes = motionRenderer.normalizeScenes([
     { shotNo: 1, title: '开场', html: '<html><body><h1>Hello</h1></body></html>', durationSec: 3 },
     { shotNo: 2, title: '白模', stageSpec: { primitives: [{ shape: 'box', position: [0, 1, 0] }] }, durationSec: 4 },
     { shotNo: 3, title: '回退', durationSec: 2 },
@@ -129,6 +128,14 @@ test('动效场景规范化：显式 HTML、stageSpec 与通用回退三种来�
   assert.equal(scenes[1].source, 'stage3d');
   assert.equal(scenes[2].source, 'fallback_html');
   assert.ok(scenes[0].durationSec >= 1);
+});
+
+test('字幕换行：中文长句不在标点前断行', () => {
+  const { wrapSubtitleText } = require('../electron/services/ffmpeg-composer.cjs');
+  const text = wrapSubtitleText('日常通勤的地铁里，噪音常常盖过音乐。这支新品把降噪做成了一件简单的事。');
+  const lines = text.split('\n');
+  assert.equal(lines.length, 2);
+  assert.ok(!/^[。，、；：！？]/.test(lines[1]), '第二行不能以句号开头');
 });
 
 test('本地 HTTP 白名单：只允许回环地址与白名单端口', () => {

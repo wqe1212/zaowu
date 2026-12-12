@@ -98,6 +98,7 @@ npm test
 npm run build
 npm run verify:llm
 npm run verify:motion
+npm run verify:compose
 ```
 
-`verify:llm` 会从造物加密配置中解密当前 LLM 槽位并真实请求一次；`verify:motion` 会真实离屏渲染 HTML/SVG 动效与 3D 白模舞台并编码 MP4。
+`verify:llm` 会从造物加密配置中解密当前 LLM 槽位并真实请求一次；`verify:motion` 会真实离屏渲染 HTML/SVG 动效与 3D 白模舞台并编码 MP4；`verify:compose` 会再叠加 Fish Audio 真实 TTS，合成为带字幕的 1080P 成片。

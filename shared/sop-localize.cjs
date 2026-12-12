@@ -908,6 +908,7 @@ const EN_TEMPLATES = {
       e_reject_script: 'Rejected · send back to redo strategy and storyboard',
       e3: 'Approved storyboard',
       e_tts: 'Approved narration',
+      e_tts_duration: 'Real per-shot voice duration',
       e4: 'Motion clips',
       e5: 'Voice and subtitles',
       e6: 'Final cut and first-wave launch',

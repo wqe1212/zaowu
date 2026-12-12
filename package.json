@@ -11,6 +11,7 @@
     "demo:sop": "node scripts/demo-sop-version.cjs",
     "demo:ad-lab": "node scripts/mock-ad-platform.cjs",
     "verify:motion": "electron scripts/verify-motion-e2e.cjs",
+    "verify:compose": "electron scripts/verify-dual-loop-compose-e2e.cjs",
     "verify:llm": "electron scripts/verify-llm-e2e.cjs",
     "verify:tts": "node scripts/verify-tts-e2e.cjs",
     "dev:renderer": "vite",

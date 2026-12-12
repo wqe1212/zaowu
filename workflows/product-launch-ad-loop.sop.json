@@ -157,7 +157,8 @@
       "position": { "x": 1090, "y": 80 },
       "systemPrompt": "把定稿分镜渲染为真实 MP4 镜头：HTML/SVG 场景按 24fps 确定性逐帧抓取，3D 白模舞台按 stageSpec 参数化渲染。禁止使用任何视频生成模型。",
       "inputMapping": [
-        { "key": "scenes", "source": "{{n3_script_review.shots}}" }
+        { "key": "scenes", "source": "{{n3_script_review.shots}}" },
+        { "key": "voiceTracks", "source": "{{n5_tts_voiceover.voiceTracks}}" }
       ],
       "outputSchema": [
         { "key": "videoClips", "label": "动效镜头组", "type": "array" },
@@ -290,6 +291,7 @@
     { "id": "e_reject_script", "source": "n3_script_review", "target": "n2_strategy_storyboard", "label": "不通过 · 退回重做策略与分镜", "edgeType": "reject", "maxRetries": 2 },
     { "id": "e3", "source": "n3_script_review", "target": "n4_render_visuals", "label": "定稿分镜", "edgeType": "flow" },
     { "id": "e_tts", "source": "n3_script_review", "target": "n5_tts_voiceover", "label": "定稿口播", "edgeType": "flow" },
+    { "id": "e_tts_duration", "source": "n5_tts_voiceover", "target": "n4_render_visuals", "label": "逐镜真实音轨时长", "edgeType": "flow" },
     { "id": "e4", "source": "n4_render_visuals", "target": "n6_compose_launch_video", "label": "动效镜头", "edgeType": "flow" },
     { "id": "e5", "source": "n5_tts_voiceover", "target": "n6_compose_launch_video", "label": "配音字幕", "edgeType": "flow" },
     { "id": "e6", "source": "n6_compose_launch_video", "target": "n7_ad_fetch_stats", "label": "成品与首轮投放", "edgeType": "flow" },

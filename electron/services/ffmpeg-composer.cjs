@@ -147,6 +147,36 @@ function formatVttTime(sec) {
   return formatSrtTime(sec).replace(',', '.');
 }
 
+function wrapSubtitleText(text, maxChars = 18) {
+  const raw = String(text || '').replace(/\s+/g, ' ').trim();
+  if (!raw) return '';
+  const isLatin = /\s/.test(raw) && /[A-Za-z]/.test(raw);
+  const limit = Math.max(8, Number(maxChars) || (isLatin ? 40 : 18));
+  if (isLatin) {
+    const words = raw.split(' ');
+    const lines = [];
+    let cur = '';
+    for (const word of words) {
+      if (!cur) cur = word;
+      else if ((cur + ' ' + word).length <= limit) cur += ` ${word}`;
+      else { lines.push(cur); cur = word; }
+    }
+    if (cur) lines.push(cur);
+    return lines.join('\n');
+  }
+  const closingPunct = /[。，、；：！？）》」』…,.!?;:)\]]/;
+  const lines = [];
+  let rest = raw;
+  while (rest.length > limit) {
+    let cut = limit;
+    while (cut < rest.length && closingPunct.test(rest[cut])) cut++;
+    lines.push(rest.slice(0, cut).trim());
+    rest = rest.slice(cut).trim();
+  }
+  if (rest) lines.push(rest);
+  return lines.join('\n');
+}
+
 function buildAlignedSubtitles(shots, voiceTracks, endingLine = '', totalDurationSec = 0) {
   const vtt = ['WEBVTT', ''];
   const srt = [];
@@ -161,10 +191,10 @@ function buildAlignedSubtitles(shots, voiceTracks, endingLine = '', totalDuratio
       dur = Math.min(dur, Math.max(0, totalDurationSec - cursor));
     }
     if (dur <= 0.08) return;
-    const text = String(shot?.subtitle || shot?.narration || track?.text || '')
+    const text = wrapSubtitleText(String(shot?.subtitle || shot?.narration || track?.text || '')
       .replace(/\\n/g, '\n')
       .replace(/\r\n/g, '\n')
-      .trim();
+      .trim());
     if (text) {
       vtt.push(String(idx));
       vtt.push(`${formatVttTime(cursor)} --> ${formatVttTime(cursor + dur)}`);
@@ -184,7 +214,7 @@ function buildAlignedSubtitles(shots, voiceTracks, endingLine = '', totalDuratio
     const lastStart = Math.max(0, cursor - 2.5);
     vtt.push(String(idx));
     vtt.push(`${formatVttTime(lastStart)} --> ${formatVttTime(cursor)}`);
-    vtt.push(String(endingLine).trim());
+    vtt.push(wrapSubtitleText(String(endingLine).trim()));
     vtt.push('');
   }
 
@@ -424,7 +454,7 @@ async function composeFilm({
     const totalFrames = Math.max(25, Math.round(dur * 25));
     // CV08：视频片段铺满裁切，静态图按动态分辨率缩放，9:16 竖屏输出 1080x1920 不加左右黑边
     const videoFilter = frame?.mediaKind === 'video'
-      ? `scale=${width}:${height}:force_original_aspect_ratio=increase,crop=${width}:${height},setsar=1,fps=25,format=yuv420p`
+      ? `scale=${width}:${height}:force_original_aspect_ratio=increase,crop=${width}:${height},setsar=1,fps=25,tpad=stop_mode=clone:stop_duration=30,format=yuv420p`
       : `scale=${width}:${height}:force_original_aspect_ratio=decrease,pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2,setsar=1,zoompan=z='min(zoom+0.0006,1.08)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=${totalFrames}:s=${width}x${height}:fps=25,format=yuv420p`;
 
     args.push(
@@ -595,6 +625,7 @@ module.exports = {
   resolveOutputDimensions,
   resolveAudioMode,
   buildAlignedSubtitles,
+  wrapSubtitleText,
   buildCallSheetHtml,
   probeDurationSec,
   composeFilm,
