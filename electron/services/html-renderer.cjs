@@ -19,6 +19,14 @@ function toSizedPng(image, width, height) {
   return sized.toPNG();
 }
 
+function toSizedJpeg(image, width, height, quality = 88) {
+  const size = image.getSize();
+  const sized = size.width === width && size.height === height
+    ? image
+    : image.resize({ width, height, quality: 'best' });
+  return sized.toJPEG(Math.max(40, Math.min(95, Number(quality) || 88)));
+}
+
 /**
  * 离线净化：只允许内联 HTML/CSS/SVG 与 data/blob 资源，彻底移除外部网络依赖。
  * 这一步保证每次渲染可复现，也避免大模型写出的 HTML 在录像时偷偷拉取远程资源。
@@ -41,7 +49,10 @@ function sanitizeOfflineHtml(rawHtml) {
 }
 
 function injectOfflineCsp(html) {
-  const csp = "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:; font-src data:; connect-src 'none';";
+  const allowLocalModule = /<!--\s*ZAOWU_LOCAL_THREE\s*-->/.test(String(html || ''));
+  const csp = allowLocalModule
+    ? "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline' file:; img-src data: blob:; media-src data: blob:; font-src data:; connect-src 'none';"
+    : "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:; font-src data:; connect-src 'none';";
   const meta = `<meta http-equiv="Content-Security-Policy" content="${csp}">`;
   if (/<head[^>]*>/i.test(html)) return html.replace(/<head[^>]*>/i, (m) => `${m}\n${meta}`);
   return `${meta}\n${html}`;
@@ -149,19 +160,24 @@ async function captureHtmlAnimationFrames(html, options = {}, deps = {}) {
   const outDir = String(options.outDir || fsMod.mkdtempSync(pathMod.join(os.tmpdir(), 'zaowu-motion-')));
   const settleMs = Math.max(0, Number(deps.settleMs ?? options.settleMs) || 60);
   const onProgress = typeof deps.onProgress === 'function' ? deps.onProgress : options.onProgress;
+  const imageFormat = String(options.imageFormat || deps.imageFormat || 'png').toLowerCase() === 'jpeg' ? 'jpeg' : 'png';
+  const jpegQuality = Math.max(40, Math.min(95, Number(options.jpegQuality || deps.jpegQuality) || 88));
+  const frameExt = imageFormat === 'jpeg' ? 'jpg' : 'png';
 
   fsMod.mkdirSync(outDir, { recursive: true });
+  const allowLocalModule = /<!--\s*ZAOWU_LOCAL_THREE\s*-->/.test(String(html || ''));
   const preparedHtml = injectOfflineCsp(injectDeterministicSeek(sanitizeOfflineHtml(html), durationSec));
   const win = new BrowserWindowCtor({
     show: false,
     width,
     height,
     useContentSize: true,
-    backgroundColor: '#0B0F17',
+    backgroundColor: '#07090F',
     webPreferences: {
       offscreen: true,
       nodeIntegration: false,
       contextIsolation: true,
+      webSecurity: allowLocalModule ? false : true,
       backgroundThrottling: false,
     },
   });
@@ -169,6 +185,15 @@ async function captureHtmlAnimationFrames(html, options = {}, deps = {}) {
     const tmpHtml = pathMod.join(outDir, `_motion-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}.html`);
     fsMod.writeFileSync(tmpHtml, preparedHtml, 'utf8');
     await win.loadFile(tmpHtml);
+    if (allowLocalModule) {
+      await win.webContents.executeJavaScript(`new Promise((resolve) => {
+        var deadline = Date.now() + 5000;
+        (function poll() {
+          if (window.__ZAOWU_STAGE_READY || Date.now() > deadline) return resolve(true);
+          setTimeout(poll, 30);
+        })();
+      })`).catch(() => {});
+    }
     if (settleMs > 0) await new Promise((r) => setTimeout(r, settleMs));
     // 先把全局动画暂停到 0，避免抓帧时浏览器自行推进时间轴
     await win.webContents.executeJavaScript(`(() => {
@@ -206,8 +231,10 @@ async function captureHtmlAnimationFrames(html, options = {}, deps = {}) {
         else setTimeout(() => resolve(true), 8);
       })`).catch(() => {});
       const image = await win.webContents.capturePage();
-      const pngBuf = toSizedPng(image, width, height);
-      const outPath = pathMod.join(outDir, `frame-${String(f + 1).padStart(4, '0')}.png`);
+      const pngBuf = imageFormat === 'jpeg'
+        ? toSizedJpeg(image, width, height, jpegQuality)
+        : toSizedPng(image, width, height);
+      const outPath = pathMod.join(outDir, `frame-${String(f + 1).padStart(4, '0')}.${frameExt}`);
       files.push(outPath);
       writeTasks.push(fsMod.promises.writeFile(outPath, pngBuf));
       if (typeof onProgress === 'function') {
@@ -235,6 +262,7 @@ async function captureHtmlAnimationFrames(html, options = {}, deps = {}) {
 module.exports = {
   MAX_HTML_BYTES,
   toSizedPng,
+  toSizedJpeg,
   sanitizeOfflineHtml,
   injectOfflineCsp,
   injectDeterministicSeek,

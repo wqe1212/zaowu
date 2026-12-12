@@ -38,16 +38,21 @@ function parseScriptLinesToShots(scriptText, fallbackTopic = '短片故事', en 
 }
 
 /** 递归移除对象中以 _ 开头的内部字段（如 _placeholder、__rejected），防止混入提示词。 */
-function stripInternalFields(value, seen = new WeakSet()) {
+function stripInternalFields(value, seen = new WeakMap()) {
   if (value === null || value === undefined || typeof value !== 'object') {
     return value;
   }
-  if (seen.has(value)) return undefined;
-  seen.add(value);
+  // 同一对象被多个上游字段共享引用时（例如 data 与 stats 指向同一份 JSON），
+  // 返回已剥离的同一份结果，而不是把兄弟字段清空。
+  if (seen.has(value)) return seen.get(value);
   if (Array.isArray(value)) {
-    return value.map((item) => stripInternalFields(item, seen));
+    const cleanArray = [];
+    seen.set(value, cleanArray);
+    for (const item of value) cleanArray.push(stripInternalFields(item, seen));
+    return cleanArray;
   }
   const clean = {};
+  seen.set(value, clean);
   for (const [k, v] of Object.entries(value)) {
     if (String(k).startsWith('_')) continue;
     clean[k] = stripInternalFields(v, seen);

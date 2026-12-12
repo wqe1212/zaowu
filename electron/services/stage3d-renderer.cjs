@@ -1,15 +1,32 @@
 'use strict';
 /**
- * 通用 3D 白模舞台离屏渲染器（v0.0.8）。
+ * 通用 3D PBR 电影级离屏渲染引擎（v0.0.8 Three.js WebGL2）。
  *
  * 设计原则：
- * - 零行业特供：舞台完全由 stageSpec 数据驱动（任意产品/人物/几何体），不写死任何案例；
- * - 零外部依赖：用 Canvas 2D 做透视投影与白模打光，不联网、不加载模型文件；
- * - 确定性：window.__zaowuSeek(sec) 每次重绘同一帧，供 24fps 逐帧抓取。
+ * - 纯代码高逼真 PBR 物理渲染（零视频生成模型、零外网下载、100% 离线确定性）；
+ * - 使用 Three.js WebGL2 + ACES 电影色调映射 + 程序化摄影棚 HDR 环境贴图（PMREM）+ 程序化微纹理（拉丝金属/蛋白皮/声学微孔网）+ 软阴影；
+ * - 数据驱动：支持自由 primitives、通用工业产品高精度程序化装配体（assembly）、爆炸拆解（explode）、3D 物理特效（anc_field/mic_beam/ergo_stress/fast_charge）、多氛围布光（studio_dark/commute_night/tech_xray/warm_lifestyle）与电影级极简空间标注（callout）；
+ * - 确定性：window.__zaowuSeek(sec) 每次渲染完全一致的帧，供 24fps 逐帧抓取。
  */
+const fs = require('fs');
+const path = require('path');
+const { pathToFileURL } = require('url');
 
-const DEFAULT_BG = '#0B0F17';
+const DEFAULT_BG = '#06080E';
 const MAX_PRIMITIVES = 40;
+
+function resolveLocalThreeUrl() {
+  const candidates = [
+    path.resolve(__dirname, '../../node_modules/three/build/three.module.js'),
+    path.resolve(process.cwd(), 'node_modules/three/build/three.module.js'),
+  ];
+  for (const p of candidates) {
+    try {
+      if (fs.existsSync(p)) return pathToFileURL(p).href;
+    } catch {}
+  }
+  return '';
+}
 
 function toNum(value, fallback = 0) {
   const n = Number(value);
@@ -36,21 +53,47 @@ function normalizePrimitive(raw, index = 0) {
   const shape = String(raw.shape || raw.type || 'box').toLowerCase();
   const allowed = ['box', 'sphere', 'cylinder', 'capsule', 'torus', 'ring', 'disc', 'cone'];
   const safeShape = allowed.includes(shape) ? shape : 'box';
+  const matRaw = typeof raw.material === 'object' && raw.material !== null
+    ? String(raw.material.preset || raw.material.type || raw.material.color || 'white')
+    : String(raw.material || 'white');
+  const matColor = typeof raw.material === 'object' && raw.material?.color ? String(raw.material.color) : '';
+  const matOpacity = typeof raw.material === 'object' && raw.material?.opacity !== undefined ? raw.material.opacity : raw.opacity;
+  const wireframe = Boolean(typeof raw.material === 'object' && raw.material?.wireframe);
   return {
     id: String(raw.id || `p${index + 1}`),
     shape: safeShape,
     position: normalizeVec3(raw.position, [0, 1, 0]),
     scale: (() => {
       const s = raw.scale;
-      if (Array.isArray(s)) return [clampNum(s[0], 0.02, 12, 1), clampNum(s[1], 0.02, 12, 1), clampNum(s[2], 0.02, 12, 1)];
-      const v = clampNum(s, 0.02, 12, 1);
+      if (Array.isArray(s)) return [clampNum(s[0], 0.02, 16, 1), clampNum(s[1], 0.02, 16, 1), clampNum(s[2], 0.02, 16, 1)];
+      const v = clampNum(s, 0.02, 16, 1);
       return [v, v, v];
     })(),
     rotation: normalizeVec3(raw.rotation, [0, 0, 0]),
-    material: ['white', 'clay', 'accent', 'glass'].includes(String(raw.material || '')) ? String(raw.material) : 'white',
-    opacity: clampNum(raw.opacity, 0.05, 1, 1),
+    material: ['white', 'clay', 'accent', 'glass', 'brushed_metal', 'anodized_dark', 'matte_polymer', 'leather_cushion', 'acoustic_mesh', 'copper', 'emissive_accent'].includes(matRaw)
+      ? matRaw
+      : 'white',
+    color: matColor,
+    wireframe,
+    opacity: clampNum(matOpacity, 0.05, 1, 1),
     spin: clampNum(raw.spin, -6, 6, 0),
     label: String(raw.label || '').slice(0, 48),
+  };
+}
+
+function normalizeCallout(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const metric = String(raw.metric || '').trim().slice(0, 32);
+  const title = String(raw.title || '').trim().slice(0, 42);
+  const detail = String(raw.detail || '').trim().slice(0, 72);
+  const eyebrow = String(raw.eyebrow || '').trim().slice(0, 32);
+  if (!metric && !title && !detail) return null;
+  return {
+    eyebrow,
+    metric,
+    title,
+    detail,
+    align: raw.align === 'right' ? 'right' : 'left',
   };
 }
 
@@ -62,10 +105,11 @@ function normalizeStageSpec(raw) {
     .slice(0, 12)
     .map((k, idx) => ({
       t: clampNum(k.t !== undefined ? k.t : idx, 0, 100000, idx),
-      distance: clampNum(k.distance, 1.2, 24, 6),
-      height: clampNum(k.height, -2, 12, 2.4),
+      distance: clampNum(k.distance, 1.0, 24, 4.6),
+      height: clampNum(k.height, -2, 12, 1.65),
       orbitDeg: clampNum(k.orbitDeg !== undefined ? k.orbitDeg : k.orbit, -720, 720, 24),
-      target: normalizeVec3(k.target, [0, 1, 0]),
+      fov: clampNum(k.fov, 16, 90, clampNum(camera.fov, 16, 90, 34)),
+      target: normalizeVec3(k.target, [0, 1.32, 0]),
     }))
     .sort((a, b) => a.t - b.t);
   const primitives = (Array.isArray(spec.primitives) ? spec.primitives : Array.isArray(spec.props) ? spec.props : [])
@@ -75,344 +119,1242 @@ function normalizeStageSpec(raw) {
   const waves = (Array.isArray(spec.waves) ? spec.waves : [])
     .slice(0, 8)
     .map((w, idx) => ({
-      origin: normalizeVec3(w?.origin, [0, 0.12, 0]),
+      origin: normalizeVec3(w?.origin, [0, 1.0, 0]),
       count: Math.round(clampNum(w?.count, 1, 8, 3)),
       maxRadius: clampNum(w?.maxRadius, 0.2, 12, 2.4),
       periodSec: clampNum(w?.periodSec, 0.4, 8, 2.2),
-      color: String(w?.color || 'rgba(122, 219, 255, 0.55)'),
+      color: String(w?.color || '#4FD1FF'),
       delay: clampNum(w?.delay, 0, 4, idx * 0.25),
     }));
+
+  const assembly = String(spec.assembly || '').trim().toLowerCase();
+  const mood = ['studio_dark', 'commute_night', 'tech_xray', 'warm_lifestyle'].includes(String(spec.mood || ''))
+    ? String(spec.mood)
+    : 'studio_dark';
+  const fx = ['none', 'anc_field', 'mic_beam', 'ergo_stress', 'fast_charge', 'hero_halo'].includes(String(spec.fx || ''))
+    ? String(spec.fx)
+    : 'none';
+
+  const explodeRaw = spec.explode;
+  const explodeFrom = Array.isArray(explodeRaw) ? clampNum(explodeRaw[0], 0, 1, 0) : clampNum(spec.explodeFrom, 0, 1, 0);
+  const explodeTo = Array.isArray(explodeRaw) ? clampNum(explodeRaw[1], 0, 1, explodeFrom) : clampNum(spec.explodeTo !== undefined ? spec.explodeTo : explodeRaw, 0, 1, explodeFrom);
+
+  // 通用自动取景：未显式给 target 时，若使用装配体则聚焦产品中心，否则按几何体垂直包围盒居中
+  const boundsY = primitives.flatMap((p) => [p.position[1] - p.scale[1], p.position[1] + p.scale[1]]);
+  const defaultTargetY = assembly
+    ? 1.32
+    : (boundsY.length > 0 ? (Math.min(...boundsY) + Math.max(...boundsY)) / 2 : 1);
+
   return {
     background: String(spec.background || DEFAULT_BG),
+    assembly,
+    assemblyFinish: String(spec.assemblyFinish || 'titanium_obsidian'),
+    mood,
+    fx,
+    explode: [explodeFrom, explodeTo],
+    spinDeg: clampNum(spec.spinDeg !== undefined ? spec.spinDeg : 18, -360, 360, 18),
+    tiltDeg: clampNum(spec.tiltDeg, -45, 45, 0),
     floor: spec.floor && typeof spec.floor === 'object' ? spec.floor : { enabled: true, color: 'rgba(255,255,255,0.10)' },
     camera: {
-      distance: clampNum(camera.distance, 1.2, 24, 6),
-      height: clampNum(camera.height, -2, 12, 2.4),
+      distance: clampNum(camera.distance, 1.0, 24, 4.6),
+      height: clampNum(camera.height, -2, 12, 1.65),
       orbitDeg: clampNum(camera.orbitDeg !== undefined ? camera.orbitDeg : camera.orbit, -720, 720, 24),
-      fov: clampNum(camera.fov, 12, 100, 38),
-      target: normalizeVec3(camera.target, [0, 1, 0]),
-      autoOrbitDeg: clampNum(camera.autoOrbitDeg, -720, 720, 28),
+      fov: clampNum(camera.fov, 16, 90, 34),
+      target: normalizeVec3(camera.target, [0, defaultTargetY, 0]),
+      autoOrbitDeg: clampNum(camera.autoOrbitDeg, -720, 720, 24),
       keyframes,
     },
     primitives,
     waves,
+    callout: normalizeCallout(spec.callout),
     caption: String(spec.caption || '').slice(0, 120),
     subtitle: String(spec.subtitle || '').slice(0, 200),
   };
 }
 
+function escapeHtml(s) {
+  return String(s || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
 function buildStageSceneHtml(rawSpec, options = {}) {
   const spec = normalizeStageSpec(rawSpec);
-  const durationSec = clampNum(options.durationSec, 0.5, 120, 4);
+  const durationSec = clampNum(options.durationSec, 0.5, 120, 5);
   const width = Math.round(clampNum(options.width, 320, 3840, 1920));
   const height = Math.round(clampNum(options.height, 240, 2160, 1080));
+  const threeUrl = resolveLocalThreeUrl();
   const payload = JSON.stringify({ spec, durationSec, width, height });
+  const callout = spec.callout;
+  const calloutHtml = callout ? `
+  <div class="cinematic-hud ${callout.align === 'right' ? 'is-right' : 'is-left'}" id="cinHud">
+    ${callout.eyebrow ? `<div class="hud-eyebrow">${escapeHtml(callout.eyebrow)}</div>` : ''}
+    ${callout.metric ? `<div class="hud-metric">${escapeHtml(callout.metric)}</div>` : ''}
+    ${callout.title ? `<div class="hud-title">${escapeHtml(callout.title)}</div>` : ''}
+    <div class="hud-rule" id="hudRule"></div>
+    ${callout.detail ? `<div class="hud-detail">${escapeHtml(callout.detail)}</div>` : ''}
+  </div>` : '';
+
   return `<!doctype html>
-<html>
+<!-- ZAOWU_LOCAL_THREE -->
+<html lang="zh-CN">
 <head>
 <meta charset="utf-8">
 <style>
-  html, body { margin: 0; padding: 0; width: ${width}px; height: ${height}px; overflow: hidden; background: ${spec.background}; }
-  canvas { display: block; width: ${width}px; height: ${height}px; }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    width: ${width}px; height: ${height}px; overflow: hidden;
+    background: ${spec.background};
+    font-family: "Microsoft YaHei UI", "PingFang SC", "Segoe UI", sans-serif;
+  }
+  canvas#stage { display: block; width: ${width}px; height: ${height}px; }
+  .vignette {
+    position: absolute; inset: 0; pointer-events: none; z-index: 5;
+    background: radial-gradient(ellipse at 50% 48%, transparent 54%, rgba(3, 5, 10, 0.62) 100%);
+  }
+  .cinematic-hud {
+    position: absolute; top: 88px; z-index: 10; pointer-events: none;
+    max-width: 440px; opacity: 0; transform: translateY(16px);
+    text-shadow: 0 8px 30px rgba(0, 0, 0, 0.78);
+  }
+  .cinematic-hud.is-left { left: 72px; text-align: left; }
+  .cinematic-hud.is-right { right: 72px; text-align: right; }
+  .hud-eyebrow {
+    font-size: 14px; font-weight: 600; letter-spacing: 0.24em; text-transform: uppercase;
+    color: rgba(126, 224, 255, 0.90); margin-bottom: 10px;
+  }
+  .hud-metric {
+    font-size: 68px; font-weight: 800; line-height: 1.04; letter-spacing: -0.03em;
+    background: linear-gradient(180deg, #FFFFFF 12%, #B8D4EA 100%);
+    -webkit-background-clip: text; -webkit-text-fill-color: transparent;
+    margin-bottom: 10px;
+  }
+  .hud-title {
+    font-size: 26px; font-weight: 700; line-height: 1.3; color: rgba(246, 250, 255, 0.96);
+    letter-spacing: 0.01em;
+  }
+  .hud-rule {
+    height: 2px; width: 0px; margin: 14px 0 12px;
+    background: linear-gradient(90deg, rgba(96, 214, 255, 0.95), rgba(255, 198, 122, 0.15));
+  }
+  .cinematic-hud.is-right .hud-rule {
+    margin-left: auto;
+    background: linear-gradient(270deg, rgba(96, 214, 255, 0.95), rgba(255, 198, 122, 0.15));
+  }
+  .hud-detail {
+    font-size: 18px; line-height: 1.55; color: rgba(214, 226, 240, 0.80);
+    font-weight: 400;
+  }
 </style>
 </head>
 <body>
 <canvas id="stage" width="${width}" height="${height}"></canvas>
-<script>
-(function () {
-  var DATA = ${payload};
-  var SPEC = DATA.spec;
-  var DURATION = DATA.durationSec;
-  var W = DATA.width;
-  var H = DATA.height;
-  var cv = document.getElementById('stage');
-  var ctx = cv.getContext('2d');
+<div class="vignette"></div>
+${calloutHtml}
+<script type="module">
+import * as THREE from ${JSON.stringify(threeUrl)};
 
-  function lerp(a, b, t) { return a + (b - a) * t; }
-  function clamp(v, a, b) { return Math.max(a, Math.min(b, v)); }
-  function rad(deg) { return deg * Math.PI / 180; }
+const DATA = ${payload};
+const SPEC = DATA.spec;
+const DURATION = DATA.durationSec;
+const W = DATA.width;
+const H = DATA.height;
 
-  function cameraAt(sec) {
-    var p = DURATION > 0 ? clamp(sec / DURATION, 0, 1) : 0;
-    var cam = { distance: SPEC.camera.distance, height: SPEC.camera.height, orbitDeg: SPEC.camera.orbitDeg + SPEC.camera.autoOrbitDeg * p, fov: SPEC.camera.fov, target: SPEC.camera.target.slice() };
-    var kfs = SPEC.camera.keyframes;
-    if (kfs.length > 0) {
-      var prev = kfs[0];
-      var next = kfs[kfs.length - 1];
-      for (var i = 0; i < kfs.length - 1; i++) {
-        if (sec >= kfs[i].t && sec <= kfs[i + 1].t) { prev = kfs[i]; next = kfs[i + 1]; break; }
-      }
-      var span = Math.max(0.0001, next.t - prev.t);
-      var k = clamp((sec - prev.t) / span, 0, 1);
-      cam.distance = lerp(prev.distance, next.distance, k);
-      cam.height = lerp(prev.height, next.height, k);
-      cam.orbitDeg = lerp(prev.orbitDeg, next.orbitDeg, k);
-      cam.target = [lerp(prev.target[0], next.target[0], k), lerp(prev.target[1], next.target[1], k), lerp(prev.target[2], next.target[2], k)];
-    }
-    return cam;
-  }
+function clamp(v, a, b) { return Math.max(a, Math.min(b, v)); }
+function lerp(a, b, t) { return a + (b - a) * t; }
+function smoothstep(edge0, edge1, x) {
+  const t = clamp((x - edge0) / Math.max(0.0001, edge1 - edge0), 0, 1);
+  return t * t * (3 - 2 * t);
+}
+function easeInOutCubic(x) {
+  const t = clamp(x, 0, 1);
+  return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+}
+function deg2rad(d) { return d * Math.PI / 180; }
 
-  function makeProjector(cam) {
-    var yaw = rad(cam.orbitDeg);
-    var eye = [cam.target[0] + Math.sin(yaw) * cam.distance, cam.target[1] + cam.height, cam.target[2] + Math.cos(yaw) * cam.distance];
-    var f = [cam.target[0] - eye[0], cam.target[1] - eye[1], cam.target[2] - eye[2]];
-    var flen = Math.sqrt(f[0] * f[0] + f[1] * f[1] + f[2] * f[2]) || 1;
-    f = [f[0] / flen, f[1] / flen, f[2] / flen];
-    var r = [f[2], 0, -f[0]];
-    var rlen = Math.sqrt(r[0] * r[0] + r[1] * r[1] + r[2] * r[2]) || 1;
-    r = [r[0] / rlen, r[1] / rlen, r[2] / rlen];
-    var u = [r[1] * f[2] - r[2] * f[1], r[2] * f[0] - r[0] * f[2], r[0] * f[1] - r[1] * f[0]];
-    var focal = (H * 0.5) / Math.tan(rad(cam.fov) * 0.5);
-    function project(p) {
-      var d = [p[0] - eye[0], p[1] - eye[1], p[2] - eye[2]];
-      var z = d[0] * f[0] + d[1] * f[1] + d[2] * f[2];
-      if (z <= 0.05) return null;
-      var x = d[0] * r[0] + d[1] * r[1] + d[2] * r[2];
-      var y = d[0] * u[0] + d[1] * u[1] + d[2] * u[2];
-      var px = W * 0.5 + (x / z) * focal;
-      var py = H * 0.5 - (y / z) * focal;
-      if (!isFinite(px) || !isFinite(py) || !isFinite(focal / z)) return null;
-      return { x: px, y: py, z: z, scale: focal / z };
-    }
-    return { project: project, eye: eye };
-  }
+// 1. WebGL2 电影级渲染器
+const canvas = document.getElementById('stage');
+const renderer = new THREE.WebGLRenderer({
+  canvas,
+  antialias: true,
+  alpha: false,
+  preserveDrawingBuffer: true,
+  powerPreference: 'high-performance',
+});
+renderer.setSize(W, H, false);
+renderer.setPixelRatio(1);
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = SPEC.mood === 'warm_lifestyle' ? 1.28 : (SPEC.mood === 'tech_xray' ? 1.24 : 1.20);
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
-  function rotatePoint(p, rot) {
-    var x = p[0], y = p[1], z = p[2];
-    var cx = Math.cos(rad(rot[0])), sx = Math.sin(rad(rot[0]));
-    var cy = Math.cos(rad(rot[1])), sy = Math.sin(rad(rot[1]));
-    var cz = Math.cos(rad(rot[2])), sz = Math.sin(rad(rot[2]));
-    var y1 = y * cx - z * sx; var z1 = y * sx + z * cx;
-    var x1 = x * cy + z1 * sy; var z2 = -x * sy + z1 * cy;
-    var x2 = x1 * cz - y1 * sz; var y2 = x1 * sz + y1 * cz;
-    return [x2, y2, z2];
-  }
+const scene = new THREE.Scene();
+const bgMap = {
+  studio_dark: '#06080E',
+  commute_night: '#040812',
+  tech_xray: '#050A14',
+  warm_lifestyle: '#0C0A08',
+};
+const sceneBgHex = SPEC.background && SPEC.background !== '#0B0F17' ? SPEC.background : (bgMap[SPEC.mood] || '#06080E');
+scene.background = new THREE.Color(sceneBgHex);
+scene.fog = new THREE.FogExp2(sceneBgHex, SPEC.mood === 'commute_night' ? 0.055 : 0.038);
 
-  function boxFaces(prim, project, sec) {
-    var sx = prim.scale[0], sy = prim.scale[1], sz = prim.scale[2];
-    var rot = prim.rotation.slice();
-    rot[1] += prim.spin * sec;
-    var corners = [];
-    for (var i = 0; i < 8; i++) {
-      var p = [((i & 1) ? 0.5 : -0.5) * sx, ((i & 2) ? 0.5 : -0.5) * sy, ((i & 4) ? 0.5 : -0.5) * sz];
-      var rr = rotatePoint(p, rot);
-      corners.push(project([prim.position[0] + rr[0], prim.position[1] + rr[1], prim.position[2] + rr[2]]));
-    }
-    var faces = [[0,1,3,2],[4,6,7,5],[0,4,5,1],[2,3,7,6],[0,2,6,4],[1,5,7,3]];
-    var out = [];
-    for (var fi = 0; fi < faces.length; fi++) {
-      var quad = faces[fi].map(function (idx) { return corners[idx]; });
-      if (quad.some(function (q) { return !q; })) continue;
-      var depth = quad.reduce(function (s, q) { return s + q.z; }, 0) / quad.length;
-      out.push({ quad: quad, depth: depth, shade: 0.55 + 0.12 * fi });
-    }
-    return out.sort(function (a, b) { return b.depth - a.depth; });
-  }
+const camera = new THREE.PerspectiveCamera(SPEC.camera.fov || 34, W / H, 0.08, 120);
 
-  function drawFloor(project) {
-    if (!SPEC.floor || SPEC.floor.enabled === false) return;
-    ctx.save();
-    ctx.strokeStyle = SPEC.floor.color || 'rgba(255,255,255,0.10)';
-    ctx.lineWidth = 1;
-    for (var i = -6; i <= 6; i++) {
-      var a = project([i * 1.2, 0, -8]);
-      var b = project([i * 1.2, 0, 8]);
-      if (a && b) { ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke(); }
-      var c = project([-8, 0, i * 1.2]);
-      var d = project([8, 0, i * 1.2]);
-      if (c && d) { ctx.beginPath(); ctx.moveTo(c.x, c.y); ctx.lineTo(d.x, d.y); ctx.stroke(); }
-    }
-    ctx.restore();
-  }
+// 2. 程序化摄影棚柔光箱 HDR 环境贴图（PMREM）——让金属与皮质拉出真实商业高光的关键
+function buildStudioEnvironment(mood) {
+  const pmrem = new THREE.PMREMGenerator(renderer);
+  pmrem.compileEquirectangularShader();
+  const env = new THREE.Scene();
+  env.background = new THREE.Color(mood === 'warm_lifestyle' ? '#181410' : '#0D121D');
 
-  function materialStops(material) {
-    if (material === 'clay') return ['#F2EDE4', '#CDBFB0', 'rgba(80,60,40,0.45)'];
-    if (material === 'accent') return ['#D9F3FF', '#7AC7E8', 'rgba(30,90,120,0.55)'];
-    if (material === 'glass') return ['rgba(255,255,255,0.85)', 'rgba(160,210,235,0.35)', 'rgba(20,80,110,0.25)'];
-    return ['#FFFFFF', '#E7ECF2', 'rgba(45,60,80,0.42)'];
-  }
-
-  function drawPrimitive(prim, project, sec) {
-    var center = project(prim.position);
-    if (!center) return;
-    var size = Math.max(6, (prim.scale[0] + prim.scale[1] + prim.scale[2]) / 3 * center.scale);
-    var stops = materialStops(prim.material);
-    ctx.save();
-    ctx.globalAlpha = prim.opacity;
-
-    if (SPEC.floor && SPEC.floor.enabled !== false) {
-      var shadow = project([prim.position[0], 0.01, prim.position[2]]);
-      if (shadow) {
-        ctx.save();
-        ctx.globalAlpha = 0.22 * prim.opacity;
-        ctx.fillStyle = '#000000';
-        ctx.beginPath();
-        ctx.ellipse(shadow.x, shadow.y, size * 0.85, size * 0.24, 0, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.restore();
-      }
-    }
-
-    if (prim.shape === 'box') {
-      var faces = boxFaces(prim, project, sec);
-      for (var i = 0; i < faces.length; i++) {
-        var f = faces[i];
-        var g = ctx.createLinearGradient(f.quad[0].x, f.quad[0].y, f.quad[2].x, f.quad[2].y);
-        g.addColorStop(0, stops[0]);
-        g.addColorStop(0.6, stops[1]);
-        g.addColorStop(1, stops[2]);
-        ctx.fillStyle = g;
-        ctx.beginPath();
-        ctx.moveTo(f.quad[0].x, f.quad[0].y);
-        for (var q = 1; q < f.quad.length; q++) ctx.lineTo(f.quad[q].x, f.quad[q].y);
-        ctx.closePath();
-        ctx.fill();
-        ctx.strokeStyle = 'rgba(255,255,255,0.18)';
-        ctx.lineWidth = 1;
-        ctx.stroke();
-      }
-    } else if (prim.shape === 'sphere') {
-      var rg = ctx.createRadialGradient(center.x - size * 0.35, center.y - size * 0.4, size * 0.1, center.x, center.y, size);
-      rg.addColorStop(0, stops[0]);
-      rg.addColorStop(0.55, stops[1]);
-      rg.addColorStop(1, stops[2]);
-      ctx.fillStyle = rg;
-      ctx.beginPath();
-      ctx.arc(center.x, center.y, size, 0, Math.PI * 2);
-      ctx.fill();
-    } else if (prim.shape === 'ring' || prim.shape === 'torus') {
-      var rx = size * 1.05;
-      var ry = Math.max(3, size * 0.34);
-      ctx.strokeStyle = prim.shape === 'ring' ? 'rgba(150, 225, 255, 0.85)' : stops[1];
-      ctx.lineWidth = prim.shape === 'ring' ? Math.max(1.2, size * 0.05) : Math.max(3, size * 0.22);
-      ctx.beginPath();
-      ctx.ellipse(center.x, center.y, rx, ry, 0, 0, Math.PI * 2);
-      ctx.stroke();
-      if (prim.shape === 'torus') {
-        ctx.strokeStyle = 'rgba(255,255,255,0.45)';
-        ctx.lineWidth = Math.max(1, size * 0.04);
-        ctx.beginPath();
-        ctx.ellipse(center.x, center.y - ry * 0.15, rx * 0.86, ry * 0.72, 0, 0, Math.PI * 2);
-        ctx.stroke();
-      }
-    } else if (prim.shape === 'disc') {
-      ctx.fillStyle = stops[1];
-      ctx.beginPath();
-      ctx.ellipse(center.x, center.y, size, size * 0.32, 0, 0, Math.PI * 2);
-      ctx.fill();
-    } else if (prim.shape === 'cone') {
-      ctx.fillStyle = stops[1];
-      ctx.beginPath();
-      ctx.moveTo(center.x, center.y - size);
-      ctx.lineTo(center.x - size * 0.7, center.y + size * 0.45);
-      ctx.lineTo(center.x + size * 0.7, center.y + size * 0.45);
-      ctx.closePath();
-      ctx.fill();
-    } else {
-      var w = size * (prim.shape === 'capsule' ? 0.62 : 0.72);
-      var h = size * (prim.shape === 'capsule' ? 2.1 : 1.6);
-      var lg = ctx.createLinearGradient(center.x - w, 0, center.x + w, 0);
-      lg.addColorStop(0, stops[2]);
-      lg.addColorStop(0.28, stops[0]);
-      lg.addColorStop(0.62, stops[1]);
-      lg.addColorStop(1, stops[2]);
-      ctx.fillStyle = lg;
-      var radius = prim.shape === 'capsule' ? w : Math.max(3, w * 0.18);
-      ctx.beginPath();
-      if (ctx.roundRect) ctx.roundRect(center.x - w, center.y - h * 0.5, w * 2, h, radius);
-      else ctx.rect(center.x - w, center.y - h * 0.5, w * 2, h);
-      ctx.fill();
-      ctx.strokeStyle = 'rgba(255,255,255,0.28)';
-      ctx.lineWidth = 1;
-      ctx.stroke();
-    }
-    ctx.restore();
-  }
-
-  function drawWaves(project, sec) {
-    for (var i = 0; i < SPEC.waves.length; i++) {
-      var w = SPEC.waves[i];
-      var origin = project(w.origin);
-      if (!origin) continue;
-      for (var k = 0; k < w.count; k++) {
-        var phase = ((sec + w.delay + k * (w.periodSec / w.count)) % w.periodSec) / w.periodSec;
-        var r = phase * w.maxRadius;
-        var a = (1 - phase) * 0.55;
-        ctx.save();
-        ctx.globalAlpha = Math.max(0, a);
-        ctx.strokeStyle = w.color;
-        ctx.lineWidth = Math.max(1, origin.scale * 0.012);
-        ctx.beginPath();
-        ctx.ellipse(origin.x, origin.y, r * origin.scale * 0.34, r * origin.scale * 0.12, 0, 0, Math.PI * 2);
-        ctx.stroke();
-        ctx.restore();
-      }
-    }
-  }
-
-  function drawCaption(sec) {
-    if (!SPEC.caption && !SPEC.subtitle) return;
-    var p = DURATION > 0 ? clamp(sec / DURATION, 0, 1) : 0;
-    ctx.save();
-    ctx.fillStyle = 'rgba(255,255,255,0.92)';
-    ctx.font = '600 ' + Math.round(H * 0.032) + 'px "Segoe UI", "Inter", sans-serif';
-    if (SPEC.caption) ctx.fillText(SPEC.caption, W * 0.055, H * 0.86);
-    ctx.fillStyle = 'rgba(255,255,255,0.55)';
-    ctx.font = '400 ' + Math.round(H * 0.02) + 'px "Segoe UI", "Inter", sans-serif';
-    if (SPEC.subtitle) ctx.fillText(SPEC.subtitle, W * 0.055, H * 0.90);
-    ctx.fillStyle = 'rgba(255,255,255,0.16)';
-    ctx.fillRect(W * 0.055, H * 0.93, W * 0.32, Math.max(2, H * 0.003));
-    ctx.fillStyle = 'rgba(150, 225, 255, 0.85)';
-    ctx.fillRect(W * 0.055, H * 0.93, W * 0.32 * p, Math.max(2, H * 0.003));
-    ctx.restore();
-  }
-
-  function draw(sec) {
-    var cam = cameraAt(sec);
-    var projector = makeProjector(cam);
-    ctx.clearRect(0, 0, W, H);
-    var bg = ctx.createLinearGradient(0, 0, 0, H);
-    bg.addColorStop(0, SPEC.background);
-    bg.addColorStop(1, '#05070B');
-    ctx.fillStyle = bg;
-    ctx.fillRect(0, 0, W, H);
-    var glow = ctx.createRadialGradient(W * 0.5, H * 0.38, 10, W * 0.5, H * 0.38, W * 0.55);
-    glow.addColorStop(0, 'rgba(120, 190, 255, 0.10)');
-    glow.addColorStop(1, 'rgba(0,0,0,0)');
-    ctx.fillStyle = glow;
-    ctx.fillRect(0, 0, W, H);
-    drawFloor(projector.project);
-    var items = SPEC.primitives.map(function (p) {
-      var c = projector.project(p.position);
-      return { prim: p, depth: c ? c.z : 0 };
-    }).sort(function (a, b) { return b.depth - a.depth; });
-    for (var i = 0; i < items.length; i++) drawPrimitive(items[i].prim, projector.project, sec);
-    drawWaves(projector.project, sec);
-    drawCaption(sec);
-  }
-
-  window.__zaowuSeek = function (sec) {
-    try { draw(Math.max(0, Number(sec) || 0)); }
-    catch (err) {
-      window.__zaowuError = String(err && err.stack || err);
-      try {
-        ctx.fillStyle = 'rgba(255, 90, 90, 0.95)';
-        ctx.font = '16px monospace';
-        ctx.fillText(String(err && err.message || err), 24, 40);
-      } catch (e2) {}
-    }
+  const addPanel = (w, h, colorHex, intensity, pos, lookAt = [0, 1.2, 0]) => {
+    const col = new THREE.Color(colorHex).multiplyScalar(intensity);
+    const mesh = new THREE.Mesh(
+      new THREE.PlaneGeometry(w, h),
+      new THREE.MeshBasicMaterial({ color: col, side: THREE.DoubleSide })
+    );
+    mesh.position.set(pos[0], pos[1], pos[2]);
+    mesh.lookAt(lookAt[0], lookAt[1], lookAt[2]);
+    env.add(mesh);
   };
-  window.__zaowuSetProgress = function (p) { window.__zaowuSeek(clamp(Number(p) || 0, 0, 1) * DURATION); };
-  window.__setFrameTime = window.__zaowuSeek;
-  window.__zaowuSeek(0);
-})();
+
+  if (mood === 'warm_lifestyle') {
+    addPanel(9, 4.5, '#FFF2E0', 2.4, [4.5, 5.2, 4.0]);
+    addPanel(7, 3.2, '#FFBC7A', 2.0, [-5.0, 2.8, 2.5]);
+    addPanel(10, 2.2, '#D2E8FF', 1.5, [0, 6.0, -4.5]);
+    addPanel(4, 6.0, '#FFF6EB', 1.6, [5.5, 1.8, -3.0]);
+  } else if (mood === 'commute_night') {
+    addPanel(10, 2.4, '#8CD8FF', 2.6, [0, 5.5, 2.0]);
+    addPanel(8, 3.0, '#3AA8FF', 2.3, [-5.2, 2.4, -1.5]);
+    addPanel(7, 2.5, '#FFC57D', 2.1, [5.2, 2.2, 2.5]);
+    addPanel(8, 1.5, '#FFFFFF', 2.5, [0, 3.8, -5.0]);
+  } else if (mood === 'tech_xray') {
+    addPanel(9, 3.5, '#E4F5FF', 2.6, [3.8, 5.0, 4.2]);
+    addPanel(8, 3.2, '#4CC9FF', 2.4, [-5.0, 2.5, -2.5]);
+    addPanel(9, 2.0, '#7CF0E0', 1.8, [0, 6.0, -4.0]);
+    addPanel(5, 5.0, '#FFFFFF', 1.8, [5.2, 1.5, -2.0]);
+  } else {
+    // studio_dark：经典苹果/索尼三点柔光箱
+    addPanel(10, 4.2, '#FFFFFF', 2.5, [4.2, 5.4, 4.0]);
+    addPanel(8, 3.6, '#79C7FF', 2.1, [-5.4, 2.6, -2.4]);
+    addPanel(9, 2.2, '#FFE4C4', 1.7, [0, 6.2, -4.6]);
+    addPanel(4.5, 6.5, '#DCEEFF', 1.9, [-4.5, 2.0, 4.2]);
+    addPanel(6, 1.6, '#FFFFFF', 2.2, [5.4, 1.8, -2.6]);
+  }
+
+  const rt = pmrem.fromScene(env, 0.035);
+  pmrem.dispose();
+  return rt.texture;
+}
+scene.environment = buildStudioEnvironment(SPEC.mood);
+
+// 3. 电影三点布光 + 真实接触软阴影
+const keyLight = new THREE.DirectionalLight(
+  SPEC.mood === 'warm_lifestyle' ? 0xFFF0DC : 0xF5F8FF,
+  SPEC.mood === 'warm_lifestyle' ? 2.4 : 2.2
+);
+keyLight.position.set(4.2, 6.5, 4.6);
+keyLight.castShadow = true;
+keyLight.shadow.mapSize.set(2048, 2048);
+keyLight.shadow.camera.near = 1;
+keyLight.shadow.camera.far = 20;
+keyLight.shadow.camera.left = -4.5;
+keyLight.shadow.camera.right = 4.5;
+keyLight.shadow.camera.top = 4.5;
+keyLight.shadow.camera.bottom = -4.5;
+keyLight.shadow.bias = -0.0005;
+scene.add(keyLight);
+
+const rimLight = new THREE.SpotLight(
+  SPEC.mood === 'warm_lifestyle' ? 0xFFB870 : 0x5CC8FF,
+  18, 22, Math.PI / 3.8, 0.55, 1.4
+);
+rimLight.position.set(-4.6, 3.8, -3.6);
+rimLight.target.position.set(0, 1.2, 0);
+scene.add(rimLight);
+scene.add(rimLight.target);
+
+const fillLight = new THREE.PointLight(
+  SPEC.mood === 'commute_night' ? 0xFFAE5E : 0x8DB8E8,
+  4.8, 16, 1.6
+);
+fillLight.position.set(3.8, 1.4, -2.6);
+scene.add(fillLight);
+
+const underGlow = new THREE.PointLight(0x3DBBFF, 2.0, 9, 1.8);
+underGlow.position.set(0, 0.18, 0.6);
+scene.add(underGlow);
+
+// 4. 程序化高精度微纹理生成器（100% 离线，零外部贴图）
+function makeBrushedMetalTexture() {
+  const c = document.createElement('canvas');
+  c.width = 512; c.height = 512;
+  const g = c.getContext('2d');
+  g.fillStyle = '#808080';
+  g.fillRect(0, 0, 512, 512);
+  let seed = 1337;
+  const rand = () => { seed = (seed * 16807) % 2147483647; return (seed - 1) / 2147483646; };
+  for (let y = 0; y < 512; y++) {
+    const base = 112 + Math.floor(rand() * 32);
+    g.fillStyle = 'rgb(' + base + ',' + base + ',' + base + ')';
+    g.fillRect(0, y, 512, 1);
+  }
+  for (let i = 0; i < 900; i++) {
+    const y = Math.floor(rand() * 512);
+    const x = Math.floor(rand() * 512);
+    const w = 40 + Math.floor(rand() * 220);
+    const v = 90 + Math.floor(rand() * 80);
+    g.fillStyle = 'rgba(' + v + ',' + v + ',' + v + ',0.35)';
+    g.fillRect(x, y, w, 1);
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(3, 3);
+  return tex;
+}
+
+function makeLeatherBumpTexture() {
+  const c = document.createElement('canvas');
+  c.width = 512; c.height = 512;
+  const g = c.getContext('2d');
+  g.fillStyle = '#787878';
+  g.fillRect(0, 0, 512, 512);
+  let seed = 4242;
+  const rand = () => { seed = (seed * 16807) % 2147483647; return (seed - 1) / 2147483646; };
+  for (let i = 0; i < 4800; i++) {
+    const x = rand() * 512;
+    const y = rand() * 512;
+    const r = 1.4 + rand() * 3.4;
+    const v = 104 + Math.floor(rand() * 52);
+    g.fillStyle = 'rgba(' + v + ',' + v + ',' + v + ',0.48)';
+    g.beginPath();
+    g.arc(x, y, r, 0, Math.PI * 2);
+    g.fill();
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(5, 5);
+  return tex;
+}
+
+function makeAcousticMeshTexture() {
+  const c = document.createElement('canvas');
+  c.width = 512; c.height = 512;
+  const g = c.getContext('2d');
+  g.fillStyle = '#B8C0CC';
+  g.fillRect(0, 0, 512, 512);
+  g.fillStyle = '#181E28';
+  const step = 12;
+  for (let row = 0; row < 512 / step; row++) {
+    for (let col = 0; col < 512 / step; col++) {
+      const cx = col * step + (row % 2 ? step / 2 : 0);
+      const cy = row * step;
+      g.beginPath();
+      g.arc(cx, cy, 3.1, 0, Math.PI * 2);
+      g.fill();
+    }
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(3, 3);
+  return tex;
+}
+
+const brushedTex = makeBrushedMetalTexture();
+const leatherTex = makeLeatherBumpTexture();
+const meshTex = makeAcousticMeshTexture();
+
+const MATS = {
+  titanium: new THREE.MeshPhysicalMaterial({
+    color: 0x3A4352, metalness: 0.88, roughness: 0.24,
+    bumpMap: brushedTex, bumpScale: 0.008, clearcoat: 0.28, clearcoatRoughness: 0.22,
+  }),
+  anodizedDark: new THREE.MeshPhysicalMaterial({
+    color: 0x1E2530, metalness: 0.84, roughness: 0.24,
+    bumpMap: brushedTex, bumpScale: 0.006, clearcoat: 0.42, clearcoatRoughness: 0.16,
+    side: THREE.DoubleSide,
+  }),
+  chromeAccent: new THREE.MeshPhysicalMaterial({
+    color: 0xD2DDE9, metalness: 0.98, roughness: 0.12,
+    clearcoat: 0.5, clearcoatRoughness: 0.1,
+  }),
+  champagneMetal: new THREE.MeshPhysicalMaterial({
+    color: 0xC9B396, metalness: 0.94, roughness: 0.20,
+    bumpMap: brushedTex, bumpScale: 0.004,
+  }),
+  leather: new THREE.MeshPhysicalMaterial({
+    color: 0x161920, metalness: 0.04, roughness: 0.62,
+    bumpMap: leatherTex, bumpScale: 0.016,
+    sheen: 0.55, sheenRoughness: 0.65, sheenColor: new THREE.Color(0x3B4658),
+  }),
+  mattePolymer: new THREE.MeshPhysicalMaterial({
+    color: 0x1E242E, metalness: 0.12, roughness: 0.48,
+    clearcoat: 0.15, clearcoatRoughness: 0.4,
+  }),
+  acousticMesh: new THREE.MeshStandardMaterial({
+    color: 0x2A3240, map: meshTex, bumpMap: meshTex, bumpScale: 0.014,
+    metalness: 0.72, roughness: 0.34,
+  }),
+  driverCone: new THREE.MeshPhysicalMaterial({
+    color: 0x9BB0C9, metalness: 0.92, roughness: 0.18,
+    clearcoat: 0.6, clearcoatRoughness: 0.12,
+    side: THREE.DoubleSide,
+  }),
+  copperCoil: new THREE.MeshStandardMaterial({
+    color: 0xD67A3C, metalness: 0.95, roughness: 0.22,
+  }),
+  pcbBoard: new THREE.MeshStandardMaterial({
+    color: 0x0F2B28, metalness: 0.35, roughness: 0.42,
+  }),
+  batteryCell: new THREE.MeshPhysicalMaterial({
+    color: 0x1E3548, metalness: 0.65, roughness: 0.28, clearcoat: 0.4,
+  }),
+  emissiveCyan: new THREE.MeshStandardMaterial({
+    color: 0x5CE0FF, emissive: 0x2FC8FF, emissiveIntensity: 2.2,
+    roughness: 0.2, metalness: 0.1,
+  }),
+  emissiveGold: new THREE.MeshStandardMaterial({
+    color: 0xFFD082, emissive: 0xFFA73B, emissiveIntensity: 2.0,
+    roughness: 0.2, metalness: 0.1,
+  }),
+};
+
+// 5. 摄影棚镜面黑曜石展台 + 环境光轨
+if (SPEC.floor?.enabled !== false) {
+  const stageFloor = new THREE.Mesh(
+    new THREE.CylinderGeometry(8.5, 9.2, 0.24, 96),
+    new THREE.MeshPhysicalMaterial({
+      color: SPEC.mood === 'warm_lifestyle' ? 0x110E0B : 0x090C13,
+      metalness: 0.45,
+      roughness: 0.28,
+      clearcoat: 0.45,
+      clearcoatRoughness: 0.22,
+    })
+  );
+  stageFloor.position.y = -0.12;
+  stageFloor.receiveShadow = true;
+  scene.add(stageFloor);
+
+  // 展台极细金属轮廓光环
+  const plinthRing = new THREE.Mesh(
+    new THREE.TorusGeometry(1.75, 0.008, 16, 128),
+    new THREE.MeshBasicMaterial({
+      color: SPEC.mood === 'warm_lifestyle' ? 0xE5B57D : 0x4EC4FF,
+      transparent: true,
+      opacity: 0.34,
+    })
+  );
+  plinthRing.rotation.x = Math.PI / 2;
+  plinthRing.position.y = 0.006;
+  scene.add(plinthRing);
+}
+
+// 都市通勤光轨环境（仅在 commute_night 氛围启用）
+const commuteRibbons = [];
+if (SPEC.mood === 'commute_night') {
+  const railGroup = new THREE.Group();
+  for (let i = 0; i < 18; i++) {
+    const side = i % 2 === 0 ? -1 : 1;
+    const isWarm = i % 5 === 0;
+    const len = 2.8 + (i % 4) * 1.4;
+    const bar = new THREE.Mesh(
+      new THREE.BoxGeometry(0.055, 0.045, len),
+      new THREE.MeshBasicMaterial({
+        color: isWarm ? 0xFFB866 : 0x44B8FF,
+        transparent: true,
+        opacity: isWarm ? 0.55 : 0.42,
+      })
+    );
+    const x = side * (3.2 + (i % 3) * 1.15);
+    const y = 0.45 + ((i * 7) % 10) * 0.34;
+    const zBase = -14 + (i * 2.1);
+    bar.position.set(x, y, zBase);
+    railGroup.add(bar);
+    commuteRibbons.push({ mesh: bar, zBase, speed: 6.5 + (i % 3) * 2.2 });
+  }
+  scene.add(railGroup);
+}
+
+// 6. 通用高精度工业级 3D 头戴降噪耳机程序化装配体（35+ 精密部件，支持丝滑爆炸拆解与实体细节）
+function buildHeadphoneAssembly() {
+  const root = new THREE.Group();
+  root.position.set(0, 1.30, 0);
+
+  // 6.1 双层人体工学头梁外弓（椭圆光滑截面弧弓）
+  const archPts = [];
+  const archSegs = 44;
+  for (let i = 0; i <= archSegs; i++) {
+    const u = i / archSegs;
+    const ang = lerp(Math.PI * 0.11, Math.PI * 0.89, u);
+    const x = Math.cos(ang) * 0.94;
+    const y = Math.sin(ang) * 0.92 + 0.14;
+    archPts.push(new THREE.Vector3(x, y, 0));
+  }
+  const archCurve = new THREE.CatmullRomCurve3(archPts);
+  const outerArchGeo = new THREE.TubeGeometry(archCurve, 72, 0.072, 24, false);
+  // 压扁成工业头梁流线宽截面
+  outerArchGeo.scale(1, 0.96, 2.35);
+  const outerArch = new THREE.Mesh(outerArchGeo, MATS.titanium);
+  outerArch.castShadow = true;
+  outerArch.receiveShadow = true;
+  root.add(outerArch);
+
+  // 头梁顶缘高光金属装饰细脊（紧贴外弧顶脊，不缩 Y 避免悬空偏移）
+  const ridgePts = archPts.map((v) => new THREE.Vector3(v.x * 1.035, v.y + 0.062, 0));
+  const ridgeGeo = new THREE.TubeGeometry(new THREE.CatmullRomCurve3(ridgePts), 64, 0.0085, 12, false);
+  const ridgeMesh = new THREE.Mesh(ridgeGeo, MATS.chromeAccent);
+  root.add(ridgeMesh);
+
+  // 头梁内侧饱满蛋白皮记忆棉软垫
+  const padPts = [];
+  for (let i = 0; i <= 28; i++) {
+    const u = i / 28;
+    const ang = lerp(Math.PI * 0.24, Math.PI * 0.76, u);
+    padPts.push(new THREE.Vector3(Math.cos(ang) * 0.865, Math.sin(ang) * 0.845 + 0.135, 0));
+  }
+  const padGeo = new THREE.TubeGeometry(new THREE.CatmullRomCurve3(padPts), 48, 0.068, 20, false);
+  padGeo.scale(1, 0.95, 2.08);
+  const headPad = new THREE.Mesh(padGeo, MATS.leather);
+  headPad.castShadow = true;
+  root.add(headPad);
+
+  // 左右耳罩与爆炸拆解句柄
+  const explodeParts = [];
+  const micNodes = [];
+  let usbRing = null;
+  let statusLed = null;
+
+  function buildEarSide(side) {
+    // side = -1 (左) 或 +1 (右)
+    const sideGroup = new THREE.Group();
+    root.add(sideGroup);
+
+    // 伸缩金属滑轨收口套环
+    const collar = new THREE.Mesh(new THREE.CylinderGeometry(0.088, 0.082, 0.15, 28), MATS.anodizedDark);
+    collar.scale.set(1, 1, 1.55);
+    collar.position.set(side * 0.88, 0.42, 0);
+    collar.rotation.z = side * 0.18;
+    collar.castShadow = true;
+    sideGroup.add(collar);
+
+    // 拉丝不锈钢伸缩滑杆
+    const slider = new THREE.Mesh(new THREE.CylinderGeometry(0.044, 0.044, 0.44, 24), MATS.chromeAccent);
+    slider.scale.set(0.82, 1, 1.45);
+    slider.position.set(side * 0.91, 0.18, 0);
+    slider.rotation.z = side * 0.08;
+    slider.castShadow = true;
+    sideGroup.add(slider);
+
+    // 精密阻尼圆柱转轴
+    const hinge = new THREE.Mesh(new THREE.CylinderGeometry(0.072, 0.072, 0.14, 28), MATS.titanium);
+    hinge.position.set(side * 0.92, -0.04, 0);
+    hinge.castShadow = true;
+    sideGroup.add(hinge);
+    const hingeCap = new THREE.Mesh(new THREE.TorusGeometry(0.072, 0.008, 12, 32), MATS.chromeAccent);
+    hingeCap.rotation.x = Math.PI / 2;
+    hingeCap.position.set(side * 0.92, -0.11, 0);
+    sideGroup.add(hingeCap);
+
+    // 流线型 Y 形金属支架叉臂（精准抱住耳罩前后轴点）
+    for (const zDir of [-1, 1]) {
+      const armCurve = new THREE.CatmullRomCurve3([
+        new THREE.Vector3(side * 0.92, -0.06, 0),
+        new THREE.Vector3(side * 0.98, -0.22, zDir * 0.24),
+        new THREE.Vector3(side * 0.99, -0.44, zDir * 0.42),
+        new THREE.Vector3(side * 0.88, -0.52, zDir * 0.44),
+      ]);
+      const armMesh = new THREE.Mesh(new THREE.TubeGeometry(armCurve, 28, 0.028, 16, false), MATS.titanium);
+      armMesh.castShadow = true;
+      sideGroup.add(armMesh);
+      const pivotCap = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.045, 0.03, 20), MATS.chromeAccent);
+      pivotCap.rotation.x = Math.PI / 2;
+      pivotCap.position.set(side * 0.88, -0.52, zDir * 0.455);
+      sideGroup.add(pivotCap);
+    }
+
+    // 耳罩总成中心（微微向内倾斜 10° 贴合真实头型）
+    const cupRoot = new THREE.Group();
+    cupRoot.position.set(side * 0.77, -0.52, 0);
+    cupRoot.rotation.z = -side * 0.15;
+    sideGroup.add(cupRoot);
+
+    // A. 慢回弹蛋白皮耳垫（固定内层，explode=0 不移出太多）
+    const cushionGroup = new THREE.Group();
+    const cushionGeo = new THREE.TorusGeometry(0.39, 0.138, 36, 72);
+    cushionGeo.scale(1.0, 1.24, 0.96);
+    const cushion = new THREE.Mesh(cushionGeo, MATS.leather);
+    cushion.rotation.y = Math.PI / 2;
+    cushion.position.x = -side * 0.11;
+    cushion.castShadow = true;
+    cushion.receiveShadow = true;
+    cushionGroup.add(cushion);
+
+    // 耳垫内腔声学防尘织物
+    const innerCloth = new THREE.Mesh(new THREE.CylinderGeometry(0.36, 0.36, 0.025, 48), MATS.mattePolymer);
+    innerCloth.scale.set(1.0, 1.0, 1.22);
+    innerCloth.rotation.z = Math.PI / 2;
+    innerCloth.position.x = -side * 0.06;
+    cushionGroup.add(innerCloth);
+    cupRoot.add(cushionGroup);
+
+    // B. 内部 40mm 镀钛动圈发声单元（爆炸层 1）
+    const driverGroup = new THREE.Group();
+    const driverFrame = new THREE.Mesh(new THREE.CylinderGeometry(0.35, 0.37, 0.06, 48), MATS.anodizedDark);
+    driverFrame.rotation.z = Math.PI / 2;
+    driverGroup.add(driverFrame);
+    const domePts = [
+      new THREE.Vector2(0.34, 0.0),
+      new THREE.Vector2(0.31, 0.02),
+      new THREE.Vector2(0.24, 0.055),
+      new THREE.Vector2(0.16, 0.045),
+      new THREE.Vector2(0.09, 0.072),
+      new THREE.Vector2(0.0, 0.08),
+    ];
+    const domeGeo = new THREE.LatheGeometry(domePts, 48);
+    const dome = new THREE.Mesh(domeGeo, MATS.driverCone);
+    dome.rotation.z = -side * Math.PI / 2;
+    dome.position.x = side * 0.02;
+    driverGroup.add(dome);
+    const coil = new THREE.Mesh(new THREE.TorusGeometry(0.165, 0.024, 16, 48), MATS.copperCoil);
+    coil.rotation.y = Math.PI / 2;
+    coil.position.x = side * 0.055;
+    driverGroup.add(coil);
+    cupRoot.add(driverGroup);
+    explodeParts.push({ obj: driverGroup, axisX: side * 0.42 });
+
+    // C. 内部主控 PCB + 4 麦降噪阵列 + 骨传导核心 + 电池模组（爆炸层 2）
+    const techGroup = new THREE.Group();
+    const pcb = new THREE.Mesh(new THREE.CylinderGeometry(0.30, 0.30, 0.022, 40), MATS.pcbBoard);
+    pcb.rotation.z = Math.PI / 2;
+    pcb.position.x = side * 0.06;
+    techGroup.add(pcb);
+
+    // 弧形锂电池模组
+    const battery = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.28, 0.18), MATS.batteryCell);
+    battery.position.set(side * 0.09, -0.05, 0.08);
+    techGroup.add(battery);
+
+    // 骨传导拾音核心（温暖琥珀金芯片）
+    const boneCore = new THREE.Mesh(new THREE.BoxGeometry(0.055, 0.12, 0.12), MATS.emissiveGold);
+    boneCore.position.set(side * 0.095, 0.09, -0.07);
+    techGroup.add(boneCore);
+
+    // 4 颗高精度降噪麦克风节点（每侧 2 颗主麦 + 辅助麦）
+    const micOffsets = [[0.22, 0.14], [0.22, -0.14], [-0.20, 0.12], [-0.20, -0.12]];
+    for (const [my, mz] of micOffsets) {
+      const mPod = new THREE.Mesh(new THREE.CylinderGeometry(0.034, 0.034, 0.04, 20), MATS.chromeAccent);
+      mPod.rotation.z = Math.PI / 2;
+      mPod.position.set(side * 0.10, my, mz);
+      techGroup.add(mPod);
+      const mDot = new THREE.Mesh(new THREE.SphereGeometry(0.018, 16, 16), MATS.emissiveCyan);
+      mDot.position.set(side * 0.125, my, mz);
+      techGroup.add(mDot);
+      micNodes.push(mDot);
+    }
+    cupRoot.add(techGroup);
+    explodeParts.push({ obj: techGroup, axisX: side * 0.88 });
+
+    // D. 流线型车削金属外耳罩壳体 + CNC 倒角亮环 + 微孔声学网格（爆炸层 3，严丝合缝包裹耳罩，点序自下而上保证法线朝外）
+    const shellGroup = new THREE.Group();
+    const shellProfile = [
+      new THREE.Vector2(0.44, -0.04),
+      new THREE.Vector2(0.475, -0.02),
+      new THREE.Vector2(0.468, 0.08),
+      new THREE.Vector2(0.415, 0.165),
+      new THREE.Vector2(0.305, 0.228),
+      new THREE.Vector2(0.165, 0.252),
+      new THREE.Vector2(0.0, 0.258),
+    ];
+    const shellGeo = new THREE.LatheGeometry(shellProfile, 64);
+    // LatheGeometry 沿 +Y 生长；绕 Z 轴旋转 -side*PI/2 后，局部 X 变为世界 Y（耳罩纵向），局部 Z 保持世界 Z（耳罩前后）
+    shellGeo.scale(1.24, 1.0, 1.02);
+    const shellMesh = new THREE.Mesh(shellGeo, MATS.anodizedDark);
+    shellMesh.rotation.z = -side * Math.PI / 2;
+    shellMesh.position.x = side * 0.01;
+    shellMesh.castShadow = true;
+    shellMesh.receiveShadow = true;
+    shellGroup.add(shellMesh);
+
+    // CNC 精车银钛倒角环（镜头扫过时拉出极锐利高光）
+    const trimRingGeo = new THREE.TorusGeometry(0.455, 0.016, 20, 72);
+    trimRingGeo.scale(1.0, 1.24, 1.0);
+    const trimRing = new THREE.Mesh(trimRingGeo, MATS.chromeAccent);
+    trimRing.rotation.y = Math.PI / 2;
+    trimRing.position.x = side * 0.045;
+    shellGroup.add(trimRing);
+
+    // 外耳罩中央金属微孔声学面板（与椭圆耳罩匹配：绕 Z 转 90° 后，局部 X 对应世界 Y 纵向）
+    const facePlateGeo = new THREE.CylinderGeometry(0.25, 0.27, 0.024, 56);
+    facePlateGeo.scale(1.22, 1.0, 1.0);
+    const facePlate = new THREE.Mesh(facePlateGeo, MATS.acousticMesh);
+    facePlate.rotation.z = Math.PI / 2;
+    facePlate.position.x = side * 0.248;
+    shellGroup.add(facePlate);
+
+    // 外耳罩中央微亮装饰环
+    const innerTrimGeo = new THREE.TorusGeometry(0.265, 0.010, 16, 64);
+    innerTrimGeo.scale(1.0, 1.22, 1.0);
+    const innerTrim = new THREE.Mesh(innerTrimGeo, MATS.champagneMetal);
+    innerTrim.rotation.y = Math.PI / 2;
+    innerTrim.position.x = side * 0.252;
+    shellGroup.add(innerTrim);
+
+    // 实体交互细节件：右侧 USB-C 快充口 + 降噪实体键 + 滚花旋钮 + 呼吸 LED
+    if (side === 1) {
+      const usbRim = new THREE.Mesh(new THREE.TorusGeometry(0.052, 0.012, 14, 32), MATS.chromeAccent);
+      usbRim.scale.set(1.65, 0.72, 1.0);
+      usbRim.rotation.x = Math.PI / 2;
+      usbRim.position.set(0.09, -0.545, 0.04);
+      shellGroup.add(usbRim);
+
+      const usbGlow = new THREE.Mesh(
+        new THREE.TorusGeometry(0.068, 0.008, 12, 32),
+        new THREE.MeshBasicMaterial({ color: 0x4CE2FF, transparent: true, opacity: 0.0 })
+      );
+      usbGlow.scale.set(1.65, 0.75, 1.0);
+      usbGlow.rotation.x = Math.PI / 2;
+      usbGlow.position.set(0.09, -0.555, 0.04);
+      shellGroup.add(usbGlow);
+      usbRing = usbGlow;
+
+      // 滚花音量旋钮
+      const dial = new THREE.Mesh(new THREE.CylinderGeometry(0.052, 0.052, 0.045, 28), MATS.champagneMetal);
+      dial.position.set(0.14, -0.35, -0.36);
+      dial.rotation.x = 0.65;
+      shellGroup.add(dial);
+
+      // 呼吸状态指示 LED
+      const led = new THREE.Mesh(new THREE.SphereGeometry(0.014, 16, 16), MATS.emissiveCyan);
+      led.position.set(0.12, -0.46, 0.22);
+      shellGroup.add(led);
+      statusLed = led;
+    } else {
+      // 左侧降噪实体拨键
+      const ancBtn = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.11, 0.045), MATS.chromeAccent);
+      ancBtn.position.set(-0.14, -0.36, -0.34);
+      shellGroup.add(ancBtn);
+    }
+
+    cupRoot.add(shellGroup);
+    explodeParts.push({ obj: shellGroup, axisX: side * 1.42 });
+  }
+
+  buildEarSide(-1);
+  buildEarSide(1);
+
+  return { root, explodeParts, micNodes, usbRing, statusLed };
+}
+
+let assemblyRig = null;
+if (SPEC.assembly === 'headphone' || SPEC.assembly === 'over_ear_headphone') {
+  assemblyRig = buildHeadphoneAssembly();
+  scene.add(assemblyRig.root);
+}
+
+// 7. 自由 primitives（支持通用 PBR 材质，100% 兼容原有 stageSpec）
+const customMeshes = [];
+function buildPrimitiveMaterial(p) {
+  if (p.wireframe) {
+    return new THREE.MeshBasicMaterial({
+      color: p.color || '#7FD0FF',
+      wireframe: true,
+      transparent: true,
+      opacity: clamp(p.opacity, 0.12, 0.9),
+    });
+  }
+  const map = {
+    brushed_metal: MATS.titanium,
+    anodized_dark: MATS.anodizedDark,
+    matte_polymer: MATS.mattePolymer,
+    leather_cushion: MATS.leather,
+    acoustic_mesh: MATS.acousticMesh,
+    copper: MATS.copperCoil,
+    emissive_accent: MATS.emissiveCyan,
+  };
+  if (map[p.material]) return map[p.material].clone();
+  if (p.material === 'glass') {
+    return new THREE.MeshPhysicalMaterial({
+      color: p.color || 0x8EDBFF, metalness: 0.1, roughness: 0.08,
+      transparent: true, opacity: Math.min(0.45, p.opacity), clearcoat: 1.0,
+    });
+  }
+  if (p.material === 'accent') {
+    return new THREE.MeshStandardMaterial({
+      color: p.color || 0x4ED4FF, emissive: p.color || 0x2090D8, emissiveIntensity: 0.45,
+      metalness: 0.45, roughness: 0.25, transparent: p.opacity < 1, opacity: p.opacity,
+    });
+  }
+  return new THREE.MeshPhysicalMaterial({
+    color: p.color || (p.material === 'clay' ? 0xD8CFC4 : 0xE6ECF4),
+    metalness: 0.18, roughness: 0.42, clearcoat: 0.15,
+    transparent: p.opacity < 1, opacity: p.opacity,
+  });
+}
+
+for (const p of SPEC.primitives) {
+  let geo;
+  if (p.shape === 'sphere') geo = new THREE.SphereGeometry(0.5, 40, 32);
+  else if (p.shape === 'cylinder') geo = new THREE.CylinderGeometry(0.5, 0.5, 1, 40);
+  else if (p.shape === 'capsule') geo = new THREE.CapsuleGeometry(0.35, 0.5, 16, 32);
+  else if (p.shape === 'torus') geo = new THREE.TorusGeometry(0.45, 0.16, 24, 56);
+  else if (p.shape === 'ring') geo = new THREE.TorusGeometry(0.5, 0.04, 16, 56);
+  else if (p.shape === 'disc') geo = new THREE.CylinderGeometry(0.5, 0.5, 0.04, 48);
+  else if (p.shape === 'cone') geo = new THREE.ConeGeometry(0.5, 1, 40);
+  else geo = new THREE.BoxGeometry(1, 1, 1);
+
+  const mesh = new THREE.Mesh(geo, buildPrimitiveMaterial(p));
+  mesh.position.set(p.position[0], p.position[1], p.position[2]);
+  mesh.scale.set(p.scale[0], p.scale[1], p.scale[2]);
+  mesh.rotation.set(deg2rad(p.rotation[0]), deg2rad(p.rotation[1]), deg2rad(p.rotation[2]));
+  mesh.castShadow = !p.wireframe;
+  mesh.receiveShadow = !p.wireframe;
+  scene.add(mesh);
+  customMeshes.push({ mesh, spec: p });
+}
+
+// 8. 3D 物理动态特效层（降噪声场、4 麦拾音光束、力学均衡光带、快充能量流、通用声波环）
+const fxGroup = new THREE.Group();
+scene.add(fxGroup);
+
+// 8.1 物理声场与降噪屏障（fx === 'anc_field'）
+const ancNoiseParticles = [];
+let ancShieldLeft = null;
+let ancShieldRight = null;
+const voiceRings = [];
+if (SPEC.fx === 'anc_field') {
+  let seed = 9001;
+  const rand = () => { seed = (seed * 16807) % 2147483647; return (seed - 1) / 2147483646; };
+  // 外围精致高频噪波微粒（细小通透，绝不挡住耳机主体）
+  const pGeo = new THREE.SphereGeometry(0.012, 8, 8);
+  for (let i = 0; i < 160; i++) {
+    const theta = rand() * Math.PI * 2;
+    const phi = Math.acos(2 * rand() - 1);
+    const radius = 1.95 + rand() * 2.2;
+    const mat = new THREE.MeshBasicMaterial({
+      color: i % 3 === 0 ? 0xFF8A5C : 0x5CCEFF,
+      transparent: true, opacity: 0.62,
+    });
+    const m = new THREE.Mesh(pGeo, mat);
+    fxGroup.add(m);
+    ancNoiseParticles.push({ mesh: m, theta, phi, radius, phase: rand() * 6.28, speed: 0.7 + rand() * 1.4 });
+  }
+  // 双耳罩外侧声学降噪保护屏障
+  const shieldMat = new THREE.MeshPhysicalMaterial({
+    color: 0x45D4FF, emissive: 0x1680B8, emissiveIntensity: 0.6,
+    transparent: true, opacity: 0.0, roughness: 0.1, metalness: 0.1,
+    side: THREE.DoubleSide,
+  });
+  ancShieldLeft = new THREE.Mesh(new THREE.SphereGeometry(0.86, 40, 32), shieldMat.clone());
+  ancShieldLeft.position.set(-0.92, 0.80, 0);
+  ancShieldRight = new THREE.Mesh(new THREE.SphereGeometry(0.86, 40, 32), shieldMat.clone());
+  ancShieldRight.position.set(0.92, 0.80, 0);
+  fxGroup.add(ancShieldLeft, ancShieldRight);
+
+  // 内侧纯净报站人声暖金细波环
+  for (let r = 0; r < 5; r++) {
+    const ring = new THREE.Mesh(
+      new THREE.TorusGeometry(0.32 + r * 0.14, 0.008, 12, 64),
+      new THREE.MeshBasicMaterial({ color: r % 2 === 0 ? 0x62E2FF : 0xFFD488, transparent: true, opacity: 0.0 })
+    );
+    ring.position.set(0, 0.85, 0);
+    ring.rotation.x = Math.PI / 2;
+    fxGroup.add(ring);
+    voiceRings.push({ mesh: ring, idx: r });
+  }
+}
+
+// 8.2 多麦 + 骨传导拾音光束（fx === 'mic_beam'）
+const micBeams = [];
+if (SPEC.fx === 'mic_beam') {
+  for (let i = 0; i < 6; i++) {
+    const side = i < 3 ? -1 : 1;
+    const k = i % 3;
+    const beam = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.007, 0.022, 1.35, 16, 1, true),
+      new THREE.MeshBasicMaterial({
+        color: k === 1 ? 0xFFD07A : 0x4CE0FF,
+        transparent: true, opacity: 0.45, side: THREE.DoubleSide,
+      })
+    );
+    beam.rotation.z = Math.PI / 2;
+    beam.position.set(side * 1.48, 0.78 + (k - 1) * 0.20, (k - 1) * 0.14);
+    fxGroup.add(beam);
+    micBeams.push({ mesh: beam, idx: i });
+  }
+}
+
+// 8.3 轻量化人体工学头梁均衡受力弧带（fx === 'ergo_stress'）
+const stressArcs = [];
+if (SPEC.fx === 'ergo_stress') {
+  for (let layer = 0; layer < 3; layer++) {
+    const pts = [];
+    for (let i = 0; i <= 36; i++) {
+      const ang = lerp(Math.PI * 0.16, Math.PI * 0.84, i / 36);
+      const r = 0.88 + layer * 0.06;
+      pts.push(new THREE.Vector3(Math.cos(ang) * r, Math.sin(ang) * r + 1.44, (layer - 1) * 0.07));
+    }
+    const arc = new THREE.Mesh(
+      new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts), 48, 0.011, 12, false),
+      new THREE.MeshBasicMaterial({
+        color: layer === 1 ? 0x62E6FF : 0xFFE09E,
+        transparent: true, opacity: 0.65,
+      })
+    );
+    fxGroup.add(arc);
+    stressArcs.push({ mesh: arc, layer });
+  }
+}
+
+// 8.4 USB-C 快充能量粒子流（fx === 'fast_charge'）
+const chargeParticles = [];
+if (SPEC.fx === 'fast_charge') {
+  const geo = new THREE.SphereGeometry(0.022, 10, 10);
+  for (let i = 0; i < 42; i++) {
+    const m = new THREE.Mesh(
+      geo,
+      new THREE.MeshBasicMaterial({
+        color: i % 3 === 0 ? 0xFFD680 : 0x4BE4FF,
+        transparent: true, opacity: 0.88,
+      })
+    );
+    fxGroup.add(m);
+    chargeParticles.push({ mesh: m, offset: i / 42 });
+  }
+}
+
+// 8.5 通用声波环（spec.waves）
+const genericWaveMeshes = [];
+for (const w of SPEC.waves) {
+  for (let c = 0; c < w.count; c++) {
+    const ring = new THREE.Mesh(
+      new THREE.TorusGeometry(0.4, 0.01, 12, 64),
+      new THREE.MeshBasicMaterial({ color: w.color || '#4FD1FF', transparent: true, opacity: 0.0 })
+    );
+    ring.rotation.x = Math.PI / 2;
+    ring.position.set(w.origin[0], w.origin[1], w.origin[2]);
+    fxGroup.add(ring);
+    genericWaveMeshes.push({ mesh: ring, wave: w, idx: c });
+  }
+}
+
+// 9. 空间空气微尘粒子（增强真实电影景深与体积光感）
+const dustCount = 110;
+const dustPositions = new Float32Array(dustCount * 3);
+{
+  let s = 2026;
+  const r = () => { s = (s * 16807) % 2147483647; return (s - 1) / 2147483646; };
+  for (let i = 0; i < dustCount; i++) {
+    dustPositions[i * 3] = (r() - 0.5) * 9.5;
+    dustPositions[i * 3 + 1] = 0.2 + r() * 4.5;
+    dustPositions[i * 3 + 2] = (r() - 0.5) * 9.5;
+  }
+}
+const dustGeo = new THREE.BufferGeometry();
+dustGeo.setAttribute('position', new THREE.BufferAttribute(dustPositions, 3));
+const dustPoints = new THREE.Points(
+  dustGeo,
+  new THREE.PointsMaterial({ color: 0x9CD4FF, size: 0.024, transparent: true, opacity: 0.34 })
+);
+scene.add(dustPoints);
+
+// 10. 相机平滑关键帧插值
+function cameraAt(sec) {
+  const p = DURATION > 0 ? clamp(sec / DURATION, 0, 1) : 0;
+  const cam = {
+    distance: SPEC.camera.distance,
+    height: SPEC.camera.height,
+    orbitDeg: SPEC.camera.orbitDeg + SPEC.camera.autoOrbitDeg * easeInOutCubic(p),
+    fov: SPEC.camera.fov,
+    target: SPEC.camera.target.slice(),
+  };
+  const kfs = SPEC.camera.keyframes;
+  if (kfs.length >= 2) {
+    let prev = kfs[0];
+    let next = kfs[kfs.length - 1];
+    for (let i = 0; i < kfs.length - 1; i++) {
+      if (sec >= kfs[i].t && sec <= kfs[i + 1].t) {
+        prev = kfs[i]; next = kfs[i + 1]; break;
+      }
+    }
+    const span = Math.max(0.0001, next.t - prev.t);
+    const k = easeInOutCubic(clamp((sec - prev.t) / span, 0, 1));
+    cam.distance = lerp(prev.distance, next.distance, k);
+    cam.height = lerp(prev.height, next.height, k);
+    cam.orbitDeg = lerp(prev.orbitDeg, next.orbitDeg, k);
+    cam.fov = lerp(prev.fov || SPEC.camera.fov, next.fov || SPEC.camera.fov, k);
+    cam.target = [
+      lerp(prev.target[0], next.target[0], k),
+      lerp(prev.target[1], next.target[1], k),
+      lerp(prev.target[2], next.target[2], k),
+    ];
+  } else if (kfs.length === 1) {
+    cam.distance = kfs[0].distance;
+    cam.height = kfs[0].height;
+    cam.orbitDeg = kfs[0].orbitDeg + SPEC.camera.autoOrbitDeg * easeInOutCubic(p);
+    cam.fov = kfs[0].fov || SPEC.camera.fov;
+    cam.target = kfs[0].target.slice();
+  }
+  return cam;
+}
+
+// 11. 确定性逐帧驱动函数
+function renderAt(secInput) {
+  const sec = clamp(Number(secInput) || 0, 0, Math.max(0.1, DURATION));
+  const p = DURATION > 0 ? clamp(sec / DURATION, 0, 1) : 0;
+
+  // 相机更新（当存在左右侧极简标注时，自动把观察中心向文字侧微移，使产品优雅落在黄金三分另一侧不压字）
+  const c = cameraAt(sec);
+  const yaw = deg2rad(c.orbitDeg);
+  const calloutShift = SPEC.callout ? (SPEC.callout.align === 'right' ? 0.34 : -0.34) : 0;
+  const tx = c.target[0] + Math.cos(yaw) * calloutShift;
+  const ty = c.target[1];
+  const tz = c.target[2] - Math.sin(yaw) * calloutShift;
+  camera.fov = c.fov || 34;
+  camera.updateProjectionMatrix();
+  camera.position.set(
+    tx + Math.sin(yaw) * c.distance,
+    c.height,
+    tz + Math.cos(yaw) * c.distance
+  );
+  camera.lookAt(tx, ty, tz);
+
+  // 主灯光缓慢游走，在金属表面拉出流动质感高光
+  keyLight.position.x = 4.2 * Math.cos(p * 0.9) - 1.2 * Math.sin(p * 0.9);
+  keyLight.position.z = 4.6 * Math.cos(p * 0.6) + 1.4;
+
+  // 装配体悬浮呼吸、优雅旋转与丝滑爆炸拆解
+  if (assemblyRig) {
+    assemblyRig.root.position.y = 1.32 + Math.sin(sec * 1.45) * 0.032;
+    assemblyRig.root.rotation.y = deg2rad(SPEC.spinDeg * easeInOutCubic(p));
+    assemblyRig.root.rotation.x = deg2rad(SPEC.tiltDeg);
+    const exp = lerp(SPEC.explode[0], SPEC.explode[1], smoothstep(0.10, 0.72, p));
+    for (const part of assemblyRig.explodeParts) {
+      part.obj.position.x = part.axisX * exp;
+    }
+    if (assemblyRig.statusLed) {
+      assemblyRig.statusLed.material.emissiveIntensity = 1.4 + 1.2 * (0.5 + 0.5 * Math.sin(sec * 4.2));
+    }
+    if (assemblyRig.usbRing) {
+      assemblyRig.usbRing.material.opacity = SPEC.fx === 'fast_charge'
+        ? (0.45 + 0.55 * (0.5 + 0.5 * Math.sin(sec * 6.0)))
+        : 0.0;
+    }
+  }
+
+  // 自由原语旋转
+  for (const item of customMeshes) {
+    if (item.spec.spin) {
+      item.mesh.rotation.y = deg2rad(item.spec.rotation[1]) + sec * item.spec.spin;
+    }
+  }
+
+  // 通勤流光柱沿 Z 轴高速穿梭
+  for (const r of commuteRibbons) {
+    const z = ((r.zBase + sec * r.speed + 16) % 30) - 15;
+    r.mesh.position.z = z;
+  }
+
+  // 降噪声场动画：前半段噪波逼近，中段屏障展开将噪波压低并点亮纯净人声环
+  if (SPEC.fx === 'anc_field') {
+    const suppress = smoothstep(0.22, 0.58, p);
+    for (const np of ancNoiseParticles) {
+      const jitter = (1 - suppress * 0.85) * 0.26 * Math.sin(sec * 7.5 * np.speed + np.phase);
+      const rad = np.radius * (1 - 0.12 * Math.sin(sec * np.speed + np.phase)) + suppress * 0.75;
+      np.mesh.position.set(
+        Math.sin(np.phi) * Math.cos(np.theta + sec * 0.25) * rad,
+        1.15 + Math.cos(np.phi) * rad * 0.58 + jitter,
+        Math.sin(np.phi) * Math.sin(np.theta + sec * 0.25) * rad
+      );
+      np.mesh.material.opacity = lerp(0.78, 0.14, suppress);
+      const s = lerp(1.1, 0.45, suppress);
+      np.mesh.scale.setScalar(s);
+    }
+    if (ancShieldLeft && ancShieldRight) {
+      const shOp = suppress * (0.14 + 0.05 * Math.sin(sec * 4.0));
+      ancShieldLeft.material.opacity = shOp;
+      ancShieldRight.material.opacity = shOp;
+      const shScale = 0.72 + suppress * 0.36;
+      ancShieldLeft.scale.setScalar(shScale);
+      ancShieldRight.scale.setScalar(shScale);
+    }
+    for (const vr of voiceRings) {
+      const rp = ((sec * 0.55 + vr.idx * 0.2) % 1);
+      vr.mesh.scale.setScalar(0.65 + rp * 1.45);
+      vr.mesh.material.opacity = suppress * (1 - rp) * 0.62;
+    }
+  }
+
+  // 4 麦拾音光束脉冲
+  if (SPEC.fx === 'mic_beam') {
+    const showBeam = smoothstep(0.18, 0.45, p);
+    for (const mb of micBeams) {
+      mb.mesh.material.opacity = showBeam * (0.28 + 0.28 * Math.sin(sec * 5.2 + mb.idx));
+      mb.mesh.scale.set(1, 0.85 + 0.25 * Math.sin(sec * 4.0 + mb.idx), 1);
+    }
+  }
+
+  // 头梁均衡受力光弧
+  if (SPEC.fx === 'ergo_stress') {
+    const glow = smoothstep(0.10, 0.35, p);
+    for (const sa of stressArcs) {
+      sa.mesh.material.opacity = glow * (0.40 + 0.32 * Math.sin(sec * 3.8 + sa.layer * 1.2));
+    }
+  }
+
+  // USB-C 快充能量流沿右耳罩上升注入
+  if (SPEC.fx === 'fast_charge') {
+    for (const cp of chargeParticles) {
+      const u = (cp.offset + sec * 0.52) % 1;
+      const angle = u * Math.PI * 2.2;
+      const y = lerp(0.08, 1.35, u);
+      const rx = lerp(0.86, 0.92, u) + Math.cos(angle) * (0.10 + 0.14 * u);
+      const rz = 0.04 + Math.sin(angle) * (0.10 + 0.24 * u);
+      cp.mesh.position.set(rx, y, rz);
+      cp.mesh.material.opacity = Math.sin(u * Math.PI) * 0.92;
+      cp.mesh.scale.setScalar(0.75 + 0.55 * Math.sin(u * Math.PI));
+    }
+  }
+
+  // 通用声波环
+  for (const gw of genericWaveMeshes) {
+    const t = sec - gw.wave.delay - (gw.idx * gw.wave.periodSec / Math.max(1, gw.wave.count));
+    if (t < 0) { gw.mesh.material.opacity = 0; continue; }
+    const wp = (t % gw.wave.periodSec) / gw.wave.periodSec;
+    const scale = 0.35 + wp * (gw.wave.maxRadius / 0.4);
+    gw.mesh.scale.setScalar(scale);
+    gw.mesh.material.opacity = (1 - wp) * 0.55;
+  }
+
+  // 微尘漂浮
+  dustPoints.rotation.y = sec * 0.04;
+  dustPoints.position.y = Math.sin(sec * 0.5) * 0.08;
+
+  // 电影级极简空间标注淡入淡出
+  const hud = document.getElementById('cinHud');
+  if (hud) {
+    const fadeIn = smoothstep(0.06, 0.22, p);
+    const fadeOut = 1 - smoothstep(0.88, 0.99, p);
+    const op = fadeIn * fadeOut;
+    hud.style.opacity = op.toFixed(3);
+    hud.style.transform = 'translateY(' + ((1 - fadeIn) * 18).toFixed(1) + 'px)';
+    const rule = document.getElementById('hudRule');
+    if (rule) rule.style.width = Math.round(130 * fadeIn) + 'px';
+  }
+
+  renderer.render(scene, camera);
+}
+
+window.__zaowuSeek = function (sec) { renderAt(sec); };
+window.__zaowuSetProgress = function (p) { renderAt(clamp(Number(p) || 0, 0, 1) * DURATION); };
+window.__setFrameTime = function (sec) { renderAt(sec); };
+window.addEventListener('zaowu:seek', function (ev) {
+  if (ev && ev.detail) renderAt(ev.detail.sec);
+});
+
+renderAt(0);
+window.__ZAOWU_STAGE_READY = true;
 </script>
 </body>
 </html>`;
 }
 
+
+function inferAssemblyFromContext(text = '') {
+  const s = String(text || '');
+  if (/耳机|头戴|耳罩|降噪|headphone|earcup|over[-\s]?ear/i.test(s)) return 'headphone';
+  return '';
+}
+
+function extractHeadlineMetric(text = '') {
+  const s = String(text || '');
+  const m = /(?<![A-Za-z0-9])(\d+(?:\.\d+)?)\s*(dB|分贝|小时|h|克|g|牛|N|元|分钟|%|麦|麦克风)/i.exec(s);
+  if (m) return `${m[1]} ${m[2]}`;
+  const zhNum = /(五十二分贝|四十五小时|二百三十八克|一千六百九十九|四麦克风|三十八到四十二小时|五分钟)/.exec(s);
+  if (zhNum) {
+    const map = {
+      '五十二分贝': '52 dB',
+      '四十五小时': '45 h',
+      '二百三十八克': '238 g',
+      '一千六百九十九': '1699 元',
+      '四麦克风': '4 MIC',
+      '三十八到四十二小时': '38-42 h',
+      '五分钟': '5 min',
+    };
+    return map[zhNum[1]] || '';
+  }
+  return '';
+}
+
+function buildFallbackStageSpecFromShot(shot = {}, index = 0, total = 6, projectContext = {}) {
+  const txt = `${shot.shotType || ''} ${shot.title || ''} ${shot.visualBrief || ''} ${shot.visualPrompt || ''} ${shot.narration || ''}`;
+  const ctxText = `${projectContext.productName || ''} ${projectContext.projectTitle || ''} ${txt}`;
+  const assembly = inferAssemblyFromContext(ctxText);
+  const existing = shot.stageSpec && typeof shot.stageSpec === 'object' ? shot.stageSpec : {};
+  const dur = Math.max(2, Number(shot.durationSec) || 5);
+
+  let mood = existing.mood || 'studio_dark';
+  let fx = existing.fx || 'none';
+  let explode = existing.explode || [0, 0];
+  let eyebrow = 'PRODUCT FILM';
+
+  if (/地铁|通勤|刹车|风噪|低频|降噪|分贝|报站/i.test(txt)) {
+    mood = 'commute_night';
+    fx = 'anc_field';
+    eyebrow = 'ACOUSTIC ANC';
+  } else if (/麦|通话|骨传导|会议|人声|拆解|动圈|结构|单元/i.test(txt)) {
+    mood = 'tech_xray';
+    fx = 'mic_beam';
+    explode = [0.0, 0.88];
+    eyebrow = 'INTERNAL ARCHITECTURE';
+  } else if (/克|轻|头梁|耳罩|夹持|佩戴|记忆棉|舒适|重量/i.test(txt)) {
+    mood = 'warm_lifestyle';
+    fx = 'ergo_stress';
+    eyebrow = 'ERGONOMIC DESIGN';
+  } else if (/续航|快充|充电|小时|电量|电池/i.test(txt)) {
+    mood = 'studio_dark';
+    fx = 'fast_charge';
+    eyebrow = 'POWER & FAST CHARGE';
+  } else if (index === total - 1 || /价格|首销|元|详情|页面|立即|决定/i.test(txt)) {
+    mood = 'studio_dark';
+    fx = 'hero_halo';
+    eyebrow = String(projectContext.productName || 'FLAGSHIP EDITION').toUpperCase().slice(0, 28);
+  }
+
+  // 每镜不同电影运镜曲线（远推近、侧环绕、微距仰拍、顶部滑轨、爆炸横移、旗舰拉远），彻底消除重复感
+  const presets = [
+    { keyframes: [{ t: 0, distance: 5.4, height: 1.9, orbitDeg: -38, fov: 36, target: [0, 1.28, 0] }, { t: dur, distance: 3.9, height: 1.55, orbitDeg: -10, fov: 32, target: [0, 1.24, 0] }], spinDeg: 26, align: 'left' },
+    { keyframes: [{ t: 0, distance: 3.6, height: 1.35, orbitDeg: 18, fov: 30, target: [0, 1.08, 0] }, { t: dur, distance: 2.85, height: 1.48, orbitDeg: 48, fov: 28, target: [0, 1.12, 0] }], spinDeg: -18, align: 'right' },
+    { keyframes: [{ t: 0, distance: 4.5, height: 1.15, orbitDeg: -52, fov: 33, target: [0, 1.22, 0] }, { t: dur, distance: 3.55, height: 1.65, orbitDeg: -16, fov: 31, target: [0, 1.26, 0] }], spinDeg: 22, align: 'left' },
+    { keyframes: [{ t: 0, distance: 4.7, height: 1.58, orbitDeg: 20, fov: 32, target: [0, 1.08, 0] }, { t: dur, distance: 4.1, height: 1.42, orbitDeg: 52, fov: 31, target: [0, 1.06, 0] }], spinDeg: -14, align: 'right' },
+    { keyframes: [{ t: 0, distance: 3.4, height: 2.45, orbitDeg: -26, fov: 30, target: [0, 1.55, 0] }, { t: dur, distance: 3.1, height: 2.05, orbitDeg: 16, fov: 29, target: [0, 1.40, 0] }], spinDeg: 20, align: 'left' },
+    { keyframes: [{ t: 0, distance: 3.3, height: 0.95, orbitDeg: 55, fov: 30, target: [0.35, 0.96, 0] }, { t: dur, distance: 3.85, height: 1.38, orbitDeg: 14, fov: 32, target: [0, 1.22, 0] }], spinDeg: -20, align: 'right' },
+    { keyframes: [{ t: 0, distance: 3.7, height: 1.42, orbitDeg: -22, fov: 32, target: [0, 1.28, 0] }, { t: dur, distance: 4.45, height: 1.58, orbitDeg: 18, fov: 34, target: [0, 1.26, 0] }], spinDeg: 34, align: 'right' },
+  ];
+  const camPreset = presets[index % presets.length];
+  const metric = extractHeadlineMetric(txt);
+  const cleanTitle = String(shot.shotType && !/^[a-z0-9_-]+$/i.test(shot.shotType) ? shot.shotType : (shot.narration || '').split(/[，。！？；]/)[0] || '').slice(0, 18);
+  const cleanDetail = String(shot.narration || '').slice(0, 38);
+
+  return {
+    ...existing,
+    assembly: existing.assembly || assembly,
+    mood,
+    fx,
+    explode: Array.isArray(existing.explode) ? existing.explode : explode,
+    spinDeg: existing.spinDeg !== undefined ? existing.spinDeg : camPreset.spinDeg,
+    camera: (existing.camera && Array.isArray(existing.camera.keyframes) && existing.camera.keyframes.length >= 2)
+      ? existing.camera
+      : { distance: camPreset.keyframes[0].distance, height: camPreset.keyframes[0].height, orbitDeg: camPreset.keyframes[0].orbitDeg, fov: 32, target: [0, 1.26, 0], keyframes: camPreset.keyframes },
+    callout: existing.callout || (metric || cleanTitle ? { eyebrow, metric, title: cleanTitle, detail: cleanDetail, align: camPreset.align } : null),
+  };
+}
+
 module.exports = {
   normalizeStageSpec,
-  normalizePrimitive,
   buildStageSceneHtml,
+  buildFallbackStageSpecFromShot,
 };

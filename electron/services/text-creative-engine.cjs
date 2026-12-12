@@ -278,6 +278,7 @@ function deriveDynamicMetrics({ metrics, sellingPoints, allShots, width, height,
     return metrics.slice(0, 3).map((m, idx) => ({
       label: String(m?.label || `核心指标 ${idx + 1}`),
       end: Number.isFinite(Number(m?.end)) ? Number(m.end) : 100,
+      decimals: Number.isInteger(m?.decimals) ? m.decimals : (String(m?.end || '').includes('.') ? 1 : 0),
       suffix: String(m?.suffix || ''),
     }));
   }
@@ -286,27 +287,33 @@ function deriveDynamicMetrics({ metrics, sellingPoints, allShots, width, height,
     ...(Array.isArray(allShots) ? allShots.map((s) => `${s?.narration || ''} ${s?.subtitle || ''}`) : []),
   ].join(' ');
   const extracted = [];
-  const numRe = /(\d+(?:\.\d+)?)\s*(%|倍|小时|分钟|秒|天|次|元|万|千|项|大|步|P)/g;
+  const seen = new Set();
+  const numRe = /(?<![A-Za-z0-9])(\d+(?:\.\d+)?)\s*(%|倍|小时|分钟|秒|天|次|元|万|千|项|克|分贝|牛|毫米|毫安|瓦|米|(?:dB|Hz|mm|mAh|kg|g)(?![A-Za-z]))/g;
   let m;
   while ((m = numRe.exec(poolText)) !== null && extracted.length < 3) {
-    const val = Math.round(Number(m[1]));
-    if (!Number.isFinite(val)) continue;
+    const rawNum = Number(m[1]);
+    if (!Number.isFinite(rawNum) || rawNum <= 0) continue;
+    const decimals = m[1].includes('.') ? Math.min(1, m[1].split('.')[1].length) : 0;
+    const val = decimals > 0 ? Number(rawNum.toFixed(decimals)) : Math.round(rawNum);
     const suf = m[2];
-    const start = Math.max(0, m.index - 8);
-    const prefix = poolText.slice(start, m.index).replace(/^[^\u4e00-\u9fa5a-zA-Z0-9]+/, '').trim();
-    extracted.push({
-      label: prefix.slice(-8) || `关键亮点 ${extracted.length + 1}`,
-      end: val,
-      suffix: suf,
-    });
+    const dedupeKey = `${val}${suf}`;
+    if (seen.has(dedupeKey)) continue;
+    seen.add(dedupeKey);
+    const before = poolText.slice(Math.max(0, m.index - 18), m.index);
+    const tailSeg = before.split(/[，。！？；：、\n|｜]/).pop() || '';
+    const cleanedLabel = tailSeg.replace(/(?:标称|约|达|最高|可达|仅|仅需|不到|超过|低至|高达|左右|听|快充)$/g, '').trim();
+    const label = cleanedLabel.length >= 2 && cleanedLabel.length <= 10
+      ? cleanedLabel
+      : (cleanedLabel.length > 10 ? cleanedLabel.slice(-8) : `关键表现 ${extracted.length + 1}`);
+    extracted.push({ label, end: val, decimals, suffix: suf });
   }
   while (extracted.length < 3) {
     if (extracted.length === 0) {
-      extracted.push({ label: '成片清晰度', end: Math.min(width, height) || 1080, suffix: 'P' });
+      extracted.push({ label: '成片清晰度', end: Math.min(width, height) || 1080, decimals: 0, suffix: 'P' });
     } else if (extracted.length === 1) {
-      extracted.push({ label: '分镜节奏段数', end: Math.max(1, Number(totalShots) || 1), suffix: ' 镜' });
+      extracted.push({ label: '分镜节奏段数', end: Math.max(1, Number(totalShots) || 1), decimals: 0, suffix: ' 镜' });
     } else {
-      extracted.push({ label: '核心看点覆盖', end: 100, suffix: '%' });
+      extracted.push({ label: '核心看点覆盖', end: 100, decimals: 0, suffix: '%' });
     }
   }
   return extracted.slice(0, 3);
@@ -333,6 +340,7 @@ function buildHighImpactPromoSceneHtml({
   realScreenDataUrl = '',
   width = 1920,
   height = 1080,
+  showSubtitle = true,
 }) {
   const pal = parseStylePalette(chosenStyle, true);
   const sceneKind = classifyPromoSceneKind(shot, shotIndex, totalShots);
@@ -364,6 +372,8 @@ function buildHighImpactPromoSceneHtml({
     badge: idx < shotIndex ? 'DONE' : (idx === shotIndex ? 'LIVE' : 'NEXT'),
   }));
 
+  const isCodeSubject = (Array.isArray(codeLines) && codeLines.length > 0)
+    || /开源|代码|源码|github|cli|api|json|sdk|脚本|插件|框架|工作流/i.test(`${resolvedTitle} ${shot.shotType || ''} ${visualPrompt}`);
   const dynamicInfoLines = Array.isArray(codeLines) && codeLines.length > 0
     ? codeLines.slice(0, 7).map((l) => String(l))
     : [
@@ -373,8 +383,13 @@ function buildHighImpactPromoSceneHtml({
         `"headline": "${headline}",`,
         `"highlights": ${JSON.stringify(highlights.slice(0, 3))},`,
         `"style": "${typeof chosenStyle === 'string' ? (chosenStyle || '默认风格') : (chosenStyle?.name || '默认风格')}",`,
-        `"cta": "${resolvedCta}"`,
+        `"cta": "${resolvedCta}"`
       ];
+  const briefPoints = String(visualPrompt || fullNarration || resolvedTitle)
+    .split(/[。！？；;\n]+/)
+    .map((s) => s.trim())
+    .filter((s) => s.length >= 4)
+    .slice(0, 3);
 
   return `<!doctype html>
 <html lang="zh-CN">
@@ -418,7 +433,7 @@ function buildHighImpactPromoSceneHtml({
   }
   .stage-wrap {
     position: relative; z-index: 10; width: 100%; height: 100%;
-    padding: ${isVertical ? '120px 48px 220px' : '106px 76px 170px'};
+    padding: ${isVertical ? '120px 48px 260px' : '100px 76px 245px'};
     display: flex; flex-direction: column; justify-content: center;
   }
   /* 舞台 A: Hook 痛点碎片冲击 */
@@ -438,7 +453,7 @@ function buildHighImpactPromoSceneHtml({
 
   /* 舞台 B: 造物 IDE 实操录屏模拟 + 局部推镜特写 */
   .ide-shell {
-    width: 100%; height: ${isVertical ? '760px' : '690px'}; border-radius: 24px; overflow: hidden;
+    width: 100%; height: ${isVertical ? '720px' : '630px'}; border-radius: 24px; overflow: hidden;
     border: 2px solid ${pal.border}; background: ${pal.dark ? '#0D111A' : '#FFFFFF'};
     box-shadow: 0 38px 100px rgba(0,0,0,0.5); display: flex; flex-direction: column;
     transform-origin: ${activeFocus === 1 ? '22% 45%' : activeFocus === 2 ? '52% 42%' : '76% 48%'};
@@ -494,11 +509,11 @@ function buildHighImpactPromoSceneHtml({
 
   /* 舞台 D: 行动落版 */
   .cta-box {
-    text-align: center; padding: 62px 54px; border-radius: 28px;
+    text-align: center; padding: 44px 52px; border-radius: 28px; max-width: 1460px; margin: 0 auto;
     background: ${pal.cardBg}; border: 2px solid ${pal.accent};
     box-shadow: 0 36px 100px rgba(0,0,0,0.52);
   }
-  .cta-box h1 { font-size: ${isVertical ? 60 : 78}px; font-weight: 900; letter-spacing: -0.02em; }
+  .cta-box h1 { font-size: ${isVertical ? 48 : 58}px; font-weight: 900; letter-spacing: -0.02em; line-height: 1.24; }
   .cta-cmd {
     display: inline-block; margin-top: 34px; padding: 18px 34px; border-radius: 14px;
     background: #05080F; border: 1px solid ${pal.border};
@@ -568,10 +583,9 @@ function buildHighImpactPromoSceneHtml({
             <div class="agent-bubble" id="ab2">${escapeHtml((visualPrompt || highlights[0] || resolvedTitle).slice(0, 88))}</div>
           </div>
           <div class="ide-col" style="border-right:none">
-            <div class="ide-col-title">画面与节奏参数</div>
-            <div class="param-row"><small>输出画幅</small><b>${width}x${height} · ${isVertical ? '9:16' : '16:9'}</b></div>
-            <div class="param-row"><small>镜头进度</small><b>第 ${shotNo} / ${String(totalShots).padStart(2, '0')} 镜</b></div>
-            <div class="param-row"><small>演播推进</small><b id="syncPct">0%</b></div>
+            <div class="ide-col-title">关键表现速览</div>
+            ${metrics.slice(0, 2).map((mt) => `<div class="param-row"><small>${escapeHtml(mt.label)}</small><b>${mt.end}${escapeHtml(mt.suffix)}</b></div>`).join('')}
+            <div class="param-row"><small>焦点推进</small><b id="syncPct">0%</b></div>
           </div>
         </div>
         `}
@@ -580,31 +594,54 @@ function buildHighImpactPromoSceneHtml({
       </div>
     ` : sceneKind === 'code_sync' ? `
       <div class="code-split">
+        ${isCodeSubject ? `
         <div class="code-box" id="codeBox">
           ${dynamicInfoLines.map((line, idx) => `<div class="code-line" id="cl${idx}">${escapeHtml(line)}</div>`).join('')}
         </div>
+        ` : `
+        <div class="hook-hero" id="codeBox" style="padding:34px 38px;display:flex;flex-direction:column;justify-content:space-between;gap:20px;">
+          <div>
+            <span class="hud-pill" style="margin-bottom:18px;font-size:17px;">${escapeHtml(shot.shotType || '核心看点')}</span>
+            <h1 style="font-size:${isVertical ? 42 : 46}px;line-height:1.25;">${escapeHtml(headline)}</h1>
+            <p style="font-size:22px;color:${pal.muted};margin-top:14px;line-height:1.55;">${escapeHtml((briefPoints[0] || fullNarration).slice(0, 72))}</p>
+          </div>
+          <svg viewBox="0 0 640 120" style="width:100%;height:110px;display:block;" aria-hidden="true">
+            <defs>
+              <linearGradient id="barGrad" x1="0" y1="0" x2="1" y2="0">
+                <stop offset="0%" stop-color="${pal.accent}" stop-opacity="0.92"/>
+                <stop offset="100%" stop-color="${pal.secondary}" stop-opacity="0.88"/>
+              </linearGradient>
+            </defs>
+            <rect x="0" y="16" width="640" height="18" rx="9" fill="rgba(255,255,255,0.08)"/>
+            <rect id="vizBar0" x="0" y="16" width="460" height="18" rx="9" fill="url(#barGrad)"/>
+            <rect x="0" y="52" width="640" height="18" rx="9" fill="rgba(255,255,255,0.08)"/>
+            <rect id="vizBar1" x="0" y="52" width="380" height="18" rx="9" fill="${pal.accent}" fill-opacity="0.72"/>
+            <rect x="0" y="88" width="640" height="18" rx="9" fill="rgba(255,255,255,0.08)"/>
+            <rect id="vizBar2" x="0" y="88" width="520" height="18" rx="9" fill="${pal.secondary}" fill-opacity="0.78"/>
+          </svg>
+        </div>
+        `}
         <div class="node-sync-box">
-          ${highlights.slice(0, 3).map((hl, idx) => `<div class="flow-card${idx === 0 ? ' active' : ''}" id="ns${idx + 1}"><b>${escapeHtml(hl.slice(0, 22))}</b><span>0${idx + 1}</span></div>`).join('')}
-          <div class="agent-bubble">${escapeHtml(fullNarration.slice(0, 90) || visualPrompt || resolvedTitle)}</div>
+          ${highlights.slice(0, 3).map((hl, idx) => `<div class="flow-card${idx === 0 ? ' active' : ''}" id="ns${idx + 1}"><b>${escapeHtml(hl.slice(0, 24))}</b><span>0${idx + 1}</span></div>`).join('')}
+          <div class="agent-bubble">${escapeHtml((briefPoints[1] || fullNarration || resolvedTitle).slice(0, 78))}</div>
         </div>
       </div>
       <div class="metrics-row">
-        ${metrics.map((m, idx) => `<div class="metric-card"><div class="metric-num" id="mn${idx}" data-end="${m.end}" data-suf="${escapeHtml(m.suffix)}">0${escapeHtml(m.suffix)}</div><div class="metric-lbl">${escapeHtml(m.label)}</div></div>`).join('')}
+        ${metrics.map((m, idx) => `<div class="metric-card"><div class="metric-num" id="mn${idx}" data-end="${m.end}" data-dec="${m.decimals || 0}" data-suf="${escapeHtml(m.suffix)}">0${escapeHtml(m.suffix)}</div><div class="metric-lbl">${escapeHtml(m.label)}</div></div>`).join('')}
       </div>
     ` : `
       <div class="cta-box" id="ctaBox">
-        <span class="hud-pill" style="margin-bottom:24px">${escapeHtml(resolvedTitle)}</span>
+        <span class="hud-pill" style="margin-bottom:20px">${escapeHtml(resolvedTitle)}</span>
         <h1>${escapeHtml(headline)}</h1>
-        <p style="font-size:28px;color:${pal.muted};margin-top:20px;line-height:1.6">${escapeHtml(fullNarration)}</p>
         <div class="cta-cmd" id="ctaCmd"></div>
       </div>
     `}
   </div>
 
-  <div class="sub-dock">
+  ${showSubtitle ? `<div class="sub-dock">
     <div class="sub-pill" id="subPill">${escapeHtml(shot.subtitle || shot.narration || headline)}</div>
     <div class="sub-meta">${escapeHtml(shot.camera || '动态演播')} · ${escapeHtml(resolvedTitle)}</div>
-  </div>
+  </div>` : ''}
 
 <script>
   var KIND = ${JSON.stringify(sceneKind)};
@@ -669,13 +706,19 @@ function buildHighImpactPromoSceneHtml({
         var ns = document.getElementById('ns' + m);
         if (ns) ns.className = 'flow-card' + (m === nsIdx ? ' active' : '');
       }
+      var barTargets = [510, 390, 560];
+      for (var b = 0; b < 3; b++) {
+        var vb = document.getElementById('vizBar' + b);
+        if (vb) vb.setAttribute('width', String(Math.round(80 + (barTargets[b] - 80) * easeOut(Math.min(1, p * 1.5 + b * 0.1)))));
+      }
       for (var u = 0; u < 3; u++) {
         var el = document.getElementById('mn' + u);
         if (!el) continue;
         var targetVal = Number(el.getAttribute('data-end') || 0);
+        var dec = Number(el.getAttribute('data-dec') || 0);
         var suf = el.getAttribute('data-suf') || '';
-        var val = Math.round(targetVal * easeOut(Math.min(1, p * 1.7)));
-        el.textContent = val + suf;
+        var curVal = targetVal * easeOut(Math.min(1, p * 1.7));
+        el.textContent = (dec > 0 ? curVal.toFixed(dec) : String(Math.round(curVal))) + suf;
       }
     } else {
       var cb = document.getElementById('ctaBox');

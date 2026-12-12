@@ -454,15 +454,31 @@ async function callFishAudioTts({
     apiKey,
     abortSignal: effSignal,
   };
-  const res = await fetchOrThrow(fetchImpl, endpoint, {
-    method: 'POST',
-    headers,
-    body: JSON.stringify(body),
-    signal: createFetchSignal(effSignal),
-  }, meta);
-  if (effSignal?.aborted) throw createAbortError();
-  await ensureHttpOk(res, meta);
-  const buf = assertAudioBuffer(await readAudioBuffer(res), meta);
+  let buf = null;
+  let lastErr = null;
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    if (effSignal?.aborted) throw createAbortError();
+    try {
+      const res = await fetchOrThrow(fetchImpl, endpoint, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(body),
+        signal: createFetchSignal(effSignal, 45000),
+      }, meta);
+      if (effSignal?.aborted) throw createAbortError();
+      await ensureHttpOk(res, meta);
+      buf = assertAudioBuffer(await readAudioBuffer(res), meta);
+      lastErr = null;
+      break;
+    } catch (err) {
+      lastErr = err;
+      if (effSignal?.aborted || err?.aborted || err?.retryable === false || attempt >= 3) {
+        throw err;
+      }
+      await new Promise((r) => setTimeout(r, 1500 * attempt));
+    }
+  }
+  if (lastErr) throw lastErr;
   await ensureParentDir(outMp3Path);
   await fs.promises.writeFile(outMp3Path, buf);
   return outMp3Path;

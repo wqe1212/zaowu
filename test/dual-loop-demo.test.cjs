@@ -244,3 +244,68 @@ test('对话架构师本地规则：命中出片加投流加审批时自动装�
   assert.ok(blueprint.nodes.some((n) => n.dataAction === 'http_post'));
   assert.equal(schema.validateSop(blueprint).ok, true);
 });
+
+test('上游字段共享同一 JSON 引用时不被清空（数据节点 data 与 stats 同源）', () => {
+  const { stripInternalFields } = require('../electron/services/local-text-fallback.cjs');
+  const round1 = { drop_off_curve: { timestamps_sec: [0, 9], retention_pct: [100, 41.2] } };
+  const out = stripInternalFields({ data: round1, stats: round1, _private: 'x' });
+  assert.equal(out._private, undefined);
+  assert.deepEqual(out.stats, out.data);
+  assert.equal(out.stats.drop_off_curve.retention_pct[1], 41.2);
+});
+
+test('动效镜头回退场景不重复内嵌字幕（合成层统一烧录）', () => {
+  const engine = require('../electron/services/text-creative-engine.cjs');
+  const shot = { shotNo: 1, narration: '测试口播', subtitle: '测试字幕' };
+  const base = { shot, shotIndex: 0, totalShots: 1, projectTitle: 'T', width: 1920, height: 1080 };
+  const withSub = engine.buildHighImpactPromoSceneHtml(base);
+  const withoutSub = engine.buildHighImpactPromoSceneHtml({ ...base, showSubtitle: false });
+  assert.match(withSub, /class="sub-dock"/);
+  assert.equal(withoutSub.includes('class="sub-dock"'), false);
+});
+
+test('3D 白模自动取景：未给 target 时按几何体包围盒居中', () => {
+  const spec = stageRenderer.normalizeStageSpec({
+    camera: { distance: 6 },
+    primitives: [
+      { shape: 'disc', position: [0, -1.2, 0], scale: [4.5, 0.02, 4.5] },
+      { shape: 'torus', position: [0, 0.55, 0], scale: [1.15, 1.15, 1.15] },
+    ],
+  });
+  assert.ok(spec.camera.target[1] > 0 && spec.camera.target[1] < 0.5);
+});
+
+test('通用指标提取不误拆型号且非代码主题不输出 JSON 键名', () => {
+  const engine = require('../electron/services/text-creative-engine.cjs');
+  const shots = [
+    { shotNo: 1, shotType: '佩戴参数', narration: '戴上 N1 Pro，238克机身，夹持力标称 4.2牛，续航 45小时。' },
+  ];
+  const html = engine.buildHighImpactPromoSceneHtml({
+    shot: shots[0],
+    shotIndex: 0,
+    totalShots: 2,
+    projectTitle: '新品发布',
+    allShots: shots,
+    width: 1920,
+    height: 1080,
+    showSubtitle: false,
+  });
+  assert.doesNotMatch(html, /"topic":/);
+  assert.doesNotMatch(html, /data-end="1"[^>]*data-suf="P"/);
+  assert.match(html, /238/);
+  assert.match(html, /4\.2/);
+});
+
+test('中英混排字幕不劈开型号且烧录 SRT 无片尾时间轴重叠', () => {
+  const composer = require('../electron/services/ffmpeg-composer.cjs');
+  const wrapped = composer.wrapSubtitleText('地铁刹车声灌进来。戴上 N1 Pro，低频压下，报站还听见。');
+  assert.ok(wrapped.includes('N1 Pro'), '应保留完整 N1 Pro 不跨行拆断');
+  const subs = composer.buildAlignedSubtitles(
+    [{ shotNo: 1, durationSec: 5, narration: '最后一句口播。' }],
+    [{ durationSec: 4.5, text: '最后一句口播。' }],
+    '收尾号召语',
+    5.0,
+  );
+  const srtCues = subs.srtText.split(/\n\n+/).filter((b) => b.includes('-->'));
+  assert.equal(srtCues.length, 1, '烧录 SRT 不应叠加与最后一镜重叠的收尾字幕');
+});

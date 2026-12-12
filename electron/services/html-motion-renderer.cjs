@@ -62,13 +62,13 @@ function normalizeScenes(rawScenes, deps = {}) {
   return list.slice(0, MAX_SCENES).map((item, i) => normalizeScene(item, i, deps)).filter(Boolean);
 }
 
-function encodePngSequenceToMp4({ ffmpegPath, framesDir, outPath, fps = DEFAULT_FPS, crf = 18, timeoutMs = 180000 }) {
+function encodePngSequenceToMp4({ ffmpegPath, framesDir, outPath, fps = DEFAULT_FPS, crf = 18, timeoutMs = 180000, frameExt = 'png' }) {
   return new Promise((resolve, reject) => {
     if (!ffmpegPath) {
       reject(new Error('未配置 FFmpeg，无法编码动效镜头。'));
       return;
     }
-    const pattern = path.join(framesDir, 'frame-%04d.png');
+    const pattern = path.join(framesDir, `frame-%04d.${frameExt || 'png'}`);
     const args = [
       '-y',
       '-framerate', String(Math.max(1, Math.round(fps))),
@@ -104,6 +104,8 @@ async function renderMotionScenes(rawScenes, deps = {}) {
   const width = Math.max(320, Math.round(Number(deps.width) || 1920));
   const height = Math.max(240, Math.round(Number(deps.height) || 1080));
   const fps = Math.max(1, Math.min(30, Number(deps.fps) || DEFAULT_FPS));
+  const imageFormat = String(deps.imageFormat || 'png').toLowerCase() === 'jpeg' ? 'jpeg' : 'png';
+  const frameExt = imageFormat === 'jpeg' ? 'jpg' : 'png';
   const outDir = String(deps.outDir || '').trim();
   if (!outDir) throw new Error('缺少动效输出目录。');
   fs.mkdirSync(outDir, { recursive: true });
@@ -141,6 +143,8 @@ async function renderMotionScenes(rawScenes, deps = {}) {
       durationSec: scene.durationSec,
       fps,
       outDir: framesDir,
+      imageFormat,
+      jpegQuality: deps.jpegQuality,
     });
     const frames = Array.isArray(captured) ? captured : (captured?.files || []);
     if (frames.length < 2) throw new Error(`动效镜头 ${no} 抓帧失败。`);
@@ -150,8 +154,9 @@ async function renderMotionScenes(rawScenes, deps = {}) {
       framesDir,
       outPath: clipPath,
       fps,
+      frameExt,
     });
-    const keyframePath = path.join(outDir, `motion-keyframe-${no}.png`);
+    const keyframePath = path.join(outDir, `motion-keyframe-${no}.${frameExt}`);
     try {
       fs.copyFileSync(frames[Math.min(frames.length - 1, Math.floor(frames.length / 3))], keyframePath);
     } catch {}

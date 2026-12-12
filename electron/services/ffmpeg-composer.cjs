@@ -150,7 +150,9 @@ function formatVttTime(sec) {
 function wrapSubtitleText(text, maxChars = 18) {
   const raw = String(text || '').replace(/\s+/g, ' ').trim();
   if (!raw) return '';
-  const isLatin = /\s/.test(raw) && /[A-Za-z]/.test(raw);
+  const cjkCount = (raw.match(/[\u4e00-\u9fff]/g) || []).length;
+  const latinCount = (raw.match(/[A-Za-z]/g) || []).length;
+  const isLatin = /\s/.test(raw) && latinCount > 0 && (cjkCount === 0 || latinCount > cjkCount * 2);
   const limit = Math.max(8, Number(maxChars) || (isLatin ? 40 : 18));
   if (isLatin) {
     const words = raw.split(' ');
@@ -164,16 +166,29 @@ function wrapSubtitleText(text, maxChars = 18) {
     if (cur) lines.push(cur);
     return lines.join('\n');
   }
-  const closingPunct = /[。，、；：！？）》」』…,.!?;:)\]]/;
+  // 中英混排保护连续型号/英文词组/数字（如 N1 Pro、1699、4.2）不被强行拆断，同时不让标点落到行首
+  const closingPunct = /^[。，、；：！？）》」』…,.!?;:)\]]$/;
+  const tokens = raw.match(/[A-Za-z0-9]+(?:[._-][A-Za-z0-9]+)*(?:\s+[A-Za-z][A-Za-z0-9]*)?|\s+|./g) || [raw];
   const lines = [];
-  let rest = raw;
-  while (rest.length > limit) {
-    let cut = limit;
-    while (cut < rest.length && closingPunct.test(rest[cut])) cut++;
-    lines.push(rest.slice(0, cut).trim());
-    rest = rest.slice(cut).trim();
+  let cur = '';
+  for (const tok of tokens) {
+    if (/^\s+$/.test(tok)) {
+      if (cur && !cur.endsWith(' ')) cur += ' ';
+      continue;
+    }
+    if (closingPunct.test(tok)) {
+      cur += tok;
+      continue;
+    }
+    const candidate = cur + tok;
+    if (!cur || candidate.length <= limit) {
+      cur = candidate;
+    } else {
+      lines.push(cur.trim());
+      cur = tok.trimStart();
+    }
   }
-  if (rest) lines.push(rest);
+  if (cur.trim()) lines.push(cur.trim());
   return lines.join('\n');
 }
 
@@ -210,6 +225,7 @@ function buildAlignedSubtitles(shots, voiceTracks, endingLine = '', totalDuratio
     cursor += dur;
   });
 
+  // srt 严格只按逐镜不重叠时间轴输出供画面硬烧；vtt 在末尾保留收尾号召元数据供回溯/归档
   if (endingLine && String(endingLine).trim()) {
     const lastStart = Math.max(0, cursor - 2.5);
     vtt.push(String(idx));
@@ -537,7 +553,7 @@ async function composeFilm({
         '-map', '0:v',
         '-map', '[aout]',
         ...(shouldBurnSub
-          ? ['-vf', "subtitles=subtitles.zh.srt:force_style='FontName=Microsoft YaHei,FontSize=20,PrimaryColour=&H00FFFFFF,OutlineColour=&H00111111,Outline=1.5,MarginV=28'", '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '18', '-maxrate', '10M', '-bufsize', '20M', '-pix_fmt', 'yuv420p']
+          ? ['-vf', "subtitles=subtitles.zh.srt:force_style='FontName=Microsoft YaHei,FontSize=20,PrimaryColour=&H00FFFFFF,OutlineColour=&H00111111,Outline=1.5,MarginV=64'", '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '18', '-maxrate', '10M', '-bufsize', '20M', '-pix_fmt', 'yuv420p']
           : ['-c:v', 'copy']),
         '-c:a', 'aac', '-b:a', '192k',
         '-shortest',
@@ -553,7 +569,7 @@ async function composeFilm({
           ffmpegPath,
           [
             '-y', '-i', 'merged-raw.mp4',
-            '-vf', "subtitles=subtitles.zh.srt:force_style='FontName=Microsoft YaHei,FontSize=20,PrimaryColour=&H00FFFFFF,OutlineColour=&H00111111,Outline=1.5,MarginV=28'",
+            '-vf', "subtitles=subtitles.zh.srt:force_style='FontName=Microsoft YaHei,FontSize=20,PrimaryColour=&H00FFFFFF,OutlineColour=&H00111111,Outline=1.5,MarginV=64'",
             '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '18', '-maxrate', '10M', '-bufsize', '20M', '-pix_fmt', 'yuv420p',
             '-c:a', 'copy',
             '-movflags', '+faststart',
@@ -572,7 +588,7 @@ async function composeFilm({
       ffmpegPath,
       [
         '-y', '-i', 'merged-raw.mp4',
-        '-vf', "subtitles=subtitles.zh.srt:force_style='FontName=Microsoft YaHei,FontSize=20,PrimaryColour=&H00FFFFFF,OutlineColour=&H00111111,Outline=1.5,MarginV=28'",
+        '-vf', "subtitles=subtitles.zh.srt:force_style='FontName=Microsoft YaHei,FontSize=20,PrimaryColour=&H00FFFFFF,OutlineColour=&H00111111,Outline=1.5,MarginV=64'",
         '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '18', '-maxrate', '10M', '-bufsize', '20M', '-pix_fmt', 'yuv420p',
         '-c:a', 'copy',
         '-movflags', '+faststart',

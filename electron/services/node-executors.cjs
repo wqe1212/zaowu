@@ -18,6 +18,7 @@ const contextIngest = require('./context-ingest.cjs');
 const textCreativeEngine = require('./text-creative-engine.cjs');
 const localHttpClient = require('./local-http-client.cjs');
 const htmlMotionRenderer = require('./html-motion-renderer.cjs');
+const stage3dRenderer = require('./stage3d-renderer.cjs');
 const cliBridge = require('./cli-subscription-bridge.cjs');
 const { normalizeShot, normalizeShotsList } = require('../../shared/shot-normalizer.cjs');
 const {
@@ -547,6 +548,8 @@ async function executeDataNode(node, sop, context, mappedInputs, fetchImpl = glo
         records: items,
         painPoints: tips,
         calibrationNotes: tips,
+        // 通用底座：JSON 资料来源也向文本节点提供可读摘要，避免下游只能拿到一条 JSON 字符串。
+        rawSummary: content.slice(0, 12000),
         praiseWords: [],
       };
     }
@@ -912,16 +915,27 @@ async function runNodeStep({
           title: projectTitle,
           narration: String(context.inputs?.topic || context.inputs?.productName || projectTitle || ''),
           durationSec: Number(node.durationSec) || 4,
-        }]).map((shot, index) => {
+        }]).map((shot, index, arr) => {
           const voice = voiceTracks[index];
           const voiceDur = Number(voice?.durationSec);
           const baseDur = Number(shot?.durationSec) || Number(node.durationSec) || 4;
+          const durationSec = voiceDur > 0 ? Math.min(30, Math.max(baseDur, voiceDur + 0.35)) : baseDur;
+          const rawStage = shot?.stageSpec || shot?.stage || null;
+          const wants3d = Boolean(node.preferStage3d || shot?.visualMode === 'stage3d' || rawStage);
+          const resolvedStage = wants3d
+            ? stage3dRenderer.buildFallbackStageSpecFromShot(
+                { ...shot, durationSec, stageSpec: rawStage },
+                index,
+                Math.max(1, arr.length),
+                { productName: context.inputs?.productName || '', projectTitle },
+              )
+            : null;
           return {
             shotNo: shot?.shotNo !== undefined ? shot.shotNo : index + 1,
             title: shot?.title || shot?.shotType || `镜头 ${index + 1}`,
-            html: shot?.html || shot?.htmlScene || '',
-            stageSpec: shot?.stageSpec || shot?.stage || null,
-            durationSec: voiceDur > 0 ? Math.min(30, Math.max(baseDur, voiceDur + 0.35)) : baseDur,
+            html: wants3d ? '' : (shot?.html || shot?.htmlScene || ''),
+            stageSpec: resolvedStage,
+            durationSec,
             narration: shot?.narration || shot?.vo || '',
           };
         });
@@ -931,6 +945,8 @@ async function runNodeStep({
       width,
       height,
       fps: Math.max(1, Math.min(30, Number(node.sceneFps) || 24)),
+      imageFormat: 'jpeg',
+      jpegQuality: 90,
       ffmpegPath: ffmpegInfo.ffmpegPath,
       captureAnimationFrames,
       onProgress: (prog) => emitProgress(prog?.current || 1, prog?.total || 1, prog?.label || '正在渲染动效镜头', 'motion'),
@@ -944,6 +960,7 @@ async function runNodeStep({
         realScreenDataUrl: '',
         width,
         height,
+        showSubtitle: false,
       }),
     });
     const videoClips = rendered.clips;
@@ -1794,6 +1811,7 @@ async function runNodeStep({
           realScreenDataUrl,
           width,
           height,
+          showSubtitle: false,
         });
         const motionClipPath = path.join(projectOutDir, `_motion-clip-${no}.mp4`);
         const keyframePath = path.join(framesDir, `frame-${no}.png`);
@@ -1935,6 +1953,8 @@ async function runNodeStep({
       endingLine: ending,
       outDir: projectOutDir,
       isVertical,
+      addTechBgm: true,
+      bgmVolume: 0.22,
       audioMode: context.inputs?.audioMode || sop?.meta?.audioMode || node.audioMode || '',
     });
 
