@@ -655,9 +655,11 @@ export function useSopLibrary({
     } else {
       setDirty(true);
     }
-    setActiveCanvasTarget('expert');
-    if (ideLayout.autoSlideCanvas !== false) toggleLeftCanvas(true);
-    showToast(`已增量更新「${cloned.meta?.name || '当前工作流'}」（保留未改动与锁定节点）`, 'ok');
+    if (!options.silent) {
+      setActiveCanvasTarget('expert');
+      if (ideLayout.autoSlideCanvas !== false) toggleLeftCanvas(true);
+      showToast(`已增量更新「${cloned.meta?.name || '当前工作流'}」（保留未改动与锁定节点）`, 'ok');
+    }
     return cloned;
   }, [slots, runState, handleQuickRerunNode, ideLayout.autoSlideCanvas, toggleLeftCanvas, setActiveCanvasTarget, showToast]);
   applyPatchedSopRef.current = handleApplyPatchedSop;

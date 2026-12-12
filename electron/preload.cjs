@@ -99,6 +99,9 @@ const api = {
   saveInfiniteSnapshot: (payload) => ipcRenderer.invoke('infinite:saveSnapshot', payload),
   pickStage3dModel: () => ipcRenderer.invoke('stage3d:pickModelFile'),
   exportStage3dPackage: (payload) => ipcRenderer.invoke('stage3d:exportPackage', payload),
+  syncSopToInfiniteBoard: (payload) => ipcRenderer.invoke('dual-loop:syncSopToBoard', payload || {}),
+  writeBackInfiniteCards: (payload) => ipcRenderer.invoke('dual-loop:writeBackCards', payload || {}),
+  readSopFile: (payload) => ipcRenderer.invoke('dual-loop:readSopFile', payload || {}),
 
   listSops: () => ipcRenderer.invoke('sop:list'),
   saveSop: (payload) => ipcRenderer.invoke('sop:save', payload),

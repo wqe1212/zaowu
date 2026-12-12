@@ -16,6 +16,8 @@ const mediaGen = require('./media-gen.cjs');
 const ffmpegComposer = require('./ffmpeg-composer.cjs');
 const contextIngest = require('./context-ingest.cjs');
 const textCreativeEngine = require('./text-creative-engine.cjs');
+const localHttpClient = require('./local-http-client.cjs');
+const htmlMotionRenderer = require('./html-motion-renderer.cjs');
 const cliBridge = require('./cli-subscription-bridge.cjs');
 const { normalizeShot, normalizeShotsList } = require('../../shared/shot-normalizer.cjs');
 const {
@@ -280,9 +282,6 @@ function normalizeVideoClipEntry(clip, idx = 0) {
 }
 
 async function executeDataNode(node, sop, context, mappedInputs, fetchImpl = globalThis.fetch, extraOpts = {}) {
-  const ds = String(mappedInputs.dataSource || context.inputs?.dataSource || context.inputs?.adMetricsFile || '').trim();
-  const refFilm = String(mappedInputs.referenceFilm || context.inputs?.referenceFilm || '').trim();
-  const query = refFilm || context.inputs?.topic || context.inputs?.brandName || context.inputs?.projectTitle || context.inputs?.productName || context.inputs?.logline || '';
   const forceLocal = Boolean(extraOpts.forceLocal);
   const reportDataProgress = (label, current = 1, total = 1) => {
     if (typeof extraOpts.onProgress !== 'function') return;
@@ -296,6 +295,129 @@ async function executeDataNode(node, sop, context, mappedInputs, fetchImpl = glo
       });
     } catch {}
   };
+  const httpAction = String(node?.dataAction || mappedInputs.httpAction || context.inputs?.dataAction || '').trim().toLowerCase();
+  if (httpAction === 'http_get' || httpAction === 'http_post') {
+    const baseUrl = String(
+      interpolate(
+        node?.httpUrl
+        || mappedInputs.httpUrl
+        || context.inputs?.adPlatformUrl
+        || context.inputs?.localHttpUrl
+        || 'http://127.0.0.1:19850',
+        context,
+      ),
+    ).trim().replace(/\/+$/, '');
+    const campaignId = String(
+      interpolate(
+        node?.campaignId
+        || mappedInputs.campaignId
+        || context.inputs?.campaignId
+        || 'demo-campaign',
+        context,
+      ),
+    ).trim() || 'demo-campaign';
+    const explicitEndpoint = String(interpolate(node?.httpEndpoint || mappedInputs.httpEndpoint || '', context)).trim();
+    const endpoint = explicitEndpoint || (httpAction === 'http_get'
+      ? `/api/campaigns/${encodeURIComponent(campaignId)}/stats`
+      : `/api/campaigns/${encodeURIComponent(campaignId)}/optimize`);
+    const url = /^https?:\/\//i.test(endpoint) ? endpoint : `${baseUrl}${endpoint.startsWith('/') ? '' : '/'}${endpoint}`;
+    const body = httpAction === 'http_post'
+      ? {
+          campaignId,
+          strategy: mappedInputs.optimizationPlan || mappedInputs.strategy || {
+            diagnosis: mappedInputs.diagnosis || [],
+            actions: mappedInputs.actions || [],
+            budgetShift: mappedInputs.budgetShift || null,
+            summary: mappedInputs.summary || mappedInputs.approvalSummary || '',
+          },
+          approval: mappedInputs.approval || mappedInputs.approvalRecord || {
+            approver: node?.approverLabel || '人工审批卡点',
+            note: mappedInputs.approvalSummary || mappedInputs.summary || '',
+          },
+          summary: mappedInputs.summary || mappedInputs.approvalSummary || '',
+          source: 'zaowu-workflow',
+          nodeId: node?.id || '',
+          sentAt: new Date().toISOString(),
+        }
+      : null;
+    reportDataProgress(httpAction === 'http_get' ? '正在从本地投流分析台拉取数据' : '正在把审批通过的策略回写投流分析台', 1, 1);
+    const res = await localHttpClient.requestLocalJson({
+      url,
+      method: httpAction === 'http_get' ? 'GET' : 'POST',
+      body,
+      timeoutMs: Number(node?.httpTimeoutMs) || 20000,
+      fetchImpl,
+    });
+    return {
+      ok: true,
+      httpAction,
+      campaignId,
+      sourceUrl: res.url,
+      requestAudit: {
+        method: res.method,
+        url: res.url,
+        requestBodySummary: res.requestBodySummary,
+        responseSummary: res.responseSummary,
+        fetchedAt: res.fetchedAt,
+      },
+      data: res.json,
+      ...(httpAction === 'http_get' ? { stats: res.json } : { optimizationResult: res.json }),
+      responseSummary: res.responseSummary,
+      responseText: res.text,
+    };
+  }
+
+  // 通用多源资料读取：一个 data 节点可同时挂外部评价、内部规格、历史爆款等多个来源。
+  const rawMultiSources = Array.isArray(node?.dataSources) && node.dataSources.length > 0
+    ? node.dataSources
+    : (Array.isArray(mappedInputs.dataSources) ? mappedInputs.dataSources : null);
+  if (rawMultiSources && rawMultiSources.length > 0) {
+    const resolvedSources = rawMultiSources
+      .map((item) => (typeof item === 'string' ? interpolate(item, context).trim() : String(item || '').trim()))
+      .filter(Boolean);
+    if (resolvedSources.length > 0) {
+      const merged = [];
+      for (let i = 0; i < resolvedSources.length; i++) {
+        throwIfAborted(extraOpts.abortSignal);
+        reportDataProgress(`正在读取第 ${i + 1}/${resolvedSources.length} 个资料来源`, i + 1, resolvedSources.length);
+        try {
+          const one = await executeDataNode(
+            { ...node, dataSources: undefined },
+            sop,
+            context,
+            { ...mappedInputs, dataSource: resolvedSources[i], dataSources: undefined },
+            fetchImpl,
+            { ...extraOpts, onProgress: null },
+          );
+          merged.push({ source: resolvedSources[i], ok: true, data: one });
+        } catch (err) {
+          merged.push({ source: resolvedSources[i], ok: false, error: String(err?.message || err) });
+        }
+      }
+      const okItems = merged.filter((m) => m.ok);
+      const painPoints = [];
+      const calibrationNotes = [];
+      okItems.forEach((m) => {
+        const d = m.data || {};
+        (Array.isArray(d.painPoints) ? d.painPoints : []).slice(0, 6).forEach((x) => painPoints.push(String(x)));
+        (Array.isArray(d.calibrationNotes) ? d.calibrationNotes : []).slice(0, 6).forEach((x) => calibrationNotes.push(String(x)));
+        if (d.rawSummary) calibrationNotes.push(String(d.rawSummary).slice(0, 600));
+      });
+      return {
+        multiSource: true,
+        sourceCount: merged.length,
+        okSourceCount: okItems.length,
+        sources: merged,
+        painPoints: painPoints.slice(0, 24),
+        calibrationNotes: calibrationNotes.slice(0, 24),
+        rawSummary: okItems.map((m, i) => `来源 ${i + 1}：${String(m.data?.rawSummary || m.data?.title || m.source).slice(0, 500)}`).join('\n'),
+      };
+    }
+  }
+
+  const ds = String(mappedInputs.dataSource || context.inputs?.dataSource || context.inputs?.adMetricsFile || '').trim();
+  const refFilm = String(mappedInputs.referenceFilm || context.inputs?.referenceFilm || '').trim();
+  const query = refFilm || context.inputs?.topic || context.inputs?.brandName || context.inputs?.projectTitle || context.inputs?.productName || context.inputs?.logline || '';
 
   if (!forceLocal && /^https?:\/\//i.test(ds)) {
     reportDataProgress('正在抓取外部参考资料', 1, 1);
@@ -761,6 +883,86 @@ async function runNodeStep({
       return { ...dataOut, _placeholder: true, fallbackMode: 'local_data_fallback' };
     }
     return dataOut;
+  }
+
+  // HTML/SVG 动效与通用 3D 白模舞台：零视频生成模型，逐帧确定性渲染后交给 FFmpeg 编码。
+  if (node.kind === 'motion') {
+    if (!ffmpegInfo.ok) {
+      const ffErr = new Error(ffmpegInfo.error || '未检测到 FFmpeg，无法编码动效镜头。');
+      ffErr.code = 'FFMPEG_MISSING';
+      throw ffErr;
+    }
+    const width = isVertical ? 1080 : 1920;
+    const height = isVertical ? 1920 : 1080;
+    const voiceTracks = findArrayInContext(context, 'voiceTracks', sop);
+    let shots = findArrayInContext(context, 'shots', sop);
+    if (shots.length === 0 && context.inputs?.scriptText) {
+      shots = parseScriptLinesToShots(context.inputs.scriptText, projectTitle);
+    }
+    const explicitScenes = [
+      mappedInputs.scenes,
+      mappedInputs.htmlScenes,
+      resolveFromContext(context, 'motionScenes', sop),
+      resolveFromContext(context, 'htmlScenes', sop),
+    ].find((list) => Array.isArray(list) && list.length > 0) || [];
+    const sceneInputs = explicitScenes.length > 0
+      ? explicitScenes
+      : (shots.length > 0 ? shots : [{
+          shotNo: 1,
+          title: projectTitle,
+          narration: String(context.inputs?.topic || context.inputs?.productName || projectTitle || ''),
+          durationSec: Number(node.durationSec) || 4,
+        }]).map((shot, index) => {
+          const voice = voiceTracks[index];
+          const voiceDur = Number(voice?.durationSec);
+          const baseDur = Number(shot?.durationSec) || Number(node.durationSec) || 4;
+          return {
+            shotNo: shot?.shotNo !== undefined ? shot.shotNo : index + 1,
+            title: shot?.title || shot?.shotType || `镜头 ${index + 1}`,
+            html: shot?.html || shot?.htmlScene || '',
+            stageSpec: shot?.stageSpec || shot?.stage || null,
+            durationSec: voiceDur > 0 ? Math.min(30, Math.max(baseDur, voiceDur + 0.35)) : baseDur,
+            narration: shot?.narration || shot?.vo || '',
+          };
+        });
+    const chosenStyle = resolveSelectedStyleObject(context, sop);
+    const rendered = await htmlMotionRenderer.renderMotionScenes(sceneInputs, {
+      outDir: path.join(projectOutDir, 'motion'),
+      width,
+      height,
+      fps: Math.max(1, Math.min(30, Number(node.sceneFps) || 24)),
+      ffmpegPath: ffmpegInfo.ffmpegPath,
+      captureAnimationFrames,
+      onProgress: (prog) => emitProgress(prog?.current || 1, prog?.total || 1, prog?.label || '正在渲染动效镜头', 'motion'),
+      buildFallbackHtml: (shot, index) => textCreativeEngine.buildHighImpactPromoSceneHtml({
+        shot,
+        shotIndex: index,
+        totalShots: Math.max(1, sceneInputs.length),
+        projectTitle,
+        chosenStyle,
+        allShots: sceneInputs,
+        realScreenDataUrl: '',
+        width,
+        height,
+      }),
+    });
+    const videoClips = rendered.clips;
+    const totalDurationSec = videoClips.reduce((sum, clip) => sum + (Number(clip.durationSec) || 0), 0);
+    return {
+      videoClips,
+      visualFrames: videoClips.map((clip) => ({
+        shotNo: clip.shotNo,
+        path: clip.keyframePath || clip.path,
+        mediaKind: clip.keyframePath && fs.existsSync(clip.keyframePath) ? 'image' : 'video',
+        source: clip.source,
+        note: clip.note,
+      })),
+      renderMode: 'html_motion',
+      totalDurationSec,
+      sceneCount: videoClips.length,
+      fps: rendered.fps,
+      outputDir: path.join(projectOutDir, 'motion'),
+    };
   }
 
   // LLM / 思考撰写节点；输入节点与审核节点只有显式挂了 llm 槽位才调用模型，否则走本地确定性逻辑
@@ -1554,8 +1756,10 @@ async function runNodeStep({
       }
     }
 
+    const upstreamVideoClips = findArrayInContext(context, 'videoClips', sop);
     const wantsCodeMotion = /动效|HTML|Canvas|代码渲染|文本大模型出视频|宣传|录屏/.test(String(node.title + node.systemPrompt))
-      && !context.inputs?.assetFolder;
+      && !context.inputs?.assetFolder
+      && upstreamVideoClips.length === 0;
     if (wantsCodeMotion && typeof captureAnimationFrames === 'function') {
       const chosenStyle = resolveSelectedStyleObject(context, sop);
       const framesDir = path.join(projectOutDir, 'frames');

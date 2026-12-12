@@ -7,7 +7,7 @@
 
 **v0.0.07** · Windows x64 · macOS (Apple Silicon & Intel) · Linux AppImage · Apache-2.0 · Local-First & BYOK
 
-[**Download v0.0.07**](https://github.com/wqe1212/zaowu/releases/latest) · [简体中文](./README.md) · [8 Open `.sop.json` Templates](./workflows) · [Changelog](./CHANGELOG.md)
+[**Download v0.0.07**](https://github.com/wqe1212/zaowu/releases/latest) · [简体中文](./README.md) · [9 Open `.sop.json` Templates](./workflows) · [Changelog](./CHANGELOG.md)
 
 ![ZaoWu v0.0.07 Demo: 3-Step Onboarding, Partial-Reject Impact Preview, and a Verifiable Delivery Pack](./docs/assets/zaowu-v0.0.07-en-demo.gif)
 
@@ -132,7 +132,7 @@ flowchart TB
   end
 
   subgraph Assets["Portable Workflows & Private Sync"]
-    D1["workflows/*.sop.json<br/>(8 Built-in Open Workflows)"]
+    D1["workflows/*.sop.json<br/>(9 Built-in Open Workflows)"]
     D2["zaowu-server/<br/>(Node.js / Docker Self-Hosted Collab Server)"]
   end
 
@@ -155,6 +155,7 @@ All 8 production workflows ship as readable `.sop.json` templates—free, uncrip
 | [ecommerce-ad-variants.sop.json](./workflows/ecommerce-ad-variants.sop.json) | E-Commerce | 7 | Multi-hook ad creative variation pipeline across 5 opening-hook archetypes, ready for vertical batch rendering |
 | [ecommerce-data-script.sop.json](./workflows/ecommerce-data-script.sop.json) | E-Commerce | 5 | Data-driven product film fueled by real review or ad-table pain points with review/reject checkpoint |
 | [emotion-short-30s.sop.json](./workflows/emotion-short-30s.sop.json) | Emotion Short | 8 | 30-second restrained three-act short with subtle everyday openings, emotional turn, and dual review loops (Ollama-ready) |
+| [product-launch-ad-loop.sop.json](./workflows/product-launch-ad-loop.sop.json) | Ads & Media Buying | 10 | Product launch dual loop: three-source research -> strategy/storyboard -> human review -> HTML/SVG and 3D white-model shots -> free TTS -> 1080p cut -> local ad-lab pull -> diagnosis -> human approval -> write-back |
 | [short-drama-industrial.sop.json](./workflows/short-drama-industrial.sop.json) | Short Drama | 10 | Full 10-stage short-drama pipeline: script -> bible (review) -> characters & lookbook (review) -> scenes -> storyboard (review/reject) -> shot stills -> shot videos -> voice/subtitles -> 1080p cut |
 | [short-drama-pilot.sop.json](./workflows/short-drama-pilot.sop.json) | Short Drama | 6 | High-retention vertical pilot episode: 3-second conflict hook, twist review gate, character-consistent frames, and narrated cut |
 
@@ -248,7 +249,7 @@ zaowu/
 ├─ electron/                  # Electron main process, IPC channels & core backend services
 ├─ shared/                    # Shared schemas, SOP patcher, command registry & presets
 ├─ src/                       # React 19 desktop studio, dual canvases, 3D stage & 12-page settings
-├─ workflows/                 # 8 built-in plain-text .sop.json workflows
+├─ workflows/                 # 9 built-in plain-text .sop.json workflows
 ├─ zaowu-server/              # Optional self-hosted team sync server (Node.js / Docker)
 ├─ test/                      # 277 automated node:test cases covering security, design gates & runtime
 ├─ scripts/                   # Dev launcher, post-pack hooks & desktop smoke tests

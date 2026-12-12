@@ -65,6 +65,7 @@ export default function App() {
   const [openInspectorSignal, setOpenInspectorSignal] = useState(0);
   const [openFormBuilderSignal, setOpenFormBuilderSignal] = useState(0);
   const [syncImagesBatch, setSyncImagesBatch] = useState(null);
+  const [sopBoardSyncSignal, setSopBoardSyncSignal] = useState({ seq: 0, boardId: '' });
   const [agentCanvasFocus, setAgentCanvasFocus] = useState({ targetCanvas: '', boardId: '', boardTitle: '', nodeId: '', nodeTitle: '', actionLabel: '', seq: 0 });
   const [followAgent, setFollowAgent] = useState(true);
 
@@ -182,6 +183,61 @@ export default function App() {
     handleQuickRerunNode, handleChangeNode, toggleLeftCanvas, toggleRightCanvas, setActiveCanvasTarget,
     setSyncImagesBatch, drillContext, setDrillContext, startRunRef, restoreRunRef, requestConfirm, showToast,
   });
+
+  const handleSyncSopToInfinite = useCallback(async () => {
+    if (!activeSop || !window.zaowuAPI?.syncSopToInfiniteBoard) {
+      showToast(language === 'en-US' ? 'Save a workflow first, then sync it to the canvas.' : '请先保存工作流，再同步到无限画布', 'info');
+      return;
+    }
+    const res = await window.zaowuAPI.syncSopToInfiniteBoard({
+      sop: activeSop,
+      sopPath: activePath || '',
+      nodeOutputs: runState?.nodeOutputs || {},
+    });
+    if (!res?.ok) {
+      showToast((res?.errors || []).join('；') || (language === 'en-US' ? 'Canvas sync failed' : '同步到无限画布失败'), 'err');
+      return;
+    }
+    setActiveCanvasTarget('infinite');
+    toggleRightCanvas(true);
+    setSopBoardSyncSignal({ seq: Date.now(), boardId: res.boardId || '' });
+    showToast(
+      language === 'en-US'
+        ? `Workflow synced to canvas "${res.board?.title || res.boardId}"`
+        : `已将「${activeSop.meta?.name || '当前工作流'}」同步到无限画布，卡片修改会自动回写`,
+      'ok',
+    );
+  }, [activeSop, activePath, runState, language, setActiveCanvasTarget, toggleRightCanvas, showToast]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.zaowuAPI?.readSopFile) return undefined;
+    const onPatched = async (event) => {
+      const detail = event?.detail || {};
+      if (!detail.filePath || !window.zaowuAPI?.readSopFile) return;
+      const fresh = await window.zaowuAPI.readSopFile({ sopPath: detail.filePath });
+      if (fresh?.ok && fresh.sop) {
+        applyPatchedSopRef.current?.(fresh.sop, { persistedFilePath: detail.filePath, silent: true });
+      }
+    };
+    window.addEventListener('zaowu:sop-patched', onPatched);
+    return () => window.removeEventListener('zaowu:sop-patched', onPatched);
+  }, []);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return undefined;
+    const onRunNode = (event) => {
+      const nodeId = String(event?.detail?.nodeId || '').trim();
+      if (!nodeId) return;
+      const exists = (activeSop?.nodes || []).some((n) => n.id === nodeId);
+      if (!exists) {
+        showToast(language === 'en-US' ? 'This step is not in the current workflow.' : '这个环节不在当前工作流里，请先在专家画布打开对应工作流', 'info');
+        return;
+      }
+      handleRunSingleNode(nodeId, true);
+    };
+    window.addEventListener('zaowu:run-sop-node', onRunNode);
+    return () => window.removeEventListener('zaowu:run-sop-node', onRunNode);
+  }, [activeSop, handleRunSingleNode, language, showToast]);
 
   const {
     sessionsList, persistSessionNow,
@@ -727,6 +783,7 @@ export default function App() {
                 onUpdateSopInputs={updateSopInputs} onDeleteNode={handleDeleteNode}
                 onRerunFromNode={(id) => handleStartRun(id)} onRetryNodeWithOptions={handleRerunFailedNode} onRunSingleNode={handleRunSingleNode}
                 onDrillToInfinite={handleDrillToInfiniteCanvas} onToggleEdgeType={handleToggleEdgeType} onDeleteEdge={handleDeleteEdge}
+                onSyncToInfinite={handleSyncSopToInfinite}
                 onDuplicateNode={handleDuplicateNode}
                 onOpenSettings={(pageId = 'model') => setSettingsModal({ open: true, page: pageId, teamTab: 'connect' })}
                 onShowToast={showToast}
@@ -809,6 +866,7 @@ export default function App() {
             <div className="zw-panel">
               <InfiniteCanvasView
                 appState={appState} uiPrefs={uiPrefs} drillContext={drillContext} syncImagesBatch={syncImagesBatch}
+                sopSyncSignal={sopBoardSyncSignal}
                 agentFocus={agentCanvasFocus} agentAssisting={Boolean(agentState?.assisting)} followAgent={followAgent} onToggleFollowAgent={() => setFollowAgent((v) => !v)}
                 maximized={maxPanel === 'R'} isTriMode={false}
                 onToggleMax={() => setMaxPanel((m) => (m === 'R' ? '' : 'R'))}

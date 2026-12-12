@@ -769,6 +769,154 @@ const EN_TEMPLATES = {
       e5: 'Dialogue voice-over',
     },
   },
+
+  'product-launch-ad-loop': {
+    meta: {
+      name: 'Product Launch · Creative & Ad Loop',
+      category: 'Advertising & Media Buying',
+      description: 'Three-source research -> strategy and storyboard -> human review -> HTML/SVG motion and 3D white-model shots -> free TTS -> FFmpeg final cut -> local ad lab data pull -> attribution -> second-wave human approval -> write-back after approval. The whole pipeline is white-box and editable; a partial send-back only reruns the affected nodes.',
+    },
+    inputs: {
+      productName: {
+        label: 'Product name',
+        placeholder: 'e.g. AIRA N1 Pro',
+        defaultValue: 'New Product N1 Pro',
+      },
+      externalReviewsFile: { label: 'External competitor and user review data (JSON / CSV / MD)' },
+      productSpecFile: { label: 'Internal product spec data (JSON / MD)' },
+      pastViralFile: { label: 'Past viral creative breakdown (JSON / MD)' },
+      adPlatformUrl: { label: 'Local mock ad platform URL' },
+      campaignId: { label: 'Campaign ID' },
+      durationSec: {
+        label: 'Target duration',
+        options: ['30 seconds', '40 seconds', '60 seconds'],
+        defaultValue: '40 seconds',
+      },
+      ratio: {
+        label: 'Output aspect ratio',
+        options: ['9:16 vertical HD (1080x1920)', '16:9 landscape HD (1920x1080)'],
+        defaultValue: '9:16 vertical HD (1080x1920)',
+      },
+      complianceNote: {
+        label: 'Compliance and brand taboos (optional)',
+        defaultValue: 'Avoid absolute claims and unverified comparisons; mark demo data clearly.',
+      },
+    },
+    nodes: {
+      n1_ingest_sources: {
+        title: '01 Merge Three Sources',
+        roleLabel: 'Market & Product Research',
+        systemPrompt: 'Read the external competitor reviews, internal product spec and past viral creative breakdown at the same time. Produce a traceable fact list and pain-point list. Mark missing data honestly and never invent numbers.',
+        outputSchema: {
+          sources: 'Merged source data',
+          painPoints: 'User pain points',
+          calibrationNotes: 'Fact and selling-point calibration',
+          rawSummary: 'Three-source summary',
+        },
+      },
+      n2_strategy_storyboard: {
+        title: '02 Strategy & Storyboard',
+        roleLabel: 'Strategy & Director',
+        systemPrompt: 'Based on the three sources, define the launch strategy and a shot-by-shot storyboard. Every shot must include shotNo, shotType, narration, durationSec, visualMode (html or stage3d) and visualBrief. When a 3D white-model product shot is needed, provide a generic stageSpec with camera (distance, height, orbitDeg, fov, keyframes), primitives (box/sphere/cylinder/capsule/torus/ring/disc/cone with position, scale, rotation, material) and waves. Do not invent unsupported specs, prices or comparisons.',
+        outputSchema: {
+          strategy: 'Strategy statement',
+          shots: 'Shot-by-shot storyboard and narration',
+          endingLine: 'Closing call to action',
+        },
+      },
+      n3_script_review: {
+        title: '03 Human Script & Strategy Review',
+        roleLabel: 'Brand & Compliance Review',
+        systemPrompt: 'Review the strategy, storyboard and narration against brand and compliance rules. On rejection, write clear revision notes; the system only reruns the rejected node and its downstream nodes, so approved shots are not charged again.',
+        outputSchema: {
+          strategy: 'Approved strategy',
+          shots: 'Approved storyboard',
+          endingLine: 'Approved closing line',
+        },
+      },
+      n4_render_visuals: {
+        title: '04 HTML/SVG Motion & 3D White-Model Shots',
+        roleLabel: 'Motion & White-Model Stage',
+        systemPrompt: 'Render the approved storyboard into real MP4 shots: HTML/SVG scenes are captured deterministically at 24fps, and 3D white-model stages are rendered from stageSpec parameters. Never use any video generation model.',
+        outputSchema: {
+          videoClips: 'Motion clip list',
+          totalDurationSec: 'Total clip duration',
+        },
+      },
+      n5_tts_voiceover: {
+        title: '05 Free TTS Per-Shot Voice-Over',
+        roleLabel: 'Voice & Subtitles',
+        systemPrompt: 'Generate real voice-over and WebVTT subtitles for each shot. The voice is resolved from the TTS slot in Model Hub.',
+        outputSchema: {
+          voiceTracks: 'Per-shot voice tracks',
+          vttText: 'Subtitle track',
+        },
+      },
+      n6_compose_launch_video: {
+        title: '06 Compose 1080P Final Cut',
+        roleLabel: '1080P Final Editor',
+        systemPrompt: 'Use local FFmpeg to compose motion clips, voice-over and subtitles into a 1080P H.264/AAC final cut, with subtitle and delivery files.',
+        outputSchema: {
+          mp4Path: '1080P final cut',
+          vttPath: 'Subtitle file',
+        },
+      },
+      n7_ad_fetch_stats: {
+        title: '07 Pull First-Wave Ad Stats',
+        roleLabel: 'Ad Data Analyst',
+        systemPrompt: 'Pull detailed first-wave data from the local mock ad platform over the whitelisted local HTTP endpoint. Keep the full request and response summary.',
+        outputSchema: {
+          stats: 'First-wave ad stats',
+          requestAudit: 'Request audit',
+        },
+      },
+      n8_ad_diagnosis_plan: {
+        title: '08 Drop-Off Diagnosis & Second-Wave Plan',
+        roleLabel: 'Media Buying Optimizer',
+        systemPrompt: 'Read the first-wave stats and diagnose drop-off by second-by-second retention, audience segment and ROI. Output actionable second-wave recommendations. Budget changes must respect the 20% single-change guardrail. Reason only from data and never promise unverified results.',
+        outputSchema: {
+          diagnosis: 'Drop-off diagnosis',
+          actions: 'Second-wave actions',
+          budgetShift: 'Budget weight shift',
+          summary: 'One-line summary for the approver',
+        },
+      },
+      n9_ad_approval_review: {
+        title: '09 Human Second-Wave Approval',
+        roleLabel: 'Media Lead / Owner',
+        systemPrompt: 'Approve the second-wave budget and creative changes. On rejection, write the reason and send the plan back; the review record is written to the local review ledger. The platform is only written after approval.',
+        outputSchema: {
+          approved: 'Approval decision',
+          actions: 'Approved actions',
+          budgetShift: 'Approved budget',
+          summary: 'Approval note',
+        },
+      },
+      n10_ad_apply_optimize: {
+        title: '10 Write Back After Approval',
+        roleLabel: 'Media Execution',
+        systemPrompt: 'Run only after the previous human approval passes. Write the second-wave plan back to the local mock ad platform over the whitelisted local HTTP endpoint and keep the write-back audit.',
+        outputSchema: {
+          optimizationResult: 'Write-back result',
+          requestAudit: 'Write-back audit',
+        },
+      },
+    },
+    edges: {
+      e1: 'Three-source facts',
+      e2: 'Strategy and storyboard to review',
+      e_reject_script: 'Rejected · send back to redo strategy and storyboard',
+      e3: 'Approved storyboard',
+      e_tts: 'Approved narration',
+      e4: 'Motion clips',
+      e5: 'Voice and subtitles',
+      e6: 'Final cut and first-wave launch',
+      e7: 'First-wave data',
+      e8: 'Second-wave plan to review',
+      e_reject_plan: 'Rejected · send back to redo the second-wave plan',
+      e9: 'Approved · allow write-back',
+    },
+  },
 };
 
 const ROLE_LABEL_EN = {
@@ -778,6 +926,8 @@ const ROLE_LABEL_EN = {
   '导演 / 文本智能体': 'Director / Text Agent',
   '分镜与角色生图': 'Storyboard & Character Visuals',
   '动态视频生成': 'Motion Video',
+  'HTML/SVG 动效渲染': 'HTML/SVG Motion Renderer',
+  'HTML/SVG 动效': 'HTML/SVG Motion',
   '人工审核卡点': 'Human review gate',
   '顶层大脑': 'Lead brain',
   '文案工兵': 'Copywriter',

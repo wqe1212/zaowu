@@ -9,7 +9,7 @@ const schema = require('../../shared/sop-schema.cjs');
 const workflowRunner = require('./workflow-runner.cjs');
 const cliBridge = require('./cli-subscription-bridge.cjs');
 
-const VALID_KINDS = new Set(['input', 'data', 'llm', 'image', 'video', 'tts', 'compose', 'review']);
+const VALID_KINDS = new Set(['input', 'data', 'llm', 'image', 'video', 'motion', 'tts', 'compose', 'review']);
 const VALID_SLOTS = new Set(['none', 'llm', 'image', 'video', 'tts']);
 
 function layoutNodesHorizontally(nodes, edges) {
@@ -67,6 +67,7 @@ function inferSafeKind(rawKind, hintText = '') {
   const t = `${k} ${hintText}`.toLowerCase();
   if (/review|approve|approval|audit|gate|卡点|审核|审批|复核|终审|拍板|验收/.test(t)) return 'review';
   if (/compose|render|export|合成|成片|最终剪辑输出|打包交付/.test(t)) return 'compose';
+  if (/html|svg|动效|白模|舞台|三维|motion|animation|code.?render|参数化/.test(t)) return 'motion';
   if (/tts|voice|audio|subtitle|配音|旁白|语音|字幕/.test(t)) return 'tts';
   if (/video|i2v|t2v|clip|动态视频|aigc.*视频|视频生成/.test(t)) return 'video';
   if (/image|visual|poster|storyboard|生图|出图|美工|视觉图|分镜图|商品图/.test(t)) return 'image';
@@ -270,9 +271,34 @@ function coerceBlueprintFromLlm(parsed, currentSop, userMessage) {
   return check.ok ? candidate : null;
 }
 
+/* 本地规则引擎：命中“出片 + 投流 + 人工审批 + 回写”的完整双闭环时，直接装载同名白盒模板。 */
+function buildAdLoopBlueprint(userMessage) {
+  try {
+    const fs = require('fs');
+    const path = require('path');
+    const file = path.join(__dirname, '../../workflows/product-launch-ad-loop.sop.json');
+    if (!fs.existsSync(file)) return null;
+    const sop = JSON.parse(fs.readFileSync(file, 'utf8'));
+    const cloned = JSON.parse(JSON.stringify(sop));
+    cloned.meta.description = `依据需求「${String(userMessage || '').slice(0, 48)}」装载的可改白盒双闭环模板。`;
+    cloned.nodes = layoutNodesHorizontally(cloned.nodes, cloned.edges || []);
+    const check = schema.validateSop(cloned);
+    return check.ok ? cloned : null;
+  } catch {
+    return null;
+  }
+}
+
 /** 仅在未配置模型或用户显式选择本地规则占位时使用的本地轻量推导引擎 */
 function buildRuleBasedSopBlueprint({ baseSop, userMessage }) {
   const msg = String(userMessage || '').trim();
+  const wantsAdLoop = /投流|投放|广告|千川|ROI|二投|二次投放/.test(msg)
+    && /视频|成片|创意|素材|镜头/.test(msg)
+    && /审批|人工|回写|优化|归因/.test(msg);
+  if (wantsAdLoop) {
+    const adLoop = buildAdLoopBlueprint(msg);
+    if (adLoop) return adLoop;
+  }
   const isEcommerce = /电商|带货|商品|卖货|投流|千川|抖店|破壁机|产品/.test(msg);
   const isDrama = /短剧|剧本|反转|首集|悬疑|剧情/.test(msg);
   const isLargeTeam = /团队|公司|部门|多人|\d+人|总监|协作|协同|审核|主管/.test(msg);
@@ -484,8 +510,8 @@ async function assistArchitectWorkflow({
     const sys = [
       '你是开源智能体视频创作 IDE「造物 ZaoWu」的流程架构师总监。',
       '请认真逐条分析用户描述的真实团队岗位、业务阶段、素材/投流数据流转、人工审核卡点（如编导文本审核、投流主管成片终审）及下游投流执行需求（如巨量千川规划），不要套用千篇一律的模板！',
-      '当用户的流程描述已经清晰时，请尽量同时输出合法 JSON，格式严格为：',
-      '{ "reply": "结合用户业务场景的具体中文架构规划说明（必须提及用户描述的岗位和关键流转点）", "blueprint": { "meta": { "name": "工作流名称", "category": "行业分类", "description": "简述" }, "inputs": [ { "key": "英文key", "label": "中文填表项名", "type": "text|textarea|file|folder|select", "required": true } ], "nodes": [ { "id": "n1_xxx", "title": "01 环节名称", "kind": "input|data|llm|image|video|tts|compose|review", "roleLabel": "真实岗位名(如 商品团队 / 编导文本审核 / 剪辑AIGC调优 / 投流主管终审 / 投流团队千川执行)", "slot": "none|llm|image|video|tts", "requiresReview": true/false, "systemPrompt": "给该岗位或智能体的具体工作指令", "outputSchema": [{ "key": "out", "label": "输出项说明", "type": "string" }] } ], "edges": [ { "source": "n1_xxx", "target": "n2_yyy", "label": "交接物" } ] }, "quickReplies": ["继续追问或微调的快捷建议1", "快捷建议2"] }',
+      '若需求要求“不用视频生成模型也出片”，请使用 kind="motion" 的 HTML/SVG 动效节点，并把分镜写成 shots 数组。',
+      '当用户的流程描述已经清晰时，请尽量同时输出合法 JSON，格式严格为：',      '{ "reply": "结合用户业务场景的具体中文架构规划说明（必须提及用户描述的岗位和关键流转点）", "blueprint": { "meta": { "name": "工作流名称", "category": "行业分类", "description": "简述" }, "inputs": [ { "key": "英文key", "label": "中文填表项名", "type": "text|textarea|file|folder|select", "required": true } ], "nodes": [ { "id": "n1_xxx", "title": "01 环节名称", "kind": "input|data|llm|image|video|motion|tts|compose|review", "roleLabel": "真实岗位名(如 商品团队 / 编导文本审核 / 剪辑AIGC调优 / 投流主管终审 / 投流团队千川执行)", "slot": "none|llm|image|video|tts", "requiresReview": true/false, "systemPrompt": "给该岗位或智能体的具体工作指令", "outputSchema": [{ "key": "out", "label": "输出项说明", "type": "string" }] } ], "edges": [ { "source": "n1_xxx", "target": "n2_yyy", "label": "交接物" } ] }, "quickReplies": ["继续追问或微调的快捷建议1", "快捷建议2"] }',
       '如果需求还需进一步探讨，可直接先给出专业回复和建议（此时 blueprint 可省略或置 null）。但绝不要编造用户没提到的虚构岗位！',
     ].join('\n');
 

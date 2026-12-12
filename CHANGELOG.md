@@ -19,6 +19,14 @@
 - 新增回归测试覆盖：英文词条覆盖、词典 key 对齐、英文词典无中文、`CHANGELOG` 无「待发布」、中英 README 本地图片路径完整。
 - 全量 `npm test` 与 `npm run build` 通过；未推送远端、未打 tag、未发布 Release。
 
+### 双闭环演示底座（feat/v0.0.08-dual-loop-demo）
+- **工作流与无限画布双向联动**：专家画布一键把整条 `.sop.json` 同步为带依赖线、状态徽标与参数摘要的画布卡片；提示词、时长、比例、模型、锁定与卡片位置可防抖回写工作流，画布上可直接运行单节点。
+- **零视频生成模型出片**：新增通用 `motion` 节点，支持大模型实时生成的 HTML/SVG/CSS 动效与参数化 3D 白模舞台；离屏 Electron 以 24fps 确定性抓帧，FFmpeg 编码 1080P 镜头。
+- **本地模拟投流分析台**：零依赖 HTTP 服务（`scripts/mock-ad-platform.cjs`），提供看板、投放详数与审批后二投回写接口。
+- **通用 HTTP 数据节点**：`data` 节点新增 `http_get` / `http_post`，只允许回环地址与端口白名单，保留请求与响应审计。
+- **双闭环模板**：新增 `workflows/product-launch-ad-loop.sop.json`（三源资料→策略分镜→人工审校→动效出片→TTS→合成→拉数→归因→人工审批→审批后回写）。
+- **运行期 TTS 注入**：支持 `FISH_AUDIO_API_KEY` / `FISH_AUDIO_VOICE_ID` / `FISH_AUDIO_MODEL` 环境变量安全注入，不写盘、不打印密钥。
+
 ## v0.0.07 (包内 SemVer: 0.0.7) — 2026-12-11（三端打包、英文全链路与英文交付包）
 
 本版聚焦海外开发者与 Mac / Linux 创作者，补齐三端安装包与英文全链路。

@@ -1,12 +1,15 @@
 'use strict';
 /**
- * Electron 离屏 HTML 转高清 PNG 渲染辅助器（切片卡 4 · 模块 A）：
- * 1. 严禁使用 data:text/html URL 内联 HTML，彻底避免大体积资源或复杂样式撑爆 URL 限制导致 CSS 乱码图；
- * 2. 统一写入系统临时 .html 文件后以 win.loadFile(tmpHtmlPath) 加载，并在 finally 中安全删除临时文件与销毁窗口。
+ * Electron 离屏 HTML 渲染辅助器（切片卡 4 · 模块 A + v0.0.8 动效渲染）：
+ * 1. 严禁使用 data:text/html URL 内联 HTML，统一写入临时 .html 文件后 loadFile；
+ * 2. 动效渲染会先做离线净化（移除外部脚本/图片/字体与网络请求），再注入确定性时间轴；
+ * 3. 支持 window.__zaowuSeek(sec) / window.__zaowuSetProgress(p) / window.__setFrameTime(sec) 与 Web Animations API。
  */
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+
+const MAX_HTML_BYTES = 512 * 1024;
 
 function toSizedPng(image, width, height) {
   const size = image.getSize();
@@ -14,6 +17,65 @@ function toSizedPng(image, width, height) {
     ? image
     : image.resize({ width, height, quality: 'best' });
   return sized.toPNG();
+}
+
+/**
+ * 离线净化：只允许内联 HTML/CSS/SVG 与 data/blob 资源，彻底移除外部网络依赖。
+ * 这一步保证每次渲染可复现，也避免大模型写出的 HTML 在录像时偷偷拉取远程资源。
+ */
+function sanitizeOfflineHtml(rawHtml) {
+  let html = String(rawHtml || '');
+  if (!html.trim()) throw new Error('HTML 动效内容为空。');
+  if (Buffer.byteLength(html, 'utf8') > MAX_HTML_BYTES) {
+    throw new Error(`HTML 动效超过 ${Math.round(MAX_HTML_BYTES / 1024)}KB 上限，请精简后再渲染。`);
+  }
+  html = html.replace(/<meta[^>]+http-equiv\s*=\s*("|')?refresh\1?[^>]*>/gi, '');
+  html = html.replace(/<script\b[^>]*\bsrc\s*=\s*("|')https?:\/\/[\s\S]*?<\/script>/gi, '');
+  html = html.replace(/<link\b[^>]*\bhref\s*=\s*("|')https?:\/\/[^>]*>/gi, '');
+  html = html.replace(/<iframe\b[^>]*\bsrc\s*=\s*("|')https?:\/\/[^>]*>\s*<\/iframe>/gi, '');
+  html = html.replace(/<embed\b[^>]*\bsrc\s*=\s*("|')https?:\/\/[^>]*>/gi, '');
+  html = html.replace(/(<(?:img|source|video|audio|track)\b[^>]*?)\b(src|href)\s*=\s*("|')https?:\/\/[\s\S]*?\3/gi, '$1$2=""');
+  html = html.replace(/@import\s+url\(\s*("|')?https?:\/\/[^)]+\)\s*;?/gi, '');
+  html = html.replace(/url\(\s*("|')?https?:\/\/[^)]*\)/gi, 'url(about:blank)');
+  return html;
+}
+
+function injectOfflineCsp(html) {
+  const csp = "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:; font-src data:; connect-src 'none';";
+  const meta = `<meta http-equiv="Content-Security-Policy" content="${csp}">`;
+  if (/<head[^>]*>/i.test(html)) return html.replace(/<head[^>]*>/i, (m) => `${m}\n${meta}`);
+  return `${meta}\n${html}`;
+}
+
+function injectDeterministicSeek(html, durationSec = 6) {
+  const duration = Math.max(0.1, Number(durationSec) || 6);
+  const shim = `<script>
+(function(){
+  var PS_DURATION = ${JSON.stringify(duration)};
+  function clamp(p){ return Math.max(0, Math.min(1, Number(p) || 0)); }
+  window.__zaowuDuration = PS_DURATION;
+  window.__zaowuSeek = window.__zaowuSeek || function(sec){
+    var p = clamp((Number(sec) || 0) / PS_DURATION);
+    document.documentElement.style.setProperty('--zw-progress', String(p));
+    try {
+      window.dispatchEvent(new CustomEvent('zaowu:seek', { detail: { sec: Number(sec) || 0, progress: p } }));
+    } catch (e) {}
+  };
+  window.__zaowuSetProgress = window.__zaowuSetProgress || function(p){
+    var progress = clamp(p);
+    var sec = progress * PS_DURATION;
+    document.documentElement.style.setProperty('--zw-progress', String(progress));
+    try {
+      window.dispatchEvent(new CustomEvent('zaowu:seek', { detail: { sec: sec, progress: progress } }));
+    } catch (e) {}
+  };
+  window.__setFrameTime = window.__setFrameTime || function(sec){
+    window.__zaowuSeek(sec);
+  };
+})();
+</script>`;
+  if (/<\/body>/i.test(html)) return html.replace(/<\/body>/i, `${shim}\n</body>`);
+  return `${html}\n${shim}`;
 }
 
 async function renderHtmlToPngWithWindow(html, outPngPath, width = 1920, height = 1080, deps = {}) {
@@ -68,7 +130,114 @@ async function renderHtmlToPngWithWindow(html, outPngPath, width = 1920, height 
   }
 }
 
+/**
+ * 通用 HTML/SVG 动效逐帧抓取（24fps 默认，确定性 seek）。
+ * deps: { BrowserWindow, fs?, os?, path?, settleMs?, onProgress? }
+ */
+async function captureHtmlAnimationFrames(html, options = {}, deps = {}) {
+  const BrowserWindowCtor = deps.BrowserWindow;
+  if (!BrowserWindowCtor) {
+    throw new Error('缺少 BrowserWindow 构造器，无法渲染 HTML/SVG 动效。');
+  }
+  const fsMod = deps.fs || fs;
+  const pathMod = deps.path || path;
+  const width = Math.max(2, Math.round(Number(options.width) || 1920));
+  const height = Math.max(2, Math.round(Number(options.height) || 1080));
+  const durationSec = Math.max(0.2, Number(options.durationSec) || 4);
+  const fps = Math.max(1, Math.min(60, Number(options.fps) || 24));
+  const totalFrames = Math.max(2, Math.round(durationSec * fps));
+  const outDir = String(options.outDir || fsMod.mkdtempSync(pathMod.join(os.tmpdir(), 'zaowu-motion-')));
+  const settleMs = Math.max(0, Number(deps.settleMs ?? options.settleMs) || 60);
+  const onProgress = typeof deps.onProgress === 'function' ? deps.onProgress : options.onProgress;
+
+  fsMod.mkdirSync(outDir, { recursive: true });
+  const preparedHtml = injectOfflineCsp(injectDeterministicSeek(sanitizeOfflineHtml(html), durationSec));
+  const win = new BrowserWindowCtor({
+    show: false,
+    width,
+    height,
+    useContentSize: true,
+    backgroundColor: '#0B0F17',
+    webPreferences: {
+      offscreen: true,
+      nodeIntegration: false,
+      contextIsolation: true,
+      backgroundThrottling: false,
+    },
+  });
+  try {
+    const tmpHtml = pathMod.join(outDir, `_motion-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}.html`);
+    fsMod.writeFileSync(tmpHtml, preparedHtml, 'utf8');
+    await win.loadFile(tmpHtml);
+    if (settleMs > 0) await new Promise((r) => setTimeout(r, settleMs));
+    // 先把全局动画暂停到 0，避免抓帧时浏览器自行推进时间轴
+    await win.webContents.executeJavaScript(`(() => {
+      try {
+        if (typeof document.getAnimations === 'function') {
+          for (const anim of document.getAnimations()) {
+            try { anim.pause(); anim.currentTime = 0; } catch (e) {}
+          }
+        }
+      } catch (e) {}
+    })()`).catch(() => {});
+
+    const files = [];
+    const writeTasks = [];
+    let lastProgAt = 0;
+    for (let f = 0; f < totalFrames; f++) {
+      const sec = Number((f / fps).toFixed(4));
+      const ms = Number((sec * 1000).toFixed(2));
+      const p = totalFrames > 1 ? Number((f / (totalFrames - 1)).toFixed(6)) : 0;
+      await win.webContents.executeJavaScript(`new Promise((resolve) => {
+        try { if (typeof window.__zaowuSetProgress === 'function') window.__zaowuSetProgress(${p}); } catch (e) {}
+        try { if (typeof window.__zaowuSeek === 'function') window.__zaowuSeek(${sec}); } catch (e) {}
+        try { if (typeof window.__setFrameTime === 'function') window.__setFrameTime(${sec}, ${durationSec}); } catch (e) {}
+        try {
+          if (typeof document.getAnimations === 'function') {
+            for (const anim of document.getAnimations()) {
+              try {
+                if (anim.playState !== 'paused') anim.pause();
+                anim.currentTime = ${ms};
+              } catch (e) {}
+            }
+          }
+        } catch (e) {}
+        if (typeof requestAnimationFrame === 'function') requestAnimationFrame(() => resolve(true));
+        else setTimeout(() => resolve(true), 8);
+      })`).catch(() => {});
+      const image = await win.webContents.capturePage();
+      const pngBuf = toSizedPng(image, width, height);
+      const outPath = pathMod.join(outDir, `frame-${String(f + 1).padStart(4, '0')}.png`);
+      files.push(outPath);
+      writeTasks.push(fsMod.promises.writeFile(outPath, pngBuf));
+      if (typeof onProgress === 'function') {
+        const now = Date.now();
+        if (f === totalFrames - 1 || f === 0 || now - lastProgAt >= 300) {
+          lastProgAt = now;
+          const pct = Math.min(96, Math.round(((f + 1) / totalFrames) * 96));
+          try {
+            onProgress({ stage: 'render_frames', current: f + 1, total: totalFrames, percent: pct });
+          } catch {}
+        }
+      }
+      if (writeTasks.length >= 16) await Promise.all(writeTasks.splice(0, writeTasks.length));
+    }
+    if (writeTasks.length > 0) await Promise.all(writeTasks);
+    try { fsMod.unlinkSync(tmpHtml); } catch {}
+    return { files, outDir, fps, durationSec, width, height, totalFrames };
+  } finally {
+    try {
+      if (win && typeof win.isDestroyed === 'function' ? !win.isDestroyed() : true) win.destroy?.();
+    } catch {}
+  }
+}
+
 module.exports = {
+  MAX_HTML_BYTES,
   toSizedPng,
+  sanitizeOfflineHtml,
+  injectOfflineCsp,
+  injectDeterministicSeek,
   renderHtmlToPngWithWindow,
+  captureHtmlAnimationFrames,
 };

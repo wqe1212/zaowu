@@ -7,7 +7,7 @@
 
 **v0.0.07** · Windows x64 · macOS（Apple 芯片 / Intel）· Linux AppImage · Apache-2.0 · Local-First & BYOK
 
-[**下载 v0.0.07**](https://github.com/wqe1212/zaowu/releases/latest) · [English](./README.en.md) · [8 套开源工作流](./workflows) · [产品哲学](./docs/product-philosophy.md) · [更新日志](./CHANGELOG.md)
+[**下载 v0.0.07**](https://github.com/wqe1212/zaowu/releases/latest) · [English](./README.en.md) · [9 套开源工作流](./workflows) · [产品哲学](./docs/product-philosophy.md) · [更新日志](./CHANGELOG.md)
 
 ![造物 ZaoWu v0.0.07 核心演示：3 步开箱 · 局部打回防重扣 · 可验收交付包](./docs/assets/zaowu-v0.0.06-readme-demo.gif)
 
@@ -125,7 +125,7 @@ flowchart TB
   end
 
   subgraph Assets["开放资产与私有协同"]
-    D1["workflows/*.sop.json<br/>(8 套明文开源工作流)"]
+    D1["workflows/*.sop.json<br/>(9 套明文开源工作流)"]
     D2["zaowu-server/<br/>(Node.js / Docker 同构协同服务端)"]
   end
 
@@ -136,7 +136,7 @@ flowchart TB
 
 ---
 
-## 四、内置 8 套明文开源工作流（`workflows/`）
+## 四、内置 9 套明文开源工作流（`workflows/`）
 
 全部模板以可读 `.sop.json` 随仓库分发，免费开源、无阉割，支持直接运行、对话改写或导出二次开发：
 
@@ -148,6 +148,7 @@ flowchart TB
 | [ecommerce-ad-variants.sop.json](./workflows/ecommerce-ad-variants.sop.json) | 电商 | 7 | 电商投流素材多钩子批量裂变：按 5 种前 3 秒钩子快速产出差异化竖屏成片 |
 | [ecommerce-data-script.sop.json](./workflows/ecommerce-data-script.sop.json) | 电商 | 5 | 商品评价与投流真实痛点数据驱动短片，经人工审校打回后成片 |
 | [emotion-short-30s.sop.json](./workflows/emotion-short-30s.sop.json) | 情绪短片 | 8 | 30 秒克制叙事三幕短片：日常细节开场、情感转折、留白收尾与双审校打回闭环（适配本机 Ollama） |
+| [product-launch-ad-loop.sop.json](./workflows/product-launch-ad-loop.sop.json) | 广告投放 | 10 | 新品发布双闭环：三源资料融合→策略分镜→人工审校→HTML/SVG 与 3D 白模出片→免费 TTS→1080P 合成→本地投流台拉数→归因→人工审批→审批后回写 |
 | [short-drama-industrial.sop.json](./workflows/short-drama-industrial.sop.json) | 影视短剧 | 10 | 短剧工业化全链路：剧本概要→全局角色/定妆审校→场景→分镜审校打回→逐镜画面/视频→配音合成 |
 | [short-drama-pilot.sop.json](./workflows/short-drama-pilot.sop.json) | 短剧 | 6 | 微短剧首集高能开篇：前 3 秒冲突钩子、首集反转审校、角色锁脸与成片输出 |
 
@@ -238,7 +239,7 @@ zaowu/
 ├─ electron/                  # Electron 主进程、IPC 通道与全部核心后端服务
 ├─ shared/                    # 主进程、渲染层与测试共享的 Schema、补丁与规则模块
 ├─ src/                       # React 19 前端工作台、双画布、3D 导演台与 12 页设置中心
-├─ workflows/                 # 8 套明文开源 .sop.json 工作流模板
+├─ workflows/                 # 9 套明文开源 .sop.json 工作流模板
 ├─ zaowu-server/              # 企业私有协同服务端（Node.js + Docker Compose）
 ├─ test/                      # 全量 Node 原生单元测试与安全/设计门禁套件（277 项用例）
 ├─ scripts/                   # 开发启动、打包后处理与桌面冒烟脚本

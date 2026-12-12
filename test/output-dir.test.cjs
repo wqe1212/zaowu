@@ -183,10 +183,10 @@ test('M6 after-pack 瘦身：保留中英 locales、gzip 压缩 LICENSES.chromiu
   }
 });
 
-test('M4 T01-T04：全部 8 套 workflows/*.sop.json 合法、拓扑无环、上游字段引用 100% 闭环、含审核打回且无 Emoji/品类硬编码', () => {
+test('M4 T01-T04：全部 9 套 workflows/*.sop.json 合法、拓扑无环、上游字段引用 100% 闭环、含审核打回且无 Emoji/品类硬编码', () => {
   const wfDir = path.join(ROOT, 'workflows');
   const files = fs.readdirSync(wfDir).filter((f) => f.endsWith('.sop.json')).sort();
-  assert.equal(files.length, 8, `应恰好包含 8 套内置模板，当前为 ${files.length} 套：${files.join(', ')}`);
+  assert.equal(files.length, 9, `应恰好包含 9 套内置模板，当前为 ${files.length} 套：${files.join(', ')}`);
 
   const expectedFiles = [
     'brand-story-launch.sop.json',
@@ -195,6 +195,7 @@ test('M4 T01-T04：全部 8 套 workflows/*.sop.json 合法、拓扑无环、上
     'ecommerce-ad-variants.sop.json',
     'ecommerce-data-script.sop.json',
     'emotion-short-30s.sop.json',
+    'product-launch-ad-loop.sop.json',
     'short-drama-industrial.sop.json',
     'short-drama-pilot.sop.json',
   ];

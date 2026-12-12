@@ -7,7 +7,7 @@ const os = require('os');
 const path = require('path');
 const fs = require('fs');
 const { pathToFileURL } = require('url');
-const { toSizedPng, renderHtmlToPngWithWindow } = require('./services/html-renderer.cjs');
+const { toSizedPng, renderHtmlToPngWithWindow, captureHtmlAnimationFrames } = require('./services/html-renderer.cjs');
 const { buildSplashHtml } = require('./splash-html.cjs');
 const { createSplashFailureRelay } = require('./splash-failure-relay.cjs');
 
@@ -48,6 +48,7 @@ const { registerSessionsIpc } = require('./ipc/sessions.cjs');
 const { registerConfigIpc } = require('./ipc/config.cjs');
 const { registerSopIpc } = require('./ipc/sop.cjs');
 const { registerInfiniteIpc } = require('./ipc/infinite.cjs');
+const { registerDualLoopIpc } = require('./ipc/dual-loop.cjs');
 const { registerCollabIpc } = require('./ipc/collab.cjs');
 const { registerRunIpc } = require('./ipc/run.cjs');
 const { registerMediaIpc } = require('./ipc/media.cjs');
@@ -417,6 +418,11 @@ function getRuntimeProvider() {
   const imgRt = configStore.resolveProviderRuntimeConfig(cfgPath, { slot: 'image', codec: cryptoCodec, userDataDir });
   const vidRt = configStore.resolveProviderRuntimeConfig(cfgPath, { slot: 'video', codec: cryptoCodec, userDataDir });
   const ttsRt = configStore.resolveProviderRuntimeConfig(cfgPath, { slot: 'tts', codec: cryptoCodec, userDataDir });
+  // 本地演示/CI：允许用环境变量安全注入 TTS 凭据，不落盘、不写日志。
+  const envFishKey = String(process.env.FISH_AUDIO_API_KEY || '').trim();
+  const envFishVoice = String(process.env.FISH_AUDIO_VOICE_ID || '').trim();
+  const envFishBaseUrl = String(process.env.FISH_AUDIO_BASE_URL || (envFishKey ? 'https://api.fish.audio' : '')).trim();
+  const envFishModel = String(process.env.FISH_AUDIO_MODEL || (envFishKey ? 's3-pro-free' : '')).trim();
   return {
     providerId: llmRt.providerId,
     providerType: llmRt.providerType,
@@ -446,15 +452,15 @@ function getRuntimeProvider() {
     videoApiKey: vidRt.apiKey || '',
     videoCustomHeaders: vidRt.customHeaders || '',
     videoApiProtocol: vidRt.apiProtocol || 'auto',
-    ttsModel: ttsRt.modelId || '',
-    ttsProviderId: ttsRt.providerId || '',
-    ttsProviderName: ttsRt.providerName || '',
-    ttsBaseUrl: ttsRt.baseUrl || '',
-    ttsApiKey: ttsRt.apiKey || '',
+    ttsModel: ttsRt.modelId || envFishModel,
+    ttsProviderId: ttsRt.providerId || (envFishKey ? 'env-fish-audio' : ''),
+    ttsProviderName: ttsRt.providerName || (envFishKey ? 'Fish Audio (env)' : ''),
+    ttsBaseUrl: ttsRt.baseUrl || envFishBaseUrl,
+    ttsApiKey: ttsRt.apiKey || envFishKey,
     ttsCustomHeaders: ttsRt.customHeaders || '',
-    ttsProtocol: ttsRt.ttsProtocol || '',
-    ttsVoiceId: ttsRt.ttsVoiceId || '',
-    ttsDefaultVoiceId: ttsRt.defaultVoiceId || '',
+    ttsProtocol: ttsRt.ttsProtocol || (envFishKey ? 'fish_audio' : ''),
+    ttsVoiceId: ttsRt.ttsVoiceId || envFishVoice,
+    ttsDefaultVoiceId: ttsRt.defaultVoiceId || envFishVoice,
     ttsEndpoint: ttsRt.ttsEndpoint || '',
     ttsEmotion: ttsRt.ttsEmotion || '',
     ttsSpeed: ttsRt.speed !== undefined ? ttsRt.speed : 1,
@@ -566,92 +572,22 @@ async function captureWebPage(url, outDir = '') {
 
 /** 离屏逐帧推进文本大模型编写的 HTML5/CSS/SVG 动画，导出连续 PNG 序列喂给 FFmpeg 压制 1080P MP4 */
 async function captureAnimationFrames(html, { width = 1920, height = 1080, durationSec = 6, fps = 24, outDir, onProgress = null }) {
-  fs.mkdirSync(outDir, { recursive: true });
-  const totalFrames = Math.max(2, Math.round(durationSec * fps));
-  const win = new BrowserWindow({
-    show: false,
-    width,
-    height,
-    useContentSize: true,
-    backgroundColor: '#0B0F17',
-    webPreferences: {
-      offscreen: true,
-      nodeIntegration: false,
-      contextIsolation: true,
+  const result = await captureHtmlAnimationFrames(html, { width, height, durationSec, fps, outDir }, {
+    BrowserWindow,
+    fs,
+    path,
+    onProgress: (prog) => {
+      if (typeof onProgress !== 'function') return;
+      try {
+        onProgress({
+          stage: 'render_frames',
+          progressText: `渲染帧 ${prog.current} / ${prog.total} (${prog.percent}%)`,
+          progressPercent: prog.percent,
+        });
+      } catch {}
     },
   });
-  try {
-    const tmpHtml = path.join(outDir, '_anim.html');
-    fs.writeFileSync(tmpHtml, html, 'utf8');
-    await win.loadFile(tmpHtml);
-    await new Promise((r) => setTimeout(r, 80));
-    await win.webContents.executeJavaScript(`(() => {
-      try {
-        if (typeof document.getAnimations === 'function') {
-          for (const anim of document.getAnimations()) {
-            try { anim.pause(); anim.currentTime = 0; } catch {}
-          }
-        }
-      } catch {}
-    })()`).catch(() => {});
-    const files = [];
-    const writeTasks = [];
-    let lastProgAt = 0;
-    for (let f = 0; f < totalFrames; f++) {
-      const sec = Number((f / fps).toFixed(4));
-      const ms = Number((sec * 1000).toFixed(2));
-      await win.webContents.executeJavaScript(`new Promise((resolve) => {
-        try {
-          if (typeof window.__setFrameTime === 'function') {
-            window.__setFrameTime(${sec}, ${durationSec});
-          }
-        } catch {}
-        try {
-          if (typeof document.getAnimations === 'function') {
-            for (const anim of document.getAnimations()) {
-              try {
-                if (anim.playState !== 'paused') anim.pause();
-                anim.currentTime = ${ms};
-              } catch {}
-            }
-          }
-        } catch {}
-        if (typeof requestAnimationFrame === 'function') {
-          requestAnimationFrame(() => resolve(true));
-        } else {
-          setTimeout(() => resolve(true), 8);
-        }
-      })`).catch(() => {});
-      const img = await win.webContents.capturePage();
-      const pngBuf = toSizedPng(img, width, height);
-      const outPath = path.join(outDir, `frame-${String(f + 1).padStart(4, '0')}.png`);
-      files.push(outPath);
-      writeTasks.push(fs.promises.writeFile(outPath, pngBuf));
-      if (typeof onProgress === 'function') {
-        const now = Date.now();
-        if (f === totalFrames - 1 || f === 0 || now - lastProgAt >= 300) {
-          lastProgAt = now;
-          const pct = Math.min(88, Math.round(((f + 1) / totalFrames) * 88));
-          try {
-            onProgress({
-              stage: 'render_frames',
-              progressText: `渲染帧 ${f + 1} / ${totalFrames} (${pct}%)`,
-              progressPercent: pct,
-            });
-          } catch {}
-        }
-      }
-      if (writeTasks.length >= 16) {
-        await Promise.all(writeTasks.splice(0, writeTasks.length));
-      }
-    }
-    if (writeTasks.length > 0) {
-      await Promise.all(writeTasks);
-    }
-    return files;
-  } finally {
-    if (!win.isDestroyed()) win.destroy();
-  }
+  return result.files;
 }
 
 /** 自动打开官网/GitHub 页平滑滚动录屏抓帧，作为产品宣传真实演示视频素材 */
@@ -895,6 +831,7 @@ function registerIpc() {
   registerConfigIpc(ipcCtx);
   registerSopIpc(ipcCtx);
   registerInfiniteIpc(ipcCtx);
+  registerDualLoopIpc(ipcCtx);
   registerCollabIpc(ipcCtx);
   registerRunIpc(ipcCtx);
   registerMediaIpc(ipcCtx);

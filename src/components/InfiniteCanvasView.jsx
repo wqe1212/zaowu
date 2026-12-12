@@ -42,6 +42,7 @@ export default function InfiniteCanvasView({
   uiPrefs,
   drillContext,
   syncImagesBatch = null,
+  sopSyncSignal = null,
   agentFocus = null,
   agentAssisting = false,
   followAgent = true,
@@ -149,7 +150,7 @@ export default function InfiniteCanvasView({
       Promise.resolve(window.zaowuAPI.saveInfiniteBoard({
         ...(meta || { id: 'default-board', title: t('infinite.defaultBoard') }),
         nodes: cleanNodes,
-        edges: nextEdges.map((e) => ({ id: e.id, source: e.source, target: e.target, label: e.label || '' })),
+        edges: nextEdges.map((e) => ({ id: e.id, source: e.source, target: e.target, label: e.label || '', ...(e.data ? { data: e.data } : {}) })),
       })).then(() => setSaveFailed(false), () => setSaveFailed(true));
     };
     pendingSaveRef.current = run;
@@ -177,6 +178,43 @@ export default function InfiniteCanvasView({
     pendingSaveRef.current = null;
   }, []);
 
+  const sopWriteTimersRef = useRef(new Map());
+  const scheduleSopWriteBack = useCallback((nodeId, patch = {}) => {
+    if (typeof window === 'undefined' || !window.zaowuAPI?.writeBackInfiniteCards) return;
+    const touched = ['prompt', 'systemPrompt', 'title', 'ratio', 'durationSec', 'model', 'cameraMove', 'locked', 'stageSpec', 'position']
+      .some((key) => Object.prototype.hasOwnProperty.call(patch, key));
+    if (!touched) return;
+    const node = nodesRef.current.find((n) => n.id === nodeId);
+    const sopNodeId = String(node?.data?.sopNodeId || '');
+    const sopPath = String(node?.data?.sopPath || '');
+    if (!sopNodeId || !sopPath) return;
+    const prevTimer = sopWriteTimersRef.current.get(sopNodeId);
+    if (prevTimer) clearTimeout(prevTimer);
+    const timer = setTimeout(async () => {
+      const latest = nodesRef.current.find((n) => n.id === nodeId);
+      if (!latest) return;
+      const res = await window.zaowuAPI.writeBackInfiniteCards({
+        sopPath,
+        patches: [{
+          sopNodeId,
+          prompt: latest.data?.prompt,
+          title: latest.data?.title,
+          ratio: latest.data?.ratio,
+          durationSec: latest.data?.durationSec,
+          model: latest.data?.model,
+          cameraMove: latest.data?.cameraMove,
+          locked: latest.data?.locked,
+          stageSpec: latest.data?.stageSpec,
+          position: latest.position,
+        }],
+      });
+      if (res?.ok && Array.isArray(res.changedNodeIds) && res.changedNodeIds.length > 0) {
+        window.dispatchEvent(new CustomEvent('zaowu:sop-patched', { detail: { filePath: res.filePath || sopPath, nodeIds: res.changedNodeIds } }));
+      }
+    }, 600);
+    sopWriteTimersRef.current.set(sopNodeId, timer);
+  }, []);
+
   const patchNodeData = useCallback((nodeId, patch) => {
     setNodes((prev) => {
       const next = prev.map((n) => (n.id === nodeId ? { ...n, data: { ...n.data, ...patch } } : n));
@@ -184,7 +222,8 @@ export default function InfiniteCanvasView({
       scheduleSave(next, edgesRef.current);
       return next;
     });
-  }, [scheduleSave]);
+    scheduleSopWriteBack(nodeId, patch);
+  }, [scheduleSave, scheduleSopWriteBack]);
 
   const collectUpstream = useCallback((targetId) => {
     const srcIds = edgesRef.current.filter((e) => e.target === targetId).map((e) => e.source);
@@ -475,6 +514,15 @@ export default function InfiniteCanvasView({
     initBoardDoneRef.current = true;
     loadBoardById('default-board', '', { reconcileRestored: true });
   }, [loadBoardById]);
+
+  const lastSopSyncSeqRef = useRef(0);
+  useEffect(() => {
+    const seq = Number(sopSyncSignal?.seq || 0);
+    if (!seq || seq === lastSopSyncSeqRef.current) return;
+    lastSopSyncSeqRef.current = seq;
+    const targetBoardId = String(sopSyncSignal?.boardId || '').trim();
+    if (targetBoardId) loadBoardById(targetBoardId, '', { reconcileRestored: false });
+  }, [sopSyncSignal, loadBoardById]);
 
   // 响应 Agent 画布跟随事件：跨画板自动切换 + 镜头聚焦目标节点 + 高亮脉冲框；回合结束或切出时立即清理焦点且不触发保存
   useEffect(() => {
@@ -1633,6 +1681,9 @@ export default function InfiniteCanvasView({
               scheduleSave(next, edgesRef.current);
               return next;
             });
+            list
+              .filter((c) => c?.type === 'position' && c?.id && c?.position)
+              .forEach((c) => scheduleSopWriteBack(c.id, { position: c.position }));
           }}
           onEdgesChange={(changes) => {
             setEdges((prev) => {

@@ -386,6 +386,23 @@ export default function PromptToolbar({
           <ZwIcon name={activeNode.data?.locked ? 'lock' : 'unlock'} size={12} />
           <span>{activeNode.data?.locked ? t('toolbar.unlock') : t('toolbar.lock')}</span>
         </button>
+        {activeNode.data?.sopNodeId && (
+          <button
+            type="button"
+            className="zw-btn sm ghost"
+            title={t('toolbar.sopLinked')}
+            onClick={() => {
+              try {
+                window.dispatchEvent(new CustomEvent('zaowu:run-sop-node', {
+                  detail: { nodeId: activeNode.data.sopNodeId, sopPath: activeNode.data.sopPath || '' },
+                }));
+              } catch {}
+            }}
+          >
+            <ZwIcon name="play" size={12} />
+            <span>{t('toolbar.runSopNode')}</span>
+          </button>
+        )}
         <span className="u-f1" />
         <button type="button" className="zw-btn sm ghost danger" onClick={() => onDeleteNode(activeNode.id)}>
           <ZwIcon name="trash" size={12} />

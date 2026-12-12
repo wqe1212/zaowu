@@ -4,7 +4,7 @@
  * 所有错误均以清晰的中文列表返回，方便创作者在界面或文本编辑器中直接排查与魔改。
  */
 
-const NODE_KINDS = ['input', 'data', 'llm', 'image', 'video', 'tts', 'compose', 'review'];
+const NODE_KINDS = ['input', 'data', 'llm', 'image', 'video', 'motion', 'tts', 'compose', 'review'];
 
 const NODE_KIND_LABELS = {
   input: '需求输入',
@@ -12,6 +12,7 @@ const NODE_KIND_LABELS = {
   llm: '导演 / 文本智能体',
   image: '分镜与角色生图',
   video: '动态视频生成',
+  motion: 'HTML/SVG 动效渲染',
   tts: '中文配音与字幕',
   compose: '本地成片合成',
   review: '人工审核卡点',

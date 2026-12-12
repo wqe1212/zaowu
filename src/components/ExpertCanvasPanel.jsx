@@ -53,6 +53,7 @@ export default function ExpertCanvasPanel({
   onRetryNodeWithOptions,
   onRunSingleNode,
   onDrillToInfinite,
+  onSyncToInfinite,
   onToggleEdgeType,
   onDeleteEdge,
   onDuplicateNode,
@@ -218,6 +219,7 @@ export default function ExpertCanvasPanel({
     { kind: 'data', roleLabel: tr("资料与数据专员", "Data & Research"), title: tr("读取资料 / CSV", "Read docs / CSV") },
     { kind: 'image', roleLabel: tr("分镜视觉美术师", "Storyboard Artist"), title: tr("分镜画面生成", "Storyboard visuals") },
     { kind: 'video', roleLabel: tr("动态视频制作", "Motion Video"), title: tr("动态视频节点", "Motion video node") },
+    { kind: 'motion', roleLabel: tr("动效与白模舞台", "HTML/SVG motion"), title: tr("HTML/SVG 动效镜头", "HTML/SVG motion shot") },
     { kind: 'tts', roleLabel: tr("配音与字幕师", "Voice & Subtitles"), title: tr("中文配音字幕", "Voice-over & subtitles") },
     { kind: 'review', roleLabel: tr("编导审核", "Director review"), title: tr("人工审核卡点", "Human review gate"), requiresReview: true },
     { kind: 'compose', roleLabel: tr("1080P 成片剪辑", "1080P Film Editor"), title: tr("成片合成输出", "Final composition") },
@@ -297,6 +299,17 @@ export default function ExpertCanvasPanel({
         >
           <ZwIcon name="list-checks" size={14} />
           <span className="lb">{tr("表单运行", "Run form")}</span>
+        </button>
+
+        <button
+          type="button"
+          className="zw-tbtn"
+          onClick={() => onSyncToInfinite?.()}
+          disabled={!activeSop}
+          title={tr("把整条工作流同步到无限画布，改完自动回写", "Sync the whole workflow to the infinite canvas and write edits back")}
+        >
+          <ZwIcon name="columns-3" size={14} />
+          <span className="lb">{tr("同步画布", "To canvas")}</span>
         </button>
 
         {isRunning ? (
