@@ -4,6 +4,8 @@ import { toMediaUrl } from '../../utils/output-format.js';
 import useThumbnail from '../../hooks/useThumbnail.js';
 import Stage3DViewport from '../Stage3DViewport.jsx';
 import { ZwIcon } from '../Icons.jsx';
+import { useI18n } from '../../hooks/useI18n.js';
+import { translate as translateMessage } from '../../../shared/i18n.cjs';
 import {
   resolveImageModelCapabilities,
   resolveVideoModelCapabilities,
@@ -14,14 +16,14 @@ import {
 } from '../../../shared/infinite-recovery.cjs';
 
 export const CARD_TYPE_META = {
-  text: { label: '文本', icon: 'type', desc: '剧本、设定、分镜描述', portVar: 'var(--p-text)' },
-  image: { label: '图片', icon: 'image', desc: '文生图 / 图生图 / 上传', portVar: 'var(--p-image)' },
-  video: { label: '视频', icon: 'video', desc: '动态运镜、代码动效或视频模型直出', portVar: 'var(--p-video)' },
-  audio: { label: '音频', icon: 'audio-lines', desc: '配音、旁白、音乐', portVar: 'var(--p-audio)' },
-  character: { label: '人物', icon: 'user-round', desc: '人物形象与三视图', portVar: 'var(--p-image)' },
-  stage3d: { label: '3D 导演台', icon: 'box', desc: '站位、机位与运镜参考', portVar: 'var(--p-image)' },
-  compose: { label: '合成成片', icon: 'clapperboard', desc: '把视频、音频、字幕合成', portVar: 'var(--p-video)' },
-  note: { label: '便签', icon: 'file-text', desc: '只做备注，不参与生成', portVar: 'var(--text-3)' },
+  text: { label: '文本', labelKey: 'card.type.text', descKey: 'card.desc.text', icon: 'type', desc: '剧本、设定、分镜描述', portVar: 'var(--p-text)' },
+  image: { label: '图片', labelKey: 'card.type.image', descKey: 'card.desc.image', icon: 'image', desc: '文生图 / 图生图 / 上传', portVar: 'var(--p-image)' },
+  video: { label: '视频', labelKey: 'card.type.video', descKey: 'card.desc.video', icon: 'video', desc: '动态运镜、代码动效或视频模型直出', portVar: 'var(--p-video)' },
+  audio: { label: '音频', labelKey: 'card.type.audio', descKey: 'card.desc.audio', icon: 'audio-lines', desc: '配音、旁白、音乐', portVar: 'var(--p-audio)' },
+  character: { label: '人物', labelKey: 'card.type.character', descKey: 'card.desc.character', icon: 'user-round', desc: '人物形象与三视图', portVar: 'var(--p-image)' },
+  stage3d: { label: '3D 导演台', labelKey: 'card.type.stage3d', descKey: 'card.desc.stage3d', icon: 'box', desc: '站位、机位与运镜参考', portVar: 'var(--p-image)' },
+  compose: { label: '合成成片', labelKey: 'card.type.compose', descKey: 'card.desc.compose', icon: 'clapperboard', desc: '把视频、音频、字幕合成', portVar: 'var(--p-video)' },
+  note: { label: '便签', labelKey: 'card.type.note', descKey: 'card.desc.note', icon: 'file-text', desc: '只做备注，不参与生成', portVar: 'var(--text-3)' },
 };
 
 // 旧版节点兼容映射
@@ -250,7 +252,9 @@ export function findNodeModelOptionValue(options = [], modelId = '', providerId 
   return byModel ? byModel.value : encodeNodeModelOptionValue(cleanPid, cleanModel);
 }
 
-export function buildNodeModelOptions(kind, appState, currentNodeModel = '', currentProviderId = '') {
+export function buildNodeModelOptions(kind, appState, currentNodeModel = '', currentProviderId = '', language = 'zh-CN') {
+  const isEn = language === 'en-US';
+  const tr = (key, vars) => translateMessage(language, key, vars);
   const defaultSlot = getDefaultSlotModel(kind, appState);
   const defaultSlotPid = getDefaultSlotProviderId(kind, appState);
   const items = [];
@@ -294,7 +298,9 @@ export function buildNodeModelOptions(kind, appState, currentNodeModel = '', cur
     const pPrefix = curProv?.name ? `[${curProv.name}] ` : '';
     pushOpt(
       currentNodeModel,
-      `${pPrefix}${currentNodeModel}（当前卡片${curTag ? ` · ${curTag}` : ''}）`,
+      `${pPrefix}${isEn
+        ? tr('card.modelCurrent', { model: currentNodeModel, tag: curTag ? ` · ${curTag}` : '' })
+        : `${currentNodeModel}（当前卡片${curTag ? ` · ${curTag}` : ''}）`}`,
       'current',
       currentProviderId,
       curProv?.name || currentProviderId,
@@ -306,7 +312,9 @@ export function buildNodeModelOptions(kind, appState, currentNodeModel = '', cur
     const slotTag = resolveCapTag(defaultSlot, slotProv || {});
     pushOpt(
       defaultSlot,
-      `${slotProv?.name ? `[${slotProv.name}] ` : ''}${defaultSlot}（默认槽位${slotTag ? ` · ${slotTag}` : ''}）`,
+      `${slotProv?.name ? `[${slotProv.name}] ` : ''}${isEn
+        ? tr('card.modelSlot', { model: defaultSlot, tag: slotTag ? ` · ${slotTag}` : '' })
+        : `${defaultSlot}（默认槽位${slotTag ? ` · ${slotTag}` : ''}）`}`,
       'slot',
       defaultSlotPid,
       slotProv?.name || defaultSlotPid,
@@ -346,7 +354,7 @@ export function buildNodeModelOptions(kind, appState, currentNodeModel = '', cur
         const capTag = resolveCapTag(m.id, m.provObj);
         const lbl = m.providerName
           ? `[${m.providerName}] ${m.id}${capTag ? ` · ${capTag}` : ''}`
-          : `${m.id}（生图${capTag ? ` · ${capTag}` : ''}）`;
+          : isEn ? tr('card.modelImage', { model: m.id, tag: capTag ? ` · ${capTag}` : '' }) : `${m.id}（生图${capTag ? ` · ${capTag}` : ''}）`;
         pushOpt(m.id, lbl, 'cached', m.providerId, m.providerName, m.provObj);
       });
   } else if (kind === 'video') {
@@ -356,7 +364,7 @@ export function buildNodeModelOptions(kind, appState, currentNodeModel = '', cur
         const capTag = resolveCapTag(m.id, m.provObj);
         const lbl = m.providerName
           ? `[${m.providerName}] ${m.id}${capTag ? ` · ${capTag}` : ''}`
-          : `${m.id}（视频${capTag ? ` · ${capTag}` : ''}）`;
+          : isEn ? tr('card.modelVideo', { model: m.id, tag: capTag ? ` · ${capTag}` : '' }) : `${m.id}（视频${capTag ? ` · ${capTag}` : ''}）`;
         pushOpt(m.id, lbl, 'cached', m.providerId, m.providerName, m.provObj);
       });
   } else if (kind === 'text') {
@@ -364,8 +372,8 @@ export function buildNodeModelOptions(kind, appState, currentNodeModel = '', cur
       .filter((m) => !m?.kind || m.kind === 'llm')
       .forEach((m) => pushOpt(m.id, m.providerName ? `[${m.providerName}] ${m.id}` : m.id, 'cached', m.providerId, m.providerName, m.provObj));
   } else if (kind === 'audio') {
-    pushOpt('edge-tts-free', '微软 Edge 神经配音（免费）', 'member');
-    pushOpt('windows-tts-native', 'Windows 本地离线配音', 'member');
+    pushOpt('edge-tts-free', tr('card.edgeTts'), 'member');
+    pushOpt('windows-tts-native', tr('card.windowsTts'), 'member');
     allProviderModels
       .filter((m) => m?.kind === 'tts')
       .forEach((m) => pushOpt(m.id, m.id, 'cached', m.providerId, m.providerName, m.provObj));
@@ -377,7 +385,9 @@ export function buildNodeModelOptions(kind, appState, currentNodeModel = '', cur
 function CanvasCardNode({ id, data, selected }) {
   const kind = normalizeNodeKind(data.nodeType || data.kind);
   const isEn = data.uiLanguage === 'en-US';
+  const { t } = useI18n(data.uiLanguage || 'zh-CN');
   const meta = CARD_TYPE_META[kind] || CARD_TYPE_META.image;
+  const metaLabel = meta.labelKey ? t(meta.labelKey) : meta.label;
   const selfWidth = Number(data.actualWidth || 0);
   const selfHeight = Number(data.actualHeight || 0);
   const isFollowUpstreamRatio = data.ratio === 'match_input' || data.ratio === 'adaptive';
@@ -392,7 +402,7 @@ function CanvasCardNode({ id, data, selected }) {
     : (data.ratio || '16:9');
   const dims = getCardDimensions(kind, effRatio, effWidth, effHeight);
   const [editingTitle, setEditingTitle] = useState(false);
-  const [draftTitle, setDraftTitle] = useState(data.title || meta.label);
+  const [draftTitle, setDraftTitle] = useState(data.title || metaLabel);
   const audioRef = useRef(null);
   const [audioPlaying, setAudioPlaying] = useState(false);
   const [errorExpanded, setErrorExpanded] = useState(false);
@@ -410,8 +420,8 @@ function CanvasCardNode({ id, data, selected }) {
   }, [remoteTask?.taskId, remoteTask?.submittedAt]);
 
   useEffect(() => {
-    setDraftTitle(data.title || meta.label);
-  }, [data.title, meta.label]);
+    setDraftTitle(data.title || metaLabel);
+  }, [data.title, metaLabel]);
 
   useEffect(() => {
     setErrorExpanded(false);
@@ -448,21 +458,29 @@ function CanvasCardNode({ id, data, selected }) {
             ? 'prompted'
             : 'empty';
 
-  const videoRouteInfo = kind === 'video'
+  const rawVideoRouteInfo = kind === 'video'
     ? (data.effectiveVideoRoute || { route: 'motion', label: '本机动态运镜', missingExplicitModel: false })
+    : null;
+  const videoRouteInfo = rawVideoRouteInfo
+    ? {
+      ...rawVideoRouteInfo,
+      label: rawVideoRouteInfo.route === 'llm'
+        ? t('toolbar.routeNameLlm')
+        : (rawVideoRouteInfo.route === 'model' ? t('toolbar.routeNameModel') : t('toolbar.routeNameMotion')),
+    }
     : null;
 
   const isMissingVideoModelErr = kind === 'video' && String(data.errorText || '').includes('尚未绑定外部视频模型');
   const canRunLocalFallbackPreview = (kind === 'image' || kind === 'character' || kind === 'video') && !isMissingVideoModelErr;
 
   const headerSpecText = (() => {
-    if (data.locked) return '已锁定';
+    if (data.locked) return t('card.locked');
     const parts = [];
     if (data.ratio) {
       if (data.ratio === 'match_input' && Number(data.actualWidth) > 0 && Number(data.actualHeight) > 0) {
         parts.push(`${data.actualWidth}×${data.actualHeight}`);
       } else {
-        parts.push(data.ratio === 'match_input' ? '原图比例' : (data.ratio === 'adaptive' ? '跟随首帧' : data.ratio));
+        parts.push(data.ratio === 'match_input' ? t('card.originalRatio') : (data.ratio === 'adaptive' ? t('card.followFirstFrame') : data.ratio));
       }
     }
     if ((kind === 'image' || kind === 'character') && data.resolution) {
@@ -470,7 +488,7 @@ function CanvasCardNode({ id, data, selected }) {
     }
     if (kind === 'video') {
       const durVal = data.duration !== undefined && data.duration !== '' ? data.duration : data.durationSec;
-      if (durVal === 'auto' || Number(durVal) === -1) parts.push('自动时长');
+      if (durVal === 'auto' || Number(durVal) === -1) parts.push(t('card.autoDuration'));
       else if (Number(durVal) > 0) parts.push(`${durVal}s`);
       if (data.resolution) parts.push(data.resolution);
     }
@@ -533,7 +551,7 @@ function CanvasCardNode({ id, data, selected }) {
             onKeyDown={(e) => {
               if (e.key === 'Enter') commitTitle();
               else if (e.key === 'Escape') {
-                setDraftTitle(data.title || meta.label);
+                setDraftTitle(data.title || metaLabel);
                 setEditingTitle(false);
               }
             }}
@@ -547,7 +565,7 @@ function CanvasCardNode({ id, data, selected }) {
             }}
             title={isEn ? 'Double-click to rename' : '双击重命名卡片'}
           >
-            {data.title || meta.label}
+            {data.title || metaLabel}
           </span>
         )}
         {isPlaceholder && (
@@ -921,7 +939,7 @@ function CanvasCardNode({ id, data, selected }) {
             ) : (
               <>
                 <div className="u-flex u-ac u-g6 u-wrap u-jc">
-                  <span>{meta.label}</span>
+                  <span>{metaLabel}</span>
                   {videoRouteInfo && <span className="zw-badge">{videoRouteInfo.label}</span>}
                 </div>
                 <div className="nodrag u-flex u-g6 u-wrap u-jc">

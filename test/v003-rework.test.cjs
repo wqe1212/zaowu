@@ -400,7 +400,7 @@ test('V003-02: 安全权限审批事件带中文 toolLabel 且 DirectorPanel 审
   assert.equal(dpSrc.includes('{pendingPerm.toolName}'), false, '审批卡禁止直接裸露 pendingPerm.toolName');
   assert.equal(dpSrc.includes('getToolDisplayLabel(pendingPerm.toolName, pendingPerm.toolLabel)'), true);
   assert.equal(dpSrc.includes('zw-perm-args'), true);
-  assert.equal(dpSrc.includes('展开完整参数'), true);
+  assert.equal(dpSrc.includes('director.permArgsExpand'), true);
 });
 
 test('V003-03: 只读命令白名单真实路径边界校验（全部系统路径/盘符/穿越/危险参数判 dangerous，沙盒内放行）', () => {

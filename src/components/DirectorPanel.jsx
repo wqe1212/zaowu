@@ -608,17 +608,18 @@ function ToolGroupCard({ steps = [], activeStreaming = false, t: tProp }) {
 
 const MemoToolGroupCard = React.memo(ToolGroupCard);
 
-function buildMessageArtifacts(m) {
+function buildMessageArtifacts(m, language = 'zh-CN') {
+  const isEn = language === 'en-US';
   const rawImages = Array.isArray(m.mediaArtifact?.images) && m.mediaArtifact.images.length > 0
     ? m.mediaArtifact.images
     : (m.mediaArtifact?.pngPath
-      ? [{ path: m.mediaArtifact.pngPath, fileName: m.mediaArtifact.pngPath.split(/[\\/]/).pop(), label: '渲染视觉稿' }]
+      ? [{ path: m.mediaArtifact.pngPath, fileName: m.mediaArtifact.pngPath.split(/[\\/]/).pop(), label: isEn ? 'Rendered visual' : '渲染视觉稿' }]
       : []);
   const images = rawImages.filter((im) => im && im.path && im.purpose !== 'probe');
   const files = Array.isArray(m.mediaArtifact?.files) ? m.mediaArtifact.files : [];
   const byName = {};
   images.forEach((im) => {
-    const item = { kind: 'image', path: im.path, fileName: im.fileName || im.path?.split(/[\\/]/).pop(), label: im.label || '渲染视觉稿' };
+    const item = { kind: 'image', path: im.path, fileName: im.fileName || im.path?.split(/[\\/]/).pop(), label: im.label || (isEn ? 'Rendered visual' : '渲染视觉稿') };
     if (item.fileName) byName[item.fileName] = item;
   });
   files.forEach((f) => {
@@ -764,13 +765,17 @@ export default function DirectorPanel({
     : null;
   const focusedNode = focusedInfiniteNode?.id
     ? focusedInfiniteNode
-    : (sopFocusedNode ? { ...sopFocusedNode, canvas: 'sop', kindLabel: sopFocusedNode.kind || 'SOP节点' } : null);
+    : (sopFocusedNode ? { ...sopFocusedNode, canvas: 'sop', kindLabel: sopFocusedNode.kind || t('director.sopNodeFallback') } : null);
   const formatFocusedNodeContext = (fn) => {
     if (!fn) return '';
     if (fn.canvas === 'infinite') {
-      return `【已聚焦无限画布节点：${fn.title || fn.id}（ID=${fn.id}，画布=${fn.boardId || 'default-board'}，类型=${fn.kindLabel || fn.kind || '卡片'}）— 请仅针对该节点及其必要下游精准改拍/重跑，勿重建整张画布】`;
+      return isEn
+      ? t('director.focusInfiniteContext', { title: fn.title || fn.id, id: fn.id, board: fn.boardId || 'default-board', kind: fn.kindLabel || fn.kind || t('director.canvasCardFallback') })
+      : `【已聚焦无限画布节点：${fn.title || fn.id}（ID=${fn.id}，画布=${fn.boardId || 'default-board'}，类型=${fn.kindLabel || fn.kind || '卡片'}）— 请仅针对该节点及其必要下游精准改拍/重跑，勿重建整张画布】`;
     }
-    return `【已聚焦画布节点：${fn.title || fn.id}（ID=${fn.id}，类型=${fn.kind || '节点'}）】`;
+    return isEn
+      ? t('director.focusCanvasContext', { title: fn.title || fn.id, id: fn.id, kind: fn.kind || t('director.canvasCardFallback') })
+      : `【已聚焦画布节点：${fn.title || fn.id}（ID=${fn.id}，类型=${fn.kind || '节点'}）】`;
   };
   const agentPhase = agentState.agentPhase || { phase: 'thinking', statusText: '' };
   const waitTelemetry = agentState.waitTelemetry || null;
@@ -844,7 +849,7 @@ export default function DirectorPanel({
   const activeThoughtInfo = getThoughtInfo(activeLlmBinding.providerId, activeLlmBinding.modelId);
   const activeThoughtLabel = useMemo(() => {
     if (!activeThoughtInfo) return '';
-    if (activeThoughtInfo.fixedReasoning) return '深度推理';
+    if (activeThoughtInfo.fixedReasoning) return t('director.deepReasoning');
     if (!activeThoughtInfo.supported || !Array.isArray(activeThoughtInfo.options) || activeThoughtInfo.options.length === 0) {
       return '';
     }
@@ -929,7 +934,7 @@ export default function DirectorPanel({
         ensureProbeThinking(providerId, modelId);
       }
     } catch (err) {
-      onShowToast?.(stripIpcErrorText(err?.message) || '切换模型失败', 'err');
+      onShowToast?.(stripIpcErrorText(err?.message) || t('director.toastModelSwitchFail'), 'err');
     }
   }, [slotBindings, activeLlmBinding.providerId, onStateChange, onSaveSlots, slots, ensureProbeThinking, onShowToast]);
 
@@ -1278,12 +1283,12 @@ export default function DirectorPanel({
         const board = await window.zaowuAPI.loadInfiniteBoard({ boardId: targetBoardId });
         if (cancelled || !board || !Array.isArray(board.nodes)) return;
         const cards = board.nodes.map((n) => {
-          const title = n.data?.title || n.id || '画布卡片';
+          const title = n.data?.title || n.id || t('director.canvasCardFallback');
           const summary = n.data?.textResult || n.data?.content || n.data?.prompt || n.data?.cameraMove || n.data?.shotType || n.type || '';
           return {
             id: n.id,
             boardId: board.id || targetBoardId,
-            boardTitle: board.title || '无限画布',
+            boardTitle: board.title || t('director.infiniteCanvas'),
             type: n.type || 'card',
             title,
             summary: String(summary || '').replace(/\s+/g, ' ').slice(0, 64),
@@ -1333,7 +1338,7 @@ export default function DirectorPanel({
         stickToBottomRef.current = true;
         onSendMessage?.(argsText, false, cmdId);
       } else {
-        onShowToast?.(`已切换至 ${meta.title} 模式`, 'ok');
+        onShowToast?.(t('director.toastModeSwitched', { mode: meta.title }), 'ok');
         requestAnimationFrame(() => composerInputRef.current?.focus());
       }
       return true;
@@ -1341,7 +1346,7 @@ export default function DirectorPanel({
 
     if (cmdId === 'compact') {
       if (!activeSession?.id || messages.length < 4) {
-        onShowToast?.('当前对话消息较少，暂无需压缩上下文记忆', 'info');
+        onShowToast?.(t('director.toastNoCompress'), 'info');
       } else if (onCompressMemory && !compressing) {
         setCompressing(true);
         try {
@@ -1355,7 +1360,7 @@ export default function DirectorPanel({
 
     if (cmdId === 'new') {
       await onNewSession?.();
-      onShowToast?.('已开启全新创作对话', 'ok');
+      onShowToast?.(t('director.toastNewChat'), 'ok');
       requestAnimationFrame(() => composerInputRef.current?.focus());
       return true;
     }
@@ -1376,7 +1381,7 @@ export default function DirectorPanel({
   const submitMessage = (rawText, forceFallback = false) => {
     const text = String(rawText || '').trim();
     if (!text && attachments.length === 0) {
-      onShowToast?.('请输入创意描述或先挂载参考素材后再发送', 'info');
+      onShowToast?.(t('director.toastNeedPrompt'), 'info');
       composerInputRef.current?.focus();
       return;
     }
@@ -1384,10 +1389,10 @@ export default function DirectorPanel({
       if (!text) {
         onShowToast?.(
           pendingInteraction?.kind === 'present_production_plan'
-            ? '请输入对拍摄计划的修改意见后再发送'
+            ? t('director.toastNeedPlanFeedback')
             : pendingInteraction
-              ? '请输入文字回答后再发送'
-              : '请输入实时引导指令后再发送',
+              ? t('director.toastNeedAskReply')
+              : t('director.toastNeedSteer'),
           'info',
         );
         composerInputRef.current?.focus();
@@ -1414,7 +1419,7 @@ export default function DirectorPanel({
     const focusedPrefix = focusedNode && text
       ? `${formatFocusedNodeContext(focusedNode)}\n`
       : '';
-    onSendMessage?.(`${focusedPrefix}${text || '请分析我刚刚挂载的全部文件/图片/文件夹并开展后续工作'}`, forceFallback);
+    onSendMessage?.(`${focusedPrefix}${text || t('director.replyFallback')}`, forceFallback);
   };
   submitMessageRef.current = submitMessage;
 
@@ -1453,7 +1458,7 @@ export default function DirectorPanel({
       {
         id: `url_${Date.now().toString(36)}`,
         kind: urlPromptMode === 'feishu' ? 'file' : 'url',
-        name: urlPromptMode === 'feishu' ? `飞书文档：${clean.slice(0, 32)}` : clean,
+        name: urlPromptMode === 'feishu' ? t('director.feishuDocName', { name: clean.slice(0, 32) }) : clean,
         path: clean,
       },
     ];
@@ -1485,7 +1490,7 @@ export default function DirectorPanel({
       return {
         id: `clip_${baseTs}_${idx}`,
         kind: 'image',
-        name: imageFiles.length > 1 ? `粘贴截图-${timeTag}-${idx + 1}.png` : `粘贴截图-${timeTag}.png`,
+        name: imageFiles.length > 1 ? t('director.pastedShot', { tag: timeTag, n: idx + 1 }) : t('director.pastedShotSingle', { tag: timeTag }),
         imageDataUrl: dataUrl,
       };
     }))).then((results) => {
@@ -1611,45 +1616,45 @@ export default function DirectorPanel({
           kind: 'director_skill',
           icon: sk.icon || 'clapperboard',
           title: sk.name,
-          desc: sk.description || sk.roleTag || '导演角色 Skill',
-          badge: checked ? '已挂载' : (sk.roleTag || ''),
+          desc: sk.description || sk.roleTag || t('director.skillDefault'),
+          badge: checked ? t('director.badgeMounted') : (sk.roleTag || ''),
           checked,
           skill: sk,
         };
       });
-    if (skillItems.length > 0) groups.push({ title: '导演角色 Skill', items: skillItems });
+    if (skillItems.length > 0) groups.push({ title: t('director.skillGroup'), items: skillItems });
 
     const refItems = [
       {
         id: 'ref_files',
         kind: 'pick_files',
         icon: 'file-text',
-        title: '选择本地文件',
-        desc: '图片、视频、PDF、Word 或脚本文档',
+        title: t('director.attachLocalFile'),
+        desc: t('director.attachLocalFileDesc'),
         keywords: '本地 文件 图片 视频 文档 file image video',
       },
       {
         id: 'ref_folder',
         kind: 'pick_folder',
         icon: 'folder',
-        title: '选择项目文件夹',
-        desc: '批量读取目录内素材与场记文档',
+        title: t('director.attachFolder'),
+        desc: t('director.attachFolderDesc'),
         keywords: '文件夹 目录 项目 folder',
       },
       {
         id: 'ref_web',
         kind: 'mount_web',
         icon: 'link',
-        title: '挂载网页链接',
-        desc: '抓取参考网页正文、视觉稿或 GitHub',
+        title: t('director.attachUrl'),
+        desc: t('director.attachUrlDesc'),
         keywords: '网页 链接 url link web',
       },
       {
         id: 'ref_feishu',
         kind: 'mount_feishu',
         icon: 'book-open',
-        title: '挂载飞书文档',
-        desc: '读取飞书公开分享云文档与知识库',
+        title: t('director.attachFeishu'),
+        desc: t('director.attachFeishuDesc'),
         keywords: '飞书 文档 知识库 feishu doc',
       },
     ].filter((it) => matchesAtQuery(q, it.title, it.desc, it.keywords));
@@ -1660,14 +1665,14 @@ export default function DirectorPanel({
         id: `art_${art.id || idx}_${art.filePath}`,
         kind: 'project_artifact',
         icon: inferArtifactIcon(art),
-        title: art.title || String(art.filePath).split(/[\\/]/).pop() || '项目产物',
-        desc: art.type ? `项目产物 · ${art.type}` : String(art.filePath),
-        badge: '产物',
+        title: art.title || String(art.filePath).split(/[\\/]/).pop() || t('director.projectArtifact'),
+        desc: art.type ? t('director.projectArtifactType', { type: art.type }) : String(art.filePath),
+        badge: t('director.badgeArtifact'),
         artifact: art,
       }));
 
     const combinedRefs = [...refItems, ...artItems];
-    if (combinedRefs.length > 0) groups.push({ title: '文件与参考资料', items: combinedRefs });
+    if (combinedRefs.length > 0) groups.push({ title: t('director.groupRefs'), items: combinedRefs });
 
     const infItems = infiniteCards
       .filter((c) => matchesAtQuery(q, c.title, c.summary, c.type, c.boardTitle, '无限画布', '卡片', 'canvas'))
@@ -1676,11 +1681,11 @@ export default function DirectorPanel({
         kind: 'infinite_card',
         icon: c.type === 'stage3d' ? 'box' : (c.type === 'video' ? 'video' : (c.type === 'image' || c.type === 'character' ? 'image' : 'zw-infinite')),
         title: c.title,
-        desc: c.summary ? `${c.boardTitle} · ${c.summary}` : `${c.boardTitle} · ${c.type} 卡片`,
-        badge: '画布卡片',
+        desc: c.summary ? `${c.boardTitle} · ${c.summary}` : `${c.boardTitle} · ${c.type}`,
+        badge: t('director.badgeCanvasCard'),
         card: c,
       }));
-    if (infItems.length > 0) groups.push({ title: '无限画布卡片', items: infItems });
+    if (infItems.length > 0) groups.push({ title: t('director.groupInfinite'), items: infItems });
 
     const sopItems = validWorkflows
       .filter((w) => matchesAtQuery(q, w.sop?.meta?.name, w.sop?.meta?.description, w.fileName, 'sop', '工作流', '模板'))
@@ -1688,8 +1693,8 @@ export default function DirectorPanel({
         id: `sop_${w.filePath || w.fileName}`,
         kind: 'sop',
         icon: 'workflow',
-        title: w.sop?.meta?.name || w.fileName || '未命名模板',
-        desc: w.sop?.meta?.description || `${(w.sop?.nodes || []).length} 个流程环节`,
+        title: w.sop?.meta?.name || w.fileName || t('director.unnamedTemplate'),
+        desc: w.sop?.meta?.description || t('director.nodeCount', { n: (w.sop?.nodes || []).length }),
         badge: 'SOP',
         workflowItem: w,
       }));
@@ -1701,13 +1706,13 @@ export default function DirectorPanel({
         kind: 'extension',
         icon: ext.icon || 'puzzle',
         title: ext.name || ext.id,
-        desc: ext.description || ext.type || '已启用扩展插件',
-        badge: '扩展',
+        desc: ext.description || ext.type || t('director.extensionDefault'),
+        badge: t('director.badgeExtension'),
         extension: ext,
       }));
 
     const combinedSopExt = [...sopItems, ...extItems];
-    if (combinedSopExt.length > 0) groups.push({ title: 'SOP 模板与扩展插件', items: combinedSopExt });
+    if (combinedSopExt.length > 0) groups.push({ title: t('director.groupSopExt'), items: combinedSopExt });
 
     return groups;
   }, [atTrigger, safeDirectorSkills, safeActiveSkillIds, projectArtifacts, infiniteCards, validWorkflows, activeExtensions]);
@@ -1755,19 +1760,19 @@ export default function DirectorPanel({
 
     if (item.kind === 'extension') {
       insertReadableRef(item.title);
-      onShowToast?.(`已在输入中引用扩展「${item.title}」`, 'info');
+      onShowToast?.(t('director.toastReferencedExtension', { name: item.title }), 'info');
     } else if (item.kind === 'director_skill') {
       insertReadableRef(item.title);
       if (!item.checked) {
         onToggleDirectorSkill?.(item.skill.id);
-        onShowToast?.(`已引用并挂载导演角色「${item.skill.name}」`, 'ok');
+        onShowToast?.(t('director.toastMountedSkill', { name: item.skill.name }), 'ok');
       } else {
-        onShowToast?.(`已在输入中引用导演角色「${item.skill.name}」`, 'info');
+        onShowToast?.(t('director.toastReferencedSkill', { name: item.skill.name }), 'info');
       }
     } else if (item.kind === 'sop') {
       insertReadableRef(item.title);
       onSelectSopForSession?.(item.workflowItem);
-      onShowToast?.(`已引用并选用工作流模板「${item.title}」`, 'ok');
+      onShowToast?.(t('director.toastSelectedSop', { name: item.title }), 'ok');
     } else if (item.kind === 'project_artifact') {
       insertReadableRef(item.title);
       const art = item.artifact;
@@ -1783,7 +1788,7 @@ export default function DirectorPanel({
           },
         ];
         onAttachmentsChange?.(nextAtts);
-        onShowToast?.(`已引用并挂载项目产物「${item.title}」`, 'ok');
+        onShowToast?.(t('director.toastReferencedArtifact', { name: item.title }), 'ok');
       }
     } else if (item.kind === 'infinite_card') {
       insertReadableRef(item.title);
@@ -1795,13 +1800,13 @@ export default function DirectorPanel({
           {
             id: `infcard_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`,
             kind: inferPathKind(cardPath),
-            name: `画布卡片：${item.title}`,
+            name: t('director.canvasCardPrefix', { name: item.title }),
             path: cardPath,
           },
         ];
         onAttachmentsChange?.(nextAtts);
       }
-      onShowToast?.(`已引用无限画布卡片「${item.title}」`, 'ok');
+      onShowToast?.(t('director.toastReferencedCanvas', { name: item.title }), 'ok');
     }
 
     setAtTrigger(null);
@@ -1946,7 +1951,7 @@ export default function DirectorPanel({
                     onOpenSopForm={handleOpenSopFormView}
                     onPreviewBlueprint={entry.sop ? (targetEntry) => setPreviewArtifact({
                       kind: 'blueprint',
-                      label: targetEntry.sopName || targetEntry.sop?.meta?.name || '工作流蓝图',
+                      label: targetEntry.sopName || targetEntry.sop?.meta?.name || t('director.workflowBlueprint'),
                       sop: targetEntry.sop,
                     }) : undefined}
                   />
@@ -1984,7 +1989,7 @@ export default function DirectorPanel({
             {/* 对话较长时提示压缩旧记忆（对话本身始终整份加载） */}
             {activeSession?.memoryCompressionRecommended && (
               <div className="zw-history-bar">
-                <span>共 {messages.length} 条对话</span>
+                <span>{t('director.chatCount', { n: messages.length })}</span>
                 {activeSession?.memoryCompressionRecommended && onCompressMemory && (
                   <button
                     type="button"
@@ -1996,7 +2001,7 @@ export default function DirectorPanel({
                     }}
                   >
                     <ZwIcon name="sparkles" size={13} />
-                    <span>{compressing ? '压缩归纳中…' : '压缩旧记忆（保留近 24 条）'}</span>
+                    <span>{compressing ? t('director.compressing') : t('director.compressMemory')}</span>
                   </button>
                 )}
               </div>
@@ -2019,7 +2024,7 @@ export default function DirectorPanel({
                               <button
                     type="button"
                     className="zw-att-name"
-                    title={att.path ? `打开文件：${att.path}` : att.name}
+                    title={att.path ? t('director.openFile', { path: att.path }) : att.name}
                     onClick={() => {
                       if (att.path) window.zaowuAPI?.openFile?.(att.path);
                     }}
@@ -2056,12 +2061,12 @@ export default function DirectorPanel({
               const hasBlueprintCard = Boolean(m.sopEntry || m.patchedSop || m.blueprint);
               const mentionsExpert = !hasBlueprintCard && m.suggestView === 'canvas';
               const mentionsInfinite = shouldShowInfiniteSyncHint(m);
-              const { images: galleryImages, files: artifactFiles, byName: artifactsByName } = buildMessageArtifacts(m);
+              const { images: galleryImages, files: artifactFiles, byName: artifactsByName } = buildMessageArtifacts(m, language);
               const targetBlueprint = m.patchedSop || m.blueprint || null;
               const sopEntryObj = m.sopEntry || (targetBlueprint
                 ? {
                     sopId: targetBlueprint.meta?.id || '',
-                    sopName: targetBlueprint.meta?.name || '团队 SOP 工作流',
+                    sopName: targetBlueprint.meta?.name || t('director.teamSop'),
                     category: targetBlueprint.meta?.category || '',
                     description: targetBlueprint.meta?.description || '',
                     inputs: Array.isArray(targetBlueprint.inputs) ? targetBlueprint.inputs : [],
@@ -2257,12 +2262,12 @@ export default function DirectorPanel({
                         if (availableLlmModels.length > 1) {
                           openChipMenu('mdl', e);
                         } else {
-                          onShowToast?.('当前暂无其他备用模型，正在前往模型中心配置', 'info');
+                          onShowToast?.(t('director.noModel'), 'info');
                           onOpenSettings?.('model');
                         }
                       }}
                       onOpenModelHub={() => onOpenSettings?.('model')}
-                      onRetryPrompt={(prompt) => submitMessage(prompt || m.failedPrompt || '继续未完成节点：保留已完成画布与产物，只推进剩余节点。', false)}
+                      onRetryPrompt={(prompt) => submitMessage(prompt || m.failedPrompt || t('director.continueNode'), false)}
                       onFallbackOffline={m.failedPrompt ? (prompt) => submitMessage(prompt, true) : undefined}
                     />
                   )}
@@ -2275,10 +2280,10 @@ export default function DirectorPanel({
                   )}
 
                   {hasIdeArtifacts && (
-                    <div className="zw-ide-bar" aria-label="可预览产物栏">
+                    <div className="zw-ide-bar" aria-label={t('director.artifactsAria')}>
                       <span className="zw-ide-bar-t">
                         <ZwIcon name="layers" size={12} />
-                        <span>本轮产物预览</span>
+                        <span>{t('director.artifactsPreview')}</span>
                       </span>
                       {artifactFiles.map((f) => (
                         <button
@@ -2289,7 +2294,7 @@ export default function DirectorPanel({
                         >
                           <ZwIcon name="file-text" size={12} />
                           <span>{f.fileName}</span>
-                          <small>查看/编辑</small>
+                          <small>{t('director.viewEdit')}</small>
                         </button>
                       ))}
                       {hasMp4Artifact && galleryImages.map((img, gi) => (
@@ -2300,7 +2305,7 @@ export default function DirectorPanel({
                           onClick={() => setPreviewArtifact({ kind: 'image', path: img.path, fileName: img.fileName, label: img.label || img.fileName })}
                         >
                           <ZwIcon name="image" size={12} />
-                          <span>{img.label || img.fileName || `参考图 ${gi + 1}`}</span>
+                          <span>{img.label || img.fileName || t('director.refImage', { n: gi + 1 })}</span>
                           <small>{language === 'en-US' ? 'Preview' : '预览'}</small>
                         </button>
                       ))}
@@ -2330,7 +2335,7 @@ export default function DirectorPanel({
                     <StyleGalleryCard
                       images={galleryImages}
                       mode={isStyleGallery ? 'style_select' : 'asset_preview'}
-                      confirmLabel={isStyleCheckpoint ? '选定此风格并放行' : '选定此风格并继续'}
+                      confirmLabel={isStyleCheckpoint ? t('director.confirmStyleRelease') : t('director.confirmStyleContinue')}
                       onZoomImage={(img) => setPreviewArtifact({ kind: 'image', path: img.path, fileName: img.fileName, label: img.label })}
                       onSendToInfinite={(imgs) => onSyncImagesToInfinite?.(imgs)}
                       onConfirmStyle={isStyleGallery ? (img) => {
@@ -2341,7 +2346,7 @@ export default function DirectorPanel({
                             chosenStylePath: img.path,
                           });
                         } else {
-                          submitMessage(`我已确认选用视觉风格「${img.label || img.fileName}」，请按此风格与当前口播稿继续渲染 1080P 成片。`);
+                          submitMessage(t('director.styleConfirmedPrompt', { name: img.label || img.fileName }));
                         }
                       } : undefined}
                     />
@@ -2354,7 +2359,7 @@ export default function DirectorPanel({
                       onOpenSopForm={handleOpenSopFormView}
                       onPreviewBlueprint={sopEntryObj.sop ? (entry) => setPreviewArtifact({
                         kind: 'blueprint',
-                        label: entry.sopName || entry.sop?.meta?.name || '工作流蓝图',
+                        label: entry.sopName || entry.sop?.meta?.name || t('director.workflowBlueprint'),
                         sop: entry.sop,
                       }) : undefined}
                     />
@@ -2481,7 +2486,7 @@ export default function DirectorPanel({
                       onOpenSopForm={handleOpenSopFormView}
                       onPreviewBlueprint={liveSopEntry.sop ? (entry) => setPreviewArtifact({
                         kind: 'blueprint',
-                        label: entry.sopName || entry.sop?.meta?.name || '工作流蓝图',
+                        label: entry.sopName || entry.sop?.meta?.name || t('director.workflowBlueprint'),
                         sop: entry.sop,
                       }) : undefined}
                     />
@@ -2502,12 +2507,12 @@ export default function DirectorPanel({
                       <div className="zw-perm" data-testid="permission-approval-card">
                         <div className="zw-perm-h">
                           <ZwIcon name="shield-alert" size={15} />
-                          <b>安全权限审批（{PERMISSION_LABELS[permMode] || permMode} · 需要确认）</b>
+                          <b>{t('director.permTitle', { mode: permLabels[permMode] || permMode })}</b>
                         </div>
                         <div className="zw-perm-b">
-                          <div>工具：<span className="zw-perm-tool">{permToolLabel}</span></div>
+                          <div>{t('director.permTool')}<span className="zw-perm-tool">{permToolLabel}</span></div>
                           <div className="u-fs12 u-c3">
-                            风险说明：{pendingPerm.risk?.reason || '该操作可能读写本地工作区外文件或产生调用费用'}
+                            {t('director.permRisk')}{pendingPerm.risk?.reason || t('director.permRiskDefault')}
                           </div>
                           {permArgsText && (
                             <div className="zw-perm-args-wrap">
@@ -2520,7 +2525,7 @@ export default function DirectorPanel({
                                   className="zw-perm-args-toggle"
                                   onClick={() => setPermArgsExpanded((v) => !v)}
                                 >
-                                  {permArgsExpanded ? '收起参数' : '展开完整参数'}
+                                  {permArgsExpanded ? t('director.permArgsCollapse') : t('director.permArgsExpand')}
                                 </button>
                               )}
                             </div>
@@ -2528,13 +2533,13 @@ export default function DirectorPanel({
                         </div>
                         <div className="zw-perm-f">
                           <button type="button" className="zw-btn sm ghost danger" onClick={() => onResolvePermission?.(pendingPerm.requestId, 'deny')}>
-                            拒绝
+                            {t('director.permDeny')}
                           </button>
                           <button type="button" className="zw-btn sm" onClick={() => onResolvePermission?.(pendingPerm.requestId, 'allow_session')}>
-                            本轮均自动放行
+                            {t('director.permAllowSession')}
                           </button>
                           <button type="button" className="zw-btn sm pri" onClick={() => onResolvePermission?.(pendingPerm.requestId, 'allow_once')}>
-                            允许本次
+                            {t('director.permAllowOnce')}
                           </button>
                         </div>
                       </div>
@@ -2578,7 +2583,7 @@ export default function DirectorPanel({
                 onOpenModelSettings={() => onOpenSettings?.('model')}
                 onAskAgentFix={({ failedNodeId, failedTitle, error, promptExtra }) => {
                   submitMessage(
-                    `工作流执行到环节「${failedTitle}」（${failedNodeId}）时出现异常：${error}。${promptExtra ? `我的补充要求：${promptExtra}。` : ''}请帮我诊断根因并给出或直接执行修复方案。`,
+                    t('director.runErrorPrompt', { title: failedTitle, id: failedNodeId, error, extra: promptExtra ? t('director.extraRequirement', { text: promptExtra }) : '' }),
                   );
                 }}
               />
@@ -2787,7 +2792,7 @@ export default function DirectorPanel({
           {queuedMessages.length > 0 && (
             <div className="zw-queue-bar">
               <ZwIcon name="calendar-clock" size={12} />
-              <span className="q-label">待发送队列 ({queuedMessages.length})：</span>
+              <span className="q-label">{t('director.queued', { n: queuedMessages.length })}</span>
               <span className="q-txt">{queuedMessages[0].text}</span>
               <button
                 type="button"
@@ -2798,14 +2803,14 @@ export default function DirectorPanel({
                   onSteerAgent?.(first.text);
                 }}
               >
-                立即插入
+                {t('director.insertNow')}
               </button>
               <button
                 type="button"
                 className="zw-btn sm ghost"
                 onClick={() => onCancelQueuedMessage?.(queuedMessages[0].id)}
               >
-                取消
+                {t('director.cancel')}
               </button>
             </div>
           )}
@@ -2819,7 +2824,7 @@ export default function DirectorPanel({
                   <button
                     type="button"
                     onClick={() => onToggleDirectorSkill?.(sk.id)}
-                    title="移除该导演角色 Skill"
+                    title={t('director.removeSkill')}
                   >
                     <ZwIcon name="x" size={11} />
                   </button>
@@ -2827,7 +2832,7 @@ export default function DirectorPanel({
               ))}
 
               {sop && (
-                <span className="zw-att is-sop" title={isEn ? 'Click to edit workflow input parameters' : '点击编辑当前 SOP 流程输入参数'}>
+                <span className="zw-att is-sop" title={t('director.sopParamsTitle')}>
                   <button
                     type="button"
                     className="zw-att-main"
@@ -2837,14 +2842,14 @@ export default function DirectorPanel({
                     }}
                   >
                     <ZwIcon name="workflow" size={12} />
-                    <span>{sop.meta?.name || (isEn ? 'Active SOP' : '已选用 SOP')}</span>
-                    {sopInputList.length > 0 && <span>· {sopInputList.length} {isEn ? 'params' : '参数'}</span>}
+                    <span>{sop.meta?.name || t('director.activeSop')}</span>
+                    {sopInputList.length > 0 && <span>· {t('director.paramsCount', { n: sopInputList.length })}</span>}
                   </button>
                   {onClearSopForSession && (
                     <button
                       type="button"
                       onClick={() => onClearSopForSession()}
-                      title={isEn ? 'Detach current SOP (return to free chat)' : '取消挂载当前 SOP（回到自由对话）'}
+                      title={t('director.detachSop')}
                     >
                       <ZwIcon name="x" size={11} />
                     </button>
@@ -2866,7 +2871,7 @@ export default function DirectorPanel({
                   <button
                     type="button"
                     className="zw-att-name"
-                    title={att.path ? `打开文件：${att.path}` : att.name}
+                    title={att.path ? t('director.openFile', { path: att.path }) : att.name}
                     onClick={() => {
                       if (att.path) window.zaowuAPI?.openFile?.(att.path);
                     }}
@@ -2876,7 +2881,7 @@ export default function DirectorPanel({
                   <button
                     type="button"
                     onClick={() => onAttachmentsChange?.(attachments.filter((x) => x.id !== att.id))}
-                    title="移除此附件"
+                    title={t('director.removeAttachment')}
                   >
                     <ZwIcon name="x" size={11} />
                   </button>
@@ -2891,7 +2896,7 @@ export default function DirectorPanel({
                 type="text"
                 className="zw-inp"
                 style={{ height: 30, fontSize: 'var(--fs-12)' }}
-                placeholder={urlPromptMode === 'feishu' ? '贴入飞书公开文档 / 知识库链接（https://...）' : '贴入参考网页或 GitHub 仓库 URL（https://...）'}
+                placeholder={urlPromptMode === 'feishu' ? t('director.urlPlaceholderFeishu') : t('director.urlPlaceholderWeb')}
                 value={urlInputVal}
                 autoFocus
                 onChange={(e) => setUrlInputVal(e.target.value)}
@@ -2904,8 +2909,8 @@ export default function DirectorPanel({
                   }
                 }}
               />
-              <button type="button" className="zw-btn sm pri" onClick={handleConfirmUrlMount}>{language === 'en-US' ? 'Attach' : '挂载'}</button>
-              <button type="button" className="zw-btn sm ghost" onClick={() => setUrlPromptMode('')}>{language === 'en-US' ? 'Cancel' : '取消'}</button>
+              <button type="button" className="zw-btn sm pri" onClick={handleConfirmUrlMount}>{t('director.attach')}</button>
+              <button type="button" className="zw-btn sm ghost" onClick={() => setUrlPromptMode('')}>{t('director.cancel')}</button>
             </div>
           )}
 
@@ -2913,12 +2918,12 @@ export default function DirectorPanel({
             <div className="u-flex u-g6 u-mb8" style={{ alignItems: 'center', flexWrap: 'wrap' }}>
               <button type="button" className="zw-btn sm ghost" onClick={() => setVoiceCastOpen(true)}>
                 <ZwIcon name="audio-lines" size={13} />
-                <span>{isEn ? 'Cast voice map' : '角色音色表'}</span>
+                <span>{t('director.voiceCast')}</span>
               </button>
               <span className="u-fs12 u-c3">
                 {Array.isArray(activeProject.voiceCast) && activeProject.voiceCast.length > 0
-                  ? (isEn ? `${activeProject.voiceCast.length} characters mapped · consistent across the series` : `已绑定 ${activeProject.voiceCast.length} 个角色 · 全剧声线一致`)
-                  : (isEn ? 'Lock a TTS voice per character, consistent across shots' : '按角色锁定 TTS 音色，跨镜保持一致')}
+                  ? (isEn ? `${activeProject.voiceCast.length} characters mapped · consistent across the series` : t('director.voiceCastBound', { n: activeProject.voiceCast.length }))
+                  : t('director.voiceCastHint')}
               </span>
             </div>
           )}
@@ -2926,7 +2931,7 @@ export default function DirectorPanel({
           {focusedNode && (
             <div className="u-flex u-g6 u-mb8" style={{ alignItems: 'center', flexWrap: 'wrap' }}>
               <span className="zw-badge acc">
-                {isEn ? 'Focused: ' : '已聚焦：'}{focusedNode.canvas === 'infinite' ? (isEn ? 'Infinite Canvas · ' : '无限画布 · ') : ''}{focusedNode.title || focusedNode.id}
+                {t('director.focused')}{focusedNode.canvas === 'infinite' ? `${t('director.infiniteCanvas')} · ` : ''}{focusedNode.title || focusedNode.id}
                 {focusedNode.kindLabel ? (isEn ? ` (${focusedNode.kindLabel})` : `（${focusedNode.kindLabel}）`) : ''}
               </span>
               <button
@@ -2937,19 +2942,19 @@ export default function DirectorPanel({
                   requestAnimationFrame(() => composerInputRef.current?.focus());
                 }}
               >
-                {isEn ? '@Retake this node' : '@节点改拍'}
+                {t('director.retakeNode')}
               </button>
               {onClearFocusedNode && (
                 <button
                   type="button"
                   className="zw-btn sm ghost"
-                  title={isEn ? 'Clear node focus' : '取消画布节点聚焦'}
+                  title={t('director.clearFocusTitle')}
                   onClick={() => onClearFocusedNode()}
                 >
-                  × {isEn ? 'Clear focus' : '取消聚焦'}
+                  {t('director.clearFocus')}
                 </button>
               )}
-              <span className="u-fs12 u-c3">{isEn ? 'Scoped to this node. The Agent only changes this node and its required downstream.' : '局部锁定该镜，Agent 只改这一镜及其必要下游'}</span>
+              <span className="u-fs12 u-c3">{t('director.focusHint')}</span>
             </div>
           )}
 
@@ -3021,7 +3026,7 @@ export default function DirectorPanel({
                   }
                   e.preventDefault();
                   setAtTrigger(null);
-                  onShowToast?.('没有匹配的引用，请换个关键词或先关闭面板', 'info');
+                  onShowToast?.(t('director.toastNoMatchingRef'), 'info');
                   return;
                 }
                 if (e.key === 'Escape') {
@@ -3049,7 +3054,7 @@ export default function DirectorPanel({
               type="button"
               className="zw-cchip"
               onClick={(e) => openChipMenu('att', e)}
-              title={language === 'en-US' ? 'Attach media, skills, or SOP templates' : '添加素材、挂载导演角色 Skill 或选用 SOP 模板'}
+              title={t('director.attachMenuTitle')}
             >
               <ZwIcon name="plus" size={16} />
             </button>
@@ -3169,28 +3174,28 @@ export default function DirectorPanel({
         >
           {activeFloatMenu.kind === 'att' && (
             <>
-              <h6>添加素材与参考（也支持拖入或 Ctrl+V 粘贴截图）</h6>
+              <h6>{t('director.attachMenuTitle')}</h6>
               <button type="button" onClick={() => handleMountFiles('files')}>
                 <span className="mi"><ZwIcon name="image" size={14} /></span>
-                <span className="md"><b>文件 · 图片 / 视频 / 文档</b><span>支持 mp4 / jpg / docx / pdf / md</span></span>
+                <span className="md"><b>{t('director.attachMenuFile')}</b><span>{t('director.attachMenuFileDesc')}</span></span>
               </button>
               <button type="button" onClick={() => handleMountFiles('folder')}>
                 <span className="mi"><ZwIcon name="folder" size={14} /></span>
-                <span className="md"><b>整个项目文件夹</b><span>批量读取素材与场记文档</span></span>
+                <span className="md"><b>{t('director.attachMenuFolder')}</b><span>{t('director.attachMenuFolderDesc')}</span></span>
               </button>
               <button type="button" onClick={() => { setFloatMenu(null); setUrlPromptMode('feishu'); }}>
                 <span className="mi"><ZwIcon name="book-open" size={14} /></span>
-                <span className="md"><b>飞书文档 / 知识库</b><span>读取飞书公开分享云文档</span></span>
+                <span className="md"><b>{t('director.attachMenuFeishu')}</b><span>{t('director.attachMenuFeishuDesc')}</span></span>
               </button>
               <button type="button" onClick={() => { setFloatMenu(null); setUrlPromptMode('web'); }}>
                 <span className="mi"><ZwIcon name="link" size={14} /></span>
-                <span className="md"><b>网页链接</b><span>抓取网页正文、视觉稿或 GitHub</span></span>
+                <span className="md"><b>{t('director.attachMenuUrl')}</b><span>{t('director.attachMenuUrlDesc')}</span></span>
               </button>
 
               {safeDirectorSkills.length > 0 && (
                 <>
                   <hr />
-                  <h6>导演角色 Skill（按需挂载到当前对话）</h6>
+                  <h6>{t('director.skillMenuTitle')}</h6>
                   {safeDirectorSkills.map((sk) => {
                     const checked = safeActiveSkillIds.includes(sk.id);
                     return (
@@ -3201,7 +3206,7 @@ export default function DirectorPanel({
                         onClick={() => {
                           onToggleDirectorSkill?.(sk.id);
                           onShowToast?.(
-                            checked ? `已移除导演角色「${sk.name}」` : `已挂载导演角色「${sk.name}」`,
+                            checked ? t('director.skillRemoved', { name: sk.name }) : t('director.skillMounted', { name: sk.name }),
                             checked ? 'info' : 'ok',
                           );
                           setFloatMenu(null);
@@ -3210,9 +3215,9 @@ export default function DirectorPanel({
                         <span className="mi"><ZwIcon name={sk.icon || 'clapperboard'} size={14} /></span>
                         <span className="md">
                           <b>{sk.name}</b>
-                          <span>{sk.description || sk.roleTag || '专业导演角色预设'}</span>
+                          <span>{sk.description || sk.roleTag || t('director.skillDefault')}</span>
                         </span>
-                        <span className="zw-menu-badge">{checked ? '已挂载' : (sk.roleTag || '角色')}</span>
+                        <span className="zw-menu-badge">{checked ? t('director.badgeMounted') : (sk.roleTag || t('director.castRole'))}</span>
                       </button>
                     );
                   })}
@@ -3220,9 +3225,9 @@ export default function DirectorPanel({
               )}
 
               <hr />
-              <h6>选用 SOP 模板</h6>
+              <h6>{t('director.sopMenuTitle')}</h6>
               {validWorkflows.length === 0 ? (
-                <div className="u-p6-10 u-fs12 u-c3">暂无可用 SOP 模板</div>
+                <div className="u-p6-10 u-fs12 u-c3">{t('director.noSop')}</div>
               ) : (
                 validWorkflows.map((w) => {
                   const isCurrentSop = Boolean(sop?.meta?.id && w.sop?.meta?.id && sop.meta.id === w.sop.meta.id);
@@ -3233,16 +3238,16 @@ export default function DirectorPanel({
                       className={isCurrentSop ? 'hl' : ''}
                       onClick={() => {
                         onSelectSopForSession?.(w);
-                        onShowToast?.(`已选用工作流模板「${w.sop?.meta?.name || w.fileName}」`, 'ok');
+                        onShowToast?.(t('director.sopSelected', { name: w.sop?.meta?.name || w.fileName }), 'ok');
                         setFloatMenu(null);
                       }}
                     >
                       <span className="mi"><ZwIcon name="workflow" size={14} /></span>
                       <span className="md">
-                        <b>{w.sop?.meta?.name || w.fileName || '未命名模板'}</b>
-                        <span>{w.sop?.meta?.description || `${(w.sop?.nodes || []).length} 个流程环节`}</span>
+                        <b>{w.sop?.meta?.name || w.fileName || t('director.unnamedTemplate')}</b>
+                        <span>{w.sop?.meta?.description || t('director.nodeCount', { n: (w.sop?.nodes || []).length })}</span>
                       </span>
-                      {isCurrentSop && <span className="zw-menu-badge">当前</span>}
+                      {isCurrentSop && <span className="zw-menu-badge">{t('director.currentSop')}</span>}
                     </button>
                   );
                 })
@@ -3256,7 +3261,7 @@ export default function DirectorPanel({
                   }}
                 >
                   <span className="mi"><ZwIcon name="x" size={14} /></span>
-                  <span>取消挂载当前 SOP（回到自由对话）</span>
+                  <span>{t('director.detachSop')}</span>
                 </button>
               )}
             </>
@@ -3293,11 +3298,11 @@ export default function DirectorPanel({
 
           {activeFloatMenu.kind === 'appr' && (
             <>
-              <h6>工具调用授权模式（同步「设置 → 创作偏好与规则」）</h6>
+              <h6>{t('director.permMenuTitle')}</h6>
               {[
-                ['auto', '智能安全放行', '安全操作自动执行，写删关键操作先确认'],
-                ['allow_all', '全程自动执行', '全流程自主推进，仅拦截毁灭性系统指令'],
-                ['ask', '关键操作先问我', '写文件、运行命令和生图生视频前先弹窗确认'],
+                ['auto', t('chat.permAuto'), t('director.permAutoDesc')],
+                ['allow_all', t('chat.permAllowAll'), t('director.permAllowAllDesc')],
+                ['ask', t('chat.permAsk'), t('director.permAskDesc')],
               ].map(([k, title, desc]) => (
                 <button
                   key={k}
@@ -3317,10 +3322,10 @@ export default function DirectorPanel({
 
           {activeFloatMenu.kind === 'mdl' && (
             <>
-              <h6>选择创作大脑{activeProviderObj?.name ? `（当前：${activeProviderObj.name}）` : ''}</h6>
+              <h6>{t('director.modelMenuTitle')}{activeProviderObj?.name ? t('director.modelMenuCurrent', { name: activeProviderObj.name }) : ''}</h6>
               {availableLlmModels.length === 0 ? (
                 <div className="u-p6-10 u-fs12 u-c3">
-                  尚未连接可用模型，请先前往服务商设置配置
+                  {t('director.noModel')}
                 </div>
               ) : (
                 <div className="zw-mdl-list">
@@ -3354,7 +3359,7 @@ export default function DirectorPanel({
                         <span className="zw-mdl-row-meta">
                           {m.providerName && <span className="zw-mdl-provider-tag">{m.providerName}</span>}
                           {isCurrent && curThoughtOpt && <span>{curThoughtOpt.label || curThoughtOpt.value}</span>}
-                          {!curThoughtOpt && tInfo?.fixedReasoning && <span>深度推理</span>}
+                          {!curThoughtOpt && tInfo?.fixedReasoning && <span>{t('director.deepReasoning')}</span>}
                           {isCurrent && <ZwIcon name="check" size={13} />}
                           {hasThoughtMenu && <ZwIcon name="chevron-right" size={12} />}
                         </span>
@@ -3381,7 +3386,7 @@ export default function DirectorPanel({
                     style={{ top: hoveredModel.top }}
                   >
                     <div className="zw-mdl-sub-head">
-                      {hThought.name || '思考程度'} · {hoveredModel.id}
+                      {hThought.name || t('director.thinkingLevel')} · {hoveredModel.id}
                     </div>
                     {hThought.options.map((opt) => {
                       const isOn = isHoverCurrent && curVal === opt.value;
@@ -3415,7 +3420,7 @@ export default function DirectorPanel({
                 }}
               >
                 <span className="mi"><ZwIcon name="cpu" size={14} /></span>
-                <span>管理服务商与创作槽位…</span>
+                <span>{t('director.manageProviders')}</span>
               </button>
             </>
           )}
@@ -3428,24 +3433,24 @@ export default function DirectorPanel({
           <div className="zw-big" data-state={paramsPresence.state} style={{ height: 'auto', maxHeight: '85vh', width: 'min(720px, 92vw)' }} onClick={(e) => e.stopPropagation()}>
             <div className="zw-big-h">
               <ZwIcon name="sliders-horizontal" size={17} />
-              <b>当前流程输入参数（{sopInputList.length}）</b>
-              <span>{sop?.meta?.name || '未绑定 SOP'}</span>
+              <b>{t('director.sopInputsTitle', { n: sopInputList.length })}</b>
+              <span>{sop?.meta?.name || t('director.noSopBound')}</span>
               <span className="sp" />
               <button type="button" className="zw-btn sm ghost" onClick={() => setParamsOpen(false)}>
-                收起
+                {t('director.collapse')}
               </button>
             </div>
             <div className="zw-big-b u-grid u-g14">
               {sopInputList.length === 0 ? (
                 <div className="u-c3 u-fs13">
-                  当前 SOP 暂无预设表单参数，可直接通过对话补充指令。
+                  {t('director.sopNoParams')}
                 </div>
               ) : (
                 sopInputList.map((f) => (
                   <div key={f.key}>
                     <label className="u-block u-fs12 u-c3 u-mb5">
                       {f.label}
-                      {f.required && <span style={{ color: 'var(--err)', marginLeft: 4 }}>必填</span>}
+                      {f.required && <span style={{ color: 'var(--err)', marginLeft: 4 }}>{t('director.required')}</span>}
                     </label>
                     {f.type === 'select' && Array.isArray(f.options) ? (
                       <select
@@ -3490,7 +3495,7 @@ export default function DirectorPanel({
                   className="zw-btn sm"
                   onClick={() => setParamsSavedTip(true)}
                 >
-                  保存参数
+                  {t('director.saveParams')}
                 </button>
                 {onStartRun && sop && (
                   <button
@@ -3503,17 +3508,17 @@ export default function DirectorPanel({
                     }}
                   >
                     <ZwIcon name="play" size={13} />
-                    <span>启动工作流</span>
+                    <span>{t('director.startWorkflow')}</span>
                   </button>
                 )}
                 {callEstimate && (
-                  <span className="u-fs12 u-c2" title="本次运行预计模型调用量与配音字数">
+                  <span className="u-fs12 u-c2" title={t('director.estimateTitle')}>
                     {callEstimate.summaryText}
                   </span>
                 )}
               </div>
               <div style={{ fontSize: 'var(--fs-12)', color: paramsSavedTip ? 'var(--ok)' : 'var(--text-3)' }}>
-                {paramsSavedTip ? '已确认保存 · 修改后从第 01 步起生效；已完成步骤会标记为需重跑。' : '修改后从第 01 步起生效；已完成步骤会标记为需重跑。'}
+                {paramsSavedTip ? t('director.paramsSaved') : t('director.paramsHint')}
               </div>
             </div>
           </div>
@@ -3527,7 +3532,7 @@ export default function DirectorPanel({
         onApplyBlueprint={(bp) => onApplyBlueprint?.(bp)}
         onOpenExpertCanvas={() => onOpenCanvasSide?.('L')}
         onContinueWithEditedFile={(art) => {
-          submitMessage(`我已在预览器修改并保存了「${art.fileName}」，请读取最新版本并继续推进后续流程。`);
+          submitMessage(t('director.artifactEditedPrompt', { name: art.fileName }));
         }}
       />
 
@@ -3546,8 +3551,8 @@ export default function DirectorPanel({
         <div className="zw-dropov" data-state={dragPresence.state}>
           <div>
             <ZwIcon name="upload" size={28} />
-            <b>松手即可挂载文件、图片、视频或整个项目文件夹...</b>
-            <span>挂载后 Agent 会先读取再开展后续工作</span>
+            <b>{t('director.dropHint')}</b>
+            <span>{t('director.dropHintSub')}</span>
           </div>
         </div>
       )}

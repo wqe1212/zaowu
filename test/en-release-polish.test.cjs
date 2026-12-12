@@ -81,3 +81,87 @@ test('12-02 废弃旧图已移除且全仓无引用', () => {
     assert.equal(fs.existsSync(path.join(ROOT, rel)), false, `${rel} 应已删除`);
   }
 });
+
+function collectStaticKeys(source) {
+  const keys = new Set();
+  const re = /\bt\('([^']+)'/g;
+  let m;
+  while ((m = re.exec(source))) keys.add(m[1]);
+  return keys;
+}
+
+test('卡片工具栏与 3D 导演台：不存在未接入词典的可见中文', () => {
+  const files = [
+    'src/components/infinite/PromptToolbar.jsx',
+    'src/components/Stage3DViewport.jsx',
+  ];
+  for (const rel of files) {
+    const source = fs.readFileSync(path.join(ROOT, rel), 'utf8');
+    assert.match(source, /useI18n/, `${rel} 必须接入 useI18n`);
+    const offenders = [];
+    source.split(/\r?\n/).forEach((line, idx) => {
+      const code = line.split('//')[0];
+      if (!CN_RE.test(code)) return;
+      const s = code.trim();
+      if (s.startsWith('//') || s.startsWith('*') || s.startsWith('/*') || s.startsWith('{/*')) return;
+      if (line.includes('labelKey')) return;
+      if (/<option value="[^"]*[\u4e00-\u9fff]/.test(line)) return;
+      if (s.includes("includes('") || s.includes('setCameraMove(') || s.includes("useState('") || s.includes('setFraming(')) return;
+      offenders.push(`${idx + 1}: ${s.slice(0, 100)}`);
+    });
+    assert.deepEqual(offenders, [], `${rel} 仍存在未接入词典的中文：\n${offenders.join('\n')}`);
+  }
+});
+
+test('新增英文词条真实存在，页面不再硬编码被替换的中文短语', () => {
+  const required = [
+    'toolbar.openStage3dFullscreen',
+    'toolbar.generate',
+    'toolbar.composeHint',
+    'toolbar.routeMotion',
+    'stage3d.pose.standTalk',
+    'stage3d.item.desk',
+    'stage3d.planTitle',
+    'stage3d.capture',
+    'stage3d.moveOrbit',
+    'card.type.stage3d',
+    'card.modelImage',
+    'director.permTitle',
+    'director.attachLocalFile',
+    'modelHub.providers',
+    'provider.back',
+  ];
+  for (const key of required) {
+    assert.equal(typeof MESSAGES['zh-CN'][key], 'string', `缺少中文词条 ${key}`);
+    assert.equal(typeof MESSAGES['en-US'][key], 'string', `缺少英文词条 ${key}`);
+  }
+  const scans = [
+    ['src/components/infinite/PromptToolbar.jsx', ['全屏打开 3D 导演台', '跟随默认槽位', '合成完整成片']],
+    ['src/components/Stage3DViewport.jsx', ['2D 俯视机位图', '拍定首尾帧 + 运镜 MP4 回传画布', '导演机位视窗']],
+  ];
+  for (const [rel, phrases] of scans) {
+    const source = fs.readFileSync(path.join(ROOT, rel), 'utf8');
+    for (const phrase of phrases) {
+      assert.equal(source.includes(`'${phrase}`), false, `${rel} 仍硬编码「${phrase}」`);
+      assert.equal(source.includes(`>${phrase}`), false, `${rel} 仍硬编码「${phrase}」`);
+    }
+  }
+});
+
+test('CHANGELOG 不再把 v0.0.07 标为待发布，并保留真实发布日期与 Unreleased 段', () => {
+  const md = fs.readFileSync(path.join(ROOT, 'CHANGELOG.md'), 'utf8');
+  assert.doesNotMatch(md, /v0\.0\.07[^\n]*待发布/);
+  assert.match(md, /## v0\.0\.07[^\n]*2026-12-11/);
+  assert.match(md, /## Unreleased/);
+  assert.match(md, /feat\/v0\.0\.07-en-demo-polish/);
+});
+
+test('防 404：package.json 与中英 README 仍保持 0.0.7 安装包文件名', () => {
+  const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
+  assert.equal(pkg.version, '0.0.7');
+  for (const name of ['README.md', 'README.en.md']) {
+    const md = fs.readFileSync(path.join(ROOT, name), 'utf8');
+    assert.match(md, /v0\.0\.07/, `${name} 应仍引用 v0.0.07 安装包`);
+    assert.doesNotMatch(md, /v0\.0\.08/, `${name} 不应提前引用 v0.0.08`);
+  }
+});

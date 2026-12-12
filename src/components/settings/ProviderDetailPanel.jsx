@@ -2,6 +2,7 @@ import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { API_PROTOCOL_OPTIONS } from '../../constants.js';
 import { toMediaUrl } from '../../utils/output-format.js';
 import { ZwIcon } from '../Icons.jsx';
+import { useI18n } from '../../hooks/useI18n.js';
 
 export function cleanIpcError(errOrMsg, fallback = '操作失败') {
   const raw = typeof errOrMsg === 'string'
@@ -57,7 +58,9 @@ export default function ProviderDetailPanel({
   onStateChange,
   onShowToast,
   onBindSlot,
+  language = 'zh-CN',
 }) {
+  const { t } = useI18n(language);
   const [customName, setCustomName] = useState(provider?.name || '');
   const [baseUrl, setBaseUrl] = useState(provider?.baseUrl || '');
   const [apiProtocol, setApiProtocol] = useState(provider?.apiProtocol || 'auto');
@@ -542,7 +545,7 @@ export default function ProviderDetailPanel({
       <div className="zw-pv-detail-head">
         <button type="button" className="zw-btn sm ghost" onClick={onBack}>
           <ZwIcon name="chevron-left" size={14} />
-          <span>返回服务商列表</span>
+          <span>{t('provider.back')}</span>
         </button>
 
         <div className="zw-pv-ic">
@@ -553,7 +556,7 @@ export default function ProviderDetailPanel({
           <h3>
             <span>{provider.name}</span>
             <span className="zw-badge">
-              {isAcp ? 'ACP 本地助手' : isLocal ? '本地模型引擎' : 'API 服务商'}
+              {isAcp ? t('provider.kindAcp') : isLocal ? t('provider.kindLocal') : t('provider.kindApi')}
             </span>
             {tierLabel && <span className="zw-badge ok">{tierLabel}</span>}
             {accountLabel && <span className="zw-badge acc">{accountLabel}</span>}
@@ -569,7 +572,7 @@ export default function ProviderDetailPanel({
               onClick={() => window.zaowuAPI?.openExternal?.(consoleUrl)}
             >
               <ZwIcon name="external-link" size={13} />
-              <span>官网控制台</span>
+              <span>{t('provider.console')}</span>
             </button>
           )}
           {(provider.enabled || provider.hasSavedKey || !isBuiltin) && (
@@ -578,7 +581,7 @@ export default function ProviderDetailPanel({
               className={`zw-btn sm ${disconnectArmed ? 'danger-solid' : 'ghost danger'}`}
               onClick={handleDisconnect}
             >
-              {disconnectArmed ? '再次点击确认断开' : (isBuiltin ? '断开并清除密钥' : '删除服务商')}
+              {disconnectArmed ? t('provider.confirmDisconnect') : (isBuiltin ? t('provider.disconnect') : t('provider.delete'))}
             </button>
           )}
         </div>
@@ -590,16 +593,16 @@ export default function ProviderDetailPanel({
           <div className="u-flex u-ac u-jb u-wrap u-g8">
             <div className="u-grid u-g4">
               <div className="u-flex u-ac u-g8">
-                <b className="u-fs13">运行环境</b>
+                <b className="u-fs13">{t('provider.runtime')}</b>
                 <span className={`zw-badge ${acpInstalled ? 'ok' : 'warn'}`}>
-                  {acpInstalled ? '已安装就绪' : '未安装'}
+                  {acpInstalled ? t('provider.installed') : t('provider.notInstalled')}
                 </span>
                 {runtimeInfo?.version && <span className="zw-code">{runtimeInfo.version}</span>}
               </div>
               <div className="zw-note u-breakall">
                 {acpInstalled
-                  ? `可执行路径：${binaryPath}`
-                  : '尚未在本机检测到该助手，可一键从官方 ACP 注册表下载托管运行时。'}
+                  ? `${t('provider.binaryPath')}: ${binaryPath}`
+                  : t('provider.acpMissing')}
               </div>
             </div>
 
@@ -612,7 +615,7 @@ export default function ProviderDetailPanel({
                   onClick={handleInstallAcp}
                 >
                   <ZwIcon name="download" size={13} />
-                  <span>{busyAction === 'install' ? '正在安装...' : (acpInstalled ? '更新 / 重装运行时' : '一键下载托管运行时')}</span>
+                  <span>{busyAction === 'install' ? t('provider.installing') : (acpInstalled ? t('provider.reinstallRuntime') : t('provider.installRuntime'))}</span>
                 </button>
               )}
               <button
@@ -622,7 +625,7 @@ export default function ProviderDetailPanel({
                 onClick={handleLoginAcp}
               >
                 <ZwIcon name="user-round" size={13} />
-                <span>{busyAction === 'login' ? '正在打开...' : (accountLabel ? '切换 / 重新登录账号' : '官网账号登录')}</span>
+                <span>{busyAction === 'login' ? t('provider.opening') : (accountLabel ? t('provider.switchLogin') : t('provider.accountLogin'))}</span>
               </button>
               <button
                 type="button"
@@ -631,7 +634,7 @@ export default function ProviderDetailPanel({
                 onClick={handleProbeProvider}
               >
                 <ZwIcon name="refresh-cw" size={13} />
-                <span>{busyAction === 'probe' ? '探测中...' : '刷新模型与能力'}</span>
+                <span>{busyAction === 'probe' ? t('provider.probing') : t('provider.refreshModels')}</span>
               </button>
             </div>
           </div>
@@ -655,20 +658,20 @@ export default function ProviderDetailPanel({
         <div className="zw-box u-grid u-g12">
           {isCustomEditable && (
             <div className="zw-fld">
-              <label>服务商名称（可自定义区分对话站 / 生图站 / 视频站）</label>
+              <label>{t('provider.nameLabel')}</label>
               <input
                 type="text"
                 className="zw-inp"
                 value={customName}
                 onChange={(e) => setCustomName(e.target.value)}
-                placeholder="如：我的视频站 / 生图站"
+                placeholder={t('provider.namePlaceholder')}
               />
             </div>
           )}
 
           <div className="zw-grid2">
             <div className="zw-fld">
-              <label>接口地址 (Base URL)</label>
+              <label>{t('provider.baseUrl')}</label>
               <input
                 type="text"
                 className="zw-inp zw-mono"
@@ -684,7 +687,7 @@ export default function ProviderDetailPanel({
                 <label>
                   <span>API Key</span>
                   {provider.hasSavedKey && (
-                    <span className="zw-badge ok">已加密保存：{provider.keyHint}</span>
+                    <span className="zw-badge ok">{t('provider.keySaved', { hint: provider.keyHint })}</span>
                   )}
                 </label>
                 <div className="zw-inline">
@@ -693,11 +696,11 @@ export default function ProviderDetailPanel({
                     className="zw-inp zw-mono"
                     value={apiKey}
                     onChange={(e) => setApiKey(e.target.value)}
-                    placeholder={provider.hasSavedKey ? '留空沿用已存密钥，或填新密钥覆盖' : '填写 API Key（系统级加密存储）'}
+                    placeholder={provider.hasSavedKey ? t('provider.keyKeep') : t('provider.keyNew')}
                     spellCheck={false}
                   />
                   <button type="button" className="zw-btn sm ghost" onClick={() => setShowKey((v) => !v)}>
-                    {showKey ? '隐藏' : '显示'}
+                    {showKey ? t('provider.hide') : t('provider.show')}
                   </button>
                   {provider.hasSavedKey && (
                     <button
@@ -705,7 +708,7 @@ export default function ProviderDetailPanel({
                       className={`zw-btn sm ${clearKeyArmed ? 'danger-solid' : 'ghost danger'}`}
                       onClick={handleClearKey}
                     >
-                      {clearKeyArmed ? '再点确认' : '清除'}
+                      {clearKeyArmed ? t('provider.confirmClear') : t('provider.clear')}
                     </button>
                   )}
                 </div>
@@ -721,7 +724,7 @@ export default function ProviderDetailPanel({
               onClick={handleProbeProvider}
             >
               <ZwIcon name="refresh-cw" size={13} />
-              <span>{busyAction === 'probe' ? '连接中...' : '一键连接并拉取模型'}</span>
+              <span>{busyAction === 'probe' ? t('provider.connecting') : t('provider.connectAndFetch')}</span>
             </button>
             <button
               type="button"
@@ -730,7 +733,7 @@ export default function ProviderDetailPanel({
               onClick={handleTestChat}
             >
               <ZwIcon name="message-square" size={13} />
-              <span>{busyAction === 'test' ? '测通中...' : '测试对话连通性'}</span>
+              <span>{busyAction === 'test' ? t('provider.testingChat') : t('provider.testChat')}</span>
             </button>
             <button
               type="button"
@@ -739,7 +742,7 @@ export default function ProviderDetailPanel({
               onClick={handleSaveApiConfig}
             >
               <ZwIcon name="save" size={13} />
-              <span>{busyAction === 'save' ? '保存中...' : '仅保存配置'}</span>
+              <span>{busyAction === 'save' ? t('provider.saving') : t('provider.saveOnly')}</span>
             </button>
           </div>
 
@@ -814,11 +817,11 @@ export default function ProviderDetailPanel({
           <details className="zw-pv-fold" open={Boolean(customChatPath || customHeaders)}>
             <summary>
               <ZwIcon name="chevron-right" size={13} className="zw-chev" />
-              <span>高级设置（API 协议、自定义路径与请求头）</span>
+              <span>{t('provider.advanced')}</span>
             </summary>
             <div className="zw-pv-fold-body">
               <div className="zw-fld">
-                <label>API 协议</label>
+                <label>{t('provider.apiProtocol')}</label>
                 <select
                   className="zw-sel"
                   value={apiProtocol}
@@ -831,7 +834,7 @@ export default function ProviderDetailPanel({
               </div>
               <div className="zw-grid2">
                 <div className="zw-fld">
-                  <label>自定义对话末端路径或完整 URL</label>
+                  <label>{t('provider.customPath')}</label>
                   <input
                     type="text"
                     className="zw-inp zw-mono"
@@ -842,7 +845,7 @@ export default function ProviderDetailPanel({
                   />
                 </div>
                 <div className="zw-fld">
-                  <label>自定义 HTTP 请求头（每行 Key: Value）</label>
+                  <label>{t('provider.customHeaders')}</label>
                   <textarea
                     rows={2}
                     className="zw-ta zw-mono"
@@ -870,7 +873,7 @@ export default function ProviderDetailPanel({
       {/* 额度与本月消耗面板 */}
       <h4 className="u-jb">
         <span className="u-iflex u-g8 u-ac">
-          <ZwIcon name="scale" size={15} />额度与本月消耗
+          <ZwIcon name="scale" size={15} />{t('provider.quotaTitle')}
         </span>
         <button
           type="button"
@@ -879,7 +882,7 @@ export default function ProviderDetailPanel({
           onClick={handleFetchQuota}
         >
           <ZwIcon name="refresh-cw" size={12} />
-          <span>{busyAction === 'quota' ? '查询中...' : '刷新额度'}</span>
+          <span>{busyAction === 'quota' ? t('provider.querying') : t('provider.refreshQuota')}</span>
         </button>
       </h4>
       <div className="zw-box">
@@ -901,29 +904,29 @@ export default function ProviderDetailPanel({
               onClick={() => window.zaowuAPI?.openExternal?.(consoleUrl)}
             >
               <ZwIcon name="external-link" size={12} />
-              <span>前往官网控制台</span>
+              <span>{t('provider.goConsole')}</span>
             </button>
           )}
         </div>
 
         <div className="zw-pv-quota-grid">
           <div className="zw-pv-stat">
-            <span>今日文本 Token</span>
+            <span>{t('provider.todayText')}</span>
             <b>{formatTokenCount((todayStats.inputTokens || 0) + (todayStats.outputTokens || 0))}</b>
             <small>输入 {formatTokenCount(todayStats.inputTokens)} / 输出 {formatTokenCount(todayStats.outputTokens)}</small>
           </div>
           <div className="zw-pv-stat">
-            <span>本月文本 Token</span>
+            <span>{t('provider.monthText')}</span>
             <b>{formatTokenCount((monthStats.inputTokens || 0) + (monthStats.outputTokens || 0))}</b>
             <small>共 {monthStats.requests || 0} 次请求</small>
           </div>
           <div className="zw-pv-stat">
-            <span>本月生图</span>
+            <span>{t('provider.monthImages')}</span>
             <b>{monthStats.imageCount || 0} 张</b>
             <small>今日 {todayStats.imageCount || 0} 张</small>
           </div>
           <div className="zw-pv-stat">
-            <span>本月视频生成</span>
+            <span>{t('provider.monthVideo')}</span>
             <b>{monthStats.videoSeconds || 0} 秒</b>
             <small>共 {monthStats.videoCount || 0} 次 · 今日 {todayStats.videoSeconds || 0} 秒</small>
           </div>
@@ -932,7 +935,7 @@ export default function ProviderDetailPanel({
 
       {/* 可用模型列表与手动添加模型 */}
       <h4>
-        <ZwIcon name="layers" size={15} />可用模型（{models.length}）
+        <ZwIcon name="layers" size={15} />{t('provider.modelsTitle', { n: models.length })}
       </h4>
       <div className="zw-box u-grid u-g10">
         {!isAcp && (
@@ -945,14 +948,14 @@ export default function ProviderDetailPanel({
               onKeyDown={(e) => {
                 if (e.key === 'Enter') handleAddManualModel();
               }}
-              placeholder="手动输入模型 ID（当接口未自动列出时填写，如 seedance2.0mini）"
+              placeholder={t('provider.manualModelPlaceholder')}
               spellCheck={false}
             />
-            <div className="zw-seg" role="group" aria-label="手动模型类别">
+            <div className="zw-seg" role="group" aria-label={t('provider.manualKindLabel')}>
               {[
-                ['llm', '文本'],
-                ['image', '生图'],
-                ['video', '视频'],
+                ['llm', t('provider.kindText')],
+                ['image', t('provider.kindImage')],
+                ['video', t('provider.kindVideo')],
               ].map(([k, lb]) => (
                 <button
                   key={k}
@@ -971,7 +974,7 @@ export default function ProviderDetailPanel({
               onClick={handleAddManualModel}
             >
               <ZwIcon name="plus" size={13} />
-              <span>{busyAction === 'manual' ? '添加中...' : '添加并设为默认'}</span>
+              <span>{busyAction === 'manual' ? t('provider.adding') : t('provider.addAsDefault')}</span>
             </button>
           </div>
         )}
@@ -979,11 +982,11 @@ export default function ProviderDetailPanel({
         <div className="zw-inline u-wrap u-jb">
           <div className="zw-seg">
             {[
-              ['all', '全部'],
-              ['llm', '文本'],
-              ['image', '生图'],
-              ['video', '视频'],
-              ['free', '免费'],
+              ['all', t('provider.kindAll')],
+              ['llm', t('provider.kindText')],
+              ['image', t('provider.kindImage')],
+              ['video', t('provider.kindVideo')],
+              ['free', t('provider.kindFree')],
             ].map(([k, lb]) => (
               <button key={k} type="button" className={filterKind === k ? 'on' : ''} onClick={() => setFilterKind(k)}>
                 {lb}
@@ -996,7 +999,7 @@ export default function ProviderDetailPanel({
             style={{ maxWidth: 220, padding: '4px 10px' }}
             value={modelSearch}
             onChange={(e) => setModelSearch(e.target.value)}
-            placeholder="筛选模型名称..."
+            placeholder={t('provider.filterPlaceholder')}
           />
         </div>
 
@@ -1005,7 +1008,7 @@ export default function ProviderDetailPanel({
             暂无缓存模型。{isAcp ? '请先安装运行时并点击「刷新模型与能力」。' : '可点击上方「一键连接并拉取模型」，或直接在上方手动输入模型 ID 添加。'}
           </div>
         ) : filteredModels.length === 0 ? (
-          <div className="zw-empty-n u-m0">没有匹配当前筛选条件的模型。</div>
+          <div className="zw-empty-n u-m0">{t('provider.noMatch')}</div>
         ) : (
           <div className="zw-pv-model-list u-m0">
             {filteredModels.map((m) => {
@@ -1022,10 +1025,10 @@ export default function ProviderDetailPanel({
                   <div className="zw-pv-model-info">
                     <div className="zw-pv-model-name">
                       <span>{m.id}</span>
-                      {isFree && <span className="zw-pv-tag free">免费</span>}
-                      {m.manual && <span className="zw-pv-tag">手动</span>}
+                      {isFree && <span className="zw-pv-tag free">{t('provider.kindFree')}</span>}
+                      {m.manual && <span className="zw-pv-tag">{t('provider.tagManual')}</span>}
                       <span className="zw-pv-tag">
-                        {m.kind === 'image' ? '生图' : m.kind === 'video' ? '视频' : m.kind === 'other' ? '其他' : '文本'}
+                        {m.kind === 'image' ? t('provider.kindImage') : m.kind === 'video' ? t('provider.kindVideo') : m.kind === 'other' ? t('provider.kindOther') : t('provider.kindText')}
                       </span>
                     </div>
                     {thoughtSummary && (
@@ -1045,7 +1048,7 @@ export default function ProviderDetailPanel({
                             disabled={probingModelId === m.id}
                             onClick={() => handleProbeModelThought(m.id)}
                           >
-                            <span>{probingModelId === m.id ? '探测中...' : '探测思考'}</span>
+                            <span>{probingModelId === m.id ? t('provider.probing') : t('provider.probeThinking')}</span>
                           </button>
                         )}
                         <button
@@ -1053,14 +1056,14 @@ export default function ProviderDetailPanel({
                           className={`zw-btn sm ${isLlmBound ? 'ok' : ''}`}
                           onClick={() => onBindSlot?.('llm', provider.id, m.id)}
                         >
-                          {isLlmBound ? '已设为创作大脑' : '设为创作大脑'}
+                          {isLlmBound ? t('provider.isBrain') : t('provider.setBrain')}
                         </button>
                         <button
                           type="button"
                           className={`zw-btn sm ${isFallbackBound ? 'ok' : 'ghost'}`}
                           onClick={() => onBindSlot?.('fallbackLlm', provider.id, m.id)}
                         >
-                          {isFallbackBound ? '已设为备用' : '设为备用'}
+                          {isFallbackBound ? t('provider.isFallback') : t('provider.setFallback')}
                         </button>
                       </>
                     )}
@@ -1070,7 +1073,7 @@ export default function ProviderDetailPanel({
                         className={`zw-btn sm ${isImgBound ? 'ok' : ''}`}
                         onClick={() => onBindSlot?.('image', provider.id, m.id)}
                       >
-                        {isImgBound ? '已设为生图' : '设为画面生图'}
+                        {isImgBound ? t('provider.isImage') : t('provider.setImage')}
                       </button>
                     )}
                     {m.kind === 'video' && (
@@ -1079,18 +1082,18 @@ export default function ProviderDetailPanel({
                         className={`zw-btn sm ${isVidBound ? 'ok' : ''}`}
                         onClick={() => onBindSlot?.('video', provider.id, m.id)}
                       >
-                        {isVidBound ? '已设为视频' : '设为动态视频'}
+                        {isVidBound ? t('provider.isVideo') : t('provider.setVideo')}
                       </button>
                     )}
                     {m.manual && (
                       <button
                         type="button"
                         className="zw-btn sm ghost danger"
-                        title="移除此手动添加的模型"
+                        title={t('provider.removeManualTitle')}
                         onClick={() => handleRemoveManualModel(m.id)}
                       >
                         <ZwIcon name="trash-2" size={12} />
-                        <span>移除</span>
+                        <span>{t('provider.remove')}</span>
                       </button>
                     )}
                   </div>

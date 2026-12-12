@@ -225,6 +225,7 @@ export default function SettingsModal({
               onSaveUiPrefs={onSaveUiPrefs}
               onShowToast={onShowToast}
               onDirtyChange={handleDirtyChange}
+              language={language}
             />
           </div>
 

@@ -6,39 +6,40 @@ import { OBJLoader } from 'three/examples/jsm/loaders/OBJLoader.js';
 import { FBXLoader } from 'three/examples/jsm/loaders/FBXLoader.js';
 import { STAGE3D_ITEM_COLORS, STAGE3D_THREE_COLORS, resolveStageItemColor } from '../styles/theme-tokens.js';
 import { usePresence } from '../hooks/usePresence.js';
+import { useI18n } from '../hooks/useI18n.js';
 import { ZwIcon } from './Icons.jsx';
 
 export const POSE_PRESETS = {
-  stand_talk: { label: '站立交谈', torsoY: 0.92, torsoRotX: 0, lArmZ: 0.25, rArmZ: -0.45, lArmX: 0, rArmX: 0, lLegX: 0, rLegX: 0, headRotY: 0, headRotX: 0 },
-  sit_listen: { label: '坐姿倾听', torsoY: 0.62, torsoRotX: 0.08, lArmZ: 0.15, rArmZ: -0.15, lArmX: -0.25, rArmX: -0.25, lLegX: -1.15, rLegX: -1.15, headRotY: 0, headRotX: 0.05 },
-  phone_check: { label: '低头看手机', torsoY: 0.9, torsoRotX: 0.18, lArmZ: 0.4, rArmZ: -1.05, lArmX: -0.5, rArmX: -0.7, lLegX: 0, rLegX: 0, headRotY: 0, headRotX: 0.35 },
-  point_front: { label: '抬手指向前方', torsoY: 0.92, torsoRotX: -0.05, lArmZ: 0.18, rArmZ: -0.35, lArmX: 0, rArmX: -1.35, lLegX: 0.1, rLegX: -0.1, headRotY: 0, headRotX: 0 },
-  walk_step: { label: '迈步向前', torsoY: 0.92, torsoRotX: 0.12, lArmZ: 0.25, rArmZ: -0.25, lArmX: 0.48, rArmX: -0.48, lLegX: -0.42, rLegX: 0.42, headRotY: 0, headRotX: 0 },
-  look_back: { label: '转身回眸', torsoY: 0.92, torsoRotX: 0, lArmZ: 0.2, rArmZ: -0.25, lArmX: 0, rArmX: 0, lLegX: 0.1, rLegX: -0.1, headRotY: 0.85, headRotX: 0 },
+  stand_talk: { label: '站立交谈', labelKey: 'stage3d.pose.standTalk', torsoY: 0.92, torsoRotX: 0, lArmZ: 0.25, rArmZ: -0.45, lArmX: 0, rArmX: 0, lLegX: 0, rLegX: 0, headRotY: 0, headRotX: 0 },
+  sit_listen: { label: '坐姿倾听', labelKey: 'stage3d.pose.sitListen', torsoY: 0.62, torsoRotX: 0.08, lArmZ: 0.15, rArmZ: -0.15, lArmX: -0.25, rArmX: -0.25, lLegX: -1.15, rLegX: -1.15, headRotY: 0, headRotX: 0.05 },
+  phone_check: { label: '低头看手机', labelKey: 'stage3d.pose.phoneCheck', torsoY: 0.9, torsoRotX: 0.18, lArmZ: 0.4, rArmZ: -1.05, lArmX: -0.5, rArmX: -0.7, lLegX: 0, rLegX: 0, headRotY: 0, headRotX: 0.35 },
+  point_front: { label: '抬手指向前方', labelKey: 'stage3d.pose.pointFront', torsoY: 0.92, torsoRotX: -0.05, lArmZ: 0.18, rArmZ: -0.35, lArmX: 0, rArmX: -1.35, lLegX: 0.1, rLegX: -0.1, headRotY: 0, headRotX: 0 },
+  walk_step: { label: '迈步向前', labelKey: 'stage3d.pose.walkStep', torsoY: 0.92, torsoRotX: 0.12, lArmZ: 0.25, rArmZ: -0.25, lArmX: 0.48, rArmX: -0.48, lLegX: -0.42, rLegX: 0.42, headRotY: 0, headRotX: 0 },
+  look_back: { label: '转身回眸', labelKey: 'stage3d.pose.lookBack', torsoY: 0.92, torsoRotX: 0, lArmZ: 0.2, rArmZ: -0.25, lArmX: 0, rArmX: 0, lLegX: 0.1, rLegX: -0.1, headRotY: 0.85, headRotX: 0 },
 };
 
 export const ITEM_CATALOG = [
-  { kind: 'human', label: '人物角色', colorToken: STAGE3D_ITEM_COLORS.human.token, defaultColor: STAGE3D_ITEM_COLORS.human.hex, defaultY: 0 },
-  { kind: 'desk', label: '长方桌', colorToken: STAGE3D_ITEM_COLORS.desk.token, defaultColor: STAGE3D_ITEM_COLORS.desk.hex, defaultY: 0 },
-  { kind: 'round_table', label: '小圆桌', colorToken: STAGE3D_ITEM_COLORS.round_table.token, defaultColor: STAGE3D_ITEM_COLORS.round_table.hex, defaultY: 0 },
-  { kind: 'chair', label: '座椅', colorToken: STAGE3D_ITEM_COLORS.chair.token, defaultColor: STAGE3D_ITEM_COLORS.chair.hex, defaultY: 0 },
-  { kind: 'sofa', label: '双人沙发', colorToken: STAGE3D_ITEM_COLORS.sofa.token, defaultColor: STAGE3D_ITEM_COLORS.sofa.hex, defaultY: 0 },
-  { kind: 'phone', label: '智能手机', colorToken: STAGE3D_ITEM_COLORS.phone.token, defaultColor: STAGE3D_ITEM_COLORS.phone.hex, defaultY: 0.74 },
-  { kind: 'cup', label: '水杯/保温杯', colorToken: STAGE3D_ITEM_COLORS.cup.token, defaultColor: STAGE3D_ITEM_COLORS.cup.hex, defaultY: 0.74 },
-  { kind: 'box', label: '产品礼盒', colorToken: STAGE3D_ITEM_COLORS.box.token, defaultColor: STAGE3D_ITEM_COLORS.box.hex, defaultY: 0.74 },
-  { kind: 'lamp', label: '立式灯柱', colorToken: STAGE3D_ITEM_COLORS.lamp.token, defaultColor: STAGE3D_ITEM_COLORS.lamp.hex, defaultY: 0 },
-  { kind: 'window', label: '背景窗墙', colorToken: STAGE3D_ITEM_COLORS.window.token, defaultColor: STAGE3D_ITEM_COLORS.window.hex, defaultY: 0 },
+  { kind: 'human', label: '人物角色', labelKey: 'stage3d.item.human', colorToken: STAGE3D_ITEM_COLORS.human.token, defaultColor: STAGE3D_ITEM_COLORS.human.hex, defaultY: 0 },
+  { kind: 'desk', label: '长方桌', labelKey: 'stage3d.item.desk', colorToken: STAGE3D_ITEM_COLORS.desk.token, defaultColor: STAGE3D_ITEM_COLORS.desk.hex, defaultY: 0 },
+  { kind: 'round_table', label: '小圆桌', labelKey: 'stage3d.item.roundTable', colorToken: STAGE3D_ITEM_COLORS.round_table.token, defaultColor: STAGE3D_ITEM_COLORS.round_table.hex, defaultY: 0 },
+  { kind: 'chair', label: '座椅', labelKey: 'stage3d.item.chair', colorToken: STAGE3D_ITEM_COLORS.chair.token, defaultColor: STAGE3D_ITEM_COLORS.chair.hex, defaultY: 0 },
+  { kind: 'sofa', label: '双人沙发', labelKey: 'stage3d.item.sofa', colorToken: STAGE3D_ITEM_COLORS.sofa.token, defaultColor: STAGE3D_ITEM_COLORS.sofa.hex, defaultY: 0 },
+  { kind: 'phone', label: '智能手机', labelKey: 'stage3d.item.phone', colorToken: STAGE3D_ITEM_COLORS.phone.token, defaultColor: STAGE3D_ITEM_COLORS.phone.hex, defaultY: 0.74 },
+  { kind: 'cup', label: '水杯/保温杯', labelKey: 'stage3d.item.cup', colorToken: STAGE3D_ITEM_COLORS.cup.token, defaultColor: STAGE3D_ITEM_COLORS.cup.hex, defaultY: 0.74 },
+  { kind: 'box', label: '产品礼盒', labelKey: 'stage3d.item.box', colorToken: STAGE3D_ITEM_COLORS.box.token, defaultColor: STAGE3D_ITEM_COLORS.box.hex, defaultY: 0.74 },
+  { kind: 'lamp', label: '立式灯柱', labelKey: 'stage3d.item.lamp', colorToken: STAGE3D_ITEM_COLORS.lamp.token, defaultColor: STAGE3D_ITEM_COLORS.lamp.hex, defaultY: 0 },
+  { kind: 'window', label: '背景窗墙', labelKey: 'stage3d.item.window', colorToken: STAGE3D_ITEM_COLORS.window.token, defaultColor: STAGE3D_ITEM_COLORS.window.hex, defaultY: 0 },
 ];
 
 const DEFAULT_SCENE_ITEMS = [
-  { id: 'obj_hero_1', kind: 'human', label: '主角人物', x: 0, y: 0, z: -0.35, rotY: 0, scale: 1, colorToken: STAGE3D_ITEM_COLORS.human.token, color: STAGE3D_ITEM_COLORS.human.hex, poseKey: 'stand_talk', poseJoints: POSE_PRESETS.stand_talk },
-  { id: 'obj_desk_1', kind: 'desk', label: '长方桌', x: 0, y: 0, z: 0.65, rotY: 0, scale: 1, colorToken: STAGE3D_ITEM_COLORS.desk.token, color: STAGE3D_ITEM_COLORS.desk.hex },
-  { id: 'obj_cup_1', kind: 'cup', label: '水杯道具', x: 0.28, y: 0.74, z: 0.65, rotY: 0, scale: 1, colorToken: STAGE3D_ITEM_COLORS.cup.token, color: STAGE3D_ITEM_COLORS.cup.hex },
+  { id: 'obj_hero_1', kind: 'human', label: '主角人物', labelKey: 'stage3d.item.hero', x: 0, y: 0, z: -0.35, rotY: 0, scale: 1, colorToken: STAGE3D_ITEM_COLORS.human.token, color: STAGE3D_ITEM_COLORS.human.hex, poseKey: 'stand_talk', poseJoints: POSE_PRESETS.stand_talk },
+  { id: 'obj_desk_1', kind: 'desk', label: '长方桌', labelKey: 'stage3d.item.desk', x: 0, y: 0, z: 0.65, rotY: 0, scale: 1, colorToken: STAGE3D_ITEM_COLORS.desk.token, color: STAGE3D_ITEM_COLORS.desk.hex },
+  { id: 'obj_cup_1', kind: 'cup', label: '水杯道具', labelKey: 'stage3d.item.cupProp', x: 0.28, y: 0.74, z: 0.65, rotY: 0, scale: 1, colorToken: STAGE3D_ITEM_COLORS.cup.token, color: STAGE3D_ITEM_COLORS.cup.hex },
 ];
 
 const DEFAULT_KEYFRAMES = [
-  { t: 0, label: '起点机位', theta: 0.42, phi: 1.24, radius: 4.1, targetX: 0, targetY: 0.9, targetZ: 0.1, focalMm: 35 },
-  { t: 1, label: '终点机位', theta: -0.25, phi: 1.15, radius: 2.8, targetX: 0, targetY: 1.0, targetZ: -0.1, focalMm: 50 },
+  { t: 0, label: '起点机位', labelKey: 'stage3d.keyframe.start', theta: 0.42, phi: 1.24, radius: 4.1, targetX: 0, targetY: 0.9, targetZ: 0.1, focalMm: 35 },
+  { t: 1, label: '终点机位', labelKey: 'stage3d.keyframe.end', theta: -0.25, phi: 1.15, radius: 2.8, targetX: 0, targetY: 1.0, targetZ: -0.1, focalMm: 50 },
 ];
 
 function focalToFov(mm) {
@@ -259,7 +260,7 @@ function normalizeImportedModelRoot(object3d) {
 
 /** 无限画布中的精简 3D 卡片预览 */
 export function Stage3DViewport({ data, mediaSrc, onOpenEditor }) {
-  const isEn = data?.uiLanguage === 'en-US';
+  const { t } = useI18n(data?.uiLanguage || 'zh-CN');
   return (
     <div
       className="mac-lib-3d-box nodrag"
@@ -267,10 +268,10 @@ export function Stage3DViewport({ data, mediaSrc, onOpenEditor }) {
         e.stopPropagation();
         onOpenEditor?.();
       }}
-      title={isEn ? 'Open the full-screen stage: 2D top-down path drawing, 3D gizmos, and timeline' : '点击打开双视图（2D 俯视画线 + 3D Gizmo 手柄 + 时间轴）全屏导演舞台'}
+      title={t('stage3d.openFullscreenTitle')}
     >
       {mediaSrc ? (
-        <img src={mediaSrc} alt={isEn ? '3D camera framing' : '3D 机位构图'} className="mac-3d-snapshot-img" />
+        <img src={mediaSrc} alt={t('stage3d.cameraFraming')} className="mac-3d-snapshot-img" />
       ) : (
         <div className="mac-3d-empty-preview">
           <div className="mac-3d-mini-stage">
@@ -278,24 +279,24 @@ export function Stage3DViewport({ data, mediaSrc, onOpenEditor }) {
             <div className="mac-3d-mini-body" />
           </div>
           <div style={{ fontSize: 'var(--fs-12)', fontWeight: 500, color: 'var(--d3-ink)' }}>
-            {isEn ? 'Dual-view 3D stage' : '双视图 3D 导演机位台'}
+            {t('stage3d.dualViewStage')}
           </div>
           <div style={{ fontSize: 'var(--fs-11)', color: 'var(--d3-muted)' }}>
-            {isEn ? '2D top-down path · 3D blocking · export first/last frames and motion' : '2D 俯视画轨 · 3D 摆位预演 · 导出首尾帧与运镜片'}
+            {t('stage3d.dualViewSub')}
           </div>
         </div>
       )}
       <div className="mac-lib-float-pill">
-        <span>{data?.shotType || (isEn ? 'Medium close-up' : '中近景')} · <span className="zw-num">{data?.focalMm || 35}mm</span></span>
+        <span>{data?.shotType || t('stage3d.mediumCloseUp')} · <span className="zw-num">{data?.focalMm || 35}mm</span></span>
       </div>
       {data?.previsMp4Path && (
         <div className="mac-lib-float-pill" style={{ left: 'auto', right: 8, background: 'var(--d3-pill-ok)' }}>
-          <span>{isEn ? 'Includes 3D motion MP4' : '含 3D 运镜 MP4'}</span>
+          <span>{t('stage3d.includesMotionMp4')}</span>
         </div>
       )}
       <span className="mac-3d-open-cta">
         <ZwIcon name="box" size={12} />
-        <span>{mediaSrc ? (isEn ? 'Reframe' : '重调机位') : (isEn ? 'Open 3D stage' : '打开 3D 导演台')}</span>
+        <span>{mediaSrc ? t('stage3d.reframe') : t('stage3d.openStage')}</span>
       </span>
     </div>
   );
@@ -312,6 +313,7 @@ function Floorplan2D({
   onMoveItem,
   onMoveCameraTarget,
   onCommitDrawnPath,
+  t,
 }) {
   const svgRef = useRef(null);
   const [draggingId, setDraggingId] = useState('');
@@ -455,8 +457,8 @@ function Floorplan2D({
   return (
     <div className="mac-2d-floorplan-wrap">
       <div className="mac-2d-head">
-        <span className="zw-num">2D 俯视机位图（14m×14m）</span>
-        <small>{toolMode === 'draw_path' ? '按住鼠标画机位运动轨' : '拖动人物/物体或焦距目标点'}</small>
+        <span className="zw-num">{t('stage3d.planTitle')}</span>
+        <small>{toolMode === 'draw_path' ? t('stage3d.planHintDraw') : t('stage3d.planHintMove')}</small>
       </div>
       <svg
         ref={svgRef}
@@ -614,7 +616,7 @@ function Floorplan2D({
                 strokeWidth={3}
                 paintOrder="stroke"
               >
-                {String(it.label || it.kind).slice(0, 6)}
+                {String(it.labelKey ? t(it.labelKey) : (it.label || it.kind)).slice(0, 12)}
               </text>
             </g>
           );
@@ -641,7 +643,7 @@ function Floorplan2D({
  * 商业级双视图全屏 3D 导演工作台（对标 Shot Designer + FrameForge + Cine Tracer + Previs Pro）
  */
 export function Stage3DModal({ open, data, onCaptureSnapshot, onClose }) {
-  const isEn = data?.uiLanguage === 'en-US';
+  const { t } = useI18n(data?.uiLanguage || 'zh-CN');
   const canvasHostRef = useRef(null);
   const threeRef = useRef({
     renderer: null,
@@ -1193,7 +1195,7 @@ export function Stage3DModal({ open, data, onCaptureSnapshot, onClose }) {
     const newItem = {
       id: `obj_${catalogEntry.kind}_${Date.now().toString(36).slice(-4)}`,
       kind: catalogEntry.kind,
-      label: `${catalogEntry.label}${idx}`,
+      label: `${catalogEntry.labelKey ? t(catalogEntry.labelKey) : catalogEntry.label}${idx}`,
       x: Number(((Math.random() - 0.5) * 2.2).toFixed(2)),
       y: catalogEntry.defaultY || 0,
       z: Number(((Math.random() - 0.5) * 2.2).toFixed(2)),
@@ -1235,7 +1237,7 @@ export function Stage3DModal({ open, data, onCaptureSnapshot, onClose }) {
       const pose = worldXZToOrbitPose(p.wx, p.wz, activeCamPose.targetX || 0, activeCamPose.targetZ || 0, activeCamPose.radius, activeCamPose.phi, focalMm);
       newKfs.push({
         t: Number((i / (sampleCount - 1)).toFixed(2)),
-        label: i === 0 ? '手绘起点' : i === sampleCount - 1 ? '手绘终点' : `轨迹点 ${i}`,
+        label: i === 0 ? t('stage3d.drawnStart') : i === sampleCount - 1 ? t('stage3d.drawnEnd') : t('stage3d.drawnPoint', { n: i }),
         ...pose,
       });
     }
@@ -1249,7 +1251,7 @@ export function Stage3DModal({ open, data, onCaptureSnapshot, onClose }) {
     const curT = Number(timelineRatio.toFixed(2));
     setKeyframes((prev) => {
       const filtered = prev.filter((k) => Math.abs(k.t - curT) > 0.05);
-      return [...filtered, { ...activeCamPose, t: curT, label: `关键帧 ${(curT * durationSec).toFixed(1)}s`, focalMm }].sort((a, b) => a.t - b.t);
+      return [...filtered, { ...activeCamPose, t: curT, label: t('stage3d.keyframeAt', { t: (curT * durationSec).toFixed(1) }), focalMm }].sort((a, b) => a.t - b.t);
     });
   };
 
@@ -1266,7 +1268,7 @@ export function Stage3DModal({ open, data, onCaptureSnapshot, onClose }) {
     st.renderFrame(activeCamPose);
     setCapturedShots((prev) => [
       ...prev,
-      { id: `shot_${Date.now()}`, src: dataUrl, label: `镜 ${prev.length + 1} · ${(timelineRatio * durationSec).toFixed(1)}s` },
+      { id: `shot_${Date.now()}`, src: dataUrl, label: t('stage3d.shotLabel', { n: prev.length + 1, t: (timelineRatio * durationSec).toFixed(1) }) },
     ]);
   };
 
@@ -1277,28 +1279,28 @@ export function Stage3DModal({ open, data, onCaptureSnapshot, onClose }) {
     let kfsNext = DEFAULT_KEYFRAMES;
     if (moveName.includes('Dolly In')) {
       kfsNext = [
-        { t: 0, label: '起幅', radius: 4.8, theta: 0.35, ...base },
-        { t: 1, label: '落幅', radius: 2.3, theta: 0.25, ...base },
+        { t: 0, label: t('stage3d.keyframe.in'), radius: 4.8, theta: 0.35, ...base },
+        { t: 1, label: t('stage3d.keyframe.out'), radius: 2.3, theta: 0.25, ...base },
       ];
     } else if (moveName.includes('Dolly Out')) {
       kfsNext = [
-        { t: 0, label: '起幅', radius: 2.2, theta: 0.25, ...base },
-        { t: 1, label: '落幅', radius: 5.0, theta: 0.4, ...base },
+        { t: 0, label: t('stage3d.keyframe.in'), radius: 2.2, theta: 0.25, ...base },
+        { t: 1, label: t('stage3d.keyframe.out'), radius: 5.0, theta: 0.4, ...base },
       ];
     } else if (moveName.includes('Truck Left')) {
       kfsNext = [
-        { t: 0, label: '起幅', radius: 3.6, theta: 0.7, ...base },
-        { t: 1, label: '落幅', radius: 3.6, theta: -0.35, ...base },
+        { t: 0, label: t('stage3d.keyframe.in'), radius: 3.6, theta: 0.7, ...base },
+        { t: 1, label: t('stage3d.keyframe.out'), radius: 3.6, theta: -0.35, ...base },
       ];
     } else if (moveName.includes('Orbit')) {
       kfsNext = [
-        { t: 0, label: '起幅', radius: 3.6, theta: -0.6, ...base },
-        { t: 1, label: '落幅', radius: 3.6, theta: 2.4, ...base },
+        { t: 0, label: t('stage3d.keyframe.in'), radius: 3.6, theta: -0.6, ...base },
+        { t: 1, label: t('stage3d.keyframe.out'), radius: 3.6, theta: 2.4, ...base },
       ];
     } else if (moveName.includes('Crane')) {
       kfsNext = [
-        { t: 0, label: '起幅', radius: 3.8, theta: 0.35, targetX: 0, targetY: 0.7, targetZ: 0, phi: 1.38, focalMm },
-        { t: 1, label: '落幅', radius: 4.2, theta: 0.2, targetX: 0, targetY: 1.1, targetZ: 0, phi: 0.65, focalMm },
+        { t: 0, label: t('stage3d.keyframe.in'), radius: 3.8, theta: 0.35, targetX: 0, targetY: 0.7, targetZ: 0, phi: 1.38, focalMm },
+        { t: 1, label: t('stage3d.keyframe.out'), radius: 4.2, theta: 0.2, targetX: 0, targetY: 1.1, targetZ: 0, phi: 0.65, focalMm },
       ];
     }
     setKeyframes(kfsNext);
@@ -1423,12 +1425,12 @@ export function Stage3DModal({ open, data, onCaptureSnapshot, onClose }) {
   };
 
   return (
-    <div className="mac-3d-fullscreen-backdrop" data-state={modalPresence.state} role="dialog" aria-modal="true" aria-label={isEn ? 'Dual-view 3D stage' : '双视图 3D 导演舞台'} onClick={() => setPropMenuOpen(false)}>
+    <div className="mac-3d-fullscreen-backdrop" data-state={modalPresence.state} role="dialog" aria-modal="true" aria-label={t('stage3d.dualViewStage')} onClick={() => setPropMenuOpen(false)}>
       {/* 顶部沉浸资产与功能工具栏 */}
       <div className="mac-3d-hud-top">
         <div className="mac-3d-hud-title">
-          <strong>{isEn ? 'Stage' : '导演台'} · {data?.title || (isEn ? 'Camera plan' : '机位规划')}</strong>
-          <span>{isEn ? 'Sends results back to the canvas · 2D path drawing on the left · 3D gizmos on the right · GLB/OBJ/FBX import' : '结果回传到无限画布 · 左 2D 俯视画线定轨 · 右 3D Gizmo · 支持 GLB/OBJ/FBX 导入'}</span>
+          <strong>{t('stage3d.stage')} · {data?.title || t('stage3d.cameraPlan')}</strong>
+          <span>{t('stage3d.subtitle')}</span>
         </div>
 
         <div className="mac-3d-asset-dock u-rel">
@@ -1438,7 +1440,7 @@ export function Stage3DModal({ open, data, onCaptureSnapshot, onClose }) {
             onClick={() => handleAddCatalogItem(ITEM_CATALOG[0])}
           >
             <ZwIcon name="user-round" size={13} />
-            <span>{isEn ? '+ Character' : '+ 人物角色'}</span>
+            <span>{t('stage3d.addCharacter')}</span>
           </button>
 
           <button
@@ -1450,12 +1452,12 @@ export function Stage3DModal({ open, data, onCaptureSnapshot, onClose }) {
             }}
           >
             <ZwIcon name="box" size={13} />
-            <span>{isEn ? '+ Props & set (' : '+ 道具与场景 ('}<span className="zw-num">{ITEM_CATALOG.length - 1}</span>{isEn ? ')' : ')'}</span>
+            <span>{t('stage3d.propsAndSet', { n: ITEM_CATALOG.length - 1 })}</span>
           </button>
 
           {propMenuPresence.mounted && (
             <div className="zw-menu from-tl" data-state={propMenuPresence.state} style={{ position: 'absolute', top: '100%', left: 96, marginTop: 6 }} onClick={(e) => e.stopPropagation()}>
-              <h6>{isEn ? 'Props and set pieces (9 kinds)' : '场景物品与道具（9 类）'}</h6>
+              <h6>{t('stage3d.propsMenuTitle')}</h6>
               {ITEM_CATALOG.slice(1).map((entry) => (
                 <button
                   key={entry.kind}
@@ -1466,7 +1468,7 @@ export function Stage3DModal({ open, data, onCaptureSnapshot, onClose }) {
                   }}
                 >
                   <span style={{ width: 10, height: 10, borderRadius: '50%', background: resolveStageItemColor({ kind: entry.kind, colorToken: entry.colorToken }), flex: 'none' }} />
-                  <span>{entry.label}</span>
+                  <span>{t(entry.labelKey)}</span>
                 </button>
               ))}
             </div>
@@ -1474,14 +1476,14 @@ export function Stage3DModal({ open, data, onCaptureSnapshot, onClose }) {
 
           <button type="button" className="mac-3d-dock-btn is-accent" onClick={handleImportExternalModel}>
             <ZwIcon name="upload" size={13} />
-            <span>{isEn ? 'Import 3D model (.glb/obj/fbx)' : '导入 3D 模型 (.glb/obj/fbx)'}</span>
+            <span>{t('stage3d.importModel')}</span>
           </button>
         </div>
 
         <div className="mac-3d-top-actions">
-          <button type="button" className="mac-btn mac-btn-secondary" onClick={onClose}>{isEn ? 'Exit' : '退出'}</button>
+          <button type="button" className="mac-btn mac-btn-secondary" onClick={onClose}>{t('stage3d.exit')}</button>
           <button type="button" className="mac-btn mac-btn-primary" disabled={exporting} onClick={handleConfirm}>
-            {exporting ? (isEn ? 'Rendering first/last frames and motion MP4...' : '正在压制首尾帧与运镜 MP4...') : (isEn ? 'Capture first/last frames + motion MP4' : '拍定首尾帧 + 运镜 MP4 回传画布')}
+            {exporting ? t('stage3d.rendering') : t('stage3d.capture')}
           </button>
         </div>
       </div>
@@ -1490,7 +1492,7 @@ export function Stage3DModal({ open, data, onCaptureSnapshot, onClose }) {
       <div className="mac-3d-dual-body">
         <div className="mac-3d-left-2d">
           <div className="u-fs11 u-c3-d3 u-mb6">
-            {isEn ? 'Top view · 14m × 14m set' : '俯视 · 14m × 14m 场地'}
+            {t('stage3d.topViewSet')}
           </div>
           <div className="mac-2d-tool-strip">
             <button
@@ -1498,14 +1500,14 @@ export function Stage3DModal({ open, data, onCaptureSnapshot, onClose }) {
               className={`mac-2d-tool${toolMode2D === 'select' ? ' is-active' : ''}`}
               onClick={() => setToolMode2D('select')}
             >
-              {isEn ? 'Drag to place' : '拖动摆位'}
+              {t('stage3d.dragToPlace')}
             </button>
             <button
               type="button"
               className={`mac-2d-tool${toolMode2D === 'draw_path' ? ' is-active' : ''}`}
               onClick={() => setToolMode2D('draw_path')}
             >
-              {isEn ? 'Draw camera path' : '鼠标画运镜路径'}
+              {t('stage3d.drawPath')}
             </button>
           </div>
           <Floorplan2D
@@ -1523,11 +1525,12 @@ export function Stage3DModal({ open, data, onCaptureSnapshot, onClose }) {
               });
             }}
             onCommitDrawnPath={handleCommitDrawnPath}
+            t={t}
           />
           <div className="u-flex u-ac u-g8 u-mt8">
             <button type="button" className="mac-3d-dock-btn" disabled={webglError} onClick={handleCaptureShot}>
               <ZwIcon name="camera" size={12} />
-              <span>{isEn ? 'Storyboard frames (' : '生成分镜图 ('}<span className="zw-num">{capturedShots.length}</span>)</span>
+              <span>{t('stage3d.storyboardFrames', { n: capturedShots.length })}</span>
             </button>
           </div>
           {capturedShots.length > 0 && (
@@ -1541,7 +1544,7 @@ export function Stage3DModal({ open, data, onCaptureSnapshot, onClose }) {
             </div>
           )}
           <div className="mac-2d-hint-note">
-            {isEn ? 'Tip: choose "Draw camera path", then draw on the plan above. The camera samples keyframes along your line.' : '提示：点选「鼠标画运镜路径」后直接在上方平面图上按下画线，相机即自动沿手绘轨迹抽样关键帧。'}
+            {t('stage3d.pathTip')}
           </div>
         </div>
 
@@ -1551,7 +1554,7 @@ export function Stage3DModal({ open, data, onCaptureSnapshot, onClose }) {
               <div>
                 <ZwIcon name="triangle-alert" size={24} />
                 <div style={{ marginTop: 8, fontSize: 'var(--fs-14)', color: 'var(--d3-ink)' }}>
-                  {isEn ? 'WebGL is unavailable here, so the 3D view is hidden. You can still block the 2D plan and draw camera paths.' : '当前浏览器或环境不支持 WebGL，无法显示 3D 视图。2D 俯视图仍可摆位与画运镜。'}
+                  {t('stage3d.webglUnavailable')}
                 </div>
               </div>
             </div>
@@ -1563,16 +1566,16 @@ export function Stage3DModal({ open, data, onCaptureSnapshot, onClose }) {
           <div className="mac-3d-viewport-bar">
             <div className="mac-3d-pill-grp">
               <button type="button" className={viewCameraMode === 'director' ? 'is-active' : ''} onClick={() => setViewCameraMode('director')}>
-                {isEn ? 'Director view (what you shoot)' : '导演机位视窗（所见即所拍）'}
+                {t('stage3d.directorView')}
               </button>
               <button type="button" className={viewCameraMode === 'observer' ? 'is-active' : ''} onClick={() => setViewCameraMode('observer')}>
-                {isEn ? 'Global set view' : '全局场记视角'}
+                {t('stage3d.globalView')}
               </button>
             </div>
             <div className="mac-3d-pill-grp">
-              <button type="button" className={gizmoMode === 'translate' ? 'is-active' : ''} onClick={() => setGizmoMode('translate')}>{isEn ? 'Move (W)' : '移动 (W)'}</button>
-              <button type="button" className={gizmoMode === 'rotate' ? 'is-active' : ''} onClick={() => setGizmoMode('rotate')}>{isEn ? 'Rotate (E)' : '旋转 (E)'}</button>
-              <button type="button" className={gizmoMode === 'scale' ? 'is-active' : ''} onClick={() => setGizmoMode('scale')}>{isEn ? 'Scale (R)' : '缩放 (R)'}</button>
+              <button type="button" className={gizmoMode === 'translate' ? 'is-active' : ''} onClick={() => setGizmoMode('translate')}>{t('stage3d.move')}</button>
+              <button type="button" className={gizmoMode === 'rotate' ? 'is-active' : ''} onClick={() => setGizmoMode('rotate')}>{t('stage3d.rotate')}</button>
+              <button type="button" className={gizmoMode === 'scale' ? 'is-active' : ''} onClick={() => setGizmoMode('scale')}>{t('stage3d.scale')}</button>
             </div>
           </div>
 
@@ -1580,7 +1583,7 @@ export function Stage3DModal({ open, data, onCaptureSnapshot, onClose }) {
           {selectedItem && (
             <div className="mac-3d-hud-inspector">
               <div className="mac-3d-ins-head">
-                <strong>{isEn ? 'Selected: ' : '选中：'}{selectedItem.label}</strong>
+                <strong>{t('stage3d.selected')}{selectedItem.labelKey ? t(selectedItem.labelKey) : selectedItem.label}</strong>
                 {sceneItems.length > 1 && (
                   <button
                     type="button"
@@ -1591,11 +1594,11 @@ export function Stage3DModal({ open, data, onCaptureSnapshot, onClose }) {
                       setSelectedId(remain[0]?.id || '');
                     }}
                   >
-                    {isEn ? 'Delete' : '删除'}
+                    {t('stage3d.delete')}
                   </button>
                 )}
               </div>
-              <small className="zw-num">X: {selectedItem.x}m · Y: {selectedItem.y}m · Z: {selectedItem.z}m · {isEn ? 'Scale' : '缩放'} {selectedItem.scale || 1}x</small>
+              <small className="zw-num">X: {selectedItem.x}m · Y: {selectedItem.y}m · Z: {selectedItem.z}m · {t('stage3d.scaleShort')} {selectedItem.scale || 1}x</small>
 
               {selectedItem.kind === 'human' && (
                 <>
@@ -1607,12 +1610,12 @@ export function Stage3DModal({ open, data, onCaptureSnapshot, onClose }) {
                         className={`mac-chip is-dark${selectedItem.poseKey === pk ? ' is-active' : ''}`}
                         onClick={() => updateSelected({ poseKey: pk, poseJoints: { ...pv } })}
                       >
-                        {pv.label}
+                        {t(pv.labelKey)}
                       </button>
                     ))}
                   </div>
                   <div className="mac-field">
-                    <label className="zw-num">{isEn ? 'Head turn' : '头部转角'} ({Math.round(((selectedItem.poseJoints?.headRotY || 0) * 180) / Math.PI)}°)</label>
+                    <label className="zw-num">{t('stage3d.headTurn')} ({Math.round(((selectedItem.poseJoints?.headRotY || 0) * 180) / Math.PI)}°)</label>
                     <input
                       type="range" min={-90} max={90}
                       value={Math.round(((selectedItem.poseJoints?.headRotY || 0) * 180) / Math.PI)}
@@ -1620,7 +1623,7 @@ export function Stage3DModal({ open, data, onCaptureSnapshot, onClose }) {
                     />
                   </div>
                   <div className="mac-field">
-                    <label className="zw-num">{isEn ? 'Right arm lift' : '右臂前抬'} ({Math.round((-(selectedItem.poseJoints?.rArmX || 0) * 180) / Math.PI)}°)</label>
+                    <label className="zw-num">{t('stage3d.rightArmLift')} ({Math.round((-(selectedItem.poseJoints?.rArmX || 0) * 180) / Math.PI)}°)</label>
                     <input
                       type="range" min={-45} max={150}
                       value={Math.round((-(selectedItem.poseJoints?.rArmX || 0) * 180) / Math.PI)}
@@ -1628,7 +1631,7 @@ export function Stage3DModal({ open, data, onCaptureSnapshot, onClose }) {
                     />
                   </div>
                   <div className="mac-field">
-                    <label className="zw-num">{isEn ? 'Torso lean' : '身体前倾'} ({Math.round(((selectedItem.poseJoints?.torsoRotX || 0) * 180) / Math.PI)}°)</label>
+                    <label className="zw-num">{t('stage3d.torsoLean')} ({Math.round(((selectedItem.poseJoints?.torsoRotX || 0) * 180) / Math.PI)}°)</label>
                     <input
                       type="range" min={-20} max={45}
                       value={Math.round(((selectedItem.poseJoints?.torsoRotX || 0) * 180) / Math.PI)}
@@ -1653,7 +1656,7 @@ export function Stage3DModal({ open, data, onCaptureSnapshot, onClose }) {
               }}
             >
               <ZwIcon name={playing ? 'pause' : 'play'} size={13} />
-              <span>{playing ? (isEn ? 'Pause' : '暂停') : (isEn ? 'Preview' : '预演')}</span>
+              <span>{playing ? t('stage3d.pause') : t('stage3d.preview')}</span>
             </button>
             <div className="mac-3d-tl-track">
               <div className="mac-3d-tl-marks">
@@ -1664,7 +1667,7 @@ export function Stage3DModal({ open, data, onCaptureSnapshot, onClose }) {
                     className="mac-3d-kf-dot"
                     style={{ left: `${k.t * 100}%` }}
                     onClick={() => setTimelineRatio(k.t)}
-                    title={`${k.label} (${(k.t * durationSec).toFixed(1)}s)`}
+                    title={`${k.labelKey ? t(k.labelKey) : k.label} (${(k.t * durationSec).toFixed(1)}s)`}
                   />
                 ))}
               </div>
@@ -1678,18 +1681,18 @@ export function Stage3DModal({ open, data, onCaptureSnapshot, onClose }) {
               <span className="zw-num">{(timelineRatio * durationSec).toFixed(1)}s / {durationSec}s</span>
             </div>
             <button type="button" className="mac-3d-hud-btn" onClick={handleAddKeyframeHere}>
-              {isEn ? '+ Keyframe here' : '+ 在此时刻打关键帧'}
+              {t('stage3d.addKeyframe')}
             </button>
             <select
               className="zw-sel xs"
               value={durationSec}
               onChange={(e) => setDurationSec(Number(e.target.value))}
-              title={isEn ? 'Camera move duration' : '运镜时长'}
+              title={t('stage3d.durationTitle')}
             >
-              <option value={3}>{isEn ? '3s' : '3 秒'}</option>
-              <option value={4}>{isEn ? '4s' : '4 秒'}</option>
-              <option value={6}>{isEn ? '6s' : '6 秒'}</option>
-              <option value={8}>{isEn ? '8s' : '8 秒'}</option>
+              <option value={3}>{t('stage3d.sec3')}</option>
+              <option value={4}>{t('stage3d.sec4')}</option>
+              <option value={6}>{t('stage3d.sec6')}</option>
+              <option value={8}>{t('stage3d.sec8')}</option>
             </select>
             <select
               className="zw-sel xs"
@@ -1700,24 +1703,24 @@ export function Stage3DModal({ open, data, onCaptureSnapshot, onClose }) {
                 setKeyframes((prev) => prev.map((k) => ({ ...k, focalMm: mm })));
               }}
             >
-              <option value={24}>{isEn ? '24mm Wide' : '24mm 广角'}</option>
-              <option value={35}>{isEn ? '35mm Documentary' : '35mm 人文'}</option>
-              <option value={50}>{isEn ? '50mm Narrative' : '50mm 叙事'}</option>
-              <option value={85}>{isEn ? '85mm Close-up' : '85mm 特写'}</option>
+              <option value={24}>{t('stage3d.lens24')}</option>
+              <option value={35}>{t('stage3d.lens35')}</option>
+              <option value={50}>{t('stage3d.lens50')}</option>
+              <option value={85}>{t('stage3d.lens85')}</option>
             </select>
             <select className="zw-sel xs" value={framing} onChange={(e) => setFraming(e.target.value)}>
-              <option value="远景 · 全场">{isEn ? 'Wide' : '远景'}</option>
-              <option value="中景 · 人物">{isEn ? 'Medium' : '中景'}</option>
-              <option value="中近景 · 平视">{isEn ? 'Medium close-up' : '中近景'}</option>
-              <option value="特写 · 细节">{isEn ? 'Close-up' : '特写'}</option>
+              <option value="远景 · 全场">{t('stage3d.framingWide')}</option>
+              <option value="中景 · 人物">{t('stage3d.framingMedium')}</option>
+              <option value="中近景 · 平视">{t('stage3d.framingMediumCloseUp')}</option>
+              <option value="特写 · 细节">{t('stage3d.framingCloseUp')}</option>
             </select>
             <select className="zw-sel xs" value={cameraMove} onChange={(e) => applyCameraMovePreset(e.target.value)}>
-              <option value="手绘自定义运镜轨迹">{isEn ? 'Hand-drawn path' : '手绘轨迹'}</option>
-              <option value="缓慢前推（Dolly In）">{isEn ? 'Slow dolly in' : '缓慢前推（Dolly In）'}</option>
-              <option value="缓慢拉远（Dolly Out）">{isEn ? 'Slow dolly out' : '缓慢拉远（Dolly Out）'}</option>
-              <option value="左横移摇镜（Truck Left）">{isEn ? 'Truck left' : '左横移摇镜（Truck Left）'}</option>
-              <option value="180° 环绕运镜（Orbit）">{isEn ? 'Orbit' : '环绕运镜（Orbit）'}</option>
-              <option value="升格俯仰升降（Crane）">{isEn ? 'Crane' : '升格俯仰升降（Crane）'}</option>
+              <option value="手绘自定义运镜轨迹">{t('stage3d.moveHandDrawn')}</option>
+              <option value="缓慢前推（Dolly In）">{t('stage3d.moveDollyIn')}</option>
+              <option value="缓慢拉远（Dolly Out）">{t('stage3d.moveDollyOut')}</option>
+              <option value="左横移摇镜（Truck Left）">{t('stage3d.moveTruckLeft')}</option>
+              <option value="180° 环绕运镜（Orbit）">{t('stage3d.moveOrbit')}</option>
+              <option value="升格俯仰升降（Crane）">{t('stage3d.moveCrane')}</option>
             </select>
           </div>
         </div>

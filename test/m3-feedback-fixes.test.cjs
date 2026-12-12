@@ -1402,7 +1402,7 @@ test('23. 阶段九：无限画布单卡/主对话框动态探测思考程度，
     })
     .join('\n');
   assert.equal(infJsx.includes('buildNodeModelOptions'), true, '无限画布必须提供按节点类型聚合的模型选项');
-  assert.equal(infJsx.includes('自定义输入模型名'), true, '无限画布必须支持自定义输入模型名');
+  assert.equal(/toolbar\.customModelOption/.test(infJsx), true, '无限画布必须支持自定义输入模型名');
   assert.equal(infJsx.includes('model: nodeModel'), true, '无限画布运行节点必须透传单卡自定义模型');
   assert.equal(infJsx.includes('aspectRatio: target.data?.ratio'), true, '无限画布生图必须透传卡片画幅比例');
 

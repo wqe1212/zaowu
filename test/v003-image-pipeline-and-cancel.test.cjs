@@ -269,8 +269,8 @@ test('PIPE-06: 参考图 UI 去假下拉框/去模式盲选，视频时长覆盖
   assert.equal(toolbar.includes('REF_IMAGE_ROLE_OPTIONS'), false);
   assert.equal(toolbar.includes('refRoles'), false);
   assert.equal(toolbar.includes('aria-label="功能模式"'), false);
-  assert.equal(toolbar.includes('图{idx + 1}'), true);
-  assert.equal(toolbar.includes('自动参考图模式'), true);
+  assert.equal(toolbar.includes("t('toolbar.imageN'"), true);
+  assert.equal(toolbar.includes("t('toolbar.autoRefCount'"), true);
 
   const caps = fs.readFileSync(path.join(ROOT, 'shared/media-capabilities.cjs'), 'utf8');
   assert.equal(caps.includes('REF_IMAGE_ROLE_OPTIONS'), false);

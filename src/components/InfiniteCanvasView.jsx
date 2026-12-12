@@ -59,7 +59,7 @@ export default function InfiniteCanvasView({
   onSelectedNodeChange,
   clearSelectionSignal = 0,
 }) {
-  const { t } = useI18n(uiPrefs?.language || 'zh-CN');
+  const { language, t } = useI18n(uiPrefs?.language || 'zh-CN');
   const hasElectron = typeof window !== 'undefined' && Boolean(window.zaowuAPI?.loadInfiniteBoard);
   const [boardsList, setBoardsList] = useState([]);
   const [boardMeta, setBoardMeta] = useState({ id: 'default-board', title: t('infinite.defaultBoard') });
@@ -1021,7 +1021,7 @@ export default function InfiniteCanvasView({
       type,
       position: { x: Math.round(fallbackPos.x), y: Math.round(fallbackPos.y) },
       data: {
-        title: `${meta.label} ${sameTypeCount}`,
+        title: `${meta.labelKey ? t(meta.labelKey) : meta.label} ${sameTypeCount}`,
         ratio: '16:9',
         count: 1,
         route: type === 'video' ? 'auto' : undefined,
@@ -1270,19 +1270,20 @@ export default function InfiniteCanvasView({
       return;
     }
     const kindMeta = CARD_TYPE_META?.[selectedKind] || {};
+    const kindLabel = kindMeta.labelKey ? t(kindMeta.labelKey) : (kindMeta.label || selectedKind || t('infinite.canvasCard'));
     onSelectedNodeChangeRef.current({
       id: selectedNode.id,
       boardId: boardMeta?.id || 'default-board',
       boardTitle: boardMeta?.title || t('infinite.board'),
-      title: selectedNode.data?.title || kindMeta.label || selectedNode.id,
+      title: selectedNode.data?.title || kindLabel || selectedNode.id,
       kind: selectedKind || selectedNode.type || 'card',
-      kindLabel: kindMeta.label || selectedKind || t('infinite.canvasCard'),
+      kindLabel,
       canvas: 'infinite',
     });
   }, [selectedNode?.id, selectedNode?.data?.title, selectedKind, boardMeta?.id, boardMeta?.title]);
   const selectedNodeModelOptions = useMemo(
-    () => buildNodeModelOptions(selectedKind, appState, selectedNode?.data?.model || '', selectedNode?.data?.modelProviderId || ''),
-    [selectedKind, appState, selectedNode?.data?.model, selectedNode?.data?.modelProviderId],
+    () => buildNodeModelOptions(selectedKind, appState, selectedNode?.data?.model || '', selectedNode?.data?.modelProviderId || '', language),
+    [selectedKind, appState, selectedNode?.data?.model, selectedNode?.data?.modelProviderId, language],
   );
   const selectedEffectiveModel = selectedNode?.data?.model || getDefaultSlotModel(selectedKind, appState) || '';
 

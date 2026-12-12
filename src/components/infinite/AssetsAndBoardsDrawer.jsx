@@ -450,7 +450,7 @@ export function BoardFloatingMenus({
           {Object.entries(CARD_TYPE_META).map(([type, info]) => (
             <button key={type} type="button" onClick={() => onAddNodeByType(type, activeAdd.flowPos)}>
               <span className="mi" style={{ color: info.portVar }}><ZwIcon name={info.icon} size={14} /></span>
-              <span className="md"><b>{info.label}</b><span>{info.desc}</span></span>
+              <span className="md"><b>{info.labelKey ? t(info.labelKey) : info.label}</b><span>{info.descKey ? t(info.descKey) : info.desc}</span></span>
             </button>
           ))}
         </div>

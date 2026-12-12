@@ -3,6 +3,8 @@ import { SLOT_META, FALLBACK_SLOT_META } from '../../constants.js';
 import { ZwIcon } from '../Icons.jsx';
 import { renderSwitch } from './settings-shared.jsx';
 import ProviderDetailPanel, { getProviderIconName, cleanIpcError } from './ProviderDetailPanel.jsx';
+import { useI18n } from '../../hooks/useI18n.js';
+import { translate as translateMessage } from '../../../shared/i18n.cjs';
 
 const SLOT_ICONS = {
   llm: 'brain',
@@ -40,43 +42,44 @@ function isProviderConnected(provider, runtimeInfo, slotBindings = {}) {
   return false;
 }
 
-function buildProviderSubtitle(provider, runtimeInfo, localServerInfo) {
+function buildProviderSubtitle(provider, runtimeInfo, localServerInfo, language = 'zh-CN') {
+  const tr = (key, vars) => translateMessage(language, key, vars);
   if (!provider) return '';
   if (provider.type === 'acp') {
     const installed = Boolean(runtimeInfo?.installed || provider.binaryPath);
-    if (!installed) return '未下载 · 点击查看并一键安装托管运行时';
+    if (!installed) return tr('modelHub.runtimeNotDownloaded');
     const tier = provider.tierLabel || runtimeInfo?.tierLabel || '';
     const account = provider.accountLabel || runtimeInfo?.accountLabel || '';
     const freeCount = (provider.cachedModels || []).filter((m) => Boolean(m?.isFree) || /free/i.test(m?.id || '')).length;
     const totalCount = (provider.cachedModels || []).length;
     if (tier && account) return `${tier} · ${account}`;
-    if (tier || account) return `${tier || account} · 在这台电脑上可用`;
-    if (freeCount > 0) return `在这台电脑上可用 · ${freeCount} 个免费模型可用`;
-    if (totalCount > 0) return `在这台电脑上可用 · ${totalCount} 个模型`;
-    if (runtimeInfo?.loggedIn === false && provider.id !== 'opencode') return '已检测运行时 · 尚未登录账号';
-    return '在这台电脑上可用';
+    if (tier || account) return tr('modelHub.tierOnPc', { tier: tier || account });
+    if (freeCount > 0) return tr('modelHub.availableFree', { n: freeCount });
+    if (totalCount > 0) return tr('modelHub.availableModels', { n: totalCount });
+    if (runtimeInfo?.loggedIn === false && provider.id !== 'opencode') return tr('modelHub.runtimeNotLoggedIn');
+    return tr('modelHub.availableOnPc');
   }
   if (provider.type === 'local') {
     const count = (provider.cachedModels || []).length || (localServerInfo?.models?.length || 0);
     if (localServerInfo?.online || count > 0) {
-      return `本机运行中 · ${count} 个本地模型`;
+      return tr('modelHub.localRunning', { n: count });
     }
-    return '未检测到本机服务 · 可配置地址';
+    return tr('modelHub.localNotFound');
   }
   if (provider.quota?.rateLimit?.limited) {
-    return `限流冷却中（剩余 ${provider.quota.rateLimit.remainingSec} 秒）`;
+    return tr('modelHub.rateLimit', { n: provider.quota.rateLimit.remainingSec });
   }
   if (provider.quota?.statusText && provider.quota.kind !== 'no_key') {
     const count = (provider.cachedModels || []).length;
-    return count > 0 ? `${provider.quota.statusText} · ${count} 个模型` : provider.quota.statusText;
+    return count > 0 ? tr('modelHub.statusModels', { status: provider.quota.statusText, n: count }) : provider.quota.statusText;
   }
   if (provider.hasSavedKey || provider.enabled) {
     const count = (provider.cachedModels || []).length;
     return count > 0
-      ? `已连接 · ${count} 个模型${provider.keyHint ? ` (${provider.keyHint})` : ''}`
-      : `已配置密钥${provider.keyHint ? ` (${provider.keyHint})` : ''}`;
+      ? `${tr('modelHub.connectedModels', { n: count })}${provider.keyHint ? ` (${provider.keyHint})` : ''}`
+      : `${tr('modelHub.keyConfigured')}${provider.keyHint ? ` (${provider.keyHint})` : ''}`;
   }
-  return '可填写 API Key';
+  return tr('modelHub.enterKey');
 }
 
 export default function ModelHubPage({
@@ -87,7 +90,9 @@ export default function ModelHubPage({
   onSaveUiPrefs,
   onShowToast,
   onDirtyChange,
+  language = 'zh-CN',
 }) {
+  const { t } = useI18n(language);
   const [selectedProviderId, setSelectedProviderId] = useState('');
   const [providerSearch, setProviderSearch] = useState('');
   const [detecting, setDetecting] = useState(false);
@@ -143,7 +148,7 @@ export default function ModelHubPage({
         const full = await window.zaowuAPI.getState?.().catch(() => null);
         if (full) onStateChange?.(full);
       }
-      if (!quiet) onShowToast?.('已完成服务商与本机助手刷新检测', 'ok');
+      if (!quiet) onShowToast?.(t('modelHub.refreshed'), 'ok');
     } finally {
       setDetecting(false);
     }
@@ -263,9 +268,9 @@ export default function ModelHubPage({
           })
           .catch(() => {});
       }
-      onShowToast?.(modelId ? `已更新「${slotKey === 'fallbackLlm' ? '备用大脑' : (SLOT_META.find((s) => s.key === slotKey)?.label || slotKey)}」` : '已清空槽位绑定', 'ok');
+      onShowToast?.(modelId ? t('modelHub.bindingUpdated', { name: slotLabelOf(slotKey) }) : t('modelHub.bindingCleared'), 'ok');
     } catch (err) {
-      onShowToast?.(cleanIpcError(err, '保存槽位绑定失败'), 'err');
+      onShowToast?.(cleanIpcError(err, t('modelHub.bindingSaveFailed')), 'err');
     }
   };
 
@@ -278,7 +283,7 @@ export default function ModelHubPage({
     const cleanUrl = newPvUrl.trim();
     const cleanKey = newPvKey.trim();
     if (!cleanName) {
-      onShowToast?.('请先填写服务商名称（如：我的视频站）', 'warn');
+      onShowToast?.(t('modelHub.nameRequired'), 'warn');
       return;
     }
     setCreatingPv(true);
@@ -301,9 +306,9 @@ export default function ModelHubPage({
       setNewPvType('api');
       setShowNewPvForm(false);
       setSelectedProviderId(pid);
-      onShowToast?.(`已创建自定义服务商「${cleanName}」，可拉取或手动输入模型 ID`, 'ok');
+      onShowToast?.(t('modelHub.createdProvider', { name: cleanName }), 'ok');
     } catch (err) {
-      onShowToast?.(cleanIpcError(err, '创建自定义服务商失败'), 'err');
+      onShowToast?.(cleanIpcError(err, t('modelHub.createProviderFailed')), 'err');
     } finally {
       setCreatingPv(false);
     }
@@ -322,7 +327,7 @@ export default function ModelHubPage({
         localServers: Array.isArray(res.detected.localServers) ? res.detected.localServers : [],
       });
     }
-    onShowToast?.(enabled ? '已开启本机模型和助手自动检测' : '已暂停本机自动检测', 'info');
+    onShowToast?.(enabled ? t('modelHub.detectionOn') : t('modelHub.detectionOff'), 'info');
   };
 
   const handleAddExtraServerUrl = async () => {
@@ -336,7 +341,7 @@ export default function ModelHubPage({
     });
     if (res?.state) onStateChange?.(res.state);
     setExtraUrlInput('');
-    onShowToast?.('已添加本机/局域网模型服务地址', 'ok');
+    onShowToast?.(t('modelHub.urlAdded'), 'ok');
   };
 
   const handleRemoveExtraServerUrl = async (url) => {
@@ -352,7 +357,7 @@ export default function ModelHubPage({
     const name = customAgentName.trim();
     const binaryPath = customAgentCmd.trim();
     if (!name || !binaryPath) {
-      onShowToast?.('请填写助手名称与可执行路径', 'warn');
+      onShowToast?.(t('modelHub.agentFieldsRequired'), 'warn');
       return;
     }
     const id = `custom_acp_${Date.now().toString(36)}`;
@@ -368,7 +373,7 @@ export default function ModelHubPage({
     setCustomAgentCmd('');
     setCustomAgentArgs('');
     setShowCustomAgentForm(false);
-    onShowToast?.(`已添加自定义 ACP 助手「${name}」`, 'ok');
+    onShowToast?.(t('modelHub.agentAdded', { name }), 'ok');
   };
 
   const handleRemoveCustomAcpAgent = async (id) => {
@@ -390,7 +395,7 @@ export default function ModelHubPage({
       if (res?.ok && Array.isArray(res.agents)) {
         setRegistryAgents(res.agents);
       } else {
-        onShowToast?.(res?.error || '查询官方 ACP 注册表失败', 'err');
+        onShowToast?.(res?.error || t('modelHub.registryFailed'), 'err');
       }
     } finally {
       setRegistryLoading(false);
@@ -404,10 +409,10 @@ export default function ModelHubPage({
       const res = await window.zaowuAPI?.installAcpRuntime?.({ agentId: agent.id });
       if (res?.state) onStateChange?.(res.state);
       if (res?.ok) {
-        onShowToast?.(`已从官方注册表安装 ${agent.name || agent.id}`, 'ok');
+        onShowToast?.(t('modelHub.agentInstalled', { name: agent.name || agent.id }), 'ok');
         refreshProvidersAndLocal(true);
       } else {
-        onShowToast?.(res?.error || '安装失败', 'err');
+        onShowToast?.(res?.error || t('modelHub.installFailed'), 'err');
       }
     } finally {
       setInstallingAgentId('');
@@ -429,9 +434,13 @@ export default function ModelHubPage({
         onStateChange={onStateChange}
         onShowToast={onShowToast}
         onBindSlot={handleBindSlotFromDetail}
+        language={language}
       />
     );
   }
+
+  const slotLabelOf = (key) => t(`modelHub.slot.${key === 'fallbackLlm' ? 'fallback' : key}Label`);
+  const slotPlaceholderOf = (key) => t(`modelHub.slot.${key === 'fallbackLlm' ? 'fallback' : key}Placeholder`);
 
   const renderSlotCard = (slotMeta) => {
     const binding = slotBindings[slotMeta.key] || {};
@@ -443,26 +452,26 @@ export default function ModelHubPage({
       : null;
     const activeThoughtLabel = thoughtEntry?.supported
       ? (thoughtEntry.options?.find((o) => o.value === (binding.thoughtLevel || thoughtEntry.currentValue))?.label || binding.thoughtLevel || thoughtEntry.currentValue)
-      : (thoughtEntry?.fixedReasoning ? '深度推理' : '');
+      : (thoughtEntry?.fixedReasoning ? t('director.deepReasoning') : '');
     const quotaHint = boundProvider?.quota?.statusText || '';
 
     const emptyOptionLabel = slotMeta.key === 'fallbackLlm'
-      ? '不启用备用（或选模型自动兜底）'
+      ? t('modelHub.fallbackOff')
       : slotMeta.key === 'image'
-        ? (groups.length === 0 ? '暂未添加生图模型（可不配，或点下方服务商添加）' : '选择生图模型（留空自动使用本机分镜构图）...')
+        ? (groups.length === 0 ? t('modelHub.pickImageNone') : t('modelHub.pickImage'))
         : slotMeta.key === 'video'
-          ? (groups.length === 0 ? '暂未添加视频模型（可不配，或点下方服务商添加）' : '选择视频模型（留空自动使用本机动态合成）...')
+          ? (groups.length === 0 ? t('modelHub.pickVideoNone') : t('modelHub.pickVideo'))
           : slotMeta.key === 'tts'
-            ? (groups.length === 0 ? '暂未添加 TTS 服务商（可在下方新建 Fish Audio / OpenAI TTS）' : '选择配音服务商与音色模型...')
-            : '选择服务商与模型...';
+            ? (groups.length === 0 ? t('modelHub.pickTtsNone') : t('modelHub.pickTts'))
+            : t('modelHub.pickModel');
 
     return (
       <div key={slotMeta.key} className="zw-pv-slot-card">
         <div className="h">
           <span className="ic"><ZwIcon name={SLOT_ICONS[slotMeta.key] || 'cpu'} size={14} /></span>
-          <span className="zw-pv-slot-name" title={slotMeta.label}>{slotMeta.label}</span>
-          <span className={`zw-badge ${binding.modelId ? 'ok' : ''}`} title={boundProvider?.name || (binding.modelId ? '已选择' : '未配置')}>
-            {binding.modelId ? (boundProvider?.name || '已选择') : '未配置'}
+          <span className="zw-pv-slot-name" title={slotLabelOf(slotMeta.key)}>{slotLabelOf(slotMeta.key)}</span>
+          <span className={`zw-badge ${binding.modelId ? 'ok' : ''}`} title={boundProvider?.name || (binding.modelId ? t('modelHub.selected') : t('modelHub.notConfigured'))}>
+            {binding.modelId ? (boundProvider?.name || t('modelHub.selected')) : t('modelHub.notConfigured')}
           </span>
         </div>
 
@@ -481,7 +490,7 @@ export default function ModelHubPage({
             <optgroup key={g.provider.id} label={g.provider.name}>
               {g.models.map((m) => (
                 <option key={`${g.provider.id}::${m.id}`} value={encodeSlotValue(g.provider.id, m.id)}>
-                  {m.id}{Boolean(m.isFree) || /free/i.test(m.id) ? ' (免费)' : ''}
+                  {m.id}{Boolean(m.isFree) || /free/i.test(m.id) ? t('modelHub.free') : ''}
                 </option>
               ))}
             </optgroup>
@@ -491,8 +500,8 @@ export default function ModelHubPage({
         <div className="zw-pv-slot-meta">
           <span className="u-ellipsis">
             {binding.modelId
-              ? (activeThoughtLabel ? `思考：${activeThoughtLabel}` : (quotaHint || slotMeta.placeholder))
-              : (slotMeta.key === 'image' || slotMeta.key === 'video' ? '不配也可正常出片（本机分镜/动效保底）' : slotMeta.placeholder)}
+              ? (activeThoughtLabel ? t('modelHub.thinking', { name: activeThoughtLabel }) : (quotaHint || slotPlaceholderOf(slotMeta.key)))
+              : (slotMeta.key === 'image' || slotMeta.key === 'video' ? t('modelHub.optionalHint') : slotPlaceholderOf(slotMeta.key))}
           </span>
           {boundProvider ? (
             <button
@@ -501,7 +510,7 @@ export default function ModelHubPage({
               style={{ height: 22, padding: '0 6px', fontSize: 'var(--fs-11)' }}
               onClick={() => setSelectedProviderId(boundProvider.id)}
             >
-              管理
+              {t('modelHub.manage')}
             </button>
           ) : (slotMeta.key === 'image' || slotMeta.key === 'video') ? (
             <button
@@ -511,11 +520,11 @@ export default function ModelHubPage({
               onClick={() => {
                 setShowNewPvForm(true);
                 if (!newPvName.trim()) {
-                  setNewPvName(slotMeta.key === 'video' ? '我的视频站' : '我的生图站');
+                  setNewPvName(slotMeta.key === 'video' ? t('modelHub.defaultVideoSite') : t('modelHub.defaultImageSite'));
                 }
               }}
             >
-              去添加
+              {t('modelHub.goAdd')}
             </button>
           ) : null}
         </div>
@@ -526,11 +535,11 @@ export default function ModelHubPage({
   const renderProviderRow = (p, isReady) => {
     const rt = runtimeByProviderId[p.id];
     const ls = localServerById[p.id];
-    const sub = buildProviderSubtitle(p, rt, ls);
+    const sub = buildProviderSubtitle(p, rt, ls, language);
     const usedSlots = [];
-    if (slotBindings.llm?.providerId === p.id && slotBindings.llm?.modelId) usedSlots.push('创作大脑');
-    if (slotBindings.image?.providerId === p.id && slotBindings.image?.modelId) usedSlots.push('生图');
-    if (slotBindings.video?.providerId === p.id && slotBindings.video?.modelId) usedSlots.push('视频');
+    if (slotBindings.llm?.providerId === p.id && slotBindings.llm?.modelId) usedSlots.push(t('modelHub.slotLlm'));
+    if (slotBindings.image?.providerId === p.id && slotBindings.image?.modelId) usedSlots.push(t('modelHub.slotImage'));
+    if (slotBindings.video?.providerId === p.id && slotBindings.video?.modelId) usedSlots.push(t('modelHub.slotVideo'));
 
     return (
       <button
@@ -561,11 +570,11 @@ export default function ModelHubPage({
 
   return (
     <div>
-      <h3>服务商</h3>
-      <div className="sub">统一管理本地 ACP 助手、云端模型 API 与本机离线引擎；支持跨服务商自由混搭创作槽位。</div>
+      <h3>{t('modelHub.providers')}</h3>
+      <div className="sub">{t('modelHub.subtitle')}</div>
 
-      {/* 顶部默认服务商与创作槽位 */}
-      <h4><ZwIcon name="layers" size={15} />默认服务商与创作槽位</h4>
+      {/* 顶部{t('modelHub.defaultSlots')} */}
+      <h4><ZwIcon name="layers" size={15} />{t('modelHub.defaultSlots')}</h4>
       <div className="zw-pv-slots">
         {SLOT_META.map((slot) => renderSlotCard(slot))}
       </div>
@@ -573,12 +582,12 @@ export default function ModelHubPage({
       <details className="zw-pv-fold">
         <summary>
           <ZwIcon name="chevron-right" size={13} className="zw-chev" />
-          <span>备用大脑与视频出片方式</span>
+          <span>{t('modelHub.fallbackAndRoute')}</span>
           <span className="u-f1" />
           <span className="zw-note">
-            {slotBindings.fallbackLlm?.modelId ? `备用：${slotBindings.fallbackLlm.modelId}` : '未设备用大脑'}
+            {slotBindings.fallbackLlm?.modelId ? t('modelHub.fallbackModel', { model: slotBindings.fallbackLlm.modelId }) : t('modelHub.noFallback')}
             {' · '}
-            {agentPrefs.videoRoute === 'llm' ? '大模型渲染' : '视频模型直出'}
+            {agentPrefs.videoRoute === 'llm' ? t('modelHub.llmRender') : t('modelHub.directVideo')}
           </span>
         </summary>
         <div className="zw-pv-fold-body">
@@ -589,16 +598,16 @@ export default function ModelHubPage({
               className={(agentPrefs.videoRoute || 'model') === 'model' ? 'on' : ''}
               onClick={() => onSaveUiPrefs?.({ agentPrefs: { videoRoute: 'model' } })}
             >
-              <b><ZwIcon name="video" size={14} />视频模型直出（默认）</b>
-              <span>调用已配置的动态视频模型直接出片；也支持通过大模型代码动效渲染。</span>
+              <b><ZwIcon name="video" size={14} />{t('modelHub.directVideoTitle')}</b>
+              <span>{t('modelHub.directVideoDesc')}</span>
             </button>
             <button
               type="button"
               className={agentPrefs.videoRoute === 'llm' ? 'on' : ''}
               onClick={() => onSaveUiPrefs?.({ agentPrefs: { videoRoute: 'llm' } })}
             >
-              <b><ZwIcon name="code-xml" size={14} />大模型渲染</b>
-              <span>文本大模型编写 HTML5/SVG 动效，本机采样后压制为 1080P MP4。</span>
+              <b><ZwIcon name="code-xml" size={14} />{t('modelHub.llmRender')}</b>
+              <span>{t('modelHub.llmRenderDesc')}</span>
             </button>
           </div>
         </div>
@@ -613,7 +622,7 @@ export default function ModelHubPage({
             className="zw-inp"
             value={providerSearch}
             onChange={(e) => setProviderSearch(e.target.value)}
-            placeholder="搜索服务商（如 Gemini、OpenCode、DeepSeek、火山方舟...）"
+            placeholder={t('modelHub.searchPlaceholder')}
           />
         </div>
         <button
@@ -622,7 +631,7 @@ export default function ModelHubPage({
           onClick={() => setShowNewPvForm((v) => !v)}
         >
           <ZwIcon name="plus" size={13} />
-          <span>{showNewPvForm ? '收起新建' : '添加自定义服务商'}</span>
+          <span>{showNewPvForm ? t('modelHub.collapseNew') : t('modelHub.addCustom')}</span>
         </button>
         <button
           type="button"
@@ -631,39 +640,39 @@ export default function ModelHubPage({
           onClick={() => refreshProvidersAndLocal(false)}
         >
           <ZwIcon name="refresh-cw" size={13} />
-          <span>{detecting ? '检测中...' : '刷新检测'}</span>
+          <span>{detecting ? t('modelHub.detecting') : t('modelHub.refresh')}</span>
         </button>
       </div>
 
       {showNewPvForm && (
         <div className="zw-box soft u-mt10 u-grid u-g10">
           <div className="u-flex u-ac u-jb u-wrap u-g8">
-            <b className="u-fs13">新建独立自定义 API 服务商（可分别创建对话站、生图站、视频站）</b>
+            <b className="u-fs13">{t('modelHub.newProviderTitle')}</b>
             <button type="button" className="zw-btn sm ghost" onClick={() => setShowNewPvForm(false)}>
-              取消
+              {t('director.cancel')}
             </button>
           </div>
           <div className="zw-fld" style={{ maxWidth: 260 }}>
-            <label>服务商类型</label>
+            <label>{t('modelHub.providerType')}</label>
             <select className="zw-sel" value={newPvType} onChange={(e) => setNewPvType(e.target.value)}>
-              <option value="api">AI 模型 API（对话 / 生图 / 视频）</option>
-              <option value="tts">TTS 配音服务商（BYOK）</option>
+              <option value="api">{t('modelHub.typeApi')}</option>
+              <option value="tts">{t('modelHub.typeTts')}</option>
             </select>
           </div>
           <div className="zw-grid2">
             <div className="zw-fld">
-              <label>服务商名称</label>
+              <label>{t('modelHub.providerName')}</label>
               <input
                 type="text"
                 className="zw-inp"
                 value={newPvName}
                 onChange={(e) => setNewPvName(e.target.value)}
-                placeholder="如：我的视频站 / 生图站"
+                placeholder={t('modelHub.providerNamePlaceholder')}
                 autoFocus
               />
             </div>
             <div className="zw-fld">
-              <label>接口地址 (Base URL)</label>
+              <label>{t('modelHub.baseUrl')}</label>
               <input
                 type="text"
                 className="zw-inp zw-mono"
@@ -683,7 +692,7 @@ export default function ModelHubPage({
               onKeyDown={(e) => {
                 if (e.key === 'Enter') handleCreateCustomProvider();
               }}
-              placeholder="API Key（本机系统级加密存储，也可创建后再填）"
+              placeholder={t('modelHub.apiKeyPlaceholder')}
               spellCheck={false}
             />
             <button
@@ -693,17 +702,17 @@ export default function ModelHubPage({
               onClick={handleCreateCustomProvider}
             >
               <ZwIcon name="arrow-right" size={13} />
-              <span>{creatingPv ? '创建中...' : '创建并进入配置'}</span>
+              <span>{creatingPv ? t('modelHub.creating') : t('modelHub.createAndConfigure')}</span>
             </button>
           </div>
         </div>
       )}
 
       {/* 已连接服务商 */}
-      <h4><ZwIcon name="circle-check" size={15} />已连接（{connectedProviders.length}）</h4>
+      <h4><ZwIcon name="circle-check" size={15} />{t('modelHub.connected', { n: connectedProviders.length })}</h4>
       {connectedProviders.length === 0 ? (
         <div className="zw-empty-n">
-          暂无已连接服务商。请从下方「其他服务商」中任选一项，一键安装本机助手或填写 API Key 连接。
+          {t('modelHub.noConnected')}
         </div>
       ) : (
         <div className="zw-pv-list">
@@ -712,20 +721,20 @@ export default function ModelHubPage({
       )}
 
       {/* 其他服务商 */}
-      <h4><ZwIcon name="plug" size={15} />其他服务商（{otherProviders.length}）</h4>
+      <h4><ZwIcon name="plug" size={15} />{t('modelHub.others', { n: otherProviders.length })}</h4>
       {otherProviders.length > 0 && (
         <div className="zw-pv-list">
           {otherProviders.map((p) => renderProviderRow(p, false))}
         </div>
       )}
 
-      {/* 底部 ACP 注册表与本地检测 */}
-      <h4><ZwIcon name="terminal" size={15} />ACP 注册表与本地检测</h4>
+      {/* 底部 {t('modelHub.registry')} */}
+      <h4><ZwIcon name="terminal" size={15} />{t('modelHub.registry')}</h4>
       <div className="zw-box u-grid u-g12">
         <div className="zw-srow" style={{ padding: '4px 0 10px' }}>
           <div className="l">
-            <b>查找本地模型和助手</b>
-            <span>自动扫描本机 Ollama / LM Studio 接口以及 PATH 中的 ACP 助手</span>
+            <b>{t('modelHub.findLocal')}</b>
+            <span>{t('modelHub.findLocalDesc')}</span>
           </div>
           <div className="r">
             {renderSwitch(localDetection.enabled !== false, handleToggleLocalDetection)}
@@ -734,7 +743,7 @@ export default function ModelHubPage({
 
         {/* 额外本地模型服务器地址 */}
         <div className="zw-fld">
-          <label>其他本地模型服务器地址（如 LM Studio / vLLM）</label>
+          <label>{t('modelHub.extraServer')}</label>
           <div className="zw-inline">
             <input
               type="text"
@@ -746,7 +755,7 @@ export default function ModelHubPage({
             />
             <button type="button" className="zw-btn sm" onClick={handleAddExtraServerUrl}>
               <ZwIcon name="plus" size={13} />
-              <span>添加地址</span>
+              <span>{t('modelHub.addAddress')}</span>
             </button>
           </div>
           {(localDetection.extraServerUrls || []).length > 0 && (
@@ -758,7 +767,7 @@ export default function ModelHubPage({
                     type="button"
                     className="u-b0 u-bg-none u-ptr u-c3"
                     onClick={() => handleRemoveExtraServerUrl(url)}
-                    title="移除该地址"
+                    title={t('modelHub.removeAddress')}
                   >
                     <ZwIcon name="x" size={11} />
                   </button>
@@ -771,14 +780,14 @@ export default function ModelHubPage({
         {/* 官方 ACP 注册表搜索与一键安装 */}
         <div className="zw-fld">
           <div className="u-flex u-jb u-ac u-wrap u-g8">
-            <label>官方 ACP 注册表（一键搜索并安装第三方助手）</label>
+            <label>{t('modelHub.registryLabel')}</label>
             <button
               type="button"
               className="zw-btn sm ghost"
               onClick={() => setShowCustomAgentForm((v) => !v)}
             >
               <ZwIcon name="plus" size={12} />
-              <span>{showCustomAgentForm ? '收起自定义助手' : '添加自定义 ACP 助手'}</span>
+              <span>{showCustomAgentForm ? t('modelHub.collapseCustomAgent') : t('modelHub.addCustomAgent')}</span>
             </button>
           </div>
           <div className="zw-inline">
@@ -790,7 +799,7 @@ export default function ModelHubPage({
               onKeyDown={(e) => {
                 if (e.key === 'Enter') handleSearchRegistry(false);
               }}
-              placeholder="搜索官方 ACP 注册表名称或描述..."
+              placeholder={t('modelHub.registryPlaceholder')}
             />
             <button
               type="button"
@@ -799,7 +808,7 @@ export default function ModelHubPage({
               onClick={() => handleSearchRegistry(true)}
             >
               <ZwIcon name="search" size={13} />
-              <span>{registryLoading ? '查询中...' : '查询官方注册表'}</span>
+              <span>{registryLoading ? t('modelHub.querying') : t('modelHub.queryRegistry')}</span>
             </button>
           </div>
 
@@ -811,14 +820,14 @@ export default function ModelHubPage({
                   className="zw-inp"
                   value={customAgentName}
                   onChange={(e) => setCustomAgentName(e.target.value)}
-                  placeholder="助手名称（如 My ACP Agent）"
+                  placeholder={t('modelHub.agentNamePlaceholder')}
                 />
                 <input
                   type="text"
                   className="zw-inp zw-mono"
                   value={customAgentCmd}
                   onChange={(e) => setCustomAgentCmd(e.target.value)}
-                  placeholder="可执行文件或命令路径"
+                  placeholder={t('modelHub.agentPathPlaceholder')}
                 />
               </div>
               <div className="zw-inline">
@@ -827,10 +836,10 @@ export default function ModelHubPage({
                   className="zw-inp zw-mono"
                   value={customAgentArgs}
                   onChange={(e) => setCustomAgentArgs(e.target.value)}
-                  placeholder="启动参数（空格分隔，如 acp --stdio）"
+                  placeholder={t('modelHub.agentArgsPlaceholder')}
                 />
                 <button type="button" className="zw-btn sm pri" onClick={handleAddCustomAcpAgent}>
-                  添加并探测
+                  {t('modelHub.addAndProbe')}
                 </button>
               </div>
             </div>
@@ -876,7 +885,7 @@ export default function ModelHubPage({
                       disabled={isInstalling}
                       onClick={() => handleInstallRegistryAgent(agent)}
                     >
-                      <span>{isInstalling ? '安装中...' : (isInstalled ? '重新安装' : '一键安装')}</span>
+                      <span>{isInstalling ? t('modelHub.installing') : (isInstalled ? t('modelHub.reinstall') : t('modelHub.oneClickInstall'))}</span>
                     </button>
                   </div>
                 );

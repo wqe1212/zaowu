@@ -16,7 +16,7 @@ test('模块一前端接线：TTS 协议/试听/角色音色表/audioMode 入口
   assert.match(provider, /一键试听测试/);
 
   const hub = read('src/components/settings/ModelHubPage.jsx');
-  assert.match(hub, /TTS 配音服务商/);
+  assert.match(hub, /modelHub\.typeTts/);
   assert.match(hub, /targetKind === 'tts'/);
 
   const cast = read('src/components/VoiceCastPanel.jsx');
@@ -40,7 +40,7 @@ test('模块二/三前端接线：聚焦胶囊、流式独立组件、取消续�
   assert.match(director, /VoiceCastPanel/);
   assert.match(director, /已聚焦/);
   assert.match(director, /LiveTextBubble/);
-  assert.match(director, /继续未完成节点/);
+  assert.match(director, /director\.continueNode/);
 
   const app = read('src/App.jsx');
   assert.ok((app.match(/onSelectedNodeChange=\{setFocusedInfiniteNode\}/g) || []).length >= 2, '专家画布与无限画布都必须回传选中节点');
