@@ -95,6 +95,27 @@ function decideRoute({ ollamaOnline = false, ollamaModels = [], hasProviderKey =
   };
 }
 
+/**
+ * 首启第 3 步开跑前的红绿灯：FFmpeg 与真实文本模型是硬门槛，配音缺失不阻塞但要走本机语音。
+ * ffmpegOk 传 null 表示尚未完成检测，此时不拦人，只显示“检测中”。
+ */
+function assessFirstRunReadiness({ ffmpegOk = null, llmConfigured = false, ttsConfigured = false } = {}) {
+  const checks = [
+    { id: 'ffmpeg', status: ffmpegOk === null ? 'unknown' : (ffmpegOk ? 'ok' : 'fail'), blocking: true },
+    { id: 'llm', status: llmConfigured ? 'ok' : 'fail', blocking: true },
+    { id: 'tts', status: ttsConfigured ? 'ok' : 'warn', blocking: false },
+  ];
+  const blockingMissing = checks.filter((c) => c.blocking && c.status === 'fail').map((c) => c.id);
+  const unknown = checks.some((c) => c.status === 'unknown');
+  return {
+    checks,
+    canRunReal: !unknown && blockingMissing.length === 0,
+    unknown,
+    blockingMissing,
+    localTtsOnly: !ttsConfigured,
+  };
+}
+
 /** 从主进程探测结果生成向导第 1 步的展示数据。 */
 function summarizeProbe(data = {}) {
   const ollama = data.ollama || {};
@@ -191,6 +212,9 @@ function collectRunArtifacts(runState) {
     if (Array.isArray(output.shotAssets)) {
       output.shotAssets.forEach((asset) => push(asset?.path || asset?.imagePath, ''));
     }
+    if (Array.isArray(output.visualFrames)) {
+      output.visualFrames.forEach((frame) => push(frame?.path || frame?.filePath, ''));
+    }
   }
   return found;
 }
@@ -206,6 +230,7 @@ module.exports = {
   nextStep,
   prevStep,
   decideRoute,
+  assessFirstRunReadiness,
   summarizeProbe,
   findTemplateItem,
   isTemplateLoaded,

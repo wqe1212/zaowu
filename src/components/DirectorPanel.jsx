@@ -2316,10 +2316,15 @@ export default function DirectorPanel({
                     <ResultSummary
                       sop={sop}
                       nodeOutputs={msgOutputs}
+                      sopPath={m.runOutcome?.sopPath || runState?.sopPath || ''}
+                      ffmpegMissing={appState?.ffmpeg?.ok === false}
+                      runOutcome={m.runOutcome || null}
                       onCopyMarkdown={onCopyMarkdown}
                       onExportMarkdown={onExportMarkdown}
                       onOpenInfinite={() => onOpenCanvasSide?.('R')}
                       onSaveAsSop={() => onSaveWorkflowAsSop?.(sop)}
+                      onOpenModelSettings={() => onOpenSettings?.('model')}
+                      onRerun={() => onStartRun?.('')}
                       onShowToast={onShowToast}
                     />
                   ) : m.mediaArtifact?.mp4Path ? (

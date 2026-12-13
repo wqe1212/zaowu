@@ -984,7 +984,7 @@ export default function App() {
         activePath={activePath}
         runState={runState}
         onLoadTemplate={handleSelectSopForSession}
-        onStartRun={() => handleStartRun('')}
+        onStartRun={(opts = {}) => handleStartRun('', null, null, { localTtsOnly: Boolean(opts?.localTtsOnly) })}
         onResumeReview={handleResumeReview}
         onCancelRun={handleCancelRun}
         onOpenSettings={(pageId = 'model') => setSettingsModal({ open: true, page: pageId, teamTab: 'connect' })}

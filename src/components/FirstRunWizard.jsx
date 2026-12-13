@@ -8,6 +8,7 @@ import {
   nextStep,
   prevStep,
   summarizeProbe,
+  assessFirstRunReadiness,
   findTemplateItem,
   isTemplateLoaded,
   summarizeRun,
@@ -122,6 +123,28 @@ export default function FirstRunWizard({
   }, [appState, slots, t]);
 
   const artifactList = useMemo(() => collectRunArtifacts(runState), [runState]);
+  const completedMp4Path = useMemo(() => {
+    const outputs = runState?.nodeOutputs && typeof runState.nodeOutputs === 'object' ? runState.nodeOutputs : {};
+    for (const output of Object.values(outputs)) {
+      if (output && typeof output === 'object' && typeof output.mp4Path === 'string' && output.mp4Path.trim()) {
+        return output.mp4Path.trim();
+      }
+    }
+    return '';
+  }, [runState]);
+  const hasComposeNode = useMemo(
+    () => (Array.isArray(activeSop?.nodes) ? activeSop.nodes : []).some((n) => n && n.kind === 'compose'),
+    [activeSop],
+  );
+  const completedWithoutFilm = runInfo.phase === 'completed' && hasComposeNode && !completedMp4Path;
+  const readiness = useMemo(() => assessFirstRunReadiness({
+    ffmpegOk: appState?.ffmpeg ? appState.ffmpeg.ok === true : null,
+    llmConfigured: Boolean(appState?.slotBindings?.llm?.modelId || slots?.llm),
+    ttsConfigured: Boolean(appState?.slotBindings?.tts?.modelId || slots?.tts),
+  }), [appState, slots]);
+  const gateLabels = useMemo(() => readiness.blockingMissing.map((id) => (
+    id === 'ffmpeg' ? t('onboarding.gateFfmpeg') : t('onboarding.gateLlm')
+  )), [readiness.blockingMissing, t]);
   const runSeconds = runStartedAt
     ? formatSeconds((runInfo.phase === 'running' ? nowTick : Date.now()) - runStartedAt)
     : t('onboarding.sec0');
@@ -175,10 +198,14 @@ export default function FirstRunWizard({
   }, [open, runInfo.phase]);
 
   const handleStartRun = useCallback(() => {
+    if (!readiness.canRunReal) {
+      onShowToast?.(t('onboarding.gateBlockedToast'), 'info');
+      return;
+    }
     setRunStartedAt(Date.now());
     setNowTick(Date.now());
-    onStartRun?.();
-  }, [onStartRun]);
+    onStartRun?.({ localTtsOnly: readiness.localTtsOnly });
+  }, [onStartRun, readiness.canRunReal, readiness.localTtsOnly, onShowToast, t]);
 
   const handleApproveReview = useCallback(async () => {
     setReviewBusy(true);
@@ -450,6 +477,46 @@ export default function FirstRunWizard({
                     <div className="u-fs12 u-c3">
                       {t('onboarding.runIntro')}
                     </div>
+                    <div className="u-bd u-r12 u-p12 u-grid u-g6">
+                      <div className="u-flex u-ac u-g8 u-wrap">
+                        <b className="u-fs13">{t('onboarding.gateTitle')}</b>
+                        <span className="sp" />
+                        <span className={`zw-badge ${readiness.canRunReal ? 'ok' : 'warn'}`}>
+                          {readiness.unknown
+                            ? t('onboarding.gateDetecting')
+                            : readiness.canRunReal
+                              ? t('onboarding.gateAllOk')
+                              : t('onboarding.gateNeedSetup')}
+                        </span>
+                      </div>
+                      {readiness.checks.map((check) => (
+                        <div key={check.id} className="u-flex u-ac u-g8 u-fs12">
+                          <ZwIcon name={check.id === 'ffmpeg' ? 'film' : (check.id === 'llm' ? 'cpu' : 'mic')} size={13} />
+                          <span className="u-f1">
+                            {t(check.id === 'ffmpeg'
+                              ? 'onboarding.gateFfmpeg'
+                              : (check.id === 'llm' ? 'onboarding.gateLlm' : 'onboarding.gateTts'))}
+                          </span>
+                          <span className={`zw-badge ${check.status === 'ok' ? 'ok' : (check.status === 'warn' ? 'warn' : '')}`}>
+                            {check.status === 'ok'
+                              ? t('onboarding.gateOk')
+                              : check.status === 'warn'
+                                ? t('onboarding.gateOptional')
+                                : check.status === 'unknown'
+                                  ? t('onboarding.gateDetecting')
+                                  : t('onboarding.gateMissing')}
+                          </span>
+                        </div>
+                      ))}
+                      {!readiness.canRunReal && !readiness.unknown && (
+                        <div className="u-fs12 u-cwarn u-lh145">
+                          {t('onboarding.gateBlockedHint', { list: gateLabels.join('、') })}
+                        </div>
+                      )}
+                      {readiness.canRunReal && readiness.localTtsOnly && (
+                        <div className="u-fs12 u-c3">{t('onboarding.localVoiceNote')}</div>
+                      )}
+                    </div>
                     <div className="u-grid u-cols2 u-g8">
                       <div className="u-bd u-r12 u-p12">
                         <b className="u-fs13">{t('onboarding.pathRun')}</b>
@@ -458,27 +525,39 @@ export default function FirstRunWizard({
                             ? t('onboarding.noModelNote')
                             : t('onboarding.currentModels', { path: modelPathText })}
                         </div>
-                        <button type="button" className="zw-btn pri u-mt8" onClick={handleStartRun}>
+                        <button
+                          type="button"
+                          className={`zw-btn u-mt8${readiness.canRunReal ? ' pri' : ''}`}
+                          onClick={handleStartRun}
+                          disabled={!readiness.canRunReal}
+                          title={readiness.canRunReal ? '' : t('onboarding.gateBlockedHint', { list: gateLabels.join('、') })}
+                        >
                           <ZwIcon name="play" size={13} />
-                          {t('onboarding.runNow')}
+                          {readiness.canRunReal ? t('onboarding.runNow') : t('onboarding.runGateBlocked')}
                         </button>
+                        {!readiness.canRunReal && onOpenSettings && (
+                          <button type="button" className="zw-btn sm ghost u-mt8" onClick={() => onOpenSettings?.('model')}>
+                            <ZwIcon name="settings" size={13} />
+                            {t('onboarding.openModelHub')}
+                          </button>
+                        )}
                       </div>
                       <div className="u-bd u-r12 u-p12" style={{ borderColor: 'var(--warn)' }}>
                         <b className="u-fs13">{t('onboarding.pathDemo')}</b>
                         <div className="u-fs12 u-c3 u-mt4">
                           {t('onboarding.demoDesc')}
                         </div>
-                        <button type="button" className="zw-btn u-mt8" onClick={() => handleExport(true)} disabled={deliveryBusy}>
+                        <button
+                          type="button"
+                          className={`zw-btn u-mt8${readiness.canRunReal ? '' : ' pri'}`}
+                          onClick={() => handleExport(true)}
+                          disabled={deliveryBusy}
+                        >
                           <ZwIcon name="box" size={13} />
                           {deliveryBusy ? t('onboarding.packing') : t('onboarding.generateDemo')}
                         </button>
                       </div>
                     </div>
-                    {appState?.ffmpeg?.ok === false && (
-                      <div className="zw-badge warn" style={{ height: 'auto', padding: '8px 10px' }}>
-                        {t('onboarding.ffmpegMissing')}
-                      </div>
-                    )}
                     <div className="u-flex u-g8">
                       <button type="button" className="zw-btn ghost" onClick={() => setState((prev) => prevStep(prev))}>
                         <ZwIcon name="chevron-left" size={14} />
@@ -517,6 +596,11 @@ export default function FirstRunWizard({
                 {runInfo.phase === 'completed' && (
                   <div className="u-grid u-g8">
                     <div className="zw-badge ok" style={{ height: 'auto', padding: '8px 10px' }}>{t('onboarding.doneBadge')}</div>
+                    {completedWithoutFilm && (
+                      <div className="zw-badge warn" style={{ height: 'auto', padding: '8px 10px' }}>
+                        {t('onboarding.completedNoFilm')}
+                      </div>
+                    )}
                     <div className="u-fs13">{t('onboarding.elapsed', { time: runStartedAt ? formatSeconds(Date.now() - runStartedAt) : t('onboarding.notRecorded') })}</div>
                     <div className="u-fs12 u-c3">{t('onboarding.modelPath', { path: modelPathText })}</div>
                     <div className="u-fs12 u-c3">
@@ -529,6 +613,14 @@ export default function FirstRunWizard({
                     <div className="u-fs12 u-c3">
                       {t('onboarding.honestNote')}
                     </div>
+                    {completedWithoutFilm && onOpenSettings && (
+                      <div className="u-flex u-g8">
+                        <button type="button" className="zw-btn sm" onClick={() => onOpenSettings?.('model')}>
+                          <ZwIcon name="settings" size={13} />
+                          {t('onboarding.openModelHub')}
+                        </button>
+                      </div>
+                    )}
                   </div>
                 )}
 

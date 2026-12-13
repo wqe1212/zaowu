@@ -868,10 +868,14 @@ function hasOwn(obj, key) {
 
 function resolveTtsRuntimeSettings(providerConfig = {}) {
   const cfg = providerConfig && typeof providerConfig === 'object' ? providerConfig : {};
-  const hasTtsRuntimeShape = hasOwn(cfg, 'ttsBaseUrl')
-    || hasOwn(cfg, 'ttsProtocol')
-    || hasOwn(cfg, 'ttsProviderId')
-    || hasOwn(cfg, 'ttsApiKey');
+  // 关键：主进程的 getRuntimeProvider 总是带着空的 ttsBaseUrl/ttsApiKey 键。
+  // 只判断「键存在」会把 LLM 的 baseUrl/apiKey 误当成 TTS 服务商，未配置 TTS 时直接 401。
+  // 必须判断这些字段是否真的有值。
+  const rawTtsBaseUrl = String(cfg.ttsBaseUrl || '').trim();
+  const rawTtsApiKey = String(cfg.ttsApiKey || '').trim();
+  const rawTtsProtocol = String(cfg.ttsProtocol || '').trim();
+  const rawTtsProviderId = String(cfg.ttsProviderId || '').trim();
+  const hasTtsRuntimeShape = Boolean(rawTtsBaseUrl || rawTtsApiKey || rawTtsProtocol || rawTtsProviderId);
   const explicitModel = String(cfg.ttsModel || cfg.ttsModelId || '').trim();
   const hasLegacyTtsModel = Boolean(
     explicitModel
@@ -880,10 +884,10 @@ function resolveTtsRuntimeSettings(providerConfig = {}) {
     && explicitModel !== 'windows-tts-native'
     && explicitModel !== 'windows_tts_native',
   );
-  // 只有显式 TTS 运行时（ttsBaseUrl/ttsProtocol/ttsProviderId/ttsApiKey）或显式 ttsModel 才启用远程 TTS。
-  // 绝不能把 LLM 的 baseUrl/apiKey 误当成 TTS 服务商，否则普通对话会被 TTS 400 拖垮。
-  const baseUrl = String((hasTtsRuntimeShape ? (cfg.ttsBaseUrl || cfg.baseUrl) : (hasLegacyTtsModel ? cfg.baseUrl : '')) || '').trim();
-  const apiKey = String((hasTtsRuntimeShape ? (cfg.ttsApiKey || cfg.apiKey) : (hasLegacyTtsModel ? cfg.apiKey : '')) || '').trim();
+  // 只有显式 TTS 运行时或显式 ttsModel 才启用远程 TTS。
+  // ttsBaseUrl 为空时绝不回落到 LLM 的 baseUrl，避免把文本模型/LLM Key 当成配音服务。
+  const baseUrl = String((hasTtsRuntimeShape ? rawTtsBaseUrl : (hasLegacyTtsModel ? cfg.baseUrl : '')) || '').trim();
+  const apiKey = String((hasTtsRuntimeShape ? rawTtsApiKey : (hasLegacyTtsModel ? cfg.apiKey : '')) || '').trim();
   const customHeaders = hasTtsRuntimeShape
     ? (cfg.ttsCustomHeaders !== undefined ? cfg.ttsCustomHeaders : cfg.customHeaders)
     : (hasLegacyTtsModel ? cfg.customHeaders : '');
@@ -976,6 +980,7 @@ async function synthesizeShotAudio({
   providerConfig = {},
   ffmpegPath = '',
   ffprobePath = '',
+  localOnly = false,
   abortSignal = null,
   signal = null,
   fetchImpl = globalThis.fetch,
@@ -1013,6 +1018,44 @@ async function synthesizeShotAudio({
     voiceId: voice,
     speed,
   };
+
+  // 本机预演 / 离线模式：绝不发起任何远端 TTS 请求。
+  // 优先 Windows 本机语音；本机语音不可用时用 FFmpeg 合成占位音轨，保证成片有音轨、字幕能对齐。
+  if (localOnly) {
+    const wavPath = path.join(outDir, `audio-${no}.wav`);
+    try {
+      await sapiImpl(text, wavPath, effSignal);
+      if (effSignal?.aborted) throw createAbortError();
+      const size = await statSize(wavPath);
+      if (size > 512) {
+        const dur = (await probeAudioDurationAsync(ffprobePath, wavPath)) || baseDur;
+        return {
+          ok: true,
+          ...commonReturn,
+          protocol: 'local_preview',
+          voiceId: 'windows-sapi-zh',
+          audioPath: wavPath,
+          durationSec: dur,
+          engineUsed: 'windows-sapi-zh',
+          localOnly: true,
+          fileSizeBytes: size,
+        };
+      }
+    } catch (err) {
+      if (isAbortError(err, effSignal)) throw createAbortError();
+      // 本机语音不可用：继续用 FFmpeg 合成占位音轨
+    }
+    if (effSignal?.aborted) throw createAbortError();
+    const synthRes = await generateAudibleSynthTrack(ffmpegPath, wavPath, baseDur, index, effSignal);
+    return {
+      ...synthRes,
+      ...commonReturn,
+      protocol: 'local_preview',
+      voiceId: 'ffmpeg-synth-pulse',
+      engineUsed: 'ffmpeg-synth-pulse',
+      localOnly: true,
+    };
+  }
 
   if (protocol === TTS_PROTOCOLS.OPENAI || protocol === TTS_PROTOCOLS.FISH || protocol === TTS_PROTOCOLS.MINIMAX) {
     if (effSignal?.aborted) throw createAbortError();

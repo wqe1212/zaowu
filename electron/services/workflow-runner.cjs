@@ -220,6 +220,8 @@ function startWorkflowRun({
   skipNodeIds = [],
   skipFailedNode = false,
   skipVideoFallback = false,
+  offlineRender = false,
+  localTtsOnly = false,
   nodePromptOverrides = {},
   abortSignal = null,
   sessionObj = null,
@@ -254,6 +256,8 @@ function startWorkflowRun({
     providerConfig.llmModel
     && (providerConfig.baseUrl || cliBridge.parseCliTarget(providerConfig.baseUrl, providerConfig.llmModel, providerConfig.apiProtocol))
   );
+  // 本机动态预演：整轮零远端模型调用，modeUsed 必须如实标记为 local_render。
+  const effectiveModeUsed = (offlineRender || !hasLiveLlm) ? 'local_render' : 'live';
   const rawInitCtx = JSON.parse(JSON.stringify(initialContext || {}));
   const mergedSkipNodeIds = [
     ...(Array.isArray(skipNodeIds) ? skipNodeIds : []),
@@ -425,7 +429,7 @@ function startWorkflowRun({
       const localTextNodeTitles = new Set();
       emitEvent({
         type: 'run:started',
-        modeUsed: hasLiveLlm ? 'live' : 'local_render',
+        modeUsed: effectiveModeUsed,
         textNodeCount: targetNodes.filter(isTextNode).length,
         projectOutDir,
         totalSteps: targetNodes.length,
@@ -521,7 +525,7 @@ function startWorkflowRun({
           totalSteps: targetNodes.length,
         });
 
-        if (isTextNode(node) && (!hasLiveLlm || (Array.isArray(forceLocalNodeIds) && forceLocalNodeIds.includes(node.id)))) {
+        if (isTextNode(node) && (!hasLiveLlm || offlineRender || (Array.isArray(forceLocalNodeIds) && forceLocalNodeIds.includes(node.id)))) {
           localTextNodeTitles.add(node.title || node.id);
         }
 
@@ -550,6 +554,8 @@ function startWorkflowRun({
               feishuConfig,
               forceLocalNodeIds,
               skipVideoFallback: effectiveSkipVideoFallback,
+              offlineRender: Boolean(offlineRender),
+              localTtsOnly: Boolean(localTtsOnly),
               nodePromptOverrides,
               approvedShotAssets: context.__approvedShotAssets || approvedShotAssets,
               redoShots: context.__redoShots || redoShots,
@@ -850,12 +856,12 @@ function startWorkflowRun({
 
       emitEvent({
         type: 'run:completed',
-        modeUsed: hasLiveLlm ? 'live' : 'local_render',
+        modeUsed: effectiveModeUsed,
         localTextNodes: [...localTextNodeTitles],
         context,
         projectOutDir,
       });
-      return { ok: true, modeUsed: hasLiveLlm ? 'live' : 'local_render', context, projectOutDir };
+      return { ok: true, modeUsed: effectiveModeUsed, context, projectOutDir };
     } finally {
       cleanupExternalAbort();
     }

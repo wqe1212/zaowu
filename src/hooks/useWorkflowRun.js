@@ -2,6 +2,7 @@ import { useState, useCallback, useEffect, useMemo, useRef } from 'react';
 import { emptyRunState, estimateWorkflowCalls, toFlowNodes, toFlowEdges, buildDefaultInputs } from '../app/flow-helpers.js';
 import { resolveEventSessionId, reduceSessionRunEvent } from '../app/run-reducer.js';
 import { formatRunToMarkdown, extractFinalHighlight } from '../utils/output-format.js';
+import { buildRunCompletionSummary, buildCompletionText } from '../../shared/run-outcome.cjs';
 
 function computeRunCounts(state, sopNodeCount = 0, fallbackTotal = 0) {
   const nodeStates = state?.nodeStates && typeof state.nodeStates === 'object' ? state.nodeStates : {};
@@ -626,7 +627,19 @@ export function useWorkflowRun({
         const targetRunState = runStatesBySessionRef?.current?.[targetSessionId] || (isForeground ? runStateRef.current : emptyRunState());
         const ctxMap = ev.context && typeof ev.context === 'object' ? ev.context : (targetRunState?.nodeOutputs || {});
         const hl = extractFinalHighlight(targetSop, ctxMap);
-        if (targetSessionId && (hl.mp4Path || hl.stylePreviewImages.length > 0)) {
+        const completionSummary = buildRunCompletionSummary({
+          sop: targetSop,
+          nodeOutputs: ctxMap,
+          skippedNodeIds: Array.isArray(ev.skippedNodeIds)
+            ? ev.skippedNodeIds
+            : (targetRunState?.skippedNodeIds || []),
+          modeUsed: ev.modeUsed || '',
+          projectOutDir: ev.projectOutDir || targetRunState?.projectOutDir || '',
+          sopPath: targetRunState?.sopPath || runMeta?.sopPath || '',
+        });
+        // 有 compose 环节却没有 MP4 时，必须归档一张“完成但无成片”的结果摘要卡，禁止白屏收场。
+        const missingFilmSummary = completionSummary.isMissingFilm && !hl.mp4Path ? completionSummary : null;
+        if (targetSessionId && (hl.mp4Path || hl.stylePreviewImages.length > 0 || missingFilmSummary)) {
           (async () => {
             let targetSess = (activeSessionRef.current?.id === targetSessionId ? activeSessionRef.current : null)
               || sessionDataCacheRef?.current?.get?.(targetSessionId)
@@ -641,22 +654,47 @@ export function useWorkflowRun({
             const demoNote = localTextNodes.length > 0
               ? `\n\n**提醒：以下环节没有调用模型，产出的是按模板生成的占位内容：${localTextNodes.join('、')}。请核对后再交付。**${ev.modeUsed === 'local_render' ? ' 到「设置 -> 模型中心」接入文本模型后重新运行即可。' : ''}`
               : '';
-            const archiveMsg = {
-              role: 'assistant',
-              archivedRunId: ev.runId || '',
-              archivedNodeOutputs: ctxMap,
-              text: hl.mp4Path
-                ? `工作流**「${targetSop?.meta?.name || '成片工作流'}」**已全部执行完成（共 ${hl.shots.length || 0} 镜，总时长 ${hl.totalDurationSec || 0}s）。${hl.chosenStyle ? `已选用风格：**${hl.chosenStyle}**。` : ''}${demoNote}`
-                : `工作流已生成 **${hl.stylePreviewImages.length}** 套风格渲染预览方案。${demoNote}`,
-              mediaArtifact: {
-                ...(hl.mp4Path ? { mp4Path: hl.mp4Path } : {}),
-                ...(hl.stylePreviewImages.length > 0 ? { images: hl.stylePreviewImages } : {}),
-              },
-              modeTag: localTextNodes.length === 0
-                ? '工作流成片交付归档'
-                : (ev.modeUsed === 'local_render' ? '演示模式 · 未调用模型' : '含占位内容 · 部分环节未调用模型'),
-              createdAt: new Date().toISOString(),
-            };
+            let archiveMsg;
+            if (missingFilmSummary) {
+              const artifactFiles = missingFilmSummary.artifacts.map((item) => {
+                const fileName = String(item.path || '').split(/[\\/]/).pop() || item.path;
+                return { filePath: item.path, fileName, label: fileName };
+              });
+              archiveMsg = {
+                role: 'assistant',
+                archivedRunId: ev.runId || '',
+                archivedNodeOutputs: ctxMap,
+                runOutcome: missingFilmSummary,
+                text: buildCompletionText({
+                  summary: missingFilmSummary,
+                  sopName: targetSop?.meta?.name || '',
+                  demoNote,
+                }),
+                mediaArtifact: {
+                  ...(hl.stylePreviewImages.length > 0 ? { images: hl.stylePreviewImages } : {}),
+                  ...(artifactFiles.length > 0 ? { files: artifactFiles } : {}),
+                },
+                modeTag: '已完成 · 未生成成片',
+                createdAt: new Date().toISOString(),
+              };
+            } else {
+              archiveMsg = {
+                role: 'assistant',
+                archivedRunId: ev.runId || '',
+                archivedNodeOutputs: ctxMap,
+                text: hl.mp4Path
+                  ? `工作流**「${targetSop?.meta?.name || '成片工作流'}」**已全部执行完成（共 ${hl.shots.length || 0} 镜，总时长 ${hl.totalDurationSec || 0}s）。${hl.chosenStyle ? `已选用风格：**${hl.chosenStyle}**。` : ''}${demoNote}`
+                  : `工作流已生成 **${hl.stylePreviewImages.length}** 套风格渲染预览方案。${demoNote}`,
+                mediaArtifact: {
+                  ...(hl.mp4Path ? { mp4Path: hl.mp4Path } : {}),
+                  ...(hl.stylePreviewImages.length > 0 ? { images: hl.stylePreviewImages } : {}),
+                },
+                modeTag: localTextNodes.length === 0
+                  ? '工作流成片交付归档'
+                  : (ev.modeUsed === 'local_render' ? '演示模式 · 未调用模型' : '含占位内容 · 部分环节未调用模型'),
+                createdAt: new Date().toISOString(),
+              };
+            }
             await appendMessagesToTargetSessionRef?.current?.(targetSessionId, [archiveMsg], targetSess);
           })();
         }
@@ -701,6 +739,8 @@ export function useWorkflowRun({
     const skipNodeIds = Array.isArray(runOptions?.skipNodeIds) ? runOptions.skipNodeIds.filter(Boolean) : [];
     const skipFailedNode = Boolean(runOptions?.skipFailedNode);
     const skipVideoFallback = Boolean(runOptions?.skipVideoFallback);
+    const offlineRender = Boolean(runOptions?.offlineRender);
+    const localTtsOnly = Boolean(runOptions?.localTtsOnly);
     const targetSessionId = runOptions?.sessionId || activeSessionRef.current?.id || 'chat_default';
     const isForeground = targetSessionId === (activeSessionRef.current?.id || 'chat_default');
 
@@ -842,6 +882,8 @@ export function useWorkflowRun({
         skipNodeIds,
         skipFailedNode,
         skipVideoFallback,
+        offlineRender,
+        localTtsOnly,
         nodePromptOverrides: runOptions?.nodePromptOverrides || {},
       });
       const qIdx = pendingStartSessionQueueRef.current.indexOf(targetSessionId);
@@ -983,6 +1025,8 @@ export function useWorkflowRun({
     forceLocal = false,
     skipVideoFallback = false,
     skipFailedNode = false,
+    offlineRender = false,
+    localTtsOnly = false,
     promptOverride = '',
     skipEstimateConfirm = true,
     overrideSop = null,
@@ -1006,6 +1050,8 @@ export function useWorkflowRun({
       skipNodeIds: skipFailedNode ? [targetId] : [],
       skipFailedNode: Boolean(skipFailedNode),
       skipVideoFallback: effectiveSkipVideo,
+      offlineRender: Boolean(offlineRender),
+      localTtsOnly: Boolean(localTtsOnly),
       nodePromptOverrides: promptOverride ? { [targetId]: promptOverride } : {},
       skipEstimateConfirm: skipEstimateConfirm !== false,
     });
@@ -1027,6 +1073,8 @@ export function useWorkflowRun({
       forceLocal: true,
       skipVideoFallback: true,
       skipFailedNode: false,
+      // 「改本机动态预演继续」必须是真离线：后续子图不再调用远端文本/图像/视频/TTS。
+      offlineRender: true,
       promptOverride,
       skipEstimateConfirm: true,
     });

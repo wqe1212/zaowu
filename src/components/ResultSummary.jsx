@@ -1,21 +1,29 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { usePresence } from '../hooks/usePresence.js';
 import { extractFinalHighlight, toMediaUrl } from '../utils/output-format.js';
+import { collectRunArtifacts } from '../../shared/onboarding-plan.cjs';
 import { ZwIcon } from './Icons.jsx';
 
 export default function ResultSummary({
   sop,
   nodeOutputs,
+  sopPath = '',
+  ffmpegMissing = false,
+  runOutcome = null,
   onCopyMarkdown,
   onExportMarkdown,
   onOpenInfinite,
   onSaveAsSop,
+  onOpenModelSettings,
+  onRerun,
   onShowToast,
 }) {
   const isEn = typeof document !== 'undefined' && document.documentElement.lang === 'en-US';
   const tr = (zh, en) => (isEn ? en : zh);
   const [viewerKind, setViewerKind] = useState(''); // '' | 'sheet' | 'vtt'
   const [copied, setCopied] = useState(false);
+  const [packageBusy, setPackageBusy] = useState(false);
+  const [packagePath, setPackagePath] = useState('');
   const viewerPresence = usePresence(Boolean(viewerKind), 170);
   const lastViewerKindRef = useRef('');
   if (viewerKind) lastViewerKindRef.current = viewerKind;
@@ -45,7 +53,8 @@ export default function ResultSummary({
     chosenStyle,
   } = extractFinalHighlight(sop, nodeOutputs);
 
-  if (shots.length === 0 && !vttText && !title && !mp4Path) return null;
+  const missingFilm = Boolean(!mp4Path && runOutcome?.isMissingFilm);
+  if (shots.length === 0 && !vttText && !title && !mp4Path && !missingFilm) return null;
 
   const vttCount = vttText
     ? vttText.split(/\r?\n\r?\n/).filter((b) => /\d{2}:\d{2}:\d{2}/.test(b)).length
@@ -70,8 +79,104 @@ export default function ResultSummary({
     setTimeout(() => setCopied(false), 1800);
   };
 
+  const handleExportPackage = async () => {
+    if (packageBusy) return;
+    const targetPath = String(sopPath || sop?.filePath || '').trim();
+    if (!targetPath) {
+      onShowToast?.(
+        isEn ? 'This workflow is not saved as a SOP file yet, so it cannot be packed.' : '当前工作流还没有保存为 SOP 文件，无法导出交付包。',
+        'err',
+      );
+      return;
+    }
+    if (!window.zaowuAPI?.exportSopDeliveryPackage) {
+      onShowToast?.(isEn ? 'Delivery pack export is unavailable in this build.' : '当前版本不支持导出交付包。', 'err');
+      return;
+    }
+    setPackageBusy(true);
+    try {
+      const versions = await window.zaowuAPI.listSopVersions?.({ filePath: targetPath });
+      if (!versions?.ok || !Array.isArray(versions.versions) || versions.versions.length === 0) {
+        const snap = await window.zaowuAPI.snapshotSopVersion?.({
+          filePath: targetPath,
+          note: isEn ? 'Delivery pack after run summary' : '运行结果摘要后导出交付包',
+          createdBy: 'zaowu',
+        });
+        if (snap && snap.ok === false) throw new Error(snap.error || (isEn ? 'Version snapshot failed' : '版本快照失败'));
+      }
+      const res = await window.zaowuAPI.exportSopDeliveryPackage({
+        filePath: targetPath,
+        projectTitle: sop?.meta?.name || title || (isEn ? 'ZaoWu project' : '造物项目'),
+        artifacts: collectRunArtifacts({ nodeOutputs }),
+        demoMode: false,
+        ffmpegMissing: Boolean(ffmpegMissing),
+        locale: isEn ? 'en-US' : 'zh-CN',
+      });
+      if (!res?.ok) throw new Error(res?.error || (isEn ? 'Export failed' : '导出失败'));
+      setPackagePath(res.zipPath || '');
+      onShowToast?.(
+        isEn ? `Delivery pack ready: ${res.zipPath}` : `交付包已生成：${res.zipPath}`,
+        'ok',
+      );
+    } catch (err) {
+      onShowToast?.(err?.message || String(err), 'err');
+    } finally {
+      setPackageBusy(false);
+    }
+  };
+
   return (
     <div className="zw-res zw-msg-enter">
+      {missingFilm && (
+        <div
+          className="u-bd u-r12 u-p12 u-grid u-g8"
+          style={{ margin: '0 14px 4px', borderColor: 'var(--warn)' }}
+          role="status"
+        >
+          <div className="u-flex u-ac u-g8 u-wrap">
+            <ZwIcon name="triangle-alert" size={15} />
+            <b>{tr('本次没有生成成片', 'No film was generated this run')}</b>
+            <span className="zw-badge warn">{tr('未成片', 'No MP4')}</span>
+          </div>
+          <div className="u-fs12 u-c3 u-lh15">
+            {runOutcome?.reason || tr('最终合成环节未完成，所以没有 MP4 成片。', 'Final composition did not run, so there is no MP4 film.')}
+          </div>
+          <div className="u-fs12 u-c3">
+            {tr(
+              `已保留 ${runOutcome?.artifacts?.length || 0} 个中间产物（脚本、分镜、图片或音频），可导出交付包留存。`,
+              `${runOutcome?.artifacts?.length || 0} intermediate artifacts (script, storyboard, images or audio) are kept and can be packed.`,
+            )}
+          </div>
+          <div className="u-flex u-g8 u-wrap">
+            <button type="button" className="zw-btn sm pri" onClick={handleExportPackage} disabled={packageBusy}>
+              <ZwIcon name="box" size={13} />
+              <span>{packageBusy ? tr('正在打包…', 'Packing…') : tr('导出交付包', 'Export delivery pack')}</span>
+            </button>
+            {onOpenModelSettings && (
+              <button type="button" className="zw-btn sm" onClick={() => onOpenModelSettings()}>
+                <ZwIcon name="settings" size={13} />
+                <span>{tr('去补齐配置', 'Fix configuration')}</span>
+              </button>
+            )}
+            {onRerun && (
+              <button type="button" className="zw-btn sm ghost" onClick={() => onRerun()}>
+                <ZwIcon name="refresh-cw" size={13} />
+                <span>{tr('重跑本流程', 'Run this workflow again')}</span>
+              </button>
+            )}
+          </div>
+          {packagePath && (
+            <div className="u-flex u-ac u-g8 u-fs12 u-c3 u-wrap" style={{ wordBreak: 'break-all' }}>
+              <span>{tr('交付包：', 'Pack: ')}{packagePath}</span>
+              <button type="button" className="zw-btn sm ghost" onClick={() => window.zaowuAPI?.showInFolder?.(packagePath)}>
+                <ZwIcon name="folder-open" size={13} />
+                <span>{tr('打开位置', 'Show folder')}</span>
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+
       {mp4Path && (
         <video
           controls

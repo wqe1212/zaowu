@@ -832,6 +832,8 @@ async function runNodeStep({
   feishuConfig,
   forceLocalNodeIds = [],
   skipVideoFallback = false,
+  offlineRender = false,
+  localTtsOnly = false,
   nodePromptOverrides = {},
   approvedShotAssets = null,
   redoShots = null,
@@ -871,6 +873,8 @@ async function runNodeStep({
   const resolvedImageResolution = String(node.resolution || mappedInputs.resolution || context.inputs?.resolution || '').trim();
   const projectTitle = context.inputs?.projectTitle || context.inputs?.topic || context.inputs?.brandName || sop.meta?.name || '造物成片';
   const isForcedLocal = Array.isArray(forceLocalNodeIds) && forceLocalNodeIds.includes(node.id);
+  // 整轮「本机动态预演」：零远端调用。离线模式下文本、图像、视频、配音全部走本机能力。
+  const isOfflinePreview = Boolean(offlineRender);
   const extraPromptOverride = String(nodePromptOverrides?.[node.id] || '').trim();
 
   if (node.kind === 'data') {
@@ -983,7 +987,7 @@ async function runNodeStep({
   }
 
   // LLM / 思考撰写节点；输入节点与审核节点只有显式挂了 llm 槽位才调用模型，否则走本地确定性逻辑
-  const hasLiveLlm = !isForcedLocal && Boolean(
+  const hasLiveLlm = !isForcedLocal && !isOfflinePreview && Boolean(
     providerConfig.llmModel
     && (providerConfig.baseUrl || cliBridge.parseCliTarget(providerConfig.baseUrl, providerConfig.llmModel, providerConfig.apiProtocol))
   );
@@ -1151,7 +1155,7 @@ async function runNodeStep({
     const imgBaseUrl = providerConfig.imageBaseUrl || providerConfig.baseUrl || '';
     const imgApiKey = providerConfig.imageApiKey !== undefined ? providerConfig.imageApiKey : (providerConfig.apiKey || '');
     const imgCustomHeaders = providerConfig.imageCustomHeaders !== undefined ? providerConfig.imageCustomHeaders : (providerConfig.customHeaders || '');
-    const useRemoteImg = !isForcedLocal && Boolean(targetImageModel && imgBaseUrl);
+    const useRemoteImg = !isForcedLocal && !isOfflinePreview && Boolean(targetImageModel && imgBaseUrl);
     const aspectRatio = resolvedAspectRatio;
     const { approvedMap, redoMap } = extractShotRedoState(node, context, approvedShotAssets, redoShots);
 
@@ -1208,7 +1212,7 @@ async function runNodeStep({
       emitProgress(i + 1, shotsForVisual.length, `第 ${i + 1}/${shotsForVisual.length} 镜生成中`, 'image');
 
       // 1. 支持外部注入 imageGenerator（测试桩或扩展生图器；若用户主动选择本机保底则跳过外部生成器）
-      if (!isForcedLocal && typeof imageGenerator === 'function') {
+      if (!isForcedLocal && !isOfflinePreview && typeof imageGenerator === 'function') {
         const outPng = path.join(framesDir, `shot-${no}.png`);
         const genRes = await imageGenerator({
           shot,
@@ -1414,7 +1418,7 @@ async function runNodeStep({
     const vidCustomHeaders = providerConfig?.videoCustomHeaders !== undefined ? providerConfig.videoCustomHeaders : (providerConfig?.customHeaders || '');
     const hasConfiguredVideoModel = Boolean(targetVideoModel && vidBaseUrl);
     const hasCustomGenerator = typeof videoGenerator === 'function';
-    const shouldFallbackLocalVideo = Boolean(isForcedLocal || skipVideoFallback);
+    const shouldFallbackLocalVideo = Boolean(isForcedLocal || isOfflinePreview || skipVideoFallback);
 
     if (shouldFallbackLocalVideo) {
       emitProgress(shots.length, shots.length, '已切换本机动态分镜预演继续', 'video');
@@ -1629,7 +1633,9 @@ async function runNodeStep({
       shots = applyVoiceCastToShots(shots, activeCast);
     }
     const audioDir = path.join(projectOutDir, 'audio');
-    const ttsProviderConfig = isForcedLocal
+    // 本机预演 / 离线 / 用户只允许本机配音时，清空远端 TTS 运行时并强制 localOnly，绝不发网络请求。
+    const useLocalTts = Boolean(isForcedLocal || isOfflinePreview || localTtsOnly);
+    const ttsProviderConfig = useLocalTts
       ? { ...providerConfig, ttsModel: '', ttsBaseUrl: '', ttsApiKey: '', ttsProtocol: '', ttsEndpoint: '', ttsVoiceId: '', ttsDefaultVoiceId: '', ttsCustomHeaders: '' }
       : providerConfig;
     const voiceTracks = [];
@@ -1637,7 +1643,7 @@ async function runNodeStep({
       throwIfAborted(effectiveSignal);
       emitProgress(i + 1, shots.length, `第 ${i + 1}/${shots.length} 镜配音合成中`, 'tts');
       const shotItem = shots[i];
-      const shotTtsCfg = (!isForcedLocal && shotItem?.ttsModel)
+      const shotTtsCfg = (!useLocalTts && shotItem?.ttsModel)
         ? { ...ttsProviderConfig, ttsModel: shotItem.ttsModel }
         : ttsProviderConfig;
       voiceTracks.push(await ttsEngine.synthesizeShotAudio({
@@ -1647,6 +1653,7 @@ async function runNodeStep({
         providerConfig: shotTtsCfg,
         ffmpegPath: ffmpegInfo.ffmpegPath,
         ffprobePath: ffmpegInfo.ffprobePath,
+        localOnly: useLocalTts,
         fetchImpl,
       }));
     }
@@ -1670,10 +1677,12 @@ async function runNodeStep({
     const upstreamNodes = Array.isArray(sop?.nodes) ? sop.nodes : [];
     const hasSkippedTtsNode = upstreamNodes.some((n) => n?.kind === 'tts' && context?.[n.id]?._skipped === true);
     const hasSkippedImageNode = upstreamNodes.some((n) => n?.kind === 'image' && context?.[n.id]?._skipped === true);
-    const effectiveTtsConfig = (isForcedLocal || hasSkippedTtsNode)
+    // 本机预演、只允许本机配音、或用户跳过了 TTS 环节时，compose 的自动补配音也必须走本机，不再请求远端 TTS。
+    const composeLocalTts = Boolean(isForcedLocal || isOfflinePreview || localTtsOnly || hasSkippedTtsNode);
+    const effectiveTtsConfig = composeLocalTts
       ? { ...providerConfig, ttsModel: '', ttsBaseUrl: '', ttsApiKey: '', ttsProtocol: '', ttsEndpoint: '', ttsVoiceId: '', ttsDefaultVoiceId: '', ttsCustomHeaders: '' }
       : providerConfig;
-    const effectiveVisualConfig = (isForcedLocal || skipVideoFallback || hasSkippedImageNode)
+    const effectiveVisualConfig = (isForcedLocal || isOfflinePreview || skipVideoFallback || hasSkippedImageNode)
       ? { ...providerConfig, imageModel: '', imageBaseUrl: '', imageApiKey: '' }
       : providerConfig;
 
@@ -1758,7 +1767,7 @@ async function runNodeStep({
         throwIfAborted(effectiveSignal);
         emitProgress(i + 1, shots.length, `第 ${i + 1}/${shots.length} 镜配音合成中`, 'compose');
         const shotItem = shots[i];
-        const shotTtsCfg = (!isForcedLocal && !hasSkippedTtsNode && shotItem?.ttsModel)
+        const shotTtsCfg = (!composeLocalTts && shotItem?.ttsModel)
           ? { ...effectiveTtsConfig, ttsModel: shotItem.ttsModel }
           : effectiveTtsConfig;
         voiceTracks.push(await ttsEngine.synthesizeShotAudio({
@@ -1768,6 +1777,7 @@ async function runNodeStep({
           providerConfig: shotTtsCfg,
           ffmpegPath: ffmpegInfo.ffmpegPath,
           ffprobePath: ffmpegInfo.ffprobePath,
+          localOnly: composeLocalTts,
           fetchImpl,
         }));
       }
