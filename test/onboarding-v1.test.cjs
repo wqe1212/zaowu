@@ -72,6 +72,30 @@ test('只有已保存 Key 时走 BYOK 路线', () => {
   assert.match(route.options[1].detail, /DeepSeek/);
 });
 
+test('Ollama 服务在线但 0 模型时不得宣称已就绪', () => {
+  const route = plan.decideRoute({ ollamaOnline: true, ollamaModels: [], hasProviderKey: false });
+  assert.equal(route.route, 'choose');
+  assert.equal(route.ready, false);
+  assert.equal(route.options[0].available, false);
+  assert.doesNotMatch(route.headline, /Ollama 已就绪/);
+  assert.match(route.headline, /还没有可用模型/);
+});
+
+test('Ollama 在线但 0 模型且已有 Key 时推荐 BYOK，且只推荐不自动消费', () => {
+  const route = plan.decideRoute({
+    ollamaOnline: true,
+    ollamaModels: [],
+    hasProviderKey: true,
+    providerName: 'DeepSeek',
+  });
+  assert.equal(route.route, 'byok');
+  assert.equal(route.ready, true);
+  assert.equal(route.options[0].available, false);
+  assert.equal(route.options[1].available, true);
+  assert.match(route.headline, /BYOK/);
+  assert.equal(Object.prototype.hasOwnProperty.call(route, 'autoRun'), false);
+});
+
 test('summarizeProbe 把主进程探测结果收敛为可展示结构', () => {
   const view = plan.summarizeProbe({
     ollama: { online: true, models: ['a', 'b'], elapsedMs: 12 },

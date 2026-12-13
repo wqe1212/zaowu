@@ -56,11 +56,13 @@ function prevStep(state) {
  */
 function decideRoute({ ollamaOnline = false, ollamaModels = [], hasProviderKey = false, providerName = '' } = {}) {
   const models = Array.isArray(ollamaModels) ? ollamaModels.filter(Boolean) : [];
+  // 服务在线不等于能跑：Ollama 必须至少 pull 到一个模型，才允许推荐本机路线。
+  const ollamaReady = Boolean(ollamaOnline) && models.length > 0;
   const options = [
     {
       id: 'ollama',
       title: '本机 Ollama（0 API 费用）',
-      available: Boolean(ollamaOnline),
+      available: ollamaReady,
       detail: ollamaOnline
         ? (models.length ? `已检测到 ${models.length} 个本机模型` : '服务已启动，但还没有 pull 模型')
         : '未检测到 127.0.0.1:11434，可按下方命令安装后重试',
@@ -77,7 +79,7 @@ function decideRoute({ ollamaOnline = false, ollamaModels = [], hasProviderKey =
     },
   ];
   let route = 'choose';
-  if (ollamaOnline) route = 'ollama';
+  if (ollamaReady) route = 'ollama';
   else if (hasProviderKey) route = 'byok';
   return {
     route,
@@ -87,7 +89,9 @@ function decideRoute({ ollamaOnline = false, ollamaModels = [], hasProviderKey =
       ? '可以直接开跑：本机 Ollama 已就绪'
       : route === 'byok'
         ? '可以直接开跑：已配置 BYOK Key'
-        : '两条最低成本路径，选一条就能开跑',
+        : ollamaOnline
+          ? '检测到 Ollama 服务，但还没有可用模型：先 pull 一个模型，或配置 BYOK Key'
+          : '还没有可用模型：先安装本机 Ollama，或配置 BYOK Key',
   };
 }
 

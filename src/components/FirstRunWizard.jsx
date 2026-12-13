@@ -291,12 +291,16 @@ export default function FirstRunWizard({
                     <b>{t('onboarding.localOllama')}</b>
                     <div className="u-fs12 u-c3">
                       {probeBusy ? t('onboarding.detecting') : probeData?.ollama.online
-                        ? t('onboarding.connected', { count: probeData.ollama.modelCount, ms: probeData.ollama.elapsedMs })
+                        ? (probeData.ollama.modelCount > 0
+                          ? t('onboarding.connected', { count: probeData.ollama.modelCount, ms: probeData.ollama.elapsedMs })
+                          : t('onboarding.ollamaZeroModels'))
                         : (isEn ? t('onboarding.ollamaOffline') : (probeData?.ollama.error || t('onboarding.notProbed')))}
                     </div>
                   </div>
-                  <span className={`zw-badge ${probeData?.ollama.online ? 'ok' : ''}`}>
-                    {probeData?.ollama.online ? t('onboarding.ready') : t('onboarding.notFound')}
+                  <span className={`zw-badge ${probeData?.ollama.online && probeData.ollama.modelCount > 0 ? 'ok' : (probeData?.ollama.online ? 'warn' : '')}`}>
+                    {probeData?.ollama.online
+                      ? (probeData.ollama.modelCount > 0 ? t('onboarding.ready') : t('onboarding.needModel'))
+                      : t('onboarding.notFound')}
                   </span>
                 </div>
 
