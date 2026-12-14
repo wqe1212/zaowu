@@ -941,6 +941,26 @@ export default function App() {
         onClose={() => setFormOpen(false)}
       />
 
+      <FirstRunWizard
+        open={firstRunOpen}
+        settingsOpen={settingsModal.open}
+        appState={appState}
+        language={language}
+        slots={slots}
+        workflowItems={workflowItems}
+        activeSop={activeSop}
+        activePath={activePath}
+        runState={runState}
+        onLoadTemplate={handleSelectSopForSession}
+        onStartRun={(opts = {}) => handleStartRun('', null, null, { localTtsOnly: Boolean(opts?.localTtsOnly) })}
+        onResumeReview={handleResumeReview}
+        onCancelRun={handleCancelRun}
+        onOpenSettings={(pageId = 'model') => setSettingsModal({ open: true, page: pageId, teamTab: 'connect' })}
+        onOpenMarket={() => openSopMarket('local')}
+        onShowToast={showToast}
+        onDone={async () => { setFirstRunOpen(false); await updateUiPrefs({ onboarded: true }); }}
+      />
+
       <SopMarketplaceModal
         open={sopMarketModal.open} initialTab={sopMarketModal.tab} workflowItems={workflowItems}
         activeSop={activeSop} activePath={activePath}
@@ -961,7 +981,7 @@ export default function App() {
         onSaveFeishu={async (patch) => { const next = await window.zaowuAPI?.saveFeishuConfig?.(patch); if (next) setAppState(next); }}
         onApplyTier={async (tierKey) => { await updateUiPrefs({ applyTier: tierKey, onboarded: true }); showToast(t('tier.switchedToast', { name: t(`tier.${tierKey}.name`) }), 'ok'); }}
         onToggleBlock={async (blockKey, enabled) => { await updateUiPrefs({ blocks: { [blockKey]: enabled }, onboarded: true }); }}
-        onOpenOnboarding={() => setOnboardingOpen(true)} onAskAgentCreateExt={(promptText) => handleSendAgentMessage(promptText)}
+        onOpenOnboarding={() => { setSettingsModal((s) => ({ ...s, open: false })); setOnboardingOpen(true); }} onAskAgentCreateExt={(promptText) => handleSendAgentMessage(promptText)}
         onRefreshState={() => refreshAll('', true)} onShowToast={showToast}
         onRequestConfirm={requestConfirm}
         onClose={() => setSettingsModal((s) => ({ ...s, open: false }))}
@@ -973,25 +993,6 @@ export default function App() {
         onSelectSop={(item) => { handleSelectSopForSession(item); toggleLeftCanvas(true); }}
         onClose={() => setCmdOpen(false)}
         language={language}
-      />
-
-      <FirstRunWizard
-        open={firstRunOpen}
-        appState={appState}
-        language={language}
-        slots={slots}
-        workflowItems={workflowItems}
-        activeSop={activeSop}
-        activePath={activePath}
-        runState={runState}
-        onLoadTemplate={handleSelectSopForSession}
-        onStartRun={(opts = {}) => handleStartRun('', null, null, { localTtsOnly: Boolean(opts?.localTtsOnly) })}
-        onResumeReview={handleResumeReview}
-        onCancelRun={handleCancelRun}
-        onOpenSettings={(pageId = 'model') => setSettingsModal({ open: true, page: pageId, teamTab: 'connect' })}
-        onOpenMarket={() => openSopMarket('local')}
-        onShowToast={showToast}
-        onDone={async () => { setFirstRunOpen(false); await updateUiPrefs({ onboarded: true }); }}
       />
 
       <OnboardingModal

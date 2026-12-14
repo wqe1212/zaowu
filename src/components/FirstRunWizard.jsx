@@ -57,6 +57,7 @@ function stepBadgeStyle(active, done) {
 
 export default function FirstRunWizard({
   open,
+  settingsOpen = false,
   appState,
   slots,
   workflowItems,
@@ -85,6 +86,7 @@ export default function FirstRunWizard({
   const [deliveryError, setDeliveryError] = useState('');
   const [reviewBusy, setReviewBusy] = useState(false);
   const probeRequestedRef = useRef(false);
+  const prevSettingsOpenRef = useRef(false);
 
   const formatSeconds = useCallback((ms) => {
     if (!ms) return t('onboarding.sec0');
@@ -191,6 +193,14 @@ export default function FirstRunWizard({
   }, [open, runProbe]);
 
   useEffect(() => {
+    const wasOpen = prevSettingsOpenRef.current;
+    prevSettingsOpenRef.current = Boolean(settingsOpen);
+    if (open && wasOpen && !settingsOpen) {
+      runProbe();
+    }
+  }, [open, settingsOpen, runProbe]);
+
+  useEffect(() => {
     if (!open) return undefined;
     if (runInfo.phase !== 'running' && runInfo.phase !== 'waiting_review') return undefined;
     const timer = setInterval(() => setNowTick(Date.now()), 1000);
@@ -286,7 +296,7 @@ export default function FirstRunWizard({
   const needsSetup = route && !route.ready;
 
   return (
-    <div className="zw-ov" data-state="open" role="dialog" aria-modal="true" aria-label={t('onboarding.title')}>
+    <div className="zw-ov" data-state="open" role="dialog" aria-modal={settingsOpen ? 'false' : 'true'} aria-hidden={settingsOpen ? 'true' : undefined} aria-label={t('onboarding.title')}>
       <div className="zw-big" style={PANEL_STYLE}>
         <div className="zw-big-h">
           <ZwIcon name="sparkles" size={20} />
@@ -355,9 +365,17 @@ export default function FirstRunWizard({
                         : t('onboarding.noKey')}
                     </div>
                   </div>
-                  <span className={`zw-badge ${probeData?.providers.hasKey ? 'ok' : ''}`}>
-                    {probeData?.providers.hasKey ? t('onboarding.configured') : t('onboarding.notConfigured')}
-                  </span>
+                  <div className="u-flex u-ac u-g6">
+                    {onOpenSettings && (
+                      <button type="button" className="zw-btn sm ghost" onClick={() => onOpenSettings('model')}>
+                        <ZwIcon name="settings" size={13} />
+                        {t('onboarding.openModelHub')}
+                      </button>
+                    )}
+                    <span className={`zw-badge ${probeData?.providers.hasKey ? 'ok' : ''}`}>
+                      {probeData?.providers.hasKey ? t('onboarding.configured') : t('onboarding.notConfigured')}
+                    </span>
+                  </div>
                 </div>
 
                 <div className="u-fs12 u-c3">

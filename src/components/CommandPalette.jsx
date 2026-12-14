@@ -96,7 +96,7 @@ export default function CommandPalette({
 
   return (
     <div
-      className="zw-ov"
+      className="zw-ov is-palette"
       data-state={state}
       role="dialog"
       aria-modal="true"

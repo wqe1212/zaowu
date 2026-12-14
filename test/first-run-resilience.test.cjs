@@ -365,3 +365,32 @@ test('音画与字幕时长对齐：末镜配音短于规划时长时收紧镜�
   assert.ok(subs.totalDurationSec <= 8.0, `总时长应收紧至贴合配音，不应撑满 12s，实际：${subs.totalDurationSec}`);
   assert.match(subs.srtText, /00:00:04,550 --> 00:00:07,880/);
 });
+
+test('首屏引导跳转模型中心与工作流市场时，SettingsModal/SopMarketplaceModal 必须压在 FirstRunWizard 之上且返回自动重检', () => {
+  const ROOT = path.resolve(__dirname, '..');
+  const appSrc = fs.readFileSync(path.join(ROOT, 'src/App.jsx'), 'utf8');
+  const cssSrc = fs.readFileSync(path.join(ROOT, 'src/styles/v3.css'), 'utf8');
+  const wizardSrc = fs.readFileSync(path.join(ROOT, 'src/components/FirstRunWizard.jsx'), 'utf8');
+  const settingsSrc = fs.readFileSync(path.join(ROOT, 'src/components/SettingsModal.jsx'), 'utf8');
+  const marketSrc = fs.readFileSync(path.join(ROOT, 'src/components/SopMarketplaceModal.jsx'), 'utf8');
+
+  const idxWizard = appSrc.indexOf('<FirstRunWizard');
+  const idxMarket = appSrc.indexOf('<SopMarketplaceModal');
+  const idxSettings = appSrc.indexOf('<SettingsModal');
+  assert.ok(idxWizard > 0 && idxMarket > idxWizard && idxSettings > idxWizard,
+    'App.jsx 中 FirstRunWizard 必须渲染在 SopMarketplaceModal 与 SettingsModal 之前');
+  assert.match(appSrc, /<FirstRunWizard[\s\S]*?settingsOpen=\{settingsModal\.open\}/,
+    'App.jsx 必须向 FirstRunWizard 透传 settingsOpen');
+
+  const baseZ = Number((cssSrc.match(/\.zw-ov\s*\{[\s\S]*?z-index:\s*(\d+)/) || [])[1]);
+  const subZ = Number((cssSrc.match(/\.zw-ov\.is-submodal\s*\{[\s\S]*?z-index:\s*(\d+)/) || [])[1]);
+  const topZ = Number((cssSrc.match(/\.zw-ov\.is-top\s*\{[\s\S]*?z-index:\s*(\d+)/) || [])[1]);
+  const d3Z = Number((cssSrc.match(/\.zw-d3x\s*\{[\s\S]*?z-index:\s*(\d+)/) || [])[1]);
+  assert.ok(baseZ > d3Z, `常规弹层 z-index(${baseZ}) 必须高于 3D 导演台(${d3Z})`);
+  assert.ok(subZ > baseZ, `设置/市场弹层 z-index(${subZ}) 必须严格高于首屏引导(${baseZ})`);
+  assert.ok(topZ > subZ, `二次确认弹层 z-index(${topZ}) 必须严格高于设置页(${subZ})`);
+
+  assert.match(settingsSrc, /className="zw-ov is-submodal"/, 'SettingsModal 必须声明 is-submodal 提升层级');
+  assert.match(marketSrc, /className="zw-ov is-submodal"/, 'SopMarketplaceModal 必须声明 is-submodal 提升层级');
+  assert.match(wizardSrc, /wasOpen\s*&&\s*!settingsOpen[\s\S]*?runProbe\(\)/, '从设置页关闭返回首屏引导后必须自动重新探测模型与密钥状态');
+});

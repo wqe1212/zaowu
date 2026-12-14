@@ -145,7 +145,7 @@ export default function SettingsModal({
   if (!mounted) return null;
 
   return (
-    <div className="zw-ov" data-state={state} role="dialog" aria-modal="true" aria-label={t('settings.title')} onClick={handleRequestClose}>
+    <div className="zw-ov is-submodal" data-state={state} role="dialog" aria-modal="true" aria-label={t('settings.title')} onClick={handleRequestClose}>
       <div className="zw-sheet" data-state={state} onClick={(e) => e.stopPropagation()}>
         {/* 左侧精简 6 页导航 */}
         <aside className="zw-snav">

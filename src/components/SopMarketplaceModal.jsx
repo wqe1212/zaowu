@@ -117,7 +117,7 @@ export default function SopMarketplaceModal({
   };
 
   return (
-    <div className="zw-ov" data-state={state} role="dialog" aria-modal="true" aria-label="SOP 门户与社区插件市场" onClick={onClose}>
+    <div className="zw-ov is-submodal" data-state={state} role="dialog" aria-modal="true" aria-label="SOP 门户与社区插件市场" onClick={onClose}>
       <div className="zw-big" data-state={state} onClick={(e) => e.stopPropagation()}>
         <div className="zw-big-h">
           <ZwIcon name="layout-grid" size={18} />

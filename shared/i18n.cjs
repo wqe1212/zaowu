@@ -590,7 +590,7 @@ const MESSAGES = {
     'onboarding.pathHint': '正在给出最低成本路径…',
     'onboarding.ollamaOffline': '本机没有启动 Ollama 服务',
     'onboarding.routeHint': '两条最低成本路径，选一条就能开跑；不配置也能先载入模板看结构。',
-    'onboarding.pathPick': '两条路径任选一条；不配置也能先载入模板看结构。',
+    'onboarding.pathPick': '，两条路径任选一条；不配置也能先载入模板看结构。',
     'onboarding.pathA': '路径 A：本机 Ollama（0 API 费用）',
     'onboarding.pathACommand': '安装后执行 {cmd}，再点「重新探测」。',
     'onboarding.pathB': '路径 B：最便宜的 BYOK Key',

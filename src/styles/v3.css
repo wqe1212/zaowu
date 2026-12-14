@@ -2024,8 +2024,17 @@
   backdrop-filter: blur(6px);
   display: grid;
   place-items: center;
-  z-index: 70;
+  z-index: 95;
   animation: zw-in var(--dur-enter) var(--ease-out) both;
+}
+
+/* 可从引导或任意一级弹层唤起的配置中心/市场弹层，始终压在一级弹层之上 */
+.zw-ov.is-submodal {
+  z-index: 105;
+}
+
+.zw-ov.is-palette {
+  z-index: 112;
 }
 
 .zw-ov.is-top {
