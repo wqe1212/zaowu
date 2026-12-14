@@ -98,7 +98,7 @@ test('U301：kind=video 节点按分镜数调用注入的 videoGenerator、输�
     if (ff.ok) {
       return origComposeFilm(args);
     }
-    const fakeOut = path.join(args.outDir, '成片-1080p.mp4');
+    const fakeOut = path.join(args.outDir, 'video-1080p.mp4');
     fs.mkdirSync(args.outDir, { recursive: true });
     fs.writeFileSync(fakeOut, Buffer.alloc(10240, 1));
     return {

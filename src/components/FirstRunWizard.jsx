@@ -210,11 +210,11 @@ export default function FirstRunWizard({
   const handleApproveReview = useCallback(async () => {
     setReviewBusy(true);
     try {
-      await onResumeReview?.({});
+      await onResumeReview?.(runInfo.reviewPending?.output || undefined);
     } finally {
       setReviewBusy(false);
     }
-  }, [onResumeReview]);
+  }, [onResumeReview, runInfo.reviewPending?.output]);
 
   const handleLoadTemplate = useCallback(() => {
     if (!templateItem) {
@@ -229,6 +229,10 @@ export default function FirstRunWizard({
   }, [templateItem, onLoadTemplate, onShowToast, t]);
 
   const handleExport = useCallback(async (demo = false) => {
+    if (!demo && (runInfo.phase === 'running' || runInfo.phase === 'waiting_review')) {
+      setDeliveryError(t('onboarding.exportWaitHint'));
+      return;
+    }
     const filePath = activePath || templateItem?.filePath || '';
     if (!filePath) {
       setDeliveryError(t('onboarding.noFile'));
@@ -271,9 +275,11 @@ export default function FirstRunWizard({
     } finally {
       setDeliveryBusy(false);
     }
-  }, [activePath, templateItem, activeSop, runState, onShowToast, appState, t]);
+  }, [activePath, templateItem, activeSop, runState, runInfo.phase, onShowToast, appState, t]);
 
   if (!open) return null;
+
+  const runInProgress = runInfo.phase === 'running' || runInfo.phase === 'waiting_review';
 
   const step = Number(state.step) || 1;
   const route = probeData?.route || null;
@@ -512,8 +518,15 @@ export default function FirstRunWizard({
                         </div>
                       ))}
                       {!readiness.canRunReal && !readiness.unknown && (
-                        <div className="u-fs12 u-cwarn u-lh145">
-                          {t('onboarding.gateBlockedHint', { list: gateLabels.join('、') })}
+                        <div className="u-grid u-g4">
+                          <div className="u-fs12 u-cwarn u-lh145">
+                            {t('onboarding.gateBlockedHint', { list: gateLabels.join('、') })}
+                          </div>
+                          {readiness.blockingMissing.includes('ffmpeg') && (
+                            <div className="u-fs12 u-c3 u-lh145">
+                              {t('onboarding.ffmpegQuickFix')}
+                            </div>
+                          )}
                         </div>
                       )}
                       {readiness.canRunReal && readiness.localTtsOnly && (
@@ -524,7 +537,7 @@ export default function FirstRunWizard({
                       <div className="u-bd u-r12 u-p12">
                         <b className="u-fs13">{t('onboarding.pathRun')}</b>
                         <div className="u-fs12 u-c3 u-mt4">
-                          {needsSetup
+                          {readiness.blockingMissing.includes('llm')
                             ? t('onboarding.noModelNote')
                             : t('onboarding.currentModels', { path: modelPathText })}
                         </div>
@@ -671,10 +684,11 @@ export default function FirstRunWizard({
                   <ZwIcon name="box" size={15} />
                   <b className="u-fs13">{t('onboarding.evidenceTitle')}</b>
                   <span className="sp" />
-                  <button type="button" className="zw-btn sm" onClick={() => handleExport(false)} disabled={deliveryBusy}>
+                  <button type="button" className="zw-btn sm" onClick={() => handleExport(false)} disabled={deliveryBusy || runInProgress} title={runInProgress ? t('onboarding.exportWaitHint') : undefined} data-testid="export-pack-btn">
                     {deliveryBusy ? t('onboarding.packingShort') : t('onboarding.exportPack')}
                   </button>
                 </div>
+                {runInProgress && <div className="u-fs12 u-c3">{t('onboarding.exportWaitHint')}</div>}
                 <div className="u-fs12 u-c3">
                   {t('onboarding.packContains')}
                 </div>

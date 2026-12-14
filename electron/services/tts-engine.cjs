@@ -973,6 +973,38 @@ async function statSize(filePath) {
   }
 }
 
+/** 裁掉 Windows SAPI WAV 末尾多余静音（通常 0.8s+），保留 0.14s 自然收尾，避免镜尾长时间留白。 */
+async function trimTrailingSilenceWav(ffmpegPath, ffprobePath, wavPath, abortSignal = null) {
+  if (!ffmpegPath || !wavPath || abortSignal?.aborted) return;
+  const origSize = await statSize(wavPath);
+  if (origSize <= 512) return;
+  const trimPath = `${wavPath}.trim.wav`;
+  try {
+    await execFileAsync(
+      ffmpegPath,
+      [
+        '-y',
+        '-i', wavPath,
+        '-af', 'areverse,silenceremove=start_periods=1:start_threshold=-42dB:start_silence=0.14,areverse',
+        '-c:a', 'pcm_s16le',
+        trimPath,
+      ],
+      { timeout: 15000, stdio: 'ignore', windowsHide: true },
+    );
+    const trimmedSize = await statSize(trimPath);
+    if (trimmedSize > 512) {
+      const trimmedDur = ffprobePath ? await probeAudioDurationAsync(ffprobePath, trimPath) : 1;
+      if (trimmedDur >= 0.35) {
+        await fs.promises.rename(trimPath, wavPath);
+        return;
+      }
+    }
+  } catch {
+    // 裁剪失败安全回退，保留原音轨
+  }
+  try { await fs.promises.unlink(trimPath); } catch {}
+}
+
 async function synthesizeShotAudio({
   shot,
   index,
@@ -1026,8 +1058,10 @@ async function synthesizeShotAudio({
     try {
       await sapiImpl(text, wavPath, effSignal);
       if (effSignal?.aborted) throw createAbortError();
-      const size = await statSize(wavPath);
+      let size = await statSize(wavPath);
       if (size > 512) {
+        await trimTrailingSilenceWav(ffmpegPath, ffprobePath, wavPath, effSignal);
+        size = await statSize(wavPath);
         const dur = (await probeAudioDurationAsync(ffprobePath, wavPath)) || baseDur;
         return {
           ok: true,
@@ -1149,8 +1183,10 @@ async function synthesizeShotAudio({
     try {
       await sapiImpl(text, wavPath, effSignal);
       if (effSignal?.aborted) throw createAbortError();
-      const size = await statSize(wavPath);
+      let size = await statSize(wavPath);
       if (size > 512) {
+        await trimTrailingSilenceWav(ffmpegPath, ffprobePath, wavPath, effSignal);
+        size = await statSize(wavPath);
         const dur = (await probeAudioDurationAsync(ffprobePath, wavPath)) || baseDur;
         return {
           ok: true,
@@ -1213,8 +1249,10 @@ async function synthesizeShotAudio({
   try {
     await sapiImpl(text, wavPath, effSignal);
     if (effSignal?.aborted) throw createAbortError();
-    const size = await statSize(wavPath);
+    let size = await statSize(wavPath);
     if (size > 512) {
+      await trimTrailingSilenceWav(ffmpegPath, ffprobePath, wavPath, effSignal);
+      size = await statSize(wavPath);
       const dur = (await probeAudioDurationAsync(ffprobePath, wavPath)) || baseDur;
       return {
         ok: true,

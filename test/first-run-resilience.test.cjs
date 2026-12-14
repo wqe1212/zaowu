@@ -284,3 +284,84 @@ test('断点1：offlineRender 整轮本地，文本模型零调用且如实标�
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('审校放行传空对象或仅元信息时，不得覆盖清空原节点分镜产出', async () => {
+  const dir = makeTmp('zaowu-review-preserve-');
+  try {
+    const sop = {
+      meta: { id: 'review-preserve-test', name: '审校防覆写测试' },
+      inputs: [{ key: 'topic', label: '主题', defaultValue: '测试故事' }],
+      edges: [],
+      nodes: [
+        {
+          id: 'n_story',
+          kind: 'llm',
+          title: '分镜表',
+          requiresReview: true,
+          systemPrompt: '输出分镜',
+          outputSchema: [{ key: 'shots', type: 'array', label: '分镜' }],
+        },
+      ],
+    };
+    let reviewed = false;
+    const session = runner.startWorkflowRun({
+      runId: 'test-review-preserve-1',
+      sop,
+      inputs: { topic: '测试故事' },
+      outputBaseDir: dir,
+      providerConfig: {},
+      ffmpegInfo: { ok: false, ffmpegPath: '', ffprobePath: '' },
+      offlineRender: true,
+      onEvent: (ev) => {
+        if (ev.type === 'node:waiting_review' && !reviewed) {
+          reviewed = true;
+          // 模拟旧调用方或快捷通过按钮传入空对象 {}
+          setImmediate(() => session.resumeReview({}, ev.nodeId));
+        }
+      },
+    });
+    const res = await session.promise;
+    assert.equal(res.ok, true);
+    assert.ok(Array.isArray(res.context.n_story?.shots) && res.context.n_story.shots.length > 0, '审校传 {} 不应抹除原分镜产出');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('音画与字幕时长对齐：末镜配音短于规划时长时收紧镜尾，不拖出数秒死静音', () => {
+  const composer = require('../electron/services/ffmpeg-composer.cjs');
+  const alignedShort = composer.resolveAlignedShotDuration(
+    { shotNo: 5, durationSec: 6, narration: '情绪被推到最高点。' },
+    { durationSec: 2.779, engineUsed: 'windows-sapi-zh' },
+    { audioMode: 'narration' },
+  );
+  assert.ok(alignedShort >= 3.1 && alignedShort <= 3.35, `末镜时长应贴合配音而非硬撑 6s，实际：${alignedShort}`);
+
+  const alignedLong = composer.resolveAlignedShotDuration(
+    { shotNo: 1, durationSec: 4, narration: '这是一段超过规划时长的完整口播。' },
+    { durationSec: 7.2, engineUsed: 'windows-sapi-zh' },
+    { audioMode: 'narration' },
+  );
+  assert.ok(alignedLong >= 7.55, `长台词不得被截断，实际：${alignedLong}`);
+
+  const alignedSilent = composer.resolveAlignedShotDuration(
+    { shotNo: 2, durationSec: 5, narration: '' },
+    { durationSec: 5, engineUsed: 'silent' },
+    { audioMode: 'narration' },
+  );
+  assert.equal(alignedSilent, 5, '无对白空镜仍按规划时长保留');
+
+  const subs = composer.buildAlignedSubtitles(
+    [
+      { shotNo: 1, durationSec: 6, narration: '第一镜台词。' },
+      { shotNo: 2, durationSec: 6, narration: '末镜短台词。' },
+    ],
+    [
+      { durationSec: 4.0, engineUsed: 'windows-sapi-zh', text: '第一镜台词。' },
+      { durationSec: 2.78, engineUsed: 'windows-sapi-zh', text: '末镜短台词。' },
+    ],
+    '',
+  );
+  assert.ok(subs.totalDurationSec <= 8.0, `总时长应收紧至贴合配音，不应撑满 12s，实际：${subs.totalDurationSec}`);
+  assert.match(subs.srtText, /00:00:04,550 --> 00:00:07,880/);
+});

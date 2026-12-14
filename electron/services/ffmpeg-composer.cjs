@@ -192,16 +192,45 @@ function wrapSubtitleText(text, maxChars = 18) {
   return lines.join('\n');
 }
 
+/**
+ * 统一单镜时长对齐：
+ * 旁白模式下只要该镜有真实配音，就贴合实际语音时长（允许 0.35–0.55s 自然换气停顿），
+ * 既不截断长台词，也不因规划 durationSec 虚高把镜尾拖出数秒死静音。
+ */
+function resolveAlignedShotDuration(shot, voiceTrack = null, { audioMode = 'narration', maxTailSilenceSec = 0.55 } = {}) {
+  const plannedDur = Number(shot?.durationSec) || 0;
+  const hasRealVoice = audioMode === 'narration'
+    && voiceTrack
+    && voiceTrack.engineUsed !== 'silent'
+    && Number(voiceTrack.durationSec) > 0;
+  if (hasRealVoice) {
+    const voiceDur = Number(voiceTrack.durationSec);
+    const minDur = voiceDur + 0.35;
+    const maxDur = voiceDur + Math.max(0.35, Number(maxTailSilenceSec) || 0.55);
+    const aligned = plannedDur > 0
+      ? Math.max(minDur, Math.min(plannedDur, maxDur))
+      : minDur;
+    return Number(aligned.toFixed(2));
+  }
+  return Number(Math.max(1.5, plannedDur || 4).toFixed(2));
+}
+
 function buildAlignedSubtitles(shots, voiceTracks, endingLine = '', totalDurationSec = 0) {
   const vtt = ['WEBVTT', ''];
   const srt = [];
   let cursor = 0;
   let idx = 1;
+  let lastCueTimeLineIdx = -1;
+  let lastCueStart = 0;
+  let lastCueText = '';
 
   shots.forEach((rawShot, i) => {
     const shot = normalizeShot(rawShot, i, shots.length);
     const track = voiceTracks[i];
-    let dur = Math.max(Number(shot?.durationSec) || 4, Number(track?.durationSec) ? Number(track.durationSec) + 0.35 : 4);
+    const explicitSegDur = Number(rawShot?.actualSegDurationSec);
+    let dur = (Number.isFinite(explicitSegDur) && explicitSegDur > 0.1)
+      ? explicitSegDur
+      : resolveAlignedShotDuration(shot, track, { audioMode: 'narration' });
     if (totalDurationSec > 0) {
       dur = Math.min(dur, Math.max(0, totalDurationSec - cursor));
     }
@@ -212,6 +241,9 @@ function buildAlignedSubtitles(shots, voiceTracks, endingLine = '', totalDuratio
       .trim());
     if (text) {
       vtt.push(String(idx));
+      lastCueTimeLineIdx = vtt.length;
+      lastCueStart = cursor;
+      lastCueText = text;
       vtt.push(`${formatVttTime(cursor)} --> ${formatVttTime(cursor + dur)}`);
       vtt.push(text);
       vtt.push('');
@@ -225,13 +257,17 @@ function buildAlignedSubtitles(shots, voiceTracks, endingLine = '', totalDuratio
     cursor += dur;
   });
 
-  // srt 严格只按逐镜不重叠时间轴输出供画面硬烧；vtt 在末尾保留收尾号召元数据供回溯/归档
-  if (endingLine && String(endingLine).trim()) {
-    const lastStart = Math.max(0, cursor - 2.5);
-    vtt.push(String(idx));
-    vtt.push(`${formatVttTime(lastStart)} --> ${formatVttTime(cursor)}`);
-    vtt.push(wrapSubtitleText(String(endingLine).trim()));
-    vtt.push('');
+  // srt 与 vtt 都不重叠：vtt 的收尾号召只在末镜留出位置时从末镜尾部切出，切不出或重复就不加（srt 与硬烧画面完全不受影响）
+  const endingText = endingLine && String(endingLine).trim() ? wrapSubtitleText(String(endingLine).trim()) : '';
+  if (endingText && lastCueTimeLineIdx >= 0 && endingText.replace(/\s+/g, '') !== lastCueText.replace(/\s+/g, '')) {
+    const splitAt = Math.max(lastCueStart, cursor - 2.5);
+    if (splitAt - lastCueStart >= 0.3 && cursor - splitAt >= 0.3) {
+      vtt[lastCueTimeLineIdx] = `${formatVttTime(lastCueStart)} --> ${formatVttTime(splitAt)}`;
+      vtt.push(String(idx));
+      vtt.push(`${formatVttTime(splitAt)} --> ${formatVttTime(cursor)}`);
+      vtt.push(endingText);
+      vtt.push('');
+    }
   }
 
   return { vttText: vtt.join('\n'), srtText: srt.join('\n'), totalDurationSec: Number(cursor.toFixed(2)) };
@@ -435,11 +471,9 @@ async function composeFilm({
     effectiveFrames.push(frame);
 
     const audio = effectiveAudioMode === 'narration' ? voiceTracks[i] : null;
-    const dur = Math.max(
-      Number(shot?.durationSec) || 4,
-      (effectiveAudioMode === 'narration' && Number(audio?.durationSec)) ? Number(audio.durationSec) + 0.35 : 0,
-    );
-    alignedShots.push({ ...shot, durationSec: Number(dur.toFixed(2)) });
+    const dur = resolveAlignedShotDuration(shot, audio, { audioMode: effectiveAudioMode });
+    const alignedShot = { ...shot, durationSec: dur };
+    alignedShots.push(alignedShot);
 
     const segPath = path.join(outDir, `seg-${String(i + 1).padStart(2, '0')}.mp4`);
     const hasVoiceFile = Boolean(effectiveAudioMode === 'narration' && audio && audio.audioPath && fs.existsSync(audio.audioPath));
@@ -486,6 +520,11 @@ async function composeFilm({
     );
 
     await runFfmpeg(ffmpegPath, args, outDir, effSignal);
+    const probedSegDur = await probeDurationSec(resolvedFfprobe, segPath);
+    if (probedSegDur > 0.1) {
+      alignedShot.actualSegDurationSec = Number(probedSegDur.toFixed(3));
+      alignedShot.durationSec = Number(probedSegDur.toFixed(2));
+    }
     segPaths.push(segPath);
     const segPct = Math.min(72, 35 + Math.round(((i + 1) / framePlans.length) * 37));
     emitProgress('segment_encode', `已压制分镜片段 ${i + 1} / ${framePlans.length}`, segPct);
@@ -519,7 +558,7 @@ async function composeFilm({
   fs.writeFileSync(vttPath, subs.vttText, 'utf8');
   fs.writeFileSync(srtPath, subs.srtText, 'utf8');
 
-  const finalMp4 = path.join(outDir, '成片-1080p.mp4');
+  const finalMp4 = path.join(outDir, 'video-1080p.mp4');
   const effectiveBurnSub = burnSubtitles === undefined
     ? (effectiveAudioMode === 'narration')
     : Boolean(burnSubtitles);
@@ -553,7 +592,7 @@ async function composeFilm({
         '-map', '0:v',
         '-map', '[aout]',
         ...(shouldBurnSub
-          ? ['-vf', "subtitles=subtitles.zh.srt:force_style='FontName=Microsoft YaHei,FontSize=20,PrimaryColour=&H00FFFFFF,OutlineColour=&H00111111,Outline=1.5,MarginV=64'", '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '18', '-maxrate', '10M', '-bufsize', '20M', '-pix_fmt', 'yuv420p']
+          ? ['-vf', "subtitles=subtitles.zh.srt:force_style='FontName=Microsoft YaHei,FontSize=20,PrimaryColour=&H00FFFFFF,OutlineColour=&H00111111,Outline=1.5,MarginV=34'", '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '18', '-maxrate', '10M', '-bufsize', '20M', '-pix_fmt', 'yuv420p']
           : ['-c:v', 'copy']),
         '-c:a', 'aac', '-b:a', '192k',
         '-shortest',
@@ -569,7 +608,7 @@ async function composeFilm({
           ffmpegPath,
           [
             '-y', '-i', 'merged-raw.mp4',
-            '-vf', "subtitles=subtitles.zh.srt:force_style='FontName=Microsoft YaHei,FontSize=20,PrimaryColour=&H00FFFFFF,OutlineColour=&H00111111,Outline=1.5,MarginV=64'",
+            '-vf', "subtitles=subtitles.zh.srt:force_style='FontName=Microsoft YaHei,FontSize=20,PrimaryColour=&H00FFFFFF,OutlineColour=&H00111111,Outline=1.5,MarginV=34'",
             '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '18', '-maxrate', '10M', '-bufsize', '20M', '-pix_fmt', 'yuv420p',
             '-c:a', 'copy',
             '-movflags', '+faststart',
@@ -588,7 +627,7 @@ async function composeFilm({
       ffmpegPath,
       [
         '-y', '-i', 'merged-raw.mp4',
-        '-vf', "subtitles=subtitles.zh.srt:force_style='FontName=Microsoft YaHei,FontSize=20,PrimaryColour=&H00FFFFFF,OutlineColour=&H00111111,Outline=1.5,MarginV=64'",
+        '-vf', "subtitles=subtitles.zh.srt:force_style='FontName=Microsoft YaHei,FontSize=20,PrimaryColour=&H00FFFFFF,OutlineColour=&H00111111,Outline=1.5,MarginV=34'",
         '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '18', '-maxrate', '10M', '-bufsize', '20M', '-pix_fmt', 'yuv420p',
         '-c:a', 'copy',
         '-movflags', '+faststart',
@@ -640,6 +679,7 @@ async function composeFilm({
 module.exports = {
   resolveOutputDimensions,
   resolveAudioMode,
+  resolveAlignedShotDuration,
   buildAlignedSubtitles,
   wrapSubtitleText,
   buildCallSheetHtml,

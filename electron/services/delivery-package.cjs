@@ -58,7 +58,9 @@ function copyArtifact(srcPath, destDir, usedNames, fallbackName = '', allowedRoo
   if (!fs.existsSync(srcPath) || !fs.statSync(srcPath).isFile()) {
     return { ok: false, error: `素材不存在：${srcPath || '(空)'}` };
   }
-  const name = uniqueName(usedNames, safeName(fallbackName || path.basename(srcPath)));
+  const legacyBase = path.basename(String(srcPath));
+  const asciiFallback = !fallbackName && /^成片-1080p\.mp4$/i.test(legacyBase) ? 'video-1080p.mp4' : '';
+  const name = uniqueName(usedNames, safeName(fallbackName || asciiFallback || path.basename(srcPath)));
   const dest = path.join(destDir, name);
   fs.copyFileSync(srcPath, dest);
   return { ok: true, source: srcPath, name, dest, bytes: fs.statSync(dest).size, sha256: sha256File(dest) };

@@ -89,7 +89,7 @@ const EN_TEMPLATES = {
       },
       n5_storyboard: {
         title: '06 Shot List & Subtitle Draft',
-        systemPrompt: 'Break the director script into a shot-by-shot list: for each shot output framing, duration (seconds), camera movement, image prompt, ambient sound and voice-over line, then produce a WebVTT subtitle draft. Keep the total duration aligned with the target. When no video model is available, still produce the full shot list and subtitles for manual shooting or a later video model.',
+        systemPrompt: 'Break the director script into a shot-by-shot list: for each shot output framing, duration (seconds), camera movement, image prompt, ambient sound, and a non-empty concise spoken voice-over line (narration, 8-18 words per shot; final shot closes with the ending line), then produce a WebVTT subtitle draft. Keep the total duration aligned with the target. When no video model is available, still produce the full shot list and subtitles for manual shooting or a later video model.',
         outputSchema: {
           shots: 'Shot card array',
           vttText: 'WebVTT subtitle text',

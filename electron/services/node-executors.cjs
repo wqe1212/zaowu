@@ -921,9 +921,8 @@ async function runNodeStep({
           durationSec: Number(node.durationSec) || 4,
         }]).map((shot, index, arr) => {
           const voice = voiceTracks[index];
-          const voiceDur = Number(voice?.durationSec);
           const baseDur = Number(shot?.durationSec) || Number(node.durationSec) || 4;
-          const durationSec = voiceDur > 0 ? Math.min(30, Math.max(baseDur, voiceDur + 0.35)) : baseDur;
+          const durationSec = Math.min(30, ffmpegComposer.resolveAlignedShotDuration({ ...shot, durationSec: baseDur }, voice, { audioMode: 'narration' }));
           const rawStage = shot?.stageSpec || shot?.stage || null;
           const wants3d = Boolean(node.preferStage3d || shot?.visualMode === 'stage3d' || rawStage);
           const resolvedStage = wants3d
@@ -1710,7 +1709,7 @@ async function runNodeStep({
     if (isDeliveryOnlyNode) {
       emitProgress(1, 1, '正在整理成片交付物与通告单', 'compose');
       fs.mkdirSync(projectOutDir, { recursive: true });
-      const deliveredMp4 = path.join(projectOutDir, '成片-1080p.mp4');
+      const deliveredMp4 = path.join(projectOutDir, 'video-1080p.mp4');
       if (path.resolve(prevCompose.mp4Path) !== path.resolve(deliveredMp4)) {
         fs.copyFileSync(prevCompose.mp4Path, deliveredMp4);
       }
@@ -1809,7 +1808,7 @@ async function runNodeStep({
         emitProgress(i + 1, shots.length + 1, `第 ${i + 1}/${shots.length} 镜动效渲染中`, 'compose');
         const shot = shots[i];
         const voice = voiceTracks[i];
-        const dur = Math.max(Number(shot?.durationSec) || 4, Number(voice?.durationSec) ? Number(voice.durationSec) + 0.35 : 4);
+        const dur = ffmpegComposer.resolveAlignedShotDuration(shot, voice, { audioMode: 'narration' });
         const no = String(shot?.shotNo || i + 1).padStart(2, '0');
         const sceneHtml = textCreativeEngine.buildHighImpactPromoSceneHtml({
           shot,
@@ -1900,7 +1899,10 @@ async function runNodeStep({
 
     // 保留上游已有的合法画面帧；仅当覆盖不了全部分镜时补齐缺口分镜，绝不丢弃用户实拍图或已出图
     let visualFrames = findArrayInContext(context, 'visualFrames', sop);
-    const validVisualFrames = visualFrames.filter((f) => f && f.path && fs.existsSync(f.path));
+    // 上游占位图（例如“核心画面”单张设定图）的数量和本次分镜数不一致时，其镜号角标（如 SHOT 01 / 01）会顶替第 1 镜造成穿帮，一律丢弃重渲染；真实图片/视频不受影响。
+    const frameSetMismatch = visualFrames.length !== shots.length;
+    const validVisualFrames = visualFrames.filter((f) => f && f.path && fs.existsSync(f.path)
+      && !(frameSetMismatch && (f.isPlaceholder || f._placeholder)));
 
     if (validVideoClips.length > 0) {
       const clipByIndex = new Map();

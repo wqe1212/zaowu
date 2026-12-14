@@ -4,6 +4,7 @@
  */
 const sopHistory = require('../services/sop-history.cjs');
 const deliveryPackage = require('../services/delivery-package.cjs');
+const { mergeReviewLogs, readRunReviewLogs } = require('../../shared/review-log.cjs');
 
 function registerSopIpc(ctx) {
   const {
@@ -236,7 +237,10 @@ function registerSopIpc(ctx) {
       sop: versionRes.sop,
       sopVersion: v,
       manifest: versionRes.manifest,
-      reviewLog: sopHistory.readReviewLog(target.filePath, v),
+      reviewLog: mergeReviewLogs(
+        sopHistory.readReviewLog(target.filePath, v),
+        demoMode === true ? [] : readRunReviewLogs(artifacts),
+      ),
       artifacts,
       outDir: baseOut,
       allowedRoots,

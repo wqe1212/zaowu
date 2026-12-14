@@ -816,8 +816,20 @@ function startWorkflowRun({
               continue;
             }
             if (edited && typeof edited === 'object') {
-              output = edited;
-              context[node.id] = edited;
+              const metaOnlyKeys = new Set([
+                'reviewNote',
+                'reviewerNote',
+                'reviewer',
+                'reviewerRole',
+                'approvedShotAssets',
+                'redoShots',
+              ]);
+              const editedKeys = Object.keys(edited);
+              const hasContentKeys = editedKeys.some((k) => !metaOnlyKeys.has(k));
+              if (hasContentKeys) {
+                output = edited;
+                context[node.id] = edited;
+              }
             }
             recordReviewDecision({
               nodeId: node.id,

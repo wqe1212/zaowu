@@ -66,10 +66,24 @@ test('英文 30 秒演示素材：GIF 1280x720 且 ≤4MB，MP4 存在', () => {
   assert.deepEqual({ width, height }, { width: 1280, height: 720 }, 'GIF 必须为 1280x720');
 });
 
-test('README.en.md 首屏引用 v0.0.07 英文演示，旧 v0.0.06 GIF 不再作为英文首屏', () => {
-  const md = fs.readFileSync(path.join(ROOT, 'README.en.md'), 'utf8');
-  assert.match(md, /docs\/assets\/zaowu-v0\.0\.07-en-demo\.gif/);
-  assert.doesNotMatch(md, /\]\(\.\/docs\/assets\/zaowu-v0\.0\.06-readme-demo\.gif\)/);
+test('中英 README 首屏引用音画对齐实机成片与双语清晰封面帧，旧 v0.0.06 GIF 已退役', () => {
+  const zh = fs.readFileSync(path.join(ROOT, 'README.md'), 'utf8');
+  const en = fs.readFileSync(path.join(ROOT, 'README.en.md'), 'utf8');
+  assert.match(zh, /docs\/assets\/zaowu-real-run-poster\.png/);
+  assert.match(zh, /docs\/assets\/zaowu-real-run-1080p\.mp4/);
+  assert.doesNotMatch(zh, /zaowu-v0\.0\.06-readme-demo\.gif/);
+  assert.match(en, /docs\/assets\/zaowu-real-run-poster-en\.png/);
+  assert.match(en, /docs\/assets\/zaowu-real-run-1080p\.mp4/);
+  assert.doesNotMatch(en, /zaowu-v0\.0\.06-readme-demo\.gif/);
+  for (const rel of [
+    'docs/assets/zaowu-real-run-poster.png',
+    'docs/assets/zaowu-real-run-poster-en.png',
+    'docs/assets/zaowu-real-run-1080p.mp4',
+  ]) {
+    const full = path.join(ROOT, rel);
+    assert.equal(fs.existsSync(full), true, `缺少首屏实机素材：${rel}`);
+    assert.ok(fs.statSync(full).size > 20000, `首屏实机素材过小：${rel}`);
+  }
 });
 
 test('12-02 废弃旧图已移除且全仓无引用', () => {
@@ -156,12 +170,12 @@ test('CHANGELOG 不再把 v0.0.07 标为待发布，并保留真实发布日期�
   assert.match(md, /feat\/v0\.0\.07-en-demo-polish/);
 });
 
-test('防 404：package.json 与中英 README 仍保持 0.0.7 安装包文件名', () => {
+test('版本一致性：package.json 与中英 README 统一指向 v0.0.08 / 0.0.8', () => {
   const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
-  assert.equal(pkg.version, '0.0.7');
+  assert.equal(pkg.version, '0.0.8');
   for (const name of ['README.md', 'README.en.md']) {
     const md = fs.readFileSync(path.join(ROOT, name), 'utf8');
-    assert.match(md, /v0\.0\.07/, `${name} 应仍引用 v0.0.07 安装包`);
-    assert.doesNotMatch(md, /v0\.0\.08/, `${name} 不应提前引用 v0.0.08`);
+    assert.match(md, /v0\.0\.08/, `${name} 应引用 v0.0.08`);
+    assert.doesNotMatch(md, /ZaoWu-0\.0\.7-/, `${name} 不应残留 0.0.7 旧安装包名`);
   }
 });

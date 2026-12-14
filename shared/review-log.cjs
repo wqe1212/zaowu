@@ -143,6 +143,56 @@ function reviewLogToCsv(records) {
   return lines.join('\n') + '\n';
 }
 
+/**
+ * 合并多份审校账本：按 reviewId 去重，按时间排序。
+ * 用于导出交付包时把「版本快照账本」与「本次运行目录账本」合到一起。
+ */
+function mergeReviewLogs(...lists) {
+  const seen = new Set();
+  const out = [];
+  for (const list of lists) {
+    if (!Array.isArray(list)) continue;
+    for (const rec of list) {
+      if (!rec || typeof rec !== 'object') continue;
+      const key = rec.reviewId || JSON.stringify(rec);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push(rec);
+    }
+  }
+  return out.sort((a, b) => String(a.createdAt || '').localeCompare(String(b.createdAt || '')));
+}
+
+/**
+ * 从产物路径向上最多 maxUp 层找本次运行写下的 review-log.json 并读出记录。
+ * 找不到、坏文件一律忽略，不抛错。
+ */
+function readRunReviewLogs(artifactPaths, { maxUp = 4, fsImpl = require('fs'), pathImpl = require('path') } = {}) {
+  const dirs = new Set();
+  for (const p of Array.isArray(artifactPaths) ? artifactPaths : []) {
+    const raw = typeof p === 'string' ? p : p?.path;
+    if (!raw) continue;
+    let dir = pathImpl.dirname(pathImpl.resolve(String(raw)));
+    for (let i = 0; i <= maxUp; i += 1) {
+      const candidate = pathImpl.join(dir, 'review-log.json');
+      try {
+        if (fsImpl.existsSync(candidate)) { dirs.add(candidate); break; }
+      } catch { /* ignore */ }
+      const parent = pathImpl.dirname(dir);
+      if (parent === dir) break;
+      dir = parent;
+    }
+  }
+  const lists = [];
+  for (const file of dirs) {
+    try {
+      const parsed = JSON.parse(fsImpl.readFileSync(file, 'utf8'));
+      if (Array.isArray(parsed)) lists.push(parsed);
+    } catch { /* ignore bad file */ }
+  }
+  return mergeReviewLogs(...lists);
+}
+
 function checksumLine(text) {
   return `${sha256(text)}  review-log.json`;
 }
@@ -154,6 +204,8 @@ module.exports = {
   appendReviewRecord,
   summarizeReviewLog,
   reviewLogToCsv,
+  mergeReviewLogs,
+  readRunReviewLogs,
   normalizeArtifacts,
   checksumLine,
 };

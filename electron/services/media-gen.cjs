@@ -2487,10 +2487,10 @@ function buildStoryboardHtml({ shot, index, total, projectTitle, isVertical, asp
     }
     .top { display: flex; justify-content: space-between; align-items: center; font-size: ${portrait ? 28 : 24}px; opacity: .82; letter-spacing: .06em; }
     .badge { padding: 8px 22px; border-radius: 999px; background: rgba(255,255,255,0.14); font-weight: 600; }
-    .center { display: flex; flex-direction: column; gap: 28px; max-width: ${portrait ? 900 : Math.min(1440, width - 160)}px; }
-    .shot-num { font-size: ${portrait ? 32 : 28}px; color: #93C5FD; font-weight: 600; letter-spacing: .08em; }
-    .prompt { font-size: ${portrait ? 46 : 44}px; line-height: 1.48; font-weight: 600; color: #FFFFFF; text-shadow: 0 4px 24px rgba(0,0,0,0.45); }
-    .line { font-size: ${portrait ? 34 : 30}px; line-height: 1.6; color: #E5E7EB; border-left: 5px solid #60A5FA; padding-left: 24px; }
+    .center { display: flex; flex-direction: column; gap: 24px; max-width: ${portrait ? 900 : Math.min(1440, width - 160)}px; padding-bottom: ${portrait ? 280 : 240}px; }
+    .shot-num { font-size: ${portrait ? 30 : 26}px; color: #93C5FD; font-weight: 600; letter-spacing: .08em; }
+    .prompt { font-size: ${portrait ? 44 : 42}px; line-height: 1.44; font-weight: 600; color: #FFFFFF; text-shadow: 0 4px 24px rgba(0,0,0,0.45); }
+    .line { font-size: ${portrait ? 28 : 24}px; line-height: 1.55; color: rgba(229,231,235,0.74); border-left: 4px solid rgba(96,165,250,0.72); padding-left: 20px; }
     .bottom { display: flex; justify-content: space-between; font-size: 22px; opacity: .62; }
   </style></head><body>
     <div class="frame-guide"></div>
