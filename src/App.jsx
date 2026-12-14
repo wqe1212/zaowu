@@ -842,6 +842,7 @@ export default function App() {
             onCancelRun={handleCancelRun} onRerunFailedNode={handleRerunFailedNode}
             onCopyMarkdown={handleCopyMarkdown} onExportMarkdown={handleExportMarkdown}
             onOpenSettings={(pageId = 'model') => setSettingsModal({ open: true, page: pageId, teamTab: 'connect' })}
+            onOpenFirstRun={() => setFirstRunOpen(true)}
             onOpenCanvasSide={(side) => ((side === 'R' || side === 'infinite') ? toggleRightCanvas(true) : toggleLeftCanvas(true))}
             onInspectWorkflowNode={(nodeId) => { toggleLeftCanvas(true); setSelectedNodeId(nodeId); setOpenInspectorSignal((n) => n + 1); }}
             onSyncImagesToInfinite={handleSyncImagesToInfinite} onSaveWorkflowAsSop={handleSaveWorkflowAsSop}

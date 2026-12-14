@@ -676,6 +676,7 @@ export default function DirectorPanel({
   onCopyMarkdown,
   onExportMarkdown,
   onOpenSettings,
+  onOpenFirstRun,
   onOpenCanvasSide,
   onOpenSopInExpertCanvas,
   onOpenSopForm,
@@ -2635,6 +2636,13 @@ export default function DirectorPanel({
           <BrandTile size={52} />
           <h1>{t('chat.heroTitle')}</h1>
           <p>{t('chat.heroSubtitle')}</p>
+          <p className="zw-hero-note">{t('onboarding.audienceNote')}</p>
+          {onOpenFirstRun && (
+            <button type="button" className="zw-btn sm ghost u-mt8" onClick={() => onOpenFirstRun()}>
+              <ZwIcon name="sparkles" size={13} />
+              {t('onboarding.openWizard')}
+            </button>
+          )}
           <div className="zw-sugs">
             {localizedHeroPresets.map((item) => (
               <button

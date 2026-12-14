@@ -13,6 +13,7 @@ const path = require('path');
 
 const plan = require('../shared/onboarding-plan.cjs');
 const outcomes = require('../shared/run-outcome.cjs');
+const i18n = require('../shared/i18n.cjs');
 const ttsEngine = require('../electron/services/tts-engine.cjs');
 const executors = require('../electron/services/node-executors.cjs');
 const runner = require('../electron/services/workflow-runner.cjs');
@@ -45,6 +46,30 @@ test('首启门禁：缺 FFmpeg 与文本模型时阻止“一键跑通”，只
   const ready = plan.assessFirstRunReadiness({ ffmpegOk: true, llmConfigured: true, ttsConfigured: true });
   assert.equal(ready.canRunReal, true);
   assert.deepEqual(ready.blockingMissing, []);
+});
+
+test('首启文案：缺模型不再宣称仍可运行，演示包明确只含文档不含视频', () => {
+  const zhNoModel = i18n.translate('zh-CN', 'onboarding.noModelNote');
+  assert.doesNotMatch(zhNoModel, /仍可运行/, '禁用状态下不得再宣称仍可运行');
+  assert.match(zhNoModel, /锁定/);
+  assert.match(zhNoModel, /不含视频/);
+
+  const zhDemo = i18n.translate('zh-CN', 'onboarding.demoDesc');
+  assert.match(zhDemo, /不出视频/);
+  const zhDemoOnly = i18n.translate('zh-CN', 'onboarding.demoOnlyNote');
+  assert.match(zhDemoOnly, /不是成片/);
+  assert.match(zhDemoOnly, /不是你的首作/);
+
+  const enNoModel = i18n.translate('en-US', 'onboarding.noModelNote');
+  assert.match(enNoModel, /locked/i);
+  assert.match(enNoModel, /no video/i);
+  const enDemo = i18n.translate('en-US', 'onboarding.demoDesc');
+  assert.match(enDemo, /no video/i);
+
+  // 首屏定位目标人群，沿用市场官口径。
+  assert.match(i18n.translate('zh-CN', 'onboarding.audienceNote'), /Ollama/);
+  assert.match(i18n.translate('zh-CN', 'onboarding.audienceNote'), /Key/);
+  assert.match(i18n.translate('en-US', 'onboarding.audienceNote'), /Ollama/);
 });
 
 test('完成但无成片：结果摘要诚实说明未生成成片、列出产物并给出导出入口文案', () => {

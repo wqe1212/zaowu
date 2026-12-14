@@ -1072,6 +1072,14 @@
   line-height: 1.6;
 }
 
+.zw-hero .zw-hero-note {
+  margin-top: 10px;
+  max-width: 520px;
+  font-size: var(--fs-12);
+  line-height: 1.55;
+  color: var(--text-3);
+}
+
 .zw-sugs {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 224px));

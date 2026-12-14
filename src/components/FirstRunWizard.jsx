@@ -310,6 +310,9 @@ export default function FirstRunWizard({
               <div className="zw-note">
                 {t('onboarding.probeNote')}
               </div>
+              <div className="u-fs12 u-c3 u-lh145">
+                {t('onboarding.audienceNote')}
+              </div>
 
               <div className="u-bd u-r14 u-p16 u-grid u-g10">
                 <div style={ROW_STYLE}>
@@ -546,6 +549,9 @@ export default function FirstRunWizard({
                         <b className="u-fs13">{t('onboarding.pathDemo')}</b>
                         <div className="u-fs12 u-c3 u-mt4">
                           {t('onboarding.demoDesc')}
+                        </div>
+                        <div className="u-fs12 u-cwarn u-lh145 u-mt4">
+                          {t('onboarding.demoOnlyNote')}
                         </div>
                         <button
                           type="button"

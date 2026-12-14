@@ -19,7 +19,7 @@
 **Honest caveats before you download:**
 - **Three platforms, all unsigned**: Windows x64 (Setup & Portable), macOS Apple Silicon & Intel `.dmg`, Linux x64 AppImage. No paid code-signing certificate yet.
 - **First-launch prompts are expected**: Windows SmartScreen → *More info → Run anyway*. macOS → right-click the app → *Open*, or run `xattr -cr "/Applications/造物 ZaoWu.app"` once. Linux → `chmod +x ZaoWu-*.AppImage && ./ZaoWu-*.AppImage`.
-- **100% BYOK**: no bundled cloud credits. Works with OpenAI-compatible APIs, Anthropic, Gemini, DashScope, or local Ollama—and includes a zero-key Demo Delivery Pack so you can test the workflow loop in 2 minutes.
+- **100% BYOK**: no bundled cloud credits. Works with OpenAI-compatible APIs, Anthropic, Gemini, DashScope, or local Ollama. It includes a zero-key Demo Delivery Pack (documents only, no video) so you can inspect the workflow loop; a real film needs your own model or key.
 
 ### Downloads
 
@@ -38,7 +38,7 @@ Every release also ships `SHA256SUMS.txt`; verify downloads before running them.
 
 ![ZaoWu 3-step onboarding: probe, load a template, generate the demo pack](./docs/assets/en-01-onboarding.png)
 
-The first-run wizard only probes `127.0.0.1:11434` and locally saved keys, with a hard 3-second timeout. It never reads key contents, never writes them to disk, and makes no outbound request. With no model configured, Path B produces a demo delivery pack clearly marked `Demo Data`, so you can walk the whole loop without pretending it is an AI cut.
+The first-run wizard only probes `127.0.0.1:11434` and locally saved keys, with a hard 3-second timeout. It never reads key contents, never writes them to disk, and makes no outbound request. With no model configured, Path B produces a document-only demo delivery pack (no video) clearly marked `Demo Data`, so you can inspect the workflow and delivery structure; a real film needs your own model or key, and the demo never pretends to be an AI cut.
 
 **2. The bill is calculated before a step is sent back**
 
