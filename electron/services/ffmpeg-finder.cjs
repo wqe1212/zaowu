@@ -45,10 +45,12 @@ function isBareCommand(p) {
   return s === 'ffmpeg' || s === 'ffmpeg.exe' || s === 'ffprobe' || s === 'ffprobe.exe';
 }
 
-function checkBinary(binPath) {
+function checkBinary(binPath, options = {}) {
   if (!binPath) return null;
+  const rawTimeout = Number(options && options.timeoutMs);
+  const timeoutMs = Number.isFinite(rawTimeout) && rawTimeout > 0 ? rawTimeout : 5000;
   try {
-    const out = execFileSync(binPath, ['-version'], { encoding: 'utf8', timeout: 5000, stdio: ['ignore', 'pipe', 'ignore'] });
+    const out = execFileSync(binPath, ['-version'], { encoding: 'utf8', timeout: timeoutMs, stdio: ['ignore', 'pipe', 'ignore'] });
     const first = (out.split(/\r?\n/)[0] || '').trim();
     return { ok: true, path: binPath, version: first };
   } catch {

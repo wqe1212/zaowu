@@ -16,6 +16,10 @@ const ffmpegFinder = require('./ffmpeg-finder.cjs');
 
 const STALL_TIMEOUT_MS = 30000;
 const CHECKSUM_TIMEOUT_MS = 20000;
+// 官方大型静态包（如回退源 BtbN 约 197 MB 压缩包）解压后的 ffmpeg.exe 体积较大，
+// 首次冷启动可能被杀毒/索引扫描拖慢；自检需留足冷启动超时并允许一次重试。
+const BINARY_VERIFY_TIMEOUT_MS = 30000;
+const BINARY_VERIFY_RETRY_DELAY_MS = 400;
 const MAX_REDIRECTS = 5;
 const MAX_EXTRACTED_BINARY_BYTES = 350 * 1024 * 1024;
 const PROGRESS_THROTTLE_MS = 120;
@@ -1172,6 +1176,22 @@ function createFfmpegInstaller({
     }
   }
 
+  async function verifyInstalledBinary(binPath, abortSignal) {
+    const runOnce = async () => {
+      try {
+        return await checkBinary(binPath, { timeoutMs: BINARY_VERIFY_TIMEOUT_MS });
+      } catch {
+        return null;
+      }
+    };
+    const first = await runOnce();
+    if (first && first.ok) return first;
+    if (abortSignal?.aborted) return null;
+    await new Promise((resolve) => setTimeout(resolve, BINARY_VERIFY_RETRY_DELAY_MS));
+    if (abortSignal?.aborted) return null;
+    return runOnce();
+  }
+
   async function installFromSingleSource(source, abortSignal) {
     const runTag = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
     const workDir = path.join(effectiveTempDir, `run-${runTag}`);
@@ -1259,7 +1279,7 @@ function createFfmpegInstaller({
       }
 
       emit({ phase: 'testing' });
-      const stagedCheck = checkBinary(extracted.ffmpegPath);
+      const stagedCheck = await verifyInstalledBinary(extracted.ffmpegPath, abortSignal);
       if (!stagedCheck || !stagedCheck.ok) {
         throw createTypedError('提取的 ffmpeg.exe 无法正常执行 ffmpeg -version，已中止安装', 'BINARY_VERIFY_FAILED');
       }
@@ -1273,7 +1293,7 @@ function createFfmpegInstaller({
         atomicReplaceFile(extracted.ffprobePath, finalFfprobePath);
       }
 
-      const finalCheck = checkBinary(finalFfmpegPath);
+      const finalCheck = await verifyInstalledBinary(finalFfmpegPath, abortSignal);
       if (!finalCheck || !finalCheck.ok) {
         throw createTypedError('写入私有目录后的 ffmpeg -version 校验失败', 'BINARY_VERIFY_FAILED');
       }
@@ -1393,6 +1413,7 @@ function createFfmpegInstaller({
 module.exports = {
   OFFICIAL_FFMPEG_SOURCES,
   STALL_TIMEOUT_MS,
+  BINARY_VERIFY_TIMEOUT_MS,
   MAX_EXTRACTED_BINARY_BYTES,
   getOfficialSourcesForPlatform,
   toPublicSourceInfo,

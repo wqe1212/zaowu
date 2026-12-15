@@ -208,7 +208,8 @@ test('端到端安装闭环与首启门禁自动转绿：隔离无系统 FFmpeg 
           allowedHosts: ['127.0.0.1'],
         },
       ],
-      checkBinary: (binPath) => {
+      checkBinary: (binPath, opts) => {
+        assert.ok(opts && Number(opts.timeoutMs) >= 30000, '安装自检必须为官方大型静态包预留至少 30 秒冷启动超时');
         if (fs.existsSync(binPath) && fs.readFileSync(binPath).equals(ffmpegPayload)) {
           return { ok: true, path: binPath, version: 'ffmpeg version 9.1-test-static' };
         }
@@ -465,8 +466,9 @@ test('主源网络故障自动回退官方备源，重定向至不可信域名�
     assert.equal(res2.ok, false);
     assert.equal(res2.errorCode, 'UNTRUSTED_URL');
 
-    // 3) ffmpeg -version 自检失败时绝不写入私有目录
+    // 3) ffmpeg -version 自检失败时先自动重试一次，仍失败则绝不写入私有目录
     const udVerifyFail = path.join(tmp, 'userData-verify-fail');
+    let verifyFailCalls = 0;
     const mgrVerifyFail = installer.createFfmpegInstaller({
       userDataDir: udVerifyFail,
       platform: 'win32',
@@ -483,11 +485,12 @@ test('主源网络故障自动回退官方备源，重定向至不可信域名�
         maxBytes: 1024 * 1024,
         allowedHosts: ['127.0.0.1'],
       }],
-      checkBinary: () => null,
+      checkBinary: () => { verifyFailCalls += 1; return null; },
     });
     const res3 = await mgrVerifyFail.startInstall();
     assert.equal(res3.ok, false);
     assert.equal(res3.errorCode, 'BINARY_VERIFY_FAILED');
+    assert.ok(verifyFailCalls >= 2, `自检失败应自动重试一次后再中止，实际调用 ${verifyFailCalls} 次`);
     assert.equal(fs.existsSync(path.join(udVerifyFail, 'bin', 'ffmpeg.exe')), false);
   } finally {
     await srv.close();
