@@ -18,6 +18,15 @@ const api = {
   pickFfmpeg: () => ipcRenderer.invoke('app:pickFfmpeg'),
   pickFfmpegPath: () => ipcRenderer.invoke('config:pickFfmpegPath'),
   getFfmpegStatus: () => ipcRenderer.invoke('config:getFfmpegStatus'),
+  getFfmpegInstallState: () => ipcRenderer.invoke('config:getFfmpegInstallState'),
+  installFfmpeg: (payload) => ipcRenderer.invoke('config:installFfmpeg', payload || {}),
+  cancelFfmpegInstall: () => ipcRenderer.invoke('config:cancelFfmpegInstall'),
+  redetectFfmpeg: () => ipcRenderer.invoke('config:redetectFfmpeg'),
+  onFfmpegInstallProgress: (callback) => {
+    const handler = (_event, payload) => callback(payload);
+    ipcRenderer.on('ffmpeg:installProgress', handler);
+    return () => ipcRenderer.removeListener('ffmpeg:installProgress', handler);
+  },
   previewTtsVoice: (payload) => ipcRenderer.invoke('tts:preview', payload || {}),
   pickDir: (title) => ipcRenderer.invoke('app:pickDir', title),
   pickOutputDir: () => ipcRenderer.invoke('dialog:pickOutputDir'),

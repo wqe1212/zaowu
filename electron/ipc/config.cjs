@@ -18,6 +18,7 @@ function registerConfigIpc(ctx) {
     modelHub,
     usageLedger,
     ffmpegFinder,
+    ffmpegInstaller,
     outputPaths,
     mediaAllowlist,
     allowMediaRoot,
@@ -262,6 +263,7 @@ function registerConfigIpc(ctx) {
       }
     }
     configStore.saveConfigPatch(getConfigPath(), { ffmpegPath: picked }, cryptoCodec);
+    ffmpegFinder?.clearFfmpegDetectCache?.();
     const ffInfo = getFfmpegInfo();
     return { canceled: false, ok: Boolean(ffInfo?.ok), path: picked, ffmpeg: ffInfo, state: getPublicAppState() };
   }
@@ -278,7 +280,62 @@ function registerConfigIpc(ctx) {
       ...info,
       recommendedDir,
       recommendedPath,
-      guide: `造物安装包不内置 FFmpeg 以控制体积。你可以点击「选择 ffmpeg.exe」指定已有路径，或手动下载后放入应用数据目录：${recommendedPath}（软件会自动探测）。`,
+      installState: ffmpegInstaller?.getStatus?.() || null,
+      guide: `造物安装包不内置 FFmpeg 以控制体积。你可以直接点击「一键下载并校验官方 FFmpeg」安装到应用私有目录：${recommendedPath}，或点击「选择 ffmpeg.exe」手动指定已有路径。`,
+    };
+  });
+
+  ipcMain.handle('config:getFfmpegInstallState', () => {
+    const info = getFfmpegInfo();
+    const base = ffmpegInstaller?.getStatus?.() || {
+      phase: 'idle',
+      supported: false,
+      percent: 0,
+      downloadedBytes: 0,
+      totalBytes: 0,
+      sources: [],
+      installDir: path.join(app.getPath('userData'), 'bin'),
+    };
+    return { ...base, ffmpeg: info };
+  });
+
+  ipcMain.handle('config:installFfmpeg', async (_event, payload = {}) => {
+    if (!ffmpegInstaller || typeof ffmpegInstaller.startInstall !== 'function') {
+      return {
+        ok: false,
+        cancelled: false,
+        error: '当前运行环境未初始化 FFmpeg 安装服务',
+        errorCode: 'INSTALLER_UNAVAILABLE',
+        ffmpeg: getFfmpegInfo(),
+        state: getPublicAppState(),
+      };
+    }
+    const res = await ffmpegInstaller.startInstall(payload && typeof payload === 'object' ? payload : {});
+    if (res?.ok) {
+      ffmpegFinder?.clearFfmpegDetectCache?.();
+    }
+    const ffInfo = getFfmpegInfo();
+    return {
+      ...res,
+      ffmpeg: ffInfo,
+      state: getPublicAppState(),
+    };
+  });
+
+  ipcMain.handle('config:cancelFfmpegInstall', () => {
+    if (!ffmpegInstaller || typeof ffmpegInstaller.cancelInstall !== 'function') {
+      return { ok: true, cancelled: false };
+    }
+    return ffmpegInstaller.cancelInstall();
+  });
+
+  ipcMain.handle('config:redetectFfmpeg', () => {
+    ffmpegFinder?.clearFfmpegDetectCache?.();
+    const ffInfo = getFfmpegInfo();
+    return {
+      ok: Boolean(ffInfo?.ok),
+      ffmpeg: ffInfo,
+      state: getPublicAppState(),
     };
   });
 

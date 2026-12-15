@@ -23,6 +23,11 @@ function isFfmpegDisabled() {
   return /^(1|true|yes|on)$/i.test(String(process.env.ZAOWU_DISABLE_FFMPEG || '').trim());
 }
 
+/** 隔离测试或干净环境模式：忽略系统 PATH、系统安装路径与祖先目录 tools/ffmpeg，仅允许用户显式指定或应用私有目录 */
+function isSystemFfmpegIgnored() {
+  return /^(1|true|yes|on)$/i.test(String(process.env.ZAOWU_FFMPEG_IGNORE_SYSTEM || '').trim());
+}
+
 function buildMissingFfmpegInfo(extra = {}) {
   return {
     ok: false,
@@ -225,8 +230,10 @@ function applyFfmpegToProcessEnv(ffmpegInfo = {}) {
 const detectCache = new Map();
 
 function detectFfmpeg(customPath = '') {
-  const cacheKey = String(customPath || '').trim();
-  const disabledKey = `__disabled__:${cacheKey}`;
+  const customClean = String(customPath || '').trim();
+  const ignoreSystem = isSystemFfmpegIgnored();
+  const cacheKey = ignoreSystem ? `__isolated__:${customClean}` : customClean;
+  const disabledKey = `__disabled__:${customClean}`;
   if (isFfmpegDisabled()) {
     if (!detectCache.has(disabledKey)) detectCache.set(disabledKey, buildMissingFfmpegInfo({ disabledBy: 'ZAOWU_DISABLE_FFMPEG' }));
     return detectCache.get(disabledKey);
@@ -234,43 +241,45 @@ function detectFfmpeg(customPath = '') {
   if (detectCache.has(cacheKey)) return detectCache.get(cacheKey);
 
   const candidates = [];
-  if (cacheKey) {
-    candidates.push(cacheKey);
+  if (customClean) {
+    candidates.push(customClean);
     try {
-      if (fs.existsSync(cacheKey) && fs.statSync(cacheKey).isDirectory()) {
-        candidates.push(path.join(cacheKey, BIN_FFMPEG));
+      if (fs.existsSync(customClean) && fs.statSync(customClean).isDirectory()) {
+        candidates.push(path.join(customClean, BIN_FFMPEG));
       }
     } catch {
       // 忽略失效自定义路径检测异常
     }
   }
-  if (process.env.FFMPEG_PATH) candidates.push(process.env.FFMPEG_PATH);
   if (process.env.ZAOWU_USER_DATA_DIR) {
     candidates.push(path.join(process.env.ZAOWU_USER_DATA_DIR, 'bin', BIN_FFMPEG));
   }
+  if (!ignoreSystem && process.env.FFMPEG_PATH) candidates.push(process.env.FFMPEG_PATH);
   if (process.resourcesPath) {
     candidates.push(path.join(process.resourcesPath, 'bin', BIN_FFMPEG));
   }
 
-  candidates.push(...collectAncestorToolFfmpeg());
+  if (!ignoreSystem) {
+    candidates.push(...collectAncestorToolFfmpeg());
 
-  if (process.platform === 'win32') {
-    const localAppData = process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local');
-    const userProfile = process.env.USERPROFILE || os.homedir();
-    candidates.push(
-      path.join(localAppData, 'Microsoft', 'WinGet', 'Links', 'ffmpeg.exe'),
-      path.join(userProfile, 'scoop', 'shims', 'ffmpeg.exe'),
-      'C:\\Program Files\\ffmpeg\\bin\\ffmpeg.exe',
-      'D:\\tools\\ffmpeg\\bin\\ffmpeg.exe',
-      'C:\\ffmpeg\\bin\\ffmpeg.exe',
-    );
-  } else {
-    candidates.push('/usr/local/bin/ffmpeg', '/opt/homebrew/bin/ffmpeg', '/usr/bin/ffmpeg');
+    if (process.platform === 'win32') {
+      const localAppData = process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local');
+      const userProfile = process.env.USERPROFILE || os.homedir();
+      candidates.push(
+        path.join(localAppData, 'Microsoft', 'WinGet', 'Links', 'ffmpeg.exe'),
+        path.join(userProfile, 'scoop', 'shims', 'ffmpeg.exe'),
+        'C:\\Program Files\\ffmpeg\\bin\\ffmpeg.exe',
+        'D:\\tools\\ffmpeg\\bin\\ffmpeg.exe',
+        'C:\\ffmpeg\\bin\\ffmpeg.exe',
+      );
+    } else {
+      candidates.push('/usr/local/bin/ffmpeg', '/opt/homebrew/bin/ffmpeg', '/usr/bin/ffmpeg');
+    }
+
+    const pathResolved = resolveBinaryInPath(BIN_FFMPEG);
+    if (pathResolved) candidates.push(pathResolved);
+    candidates.push('ffmpeg');
   }
-
-  const pathResolved = resolveBinaryInPath(BIN_FFMPEG);
-  if (pathResolved) candidates.push(pathResolved);
-  candidates.push('ffmpeg');
 
   const uniqueCandidates = Array.from(new Set(candidates.filter(Boolean)));
 
@@ -314,6 +323,7 @@ module.exports = {
   applyFfmpegToProcessEnv,
   buildMissingFfmpegInfo,
   isFfmpegDisabled,
+  isSystemFfmpegIgnored,
   clearFfmpegDetectCache,
   FFMPEG_GUIDANCE,
 };

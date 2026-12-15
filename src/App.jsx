@@ -957,6 +957,7 @@ export default function App() {
         onCancelRun={handleCancelRun}
         onOpenSettings={(pageId = 'model') => setSettingsModal({ open: true, page: pageId, teamTab: 'connect' })}
         onOpenMarket={() => openSopMarket('local')}
+        onStateChange={(nextState) => { if (nextState) setAppState(nextState); }}
         onShowToast={showToast}
         onDone={async () => { setFirstRunOpen(false); await updateUiPrefs({ onboarded: true }); }}
       />

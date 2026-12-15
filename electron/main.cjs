@@ -42,6 +42,7 @@ const { createLanHostManager, discoverLanRooms } = require('./services/collab-ho
 const { createCollabClient } = require('./services/collab-client.cjs');
 const outputPaths = require('./services/output-paths.cjs');
 const { createLocalTranslatorEngine } = require('./services/local-translator-engine.cjs');
+const { createFfmpegInstaller } = require('./services/ffmpeg-installer.cjs');
 const { createBatchManager } = require('./services/batch-runner.cjs');
 const { registerExtIpc } = require('./ipc/ext.cjs');
 const { registerSessionsIpc } = require('./ipc/sessions.cjs');
@@ -98,6 +99,7 @@ protocol.registerSchemesAsPrivileged([
 
 let mainWindow = null;
 let localTranslatorEngine = null;
+let ffmpegInstaller = null;
 
 // 同一份用户数据目录只允许开一个实例：两个实例同时写配置与会话文件会互相覆盖。
 // 这段必须放在上面处理 --user-data-dir 之后，这样指定了不同数据目录的实例（开发调试、自动化验收）仍然可以并行。
@@ -806,6 +808,29 @@ function registerIpc() {
   });
 
 
+  if (!ffmpegInstaller) {
+    ffmpegInstaller = createFfmpegInstaller({
+      userDataDir: app.getPath('userData'),
+      onProgress: (payload) => {
+        try {
+          if (mainWindow && !mainWindow.isDestroyed()) {
+            const enriched = payload?.phase === 'ready'
+              ? { ...payload, ffmpeg: getFfmpegInfo(), state: getPublicAppState() }
+              : payload;
+            mainWindow.webContents.send('ffmpeg:installProgress', enriched);
+          }
+        } catch {}
+      },
+      onInstalled: async ({ ffmpegPath }) => {
+        if (ffmpegPath) {
+          configStore.saveConfigPatch(getConfigPath(), { ffmpegPath }, cryptoCodec);
+        }
+        ffmpegFinder.clearFfmpegDetectCache();
+        getFfmpegInfo();
+      },
+    });
+  }
+
   const ipcCtx = {
     app, BrowserWindow, ipcMain, dialog, shell, session, clipboard, path, fs, gift, schema,
     topoSortNodes, sliceSubgraphFrom,
@@ -814,7 +839,7 @@ function registerIpc() {
     infiniteBoardRepo, infiniteRunner, architectDirector, contextIngest, textCreativeEngine,
     extensionHost, sopMarketplace, sessionStore, projectStore, discoverLanRooms,
     activeRuns, batchManager, outputPaths, mediaAllowlist, ALLOWED_ARTIFACT_SAVE_EXT,
-    lanHost, collabClient, runHistoryStore, agentOrchestrator, commandBus, localTranslatorEngine,
+    lanHost, collabClient, runHistoryStore, agentOrchestrator, commandBus, localTranslatorEngine, ffmpegInstaller,
     getMainWindow: () => mainWindow,
     ensureProjectsBootstrapped,
     getConfigPath, getUserWorkflowsDir, getOutputBaseDir, getDefaultOutputBaseDir,
@@ -1100,6 +1125,7 @@ app.whenReady().then(() => {
 let sessionFlushPending = false;
 app.on('before-quit', (event) => {
   try { localTranslatorEngine?.dispose?.(); } catch {}
+  try { ffmpegInstaller?.dispose?.(); } catch {}
   // 关窗前统一 flush 防抖写盘队列；最多等 1.5 秒，绝不让落盘失败卡住退出
   if (!sessionFlushPending) {
     sessionFlushPending = true;
@@ -1117,6 +1143,7 @@ app.on('window-all-closed', async () => {
   // 退出前先停掉仍在跑的工作流（否则 FFmpeg 和模型请求会在后台继续跑）；收尾最多等 2 秒，任何一步出错都不能挡住退出
   try {
     localTranslatorEngine?.dispose?.();
+    ffmpegInstaller?.dispose?.();
     for (const session of activeRuns.values()) session.cancel();
     batchManager.cancelAll();
     acpClient.closeAllConnections();

@@ -1,6 +1,7 @@
 import React, { useState, useMemo, useEffect, useCallback } from 'react';
 import { SLOT_META, FALLBACK_SLOT_META } from '../../constants.js';
 import { ZwIcon } from '../Icons.jsx';
+import FfmpegSetupCard from '../FfmpegSetupCard.jsx';
 import { renderSwitch } from './settings-shared.jsx';
 import ProviderDetailPanel, { getProviderIconName, cleanIpcError } from './ProviderDetailPanel.jsx';
 import { useI18n } from '../../hooks/useI18n.js';
@@ -573,6 +574,19 @@ export default function ModelHubPage({
       <h3>{t('modelHub.providers')}</h3>
       <div className="sub">{t('modelHub.subtitle')}</div>
 
+      {appState?.ffmpeg?.ok === false && (
+        <div className="u-mb12" data-testid="modelhub-ffmpeg-alert">
+          <h4><ZwIcon name="clapperboard" size={15} />{t('ffmpegSetup.title')}</h4>
+          <div className="u-fs12 u-c3 u-mb6">{t('ffmpegSetup.modelHubDesc')}</div>
+          <FfmpegSetupCard
+            appState={appState}
+            language={language}
+            onStateChange={onStateChange}
+            onShowToast={onShowToast}
+          />
+        </div>
+      )}
+
       {/* 顶部{t('modelHub.defaultSlots')} */}
       <h4><ZwIcon name="layers" size={15} />{t('modelHub.defaultSlots')}</h4>
       <div className="zw-pv-slots">
@@ -725,6 +739,19 @@ export default function ModelHubPage({
       {otherProviders.length > 0 && (
         <div className="zw-pv-list">
           {otherProviders.map((p) => renderProviderRow(p, false))}
+        </div>
+      )}
+
+      {appState?.ffmpeg?.ok !== false && (
+        <div className="u-mt12" data-testid="modelhub-ffmpeg-section">
+          <h4><ZwIcon name="clapperboard" size={15} />{t('ffmpegSetup.title')}</h4>
+          <div className="u-fs12 u-c3 u-mb6">{t('ffmpegSetup.modelHubDesc')}</div>
+          <FfmpegSetupCard
+            appState={appState}
+            language={language}
+            onStateChange={onStateChange}
+            onShowToast={onShowToast}
+          />
         </div>
       )}
 

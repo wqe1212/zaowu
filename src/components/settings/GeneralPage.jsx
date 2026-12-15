@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { TIER_PRESETS } from '../../constants.js';
 import { ZwIcon } from '../Icons.jsx';
+import FfmpegSetupCard from '../FfmpegSetupCard.jsx';
 import { renderSwitch } from './settings-shared.jsx';
 
 export default function GeneralPage({
@@ -10,6 +11,7 @@ export default function GeneralPage({
   t: tProp,
   language = 'zh-CN',
   onApplyTier,
+  onStateChange,
   onSaveUiPrefs,
   onOpenOnboarding,
   onShowToast,
@@ -18,20 +20,11 @@ export default function GeneralPage({
   const t = typeof tProp === 'function' ? tProp : (k) => k;
   const rawLanguage = uiPrefs?.language || 'zh-CN';
   const activeLanguage = (rawLanguage === 'en-US' || language === 'en-US') ? 'en-US' : 'zh-CN';
-  const isWindows = /^win/i.test(String(navigator.platform || '')) || /\.exe$/i.test(String(appState?.ffmpegRecommendedPath || ''));
-  const ffmpegBinaryName = isWindows ? 'ffmpeg.exe' : 'ffmpeg';
   const translateThinkingOn = uiPrefs?.agentPrefs?.translateThinkingToZh !== false;
   const defaultOutPath = appState?.defaultOutputBaseDir
     || (appState?.userDataDir ? `${appState.userDataDir}\\outputs` : '应用数据目录/outputs');
   const [outputDir, setOutputDir] = useState(appState?.outputBaseDir || defaultOutPath);
   const [previousDir, setPreviousDir] = useState(appState?.legacyOutputBaseDirs?.[0] || '');
-  const [ffmpegStatus, setFfmpegStatus] = useState(() => ({
-    ...(appState?.ffmpeg || {}),
-    recommendedPath: appState?.ffmpegRecommendedPath
-      || (appState?.userDataDir
-        ? `${appState.userDataDir}${isWindows ? '\\bin\\ffmpeg.exe' : '/bin/ffmpeg'}`
-        : `应用数据目录/bin/${ffmpegBinaryName}`),
-  }));
   const [storageNote, setStorageNote] = useState('');
   const [packStatus, setPackStatus] = useState({
     status: 'not_downloaded',
@@ -104,14 +97,6 @@ export default function GeneralPage({
     else setOutputDir(defaultOutPath);
   }, [appState?.outputBaseDir, defaultOutPath]);
 
-  useEffect(() => {
-    const getStatus = window.zaowu?.getFfmpegStatus || window.zaowuAPI?.getFfmpegStatus;
-    if (!getStatus) return;
-    Promise.resolve(getStatus()).then((res) => {
-      if (res && typeof res === 'object') setFfmpegStatus(res);
-    }).catch(() => {});
-  }, [appState?.ffmpeg?.ffmpegPath, appState?.ffmpeg?.ok]);
-
   const handlePickOutputDir = async () => {
     const fn = window.zaowu?.pickOutputDir || window.zaowuAPI?.pickOutputDir;
     if (!fn) {
@@ -163,32 +148,6 @@ export default function GeneralPage({
       await fn(previousDir ? { dir: previousDir } : {});
     } catch (err) {
       onShowToast?.(err?.message || '打开原位置失败', 'err');
-    }
-  };
-
-  const handlePickFfmpeg = async () => {
-    const fn = window.zaowu?.pickFfmpegPath || window.zaowuAPI?.pickFfmpegPath || window.zaowuAPI?.pickFfmpeg;
-    if (!fn) {
-      onShowToast?.('当前为浏览器预览环境，请在桌面端选择 FFmpeg 可执行文件', 'info');
-      return;
-    }
-    try {
-      const res = await fn();
-      if (!res || res.canceled) return;
-      if (res.ok === false) {
-        onShowToast?.(res.error || '所选文件不是有效的 FFmpeg 可执行文件', 'err');
-        return;
-      }
-      if (res.ffmpeg) {
-        setFfmpegStatus((prev) => ({ ...prev, ...res.ffmpeg }));
-      } else {
-        const getStatus = window.zaowu?.getFfmpegStatus || window.zaowuAPI?.getFfmpegStatus;
-        const fresh = await getStatus?.().catch(() => null);
-        if (fresh) setFfmpegStatus(fresh);
-      }
-      onShowToast?.('已绑定本机 FFmpeg 可执行文件', 'ok');
-    } catch (err) {
-      onShowToast?.(err?.message || '选择 FFmpeg 失败', 'err');
     }
   };
 
@@ -385,44 +344,12 @@ export default function GeneralPage({
       </div>
 
       <h4><ZwIcon name="clapperboard" size={15} />{t('settings.general.ffmpegTitle')}</h4>
-      <div className="zw-box">
-        <div className="u-flex u-ac u-jb u-g8 u-wrap">
-          <div className="u-flex u-ac u-g8 u-wrap">
-            <span className={`zw-badge ${ffmpegStatus?.ok ? 'ok' : 'warn'}`}>
-              {ffmpegStatus?.ok ? t('settings.general.ffmpegOk') : t('settings.general.ffmpegMissing')}
-            </span>
-            {ffmpegStatus?.ffmpegPath && (
-              <span className="zw-code u-breakall">{ffmpegStatus.ffmpegPath}</span>
-            )}
-          </div>
-          <button type="button" className="zw-btn sm pri" onClick={handlePickFfmpeg}>
-            <ZwIcon name="file-up" size={13} />
-            <span>{t('settings.general.pickFfmpeg')}</span>
-          </button>
-        </div>
-        <div className="zw-note u-mt8 u-breakall">
-          {isEn ? 'Recommended path: ' : '应用数据目录推荐存放路径：'}
-          <span className="zw-code">{ffmpegStatus?.recommendedPath || '应用数据目录\\bin\\ffmpeg.exe'}</span>
-        </div>
-        <details className="u-mt8 u-fs12 u-c2">
-          <summary className="u-ptr u-fw5">{isEn ? 'Show FFmpeg setup guide' : '展开 FFmpeg 手动安装指引'}</summary>
-          <div className="u-mt6 u-p10 u-r8 u-bg u-bd u-lh16">
-            {isEn ? (
-              <>
-                <div>1. To keep the installer lightweight, ZaoWu does not bundle third-party binaries.</div>
-                <div>2. Download static release essentials from FFmpeg official releases and extract the <span className="zw-code">ffmpeg</span> executable.</div>
-                <div>3. Place it in the recommended folder above or click &quot;{t('settings.general.pickFfmpeg')}&quot; to bind it.</div>
-              </>
-            ) : (
-              <>
-                <div>1. 为保持安装包精简，造物不内置也不自动下载第三方二进制程序。</div>
-                <div>2. 请自行前往 FFmpeg 官方发布页下载静态构建压缩包，解压获取 <span className="zw-code">ffmpeg</span> 可执行文件。</div>
-                <div>3. 将其放入上方推荐路径（软件启动会自动探测），或直接点击「{t('settings.general.pickFfmpeg')}」手动绑定。</div>
-              </>
-            )}
-          </div>
-        </details>
-      </div>
+      <FfmpegSetupCard
+        appState={appState}
+        language={activeLanguage}
+        onStateChange={onStateChange}
+        onShowToast={onShowToast}
+      />
 
       <div className="zw-srow u-mt12">
         <div className="l">

@@ -190,6 +190,7 @@ export default function SettingsModal({
                   t={t}
                   language={language}
                   onApplyTier={onApplyTier}
+                  onStateChange={onStateChange}
                   onSaveUiPrefs={onSaveUiPrefs}
                   onOpenOnboarding={onOpenOnboarding}
                   onShowToast={onShowToast}

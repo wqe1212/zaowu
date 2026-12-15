@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ZwIcon } from './Icons.jsx';
+import FfmpegSetupCard from './FfmpegSetupCard.jsx';
 import {
   ONBOARDING_STEPS,
   DEFAULT_TEMPLATE_FILE,
@@ -71,6 +72,7 @@ export default function FirstRunWizard({
   onCancelRun,
   onOpenSettings,
   onOpenMarket,
+  onStateChange,
   onShowToast,
   onDone,
 }) {
@@ -378,6 +380,34 @@ export default function FirstRunWizard({
                   </div>
                 </div>
 
+                <div style={ROW_STYLE} data-testid="onboarding-ffmpeg-row">
+                  <ZwIcon name="film" size={16} />
+                  <div className="u-f1 u-grid u-g8">
+                    <div>
+                      <b>{t('onboarding.ffmpegRowTitle')}</b>
+                      <div className="u-fs12 u-c3">
+                        {appState?.ffmpeg?.ok
+                          ? t('onboarding.ffmpegRowReady')
+                          : t('onboarding.ffmpegRowMissing')}
+                      </div>
+                    </div>
+                    {appState?.ffmpeg?.ok === false && (
+                      <FfmpegSetupCard
+                        appState={appState}
+                        language={language}
+                        compact
+                        onStateChange={onStateChange}
+                        onShowToast={onShowToast}
+                      />
+                    )}
+                  </div>
+                  <span className={`zw-badge ${appState?.ffmpeg?.ok ? 'ok' : (appState?.ffmpeg?.ok === false ? 'warn' : '')}`}>
+                    {appState?.ffmpeg?.ok
+                      ? t('onboarding.gateOk')
+                      : (appState?.ffmpeg?.ok === false ? t('onboarding.gateMissing') : t('onboarding.gateDetecting'))}
+                  </span>
+                </div>
+
                 <div className="u-fs12 u-c3">
                   {isEn ? t('onboarding.routeHint') : (route?.headline || t('onboarding.pathHint'))}
                   {!isEn && needsSetup ? t('onboarding.pathPick') : ''}
@@ -541,8 +571,17 @@ export default function FirstRunWizard({
                             {t('onboarding.gateBlockedHint', { list: gateLabels.join('、') })}
                           </div>
                           {readiness.blockingMissing.includes('ffmpeg') && (
-                            <div className="u-fs12 u-c3 u-lh145">
-                              {t('onboarding.ffmpegQuickFix')}
+                            <div className="u-grid u-g6 u-mt4">
+                              <div className="u-fs12 u-c3 u-lh145">
+                                {t('onboarding.ffmpegQuickFix')}
+                              </div>
+                              <FfmpegSetupCard
+                                appState={appState}
+                                language={language}
+                                compact
+                                onStateChange={onStateChange}
+                                onShowToast={onShowToast}
+                              />
                             </div>
                           )}
                         </div>
