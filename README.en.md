@@ -23,7 +23,7 @@ Open-source desktop studio for Windows, macOS, and Linux. Planning, scripting, s
 **Three steps**
 
 1. Download the Windows portable build and double-click it. On first launch, choose *More info → Run anyway*.
-2. Add a model key, or start local Ollama; point the app at FFmpeg.
+2. Add a model key, or start local Ollama; if FFmpeg is missing, use the one-click official static FFmpeg download and verification in the first-run wizard or Settings → Model Hub (no system PATH or registry changes), or keep your own path or existing install.
 3. Click "Run my first cut" and wait 2–3 minutes for a 1080p MP4 with audio.
 
 No key yet? The zero-key mode generates a document-only demo pack. It contains no video and does not pretend to be a finished cut.
@@ -42,7 +42,7 @@ The cut above runs [emotion-short-30s.sop.json](./workflows/emotion-short-30s.so
 
 ![ZaoWu 3-step onboarding: probe, load a template, generate the demo pack](./docs/assets/en-01-onboarding.png)
 
-The first-run wizard only probes `127.0.0.1:11434` and locally saved keys, with a hard 3-second timeout. It never reads key contents, never writes them to disk, and makes no outbound request. When FFmpeg or a text model is missing, the pre-run gate blocks real composition up front and points to the document-only demo pack (`Demo Data`, no video).
+The first-run wizard only probes `127.0.0.1:11434` and locally saved keys, with a hard 3-second timeout. It never reads key contents, never writes them to disk, and makes no outbound request. When FFmpeg or a text model is missing, the pre-run gate blocks real composition up front and points to the document-only demo pack (`Demo Data`, no video). When FFmpeg is missing, the wizard and Settings → Model Hub also offer a one-click download of an official static FFmpeg build (trusted source shown, live progress, cancel, official SHA-256 check, ZIP path-traversal guard, only `ffmpeg.exe` and `ffprobe.exe` extracted into the app's private folder, no system PATH or registry changes), then auto-fill the path and turn the gate green without a restart; manual path selection and existing local installs still work.
 
 ---
 
@@ -104,7 +104,7 @@ Every release ships `SHA256SUMS.txt`; verify downloads before running them.
 ## 6. Getting started (pick your path)
 
 - **A. Just inspect the structure (zero key)**: Open ZaoWu → run the 3-step wizard → click *Generate demo pack* for a document-only `Demo Data` delivery zip (no video).
-- **B. Render a real narrated cut**: Configure any text model (local Ollama or an API key) + local FFmpeg (on Windows: `winget install --id Gyan.FFmpeg -e`, or pick `ffmpeg.exe` in Settings → Model Hub) → click *Run my first cut*.
+- **B. Render a real narrated cut**: Configure any text model (local Ollama or an API key); if FFmpeg is missing, use *Download and verify official static FFmpeg* in the first-run wizard or Settings → Model Hub (installs into the app's private folder and turns the gate green without a restart; manual `ffmpeg.exe` path, system PATH and existing local installs remain supported, with no system PATH or registry changes) → click *Run my first cut*.
 - **C. Customize workflows or run from source**: Edit any file in `workflows/*.sop.json` or run locally:
 
 ```bash
@@ -112,7 +112,7 @@ git clone https://github.com/wqe1212/zaowu.git
 cd zaowu
 
 npm install
-npm test        # 438 automated tests (437 passing / 0 failing / 1 skipped), incl. security, billing & design gates
+npm test        # 447 automated tests (446 passing / 0 failing / 1 skipped), incl. security, billing & design gates
 npm run dev     # Launch Vite renderer + Electron desktop window
 ```
 
@@ -185,7 +185,7 @@ flowchart TB
 
 - **Local-First Security & Zero Telemetry**: API keys encrypted via Electron `safeStorage` (plaintext refused when OS encryption is unavailable), read-only command allowlist, workspace write sandbox, `Idempotency-Key` billing safety, and zero hidden tracking or telemetry.
 - **Bilingual UI & Offline Thought Translation**: Simplified Chinese / English switching plus local Mozilla Bergamot WASM reasoning translation.
-- **Repository Layout**: `docs/`, `electron/`, `shared/`, `src/`, `workflows/` (9 open templates), `zaowu-server/`, `test/` (438 automated tests), and [Brand Positioning & Product Philosophy](./docs/BRAND-PHILOSOPHY.md).
+- **Repository Layout**: `docs/`, `electron/`, `shared/`, `src/`, `workflows/` (9 open templates), `zaowu-server/`, `test/` (447 automated tests), and [Brand Positioning & Product Philosophy](./docs/BRAND-PHILOSOPHY.md).
 
 ---
 
