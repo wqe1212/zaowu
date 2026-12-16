@@ -11,6 +11,8 @@ function registerSandboxIpc(ctx) {
     ['sandbox:reject', (payload) => sandboxService.reject(payload)],
     ['sandbox:approve', (payload) => sandboxService.approve(payload)],
     ['sandbox:compose', (payload) => sandboxService.compose(payload)],
+    ['sandbox:quickCompose', (payload) => sandboxService.quickCompose(payload)],
+    ['sandbox:redoShot', (payload) => sandboxService.redoShot(payload)],
     ['sandbox:export', (payload) => sandboxService.exportPack(payload)],
   ];
   for (const [channel, handler] of channels) {

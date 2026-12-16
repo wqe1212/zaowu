@@ -18,8 +18,7 @@ import ExpertCanvasPanel from './components/ExpertCanvasPanel.jsx';
 import InfiniteCanvasView from './components/InfiniteCanvasView.jsx';
 import SopNode from './components/SopNode.jsx';
 import OnboardingModal from './components/OnboardingModal.jsx';
-import FirstRunWizard from './components/FirstRunWizard.jsx';
-import OfflineSandboxModal from './components/OfflineSandboxModal.jsx';
+import OnboardingStudio from './components/OnboardingStudio.jsx';
 import SopMarketplaceModal from './components/SopMarketplaceModal.jsx';
 import SettingsModal from './components/SettingsModal.jsx';
 import CommandPalette from './components/CommandPalette.jsx';
@@ -58,7 +57,7 @@ export default function App() {
   const [cmdOpen, setCmdOpen] = useState(false);
   const [onboardingOpen, setOnboardingOpen] = useState(false);
   const [firstRunOpen, setFirstRunOpen] = useState(false);
-  const [sandboxSession, setSandboxSession] = useState({ open: false, runId: '' });
+  const [studioEntry, setStudioEntry] = useState({ mode: 'gallery', sceneId: '' });
   const [showcaseOpen, setShowcaseOpen] = useState(false);
   const [confirmDialog, setConfirmDialog] = useState({ open: false });
   const confirmResolverRef = useRef(null);
@@ -110,9 +109,14 @@ export default function App() {
     setRunStateForSession(activeSessionRef.current?.id || 'chat_default', updater);
   }, [setRunStateForSession]);
 
-  // SH28: 打开 SOP 市场弹窗时校验合法 tab，防止非法值（如旧 'comm'）落入空页签
+  // 一屏式场景引导与主画布：从工作台入口打开时直接进入电商场景导演台；技能卡入口也走同一内联 Studio。
   const openOfflineSandbox = useCallback(() => {
-    setSandboxSession((prev) => ({ open: true, runId: prev.runId || '' }));
+    setStudioEntry({ mode: 'studio', sceneId: 'ecommerce' });
+    setFirstRunOpen(true);
+  }, []);
+  const openOnboardingStudio = useCallback(() => {
+    setStudioEntry({ mode: 'gallery', sceneId: '' });
+    setFirstRunOpen(true);
   }, []);
 
   const openSopMarket = useCallback((rawTab = 'market') => {
@@ -320,7 +324,10 @@ export default function App() {
 
     if (!onboardingCheckedRef.current && st?.uiPrefs) {
       onboardingCheckedRef.current = true;
-      if (!st.uiPrefs.onboarded) setFirstRunOpen(true);
+      if (!st.uiPrefs.onboarded) {
+        setStudioEntry({ mode: 'gallery', sceneId: '' });
+        setFirstRunOpen(true);
+      }
       if (typeof st.uiPrefs.ideLayout?.sidebarOpen === 'boolean') setSidebarOpen(st.uiPrefs.ideLayout.sidebarOpen);
     }
 
@@ -658,7 +665,7 @@ export default function App() {
   }
 
   return (
-    <div className={`zw-app${sidebarOpen ? ' sb-open' : ''}`}>
+    <div className={`zw-app${sidebarOpen ? ' sb-open' : ''}${firstRunOpen ? ' is-studio' : ''}`}>
       <Sidebar
         open={sidebarOpen}
         onToggleOpen={() => setSidebarOpen((v) => !v)}
@@ -848,7 +855,7 @@ export default function App() {
             onCancelRun={handleCancelRun} onRerunFailedNode={handleRerunFailedNode}
             onCopyMarkdown={handleCopyMarkdown} onExportMarkdown={handleExportMarkdown}
             onOpenSettings={(pageId = 'model') => setSettingsModal({ open: true, page: pageId, teamTab: 'connect' })}
-            onOpenFirstRun={() => setFirstRunOpen(true)}
+            onOpenFirstRun={openOnboardingStudio}
             onOpenSandbox={openOfflineSandbox}
             onOpenCanvasSide={(side) => ((side === 'R' || side === 'infinite') ? toggleRightCanvas(true) : toggleLeftCanvas(true))}
             onInspectWorkflowNode={(nodeId) => { toggleLeftCanvas(true); setSelectedNodeId(nodeId); setOpenInspectorSignal((n) => n + 1); }}
@@ -948,39 +955,24 @@ export default function App() {
         onClose={() => setFormOpen(false)}
       />
 
-      <FirstRunWizard
-        open={firstRunOpen}
-        settingsOpen={settingsModal.open}
-        appState={appState}
-        language={language}
-        slots={slots}
-        workflowItems={workflowItems}
-        activeSop={activeSop}
-        activePath={activePath}
-        runState={runState}
-        onLoadTemplate={handleSelectSopForSession}
-        onStartRun={(opts = {}) => handleStartRun('', null, null, { localTtsOnly: Boolean(opts?.localTtsOnly) })}
-        onResumeReview={handleResumeReview}
-        onCancelRun={handleCancelRun}
-        onOpenSettings={(pageId = 'model') => setSettingsModal({ open: true, page: pageId, teamTab: 'connect' })}
-        onOpenMarket={() => openSopMarket('local')}
-        onStateChange={(nextState) => { if (nextState) setAppState(nextState); }}
-        onShowToast={showToast}
-        onOpenSandbox={() => { setFirstRunOpen(false); openOfflineSandbox(); }}
-        onDone={async () => { setFirstRunOpen(false); await updateUiPrefs({ onboarded: true }); }}
-      />
-
-      <OfflineSandboxModal
-        open={sandboxSession.open}
-        language={language}
-        appState={appState}
-        runId={sandboxSession.runId}
-        onRunIdChange={(runId) => setSandboxSession((prev) => (prev.runId === runId ? prev : { ...prev, runId }))}
-        onClose={() => setSandboxSession((prev) => ({ ...prev, open: false }))}
-        onOpenSettings={(pageId = 'model') => setSettingsModal({ open: true, page: pageId, teamTab: 'connect' })}
-        onStateChange={(nextState) => { if (nextState) setAppState(nextState); }}
-        onShowToast={showToast}
-      />
+      {firstRunOpen && (
+        <OnboardingStudio
+          open={firstRunOpen}
+          language={language}
+          appState={appState}
+          initialView={studioEntry.mode}
+          initialSceneId={studioEntry.sceneId}
+          onOpenSettings={(pageId = 'model') => setSettingsModal({ open: true, page: pageId, teamTab: 'connect' })}
+          onOpenInfiniteCanvas={() => {
+            setFirstRunOpen(false);
+            setActiveCanvasTarget('infinite');
+            toggleRightCanvas(true);
+          }}
+          onAppStateChange={(nextState) => { if (nextState) setAppState(nextState); }}
+          onShowToast={showToast}
+          onDone={async () => { setFirstRunOpen(false); await updateUiPrefs({ onboarded: true }); }}
+        />
+      )}
 
       <SopMarketplaceModal
         open={sopMarketModal.open} initialTab={sopMarketModal.tab} workflowItems={workflowItems}

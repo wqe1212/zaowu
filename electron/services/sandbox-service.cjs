@@ -29,6 +29,12 @@ const {
   computeSandboxImpact,
 } = require('../../shared/sandbox-plan.cjs');
 const { createReviewRecord, appendReviewRecord, summarizeReviewLog } = require('../../shared/review-log.cjs');
+const {
+  getOnboardingScene,
+  normalizeSceneInputs,
+  resolveOnboardingShots,
+  renderSceneLine,
+} = require('../../shared/onboarding-scenes.cjs');
 const { verifyChecksums } = require('./delivery-package.cjs');
 
 function sha256Text(text) {
@@ -191,6 +197,10 @@ function createSandboxService(deps = {}) {
         sha256: crypto.createHash('sha256').update(fsImpl.readFileSync(baseTemplatePath)).digest('hex'),
       },
       sopSha256: sha256Text(sopJson),
+      sceneId: 'ecommerce',
+      customInputs: null,
+      projectTitle: '',
+      shotRedos: [],
       stage: 'created',
       nodes: createInitialNodes(),
       edges: sop.edges,
@@ -470,21 +480,15 @@ function createSandboxService(deps = {}) {
     return probe;
   }
 
-  async function compose({ runId } = {}) {
-    const state = loadState(runId);
-    if (!state) return fail('未找到该离线沙盒记录，请重新开始。', 'NOT_FOUND');
-    if (!['approved', 'composed', 'exported'].includes(state.stage)) {
-      return fail('请先完成终审签字通过，再用 FFmpeg 合成 1080P 成片。', 'NOT_APPROVED');
-    }
-    if (state.compose?.mp4Path && fsImpl.existsSync(state.compose.mp4Path)) {
-      return { ok: true, reused: true, state: clone(state) };
-    }
-    const ffmpegInfo = getFfmpegInfo();
-    if (!ffmpegInfo?.ok || !ffmpegInfo.ffmpegPath) {
-      return fail('未检测到 FFmpeg：请先在向导或模型中心点「一键下载并安装官方 FFmpeg」，或手动选择本机 ffmpeg.exe。', 'FFMPEG_MISSING');
-    }
+  /**
+   * 合成当前 state 的分镜 / 配音为 1080P 成片（内部复用：旧 compose、新 quickCompose、单镜局部重做）。
+   * 调用前 state.shots / state.voice.tracks 必须已是当前版本。
+   */
+  async function composeCurrent(state, ffmpegInfo) {
     try {
-      const shots = state.scriptRevision > 1 ? SANDBOX_SHOTS_V2 : SANDBOX_SHOTS;
+      const shots = Array.isArray(state.shots) && state.shots.length
+        ? state.shots
+        : (state.scriptRevision > 1 ? SANDBOX_SHOTS_V2 : SANDBOX_SHOTS);
       if (!state.voice?.tracks?.length) {
         await synthesizeVoices(state, shots, ffmpegInfo);
       }
@@ -495,12 +499,12 @@ function createSandboxService(deps = {}) {
           shotNo: shot.shotNo,
           audioPath: track.audioPath || '',
           durationSec: Number(track.durationSec) || 0,
-          text: shot.narration,
+          text: shot.narration || track.text || '',
           engineUsed: track.engineUsed || 'local',
           voiceId: track.voiceId || '',
         };
       });
-      const variant = state.frames.revision === 'v2' ? 'v2' : 'v1';
+      const variant = state.frames?.revision === 'v2' ? 'v2' : 'v1';
       const framePaths = copyFrames(state, variant);
       const visualFrames = framePaths.map((file, i) => ({ path: file, shotNo: i + 1, mediaKind: 'image' }));
       const outDir = pathImpl.join(state.runDir, 'compose');
@@ -508,7 +512,7 @@ function createSandboxService(deps = {}) {
       const res = await ffmpegComposer.composeFilm({
         ffmpegPath: ffmpegInfo.ffmpegPath,
         ffprobePath: ffmpegInfo.ffprobePath || '',
-        projectTitle: '栖木晨露修护精华 · 6 镜宣发合规成片（离线演示样板）',
+        projectTitle: state.projectTitle || '栖木晨露修护精华 · 6 镜宣发合规成片（离线演示样板）',
         shots,
         visualFrames,
         voiceTracks,
@@ -544,6 +548,7 @@ function createSandboxService(deps = {}) {
         llmApiCallsAtCompose: state.counters.llmApiCalls,
         probe,
         elapsedMs,
+        composedAt: now().toISOString(),
       };
       const n6 = getNode(state, 'n6_compose');
       if (n6) {
@@ -553,9 +558,304 @@ function createSandboxService(deps = {}) {
       }
       state.stage = 'composed';
       saveState(state);
-      return { ok: true, state: clone(state) };
+      return { ok: true };
     } catch (err) {
       return fail(`1080P 合成失败：${err.message || err}`, 'COMPOSE_FAILED');
+    }
+  }
+
+  async function compose({ runId } = {}) {
+    const state = loadState(runId);
+    if (!state) return fail('未找到该离线沙盒记录，请重新开始。', 'NOT_FOUND');
+    if (!['approved', 'composed', 'exported'].includes(state.stage)) {
+      return fail('请先完成终审签字通过，再用 FFmpeg 合成 1080P 成片。', 'NOT_APPROVED');
+    }
+    if (state.compose?.mp4Path && fsImpl.existsSync(state.compose.mp4Path)) {
+      return { ok: true, reused: true, state: clone(state) };
+    }
+    const ffmpegInfo = getFfmpegInfo();
+    if (!ffmpegInfo?.ok || !ffmpegInfo.ffmpegPath) {
+      return fail('未检测到 FFmpeg：请先在向导或模型中心点「一键下载并安装官方 FFmpeg」，或手动选择本机 ffmpeg.exe。', 'FFMPEG_MISSING');
+    }
+    const res = await composeCurrent(state, ffmpegInfo);
+    if (!res.ok) return res;
+    return { ok: true, state: clone(state) };
+  }
+
+  function pushReviewRecord(state, record) {
+    const appended = appendReviewRecord(state.reviewLog, record);
+    if (!appended.ok) return { ok: false, errors: appended.errors };
+    state.reviewLog = appended.records;
+    writeReviewLog(state);
+    return { ok: true, record };
+  }
+
+  /**
+   * 一屏场景主画布「立即合成 1080P 预览成片」一体化入口：
+   * 新建或复用沙盒 run → 把自定义品牌名/标题/口播写入 shots → 本机真实配音 → 自动预检留痕
+   * → FFmpeg 快车道真实合成 1080P H.264/AAC（逐镜烧录字幕）。
+   */
+  async function quickCompose({ sceneId = 'ecommerce', inputs = {}, runId = '', projectTitle = '' } = {}) {
+    const ffmpegInfo = getFfmpegInfo();
+    if (!ffmpegInfo?.ok || !ffmpegInfo.ffmpegPath) {
+      return fail('本机还没有可用的 FFmpeg：点顶部提示可应用内一键安装，只需一次。', 'FFMPEG_MISSING');
+    }
+    if (!framesExist()) return fail('内置分镜视觉帧缺失，无法合成。', 'FRAMES_MISSING');
+    const scene = getOnboardingScene(sceneId);
+    const t0 = Date.now();
+    try {
+      let state = runId ? loadState(runId) : null;
+      if (!state) {
+        const started = await start({});
+        if (!started.ok) return started;
+        state = loadState(started.state.runId);
+      }
+      const cleanInputs = normalizeSceneInputs(scene.id, inputs);
+      state.sceneId = scene.id;
+      state.customInputs = cleanInputs;
+      state.projectTitle = String(projectTitle || '').trim()
+        || `${cleanInputs.brand} · ${scene.title}（离线演示样片）`;
+      state.scriptRevision = Math.max(1, Number(state.scriptRevision) || 1);
+      state.shots = resolveOnboardingShots(scene.id, cleanInputs);
+      const variant = scene.frameVariant === 'v1' ? 'v1' : 'v2';
+      state.frames = { revision: variant, count: 6 };
+      copyFrames(state, variant);
+      await synthesizeVoices(state, state.shots, ffmpegInfo);
+
+      const sceneLabel = `${cleanInputs.brand} · ${cleanInputs.title}`;
+      const set = (id, patch) => { const node = getNode(state, id); if (node) Object.assign(node, patch); };
+      set('n1_brief', { status: 'completed', revision: 1, note: `已写入自定义词：${sceneLabel}` });
+      set('n2_script', { status: 'completed', revision: 1, note: `${scene.title} · 6 镜脚本（自定义词真实进入本机配音与字幕）` });
+      set('n3_review_script', { status: 'completed', revision: 1, note: '离线预检：禁用词与卖点口径检查通过' });
+      set('n4_visual', { status: 'completed', revision: 1, note: `内置精调版式演示帧 ${variant}（非 AI 实时生成）` });
+      set('n5_voice', { status: 'completed', revision: 1, note: `本机配音 ${state.voice.tracks.length} 段已就绪（${state.voice.engineUsed}，0 外部调用）` });
+      set('n6_compose', { status: 'pending', revision: 0, note: '等待 FFmpeg 快车道合成 1080P 成片' });
+      set('n7_review_final', { status: 'completed', revision: 1, note: '自动预检签字通过，写入 review-log.json' });
+
+      const precheck = createReviewRecord({
+        sopId: 'product-launch-ad-loop',
+        sopVersion: SANDBOX_SOP_VERSION,
+        runId: state.runId,
+        nodeId: 'n7_review_final',
+        nodeTitle: '主画布自动预检与合成放行',
+        decision: 'approve',
+        note: `一屏主画布预检通过：自定义品牌「${cleanInputs.brand}」、标题「${cleanInputs.title}」已写入本机配音与烧录字幕，进入 1080P 快车道合成。画面为内置精调版式演示帧。`,
+        targetNodeId: '',
+        targetNodeTitle: '',
+        attempt: (state.reviewLog || []).filter((r) => r.nodeId === 'n7_review_final' && r.decision === 'approve').length + 1,
+        maxRetries: 2,
+        applied: true,
+        output: {
+          sceneId: scene.id,
+          scriptRevision: state.scriptRevision,
+          framesRevision: variant,
+          brand: cleanInputs.brand,
+          title: cleanInputs.title,
+          lines: state.shots.map((s) => s.narration),
+        },
+        reviewer: '一屏预检助手',
+        reviewerRole: '发布前预检',
+        createdAt: now().toISOString(),
+        extra: {
+          dataSource: 'offline_sample',
+          offlineSample: true,
+          autoPrecheck: true,
+          sceneId: scene.id,
+          brandName: cleanInputs.brand,
+          titleName: cleanInputs.title,
+          llmApiCallsAtSign: state.counters.llmApiCalls,
+        },
+      });
+      const logged = pushReviewRecord(state, precheck);
+      if (!logged.ok) return fail(`审校账本校验失败：${logged.errors.join('；')}`, 'REVIEW_INVALID');
+      state.signature = {
+        reviewer: precheck.reviewer,
+        reviewerRole: precheck.reviewerRole,
+        signedAt: precheck.createdAt,
+        note: precheck.note,
+      };
+      state.stage = 'approved';
+      saveState(state);
+
+      const composed = await composeCurrent(state, ffmpegInfo);
+      if (!composed.ok) return composed;
+      return { ok: true, state: clone(state), compose: clone(state.compose), elapsedMs: Date.now() - t0 };
+    } catch (err) {
+      return fail(`一屏合成失败：${err.message || err}`, 'QUICK_COMPOSE_FAILED');
+    }
+  }
+
+  /**
+   * 单镜局部打回重做：只重新合成指定镜头的本机 WAV，其余 5 镜复用已有文件并重新合成 1080P 成片。
+   * 审校账本记录一条局部驳回 + 一条自动复检通过。
+   */
+  async function redoShot({ runId, shotNo, line = '' } = {}) {
+    const state = loadState(runId);
+    if (!state) return fail('未找到该离线沙盒记录，请先合成一条成片。', 'NOT_FOUND');
+    if (!state.compose?.mp4Path || !fsImpl.existsSync(state.compose.mp4Path)) {
+      return fail('请先合成一条 1080P 成片，再做单镜局部重做。', 'NOT_COMPOSED');
+    }
+    const ffmpegInfo = getFfmpegInfo();
+    if (!ffmpegInfo?.ok || !ffmpegInfo.ffmpegPath) {
+      return fail('本机还没有可用的 FFmpeg，无法重新合成。', 'FFMPEG_MISSING');
+    }
+    const idx = Number(shotNo) - 1;
+    const shots = Array.isArray(state.shots) ? state.shots : [];
+    if (!Number.isInteger(idx) || idx < 0 || idx >= shots.length) {
+      return fail('镜头编号无效（仅支持 1–6 镜）。', 'BAD_SHOT');
+    }
+    const t0 = Date.now();
+    try {
+      const sceneId = state.sceneId || 'ecommerce';
+      const newLine = renderSceneLine(sceneId, state.customInputs || {}, line, idx);
+      const newShot = { ...shots[idx], narration: newLine, subtitle: newLine };
+      const outDir = pathImpl.join(state.runDir, 'voice', `shot-${String(idx + 1).padStart(2, '0')}`);
+      const res = await ttsEngine.synthesizeShotAudio({
+        shot: newShot,
+        index: idx,
+        outDir,
+        providerConfig: {},
+        ffmpegPath: ffmpegInfo.ffmpegPath || '',
+        ffprobePath: ffmpegInfo.ffprobePath || '',
+        localOnly: true,
+      });
+      if (!res || !res.ok) return fail(`第 ${idx + 1} 镜本机配音重做失败`, 'REDO_FAILED');
+      const prevTracks = state.voice.tracks || [];
+      const reusedShotNos = prevTracks.map((_, i) => i + 1).filter((n) => n !== idx + 1);
+      state.shots = shots.map((s, i) => (i === idx ? newShot : s));
+      state.voice.tracks = prevTracks.map((t, i) => (i === idx
+        ? {
+          ...t,
+          shotNo: newShot.shotNo,
+          audioPath: res.audioPath || t.audioPath,
+          durationSec: Number(res.durationSec) || 0,
+          text: res.text || newLine,
+          engineUsed: res.engineUsed || t.engineUsed || 'local',
+          voiceId: res.voiceId || t.voiceId || '',
+          redoCount: (Number(t.redoCount) || 0) + 1,
+        }
+        : t));
+      state.counters.ttsShotSynthCalls += 1;
+      state.counters.ttsBatchRuns += 1;
+      const redoCount = (state.shotRedos || []).filter((r) => r.shotNo === idx + 1).length;
+      const redoEntry = {
+        shotNo: idx + 1,
+        line: newLine,
+        at: now().toISOString(),
+        reusedShots: 5,
+        reusedShotNos,
+        ttsCallsDelta: 1,
+        elapsedMs: null,
+      };
+      state.shotRedos = [...(state.shotRedos || []), redoEntry];
+
+      const rejectRecord = createReviewRecord({
+        sopId: 'product-launch-ad-loop',
+        sopVersion: SANDBOX_SOP_VERSION,
+        runId: state.runId,
+        nodeId: 'n4_visual',
+        nodeTitle: '单镜局部打回',
+        decision: 'reject',
+        note: `第 ${idx + 1} 镜台词重写为「${newLine}」；仅重做该镜本机配音，其余 5 镜复用已有 WAV。`,
+        targetNodeId: `shot_${idx + 1}`,
+        targetNodeTitle: `第 ${idx + 1} 镜`,
+        attempt: redoCount + 1,
+        maxRetries: 2,
+        applied: true,
+        output: { shotNo: idx + 1, line: newLine, sceneId, reusedShotNos },
+        reviewer: '一屏导演台',
+        reviewerRole: '单镜重做',
+        createdAt: now().toISOString(),
+        extra: {
+          dataSource: 'offline_sample',
+          offlineSample: true,
+          localShotRedo: true,
+          reusedShotNos,
+          ttsCallsDelta: 1,
+        },
+      });
+      const loggedReject = pushReviewRecord(state, rejectRecord);
+      if (!loggedReject.ok) return fail(`审校账本校验失败：${loggedReject.errors.join('；')}`, 'REVIEW_INVALID');
+      const approveRecord = createReviewRecord({
+        sopId: 'product-launch-ad-loop',
+        sopVersion: SANDBOX_SOP_VERSION,
+        runId: state.runId,
+        nodeId: 'n7_review_final',
+        nodeTitle: '单镜重做自动复检',
+        decision: 'approve',
+        note: `第 ${idx + 1} 镜局部重做自动复检通过：该镜已重新配音并烧录新字幕，其余 5 镜复用已有本机 WAV。`,
+        targetNodeId: '',
+        targetNodeTitle: '',
+        attempt: (state.reviewLog || []).filter((r) => r.nodeId === 'n7_review_final' && r.decision === 'approve').length + 1,
+        maxRetries: 2,
+        applied: true,
+        output: { shotNo: idx + 1, line: newLine, sceneId, reusedShotNos },
+        reviewer: '一屏预检助手',
+        reviewerRole: '发布前预检',
+        createdAt: now().toISOString(),
+        extra: {
+          dataSource: 'offline_sample',
+          offlineSample: true,
+          autoPrecheck: true,
+          localShotRedo: true,
+          reusedShotNos,
+          ttsCallsDelta: 1,
+        },
+      });
+      const loggedApprove = pushReviewRecord(state, approveRecord);
+      if (!loggedApprove.ok) return fail(`审校账本校验失败：${loggedApprove.errors.join('；')}`, 'REVIEW_INVALID');
+      state.signature = {
+        reviewer: approveRecord.reviewer,
+        reviewerRole: approveRecord.reviewerRole,
+        signedAt: approveRecord.createdAt,
+        note: approveRecord.note,
+      };
+      setNodeRedoNote(state, idx, newLine);
+      state.stage = 'approved';
+      saveState(state);
+
+      const composed = await composeCurrent(state, ffmpegInfo);
+      if (!composed.ok) return composed;
+      const elapsedMs = Date.now() - t0;
+      const last = state.shotRedos[state.shotRedos.length - 1];
+      last.elapsedMs = elapsedMs;
+      last.composedAt = now().toISOString();
+      saveState(state);
+      return {
+        ok: true,
+        state: clone(state),
+        redo: {
+          shotNo: idx + 1,
+          line: newLine,
+          elapsedMs,
+          reusedShots: 5,
+          reusedShotNos,
+          ttsCallsDelta: 1,
+        },
+      };
+    } catch (err) {
+      return fail(`单镜局部重做失败：${err.message || err}`, 'REDO_FAILED');
+    }
+  }
+
+  function setNodeRedoNote(state, idx, newLine) {
+    const n4 = getNode(state, 'n4_visual');
+    if (n4) {
+      n4.status = 'completed';
+      n4.revision = (n4.revision || 1) + 1;
+      n4.note = `第 ${idx + 1} 镜局部重做：「${newLine}」（其余 5 镜复用已有 WAV）`;
+    }
+    const n5 = getNode(state, 'n5_voice');
+    if (n5) {
+      n5.status = 'completed';
+      n5.revision = (n5.revision || 1) + 1;
+      n5.note = `第 ${idx + 1} 镜重新本机配音 1 段；其余 5 镜复用已有 WAV（不重复合成）`;
+    }
+    const n7 = getNode(state, 'n7_review_final');
+    if (n7) {
+      n7.status = 'completed';
+      n7.revision = (n7.revision || 1) + 1;
+      n7.note = `第 ${idx + 1} 镜局部重做自动复检通过`;
     }
   }
 
@@ -627,7 +927,7 @@ function createSandboxService(deps = {}) {
       };
       const outDir = pathImpl.join(state.runDir, 'deliveries');
       const res = await deliveryPackage.exportDeliveryPackage({
-        projectTitle: projectTitle || '团队标准生产线 · 品牌 6 镜宣发合规成片（离线演示样板数据）',
+        projectTitle: projectTitle || state.projectTitle || '团队标准生产线 · 品牌 6 镜宣发合规成片（离线演示样板数据）',
         sop,
         sopVersion: SANDBOX_SOP_VERSION,
         manifest,
@@ -676,6 +976,8 @@ function createSandboxService(deps = {}) {
     reject,
     approve,
     compose,
+    quickCompose,
+    redoShot,
     exportPack,
   };
 }

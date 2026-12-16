@@ -509,7 +509,7 @@ test('交付包 sampleNotice 扩展不破坏原有 demoMode 与英文交付', as
   }
 });
 
-test('前端与主进程接线：首启向导/工作台首屏置顶主推模板与沙盒入口，其余 8 套折叠', () => {
+test('前端与主进程接线：首启一屏式场景引导 + 主画布导演台 + 一键合成/单镜重做/导出 API', () => {
   const read = (p) => fs.readFileSync(path.join(ROOT, p), 'utf8');
   const wizard = read('src/components/FirstRunWizard.jsx');
   const director = read('src/components/DirectorPanel.jsx');
@@ -518,15 +518,12 @@ test('前端与主进程接线：首启向导/工作台首屏置顶主推模板�
   const preload = read('electron/preload.cjs');
   const main = read('electron/main.cjs');
   const modal = read('src/components/OfflineSandboxModal.jsx');
+  const studio = read('src/components/OnboardingStudio.jsx');
 
+  // 旧向导与旧弹窗文件仍保留供历史回归检查，但首启链路已切换为 OnboardingStudio。
   assert.match(wizard, /partitionTemplateItems/);
-  assert.match(wizard, /onboarding-featured-template/);
-  assert.match(wizard, /onboarding-more-templates-btn/);
   assert.match(wizard, /onOpenSandbox/);
-  assert.match(wizard, /onboarding\.featuredBadge/);
-  assert.match(wizard, /onboarding\.sandboxBtn/);
-  assert.match(wizard, /onboarding\.legacyDemoBtn/);
-  assert.match(wizard, /disabled=\{deliveryBusy \|\| runInProgress\}/, '既有导出禁用断言保持兼容');
+  assert.match(modal, /sandbox-prepare-btn/);
 
   assert.match(director, /partitionTemplateItems/);
   assert.match(director, /hero-featured-template/);
@@ -538,24 +535,26 @@ test('前端与主进程接线：首启向导/工作台首屏置顶主推模板�
   assert.match(market, /market-more-templates-btn/);
   assert.match(market, /className="zw-ov is-submodal"/);
 
-  assert.match(app, /OfflineSandboxModal/);
+  // 新一屏引导接线：App 挂载 OnboardingStudio，主界面入口打开导演台，不再挂载旧双弹窗。
+  assert.match(app, /OnboardingStudio/);
   assert.match(app, /onOpenSandbox=\{openOfflineSandbox\}/);
-  assert.match(app, /sandboxGet|sandboxSession/);
+  assert.doesNotMatch(app, /<FirstRunWizard\b/);
+  assert.doesNotMatch(app, /<OfflineSandboxModal\b/);
+  assert.match(app, /studioEntry/);
+  assert.match(studio, /ONBOARDING_SCENES/);
+  assert.match(studio, /data-testid="scene-gallery"/);
+  assert.match(studio, /data-testid="model-drawer-btn"/);
+  assert.match(studio, /data-testid="studio-compose-btn"/);
+  assert.match(studio, /data-testid="studio-export-btn"/);
+  assert.match(studio, /studio-redo-btn-/);
+  assert.match(studio, /sandboxQuickCompose/);
+  assert.match(studio, /sandboxRedoShot/);
+  assert.match(studio, /sandboxExport/);
+  assert.match(studio, /内置精调版式演示帧/);
 
-  for (const api of ['sandboxStart', 'sandboxGet', 'sandboxPrepare', 'sandboxReject', 'sandboxApprove', 'sandboxCompose', 'sandboxExport']) {
+  for (const api of ['sandboxStart', 'sandboxGet', 'sandboxPrepare', 'sandboxReject', 'sandboxApprove', 'sandboxCompose', 'sandboxQuickCompose', 'sandboxRedoShot', 'sandboxExport']) {
     assert.match(preload, new RegExp(`${api}:`), `preload 缺少 ${api}`);
   }
   assert.match(main, /registerSandboxIpc/);
   assert.match(main, /createSandboxService/);
-
-  assert.match(modal, /SANDBOX_NOTICE/);
-  assert.match(modal, /SANDBOX_NOTICE_EN/);
-  assert.match(modal, /sandbox-prepare-btn/);
-  assert.match(modal, /sandbox-reject-btn/);
-  assert.match(modal, /sandbox-approve-btn/);
-  assert.match(modal, /sandbox-compose-btn/);
-  assert.match(modal, /sandbox-export-btn/);
-  assert.match(modal, /sandbox-switch-real/);
-  assert.match(modal, /computeRejectImpact/);
-  assert.match(modal, /FfmpegSetupCard/);
 });
