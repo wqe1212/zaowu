@@ -17,7 +17,7 @@
 
 <sub>三端桌面包于 2026-12-17 00:08 CST 刷新。目前仅 Windows x64 Portable 完成两轮隔离真机 E2E；Setup 与 macOS / Linux 尚未做真机全流程验证。未签名，首次打开 SmartScreen 请点「更多信息 → 仍要运行」。</sub>
 
-[![造物 ZaoWu 真实工作台：一屏 6 大商业场景画廊，上方 3 张动态版式，下方 3 张预览示意版式](./docs/assets/readme-v2/01-scene-gallery.png)](https://github.com/wqe1212/zaowu/releases/latest)
+[![造物 ZaoWu 8 秒无声循环演示：甲方只改第 3 镜一句台词，只重做第 3 镜，审校账本可查（虚构品牌青禾）](./docs/assets/readme-v2/zaowu-readme-hero-8s-zh.gif)](https://github.com/wqe1212/zaowu/releases/latest)
 
 `零密钥实测` 两轮 9 案例 19.99–43.48 秒出 1080P 有声样板（9/9 通过，均 ≤45 秒；单机单次非承诺） · `改第 3 镜` 只重算该镜，其余 5 镜文件哈希不变 · `交付包` 14 文件 / 13/13 校验，9 包共 117/117 · `源码主线` CSV 批量矩阵 + 原生 MCP 一条命令接编程助手
 

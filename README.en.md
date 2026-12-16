@@ -17,7 +17,7 @@ A white-box video production line (Video CI/CD) for e-commerce, MCN and enterpri
 
 <sub>Desktop installers were refreshed at 00:08 CST on 2026-12-17. So far only the Windows x64 Portable build has completed two rounds of isolated real-machine E2E; Setup and macOS / Linux have not yet been verified end to end on real hardware. The builds are unsigned: on first launch, choose "More info -> Run anyway" on SmartScreen.</sub>
 
-[![ZaoWu real workbench: one-screen gallery of six commercial scenes, three dynamic-layout scenes on top and three preview-layout scenes below](./docs/assets/readme-v2/01-scene-gallery.png)](https://github.com/wqe1212/zaowu/releases/latest)
+[![ZaoWu 8-second silent loop: a client edits one line in shot 3, only shot 3 is recomputed, and the review ledger records it (fictional brand Qinghe)](./docs/assets/readme-v2/zaowu-readme-hero-8s-en.gif)](https://github.com/wqe1212/zaowu/releases/latest)
 
 `Zero-key runs` two rounds, nine cases, 19.99-43.48 s to a 1080p narrated demo (9/9 passed, all <= 45 s; single-machine runs, not a guarantee) · `Change Shot 3` recompute only that shot; the other five shots keep the same file hashes · `Delivery pack` 14 files / 13/13 checksums, 117/117 across nine packs · `On main` CSV batch matrix + one-command MCP setup for coding agents
 
