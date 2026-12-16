@@ -66,23 +66,25 @@ test('英文 30 秒演示素材：GIF 1280x720 且 ≤4MB，MP4 存在', () => {
   assert.deepEqual({ width, height }, { width: 1280, height: 720 }, 'GIF 必须为 1280x720');
 });
 
-test('中英 README 首屏引用音画对齐实机成片与双语清晰封面帧，旧 v0.0.06 GIF 已退役', () => {
+test('中英 README 首屏引用新版 6 张核验实拍资产，旧 v0.0.06 GIF 已退役', () => {
   const zh = fs.readFileSync(path.join(ROOT, 'README.md'), 'utf8');
   const en = fs.readFileSync(path.join(ROOT, 'README.en.md'), 'utf8');
-  assert.match(zh, /docs\/assets\/zaowu-real-run-poster\.png/);
-  assert.match(zh, /docs\/assets\/zaowu-real-run-1080p\.mp4/);
+  const assets = [
+    'docs/assets/readme-v2/01-scene-gallery.png',
+    'docs/assets/readme-v2/02-ecommerce-custom-edited.png',
+    'docs/assets/readme-v2/03-redo-shot3-before-after.png',
+    'docs/assets/readme-v2/04-dynamic-default-3scenes.png',
+    'docs/assets/readme-v2/05-knowledge-workbench-crop.png',
+    'docs/assets/readme-v2/06-drama-workbench-crop.png',
+  ];
   assert.doesNotMatch(zh, /zaowu-v0\.0\.06-readme-demo\.gif/);
-  assert.match(en, /docs\/assets\/zaowu-real-run-poster-en\.png/);
-  assert.match(en, /docs\/assets\/zaowu-real-run-1080p\.mp4/);
   assert.doesNotMatch(en, /zaowu-v0\.0\.06-readme-demo\.gif/);
-  for (const rel of [
-    'docs/assets/zaowu-real-run-poster.png',
-    'docs/assets/zaowu-real-run-poster-en.png',
-    'docs/assets/zaowu-real-run-1080p.mp4',
-  ]) {
+  for (const rel of assets) {
+    assert.ok(zh.includes(rel), `README.md 缺少新版资产引用：${rel}`);
+    assert.ok(en.includes(rel), `README.en.md 缺少新版资产引用：${rel}`);
     const full = path.join(ROOT, rel);
-    assert.equal(fs.existsSync(full), true, `缺少首屏实机素材：${rel}`);
-    assert.ok(fs.statSync(full).size > 20000, `首屏实机素材过小：${rel}`);
+    assert.equal(fs.existsSync(full), true, `缺少新版实拍素材：${rel}`);
+    assert.ok(fs.statSync(full).size > 20000, `新版实拍素材过小：${rel}`);
   }
 });
 

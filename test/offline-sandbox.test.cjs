@@ -250,8 +250,8 @@ test('样片时长口径：按本机配音实际长度对齐，不写死 4s / 30
   const zhReadme = read('README.md');
   const enReadme = read('README.en.md');
   assert.doesNotMatch(zhReadme, /约 1 分钟，非 AI 实时生成/);
-  assert.match(zhReadme, /全程通常 1–2 分钟/);
-  assert.match(enReadme, /about 1–2 minutes/);
+  assert.match(zhReadme, /单机单次.*非.*承诺|不是固定耗时承诺/);
+  assert.match(enReadme, /not a fixed (timing )?promise|not a guarantee/i);
 });
 
 test('安全提速快车道：逐镜预烧字幕 + 流复制封装，仍产出对齐的 1080P H.264/AAC 成片', async (t) => {
