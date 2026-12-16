@@ -72,7 +72,7 @@ async function main() {
     const names = tools.map((t) => t.name);
     checks.toolsCount = names.length;
     checks.toolNames = names;
-    const requiredTools = ['zaowu_list_scenes_sops', 'zaowu_run_job', 'zaowu_status_fingerprints', 'zaowu_redo_shot', 'zaowu_export_pack', 'zaowu_comfyui_run'];
+    const requiredTools = ['zaowu_list_scenes_sops', 'zaowu_run_job', 'zaowu_status_fingerprints', 'zaowu_redo_shot', 'zaowu_export_pack', 'zaowu_comfyui_run', 'zaowu_ab_generate', 'zaowu_ab_select', 'zaowu_ab_undo'];
     checks.hasAllRequiredTools = requiredTools.every((n) => names.includes(n));
     checks.everyToolHasInputSchema = tools.every((t) => t.inputSchema && t.inputSchema.type === 'object');
 

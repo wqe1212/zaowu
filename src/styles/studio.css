@@ -831,7 +831,7 @@
   .zw-shot-grid { grid-template-columns: 1fr; }
 }
 
-/* ZW-P1-VERTICAL-3PACK: dynamic scene frames, badges, speakers */
+/* dynamic scene frames, badges, speakers */
 .zw-scene-badge {
   position: absolute;
   top: 12px;

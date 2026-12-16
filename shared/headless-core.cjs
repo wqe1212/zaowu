@@ -1,6 +1,6 @@
 'use strict';
 /**
- * ZW-P1-PRO-HEADLESS-COMFY · CLI 无头批量矩阵的纯逻辑层（无 Electron 依赖）：
+ * CLI 无头批量矩阵的纯逻辑层（无 Electron 依赖）：
  * - 标准 CSV（逐行解析，未闭合引号等坏行可隔离）；
  * - 行输入规范化 + 行级/镜头级确定性内容指纹（sha256）；
  * - 坏行校验与错误码；文件哈希与 JSON 读写。

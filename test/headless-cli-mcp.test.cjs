@@ -1,6 +1,6 @@
 'use strict';
 /**
- * ZW-P1-PRO-HEADLESS-COMFY 防回归测试：
+ * 无头 CLI 批量矩阵 / MCP stdio / ComfyUI 适配 / 单镜 A/B 抽卡与回灌主片防回归测试：
  * CLI 无头 CSV 批量矩阵（指纹增量/坏行隔离/resume/汇总审校账本）、带理由与 SHA-256 乐观锁的单镜重做、
  * 原生 MCP stdio 握手与工具调用、ComfyUI 标准 API 适配与断线续跑、单镜 A/B 抽卡选优与撤销。
  * 单测使用 fake worker 跑快速逻辑；真实 Electron/FFmpeg 真机证据见共享回执。
@@ -11,7 +11,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
-const { spawnSync } = require('child_process');
+const { spawn, spawnSync } = require('child_process');
 
 const ROOT = path.resolve(__dirname, '..');
 const CLI = path.join(ROOT, 'bin', 'zaowu-cli.cjs');
@@ -27,6 +27,23 @@ function runCli(args, env = {}, timeout = 120000) {
   return { status: r.status, json, stdout: String(r.stdout || ''), stderr: String(r.stderr || '') };
 }
 const tmpRoot = () => fs.mkdtempSync(path.join(os.tmpdir(), 'zaowu-headless-test-'));
+/** 以独立子进程启动本地 mock ComfyUI（避免 spawnSync CLI 阻塞同进程 HTTP 事件循环）。 */
+function spawnMockComfy(logFile) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [path.join(ROOT, 'scripts', 'mock-comfyui-server.cjs'), '--port=0', `--log=${logFile}`], { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+    let buf = ''; let err = '';
+    const timer = setTimeout(() => { try { child.kill(); } catch { /* ignore */ } reject(new Error('mock 启动超时：' + err)); }, 15000);
+    child.stderr.on('data', (d) => { err += d.toString('utf8'); });
+    child.stdout.on('data', (d) => {
+      buf += d.toString('utf8');
+      const line = buf.split(/\r?\n/).find((l) => l.startsWith('MOCK_COMFY_LISTENING '));
+      if (line) { clearTimeout(timer); resolve({ child, ...JSON.parse(line.slice('MOCK_COMFY_LISTENING '.length)) }); }
+    });
+    child.on('exit', (code) => { if (code !== null && code !== 0 && !buf.includes('MOCK_COMFY_LISTENING')) { clearTimeout(timer); reject(new Error('mock 退出 ' + code + ' ' + err)); } });
+  });
+}
+async function stopMockComfy(m) { if (!m || !m.child) return; try { m.child.kill('SIGTERM'); } catch { /* ignore */ } await new Promise((r) => { const t = setTimeout(() => { try { m.child.kill('SIGKILL'); } catch { /* ignore */ } r(); }, 2500); m.child.once('exit', () => { clearTimeout(t); r(); }); }); }
+const fakeWorkerEnv = () => ({ ZAOWU_CLI_WORKER: FAKE });
 
 test('指纹与 CSV 校验：同输入指纹稳定，改单镜只影响该镜指纹；坏行可隔离', () => {
   const base = { id: 'r1', scene: 'ecommerce', brand: '青禾', title: '晨露修护精华', spec: '350 毫升' };
@@ -269,4 +286,222 @@ test('产品 redoShot 兼容 reason 参数：带理由写入审校账本，不�
     const reject2 = noReason.state.reviewLog.filter((r) => r.decision === 'reject').pop();
     assert.ok(!reject2.note.includes('驳回理由：'), '不传 reason 时保持旧文案'); assert.equal(reject2.rejectReason, '');
   } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+});
+
+test('CLI A/B 回灌主片：ab-select v1/v2 --apply、独立 ab-apply、ab-undo --apply 回退 v1、守卫与导出（fake worker + mock ComfyUI）', async () => {
+  const tmp = tmpRoot();
+  const mock = await spawnMockComfy(path.join(tmp, 'mock.log'));
+  try {
+    const out = path.join(tmp, 'ab-flow');
+    const row = { id: 'ab-1', scene: 'ecommerce', brand: '青禾', title: '晨露修护精华', spec: '350 毫升' };
+    const c = runCli(['compose', '--out', out, '--row-json', JSON.stringify(row), '--json']);
+    assert.equal(c.status, 0, c.stderr); assert.equal(c.json.ok, true);
+    const beforeSha = c.json.row.videoSha256; const beforeFrames = c.json.row.framesFingerprints.slice(); const beforeWavs = c.json.row.wavFingerprints.slice();
+    assert.equal(c.json.row.reviewLog.length, 1);
+    // 单镜抽卡两版：真实 640×360 PNG 且两版指纹不同
+    const g = runCli(['ab-generate', '--out', out, '--url', mock.url, '--shot', '2', '--versions', '2', '--json']);
+    assert.equal(g.status, 0, g.stderr); assert.equal(g.json.ok, true); assert.equal(g.json.versions.length, 2);
+    const [gv1, gv2] = g.json.versions; assert.notEqual(gv1.sha256, gv2.sha256);
+    for (const v of g.json.versions) {
+      const b = fs.readFileSync(v.file);
+      assert.equal(b[0], 0x89); assert.equal(b[1], 0x50); assert.equal(b.readUInt32BE(16), 640); assert.equal(b.readUInt32BE(20), 360); assert.ok(b.length > 5000);
+    }
+    // --force + --seed-base 重新生成新素材：两版指纹都变化
+    const gf = runCli(['ab-generate', '--out', out, '--url', mock.url, '--shot', '2', '--versions', '2', '--force', '--seed-base', '500', '--json']);
+    assert.equal(gf.status, 0, gf.stderr); const newV2 = gf.json.versions.find((v) => v.version === 'v2'); assert.notEqual(newV2.sha256, gv2.sha256);
+    // 守卫：缺理由 / 缺锁 / 错锁不修改账本与主片
+    const noReason = runCli(['ab-select', '--out', out, '--shot', '2', '--version', 'v2', '--apply', '--row', 'ab-1', '--if-sha', beforeSha, '--json']);
+    assert.equal(noReason.status, 2); assert.equal(noReason.json.code, 'REASON_REQUIRED');
+    const noLock = runCli(['ab-select', '--out', out, '--shot', '2', '--version', 'v2', '--apply', '--row', 'ab-1', '--reason', '缺锁', '--json']);
+    assert.equal(noLock.status, 2); assert.equal(noLock.json.code, 'LOCK_REQUIRED');
+    const badLock = runCli(['ab-select', '--out', out, '--shot', '2', '--version', 'v2', '--apply', '--row', 'ab-1', '--reason', '错锁', '--if-sha', 'f'.repeat(64), '--json']);
+    assert.equal(badLock.status, 3); assert.equal(badLock.json.code, 'LOCK_CONFLICT'); assert.equal(badLock.json.currentVideoSha256, beforeSha);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(out, 'ab-ledger.json'), 'utf8')).shots['2'].selected, '', '乐观锁冲突不得改动 A/B 指针');
+    assert.equal(JSON.parse(fs.readFileSync(path.join(out, 'row-result.json'), 'utf8')).videoSha256, beforeSha);
+    const noSel = runCli(['ab-apply', '--out', out, '--row', 'ab-1', '--shot', '2', '--reason', '未选中', '--if-sha', beforeSha, '--json']);
+    assert.equal(noSel.status, 2); assert.equal(noSel.json.code, 'NO_SELECTION');
+    const applyNoLock = runCli(['ab-apply', '--out', out, '--row', 'ab-1', '--shot', '2', '--reason', '缺锁', '--json']);
+    assert.equal(applyNoLock.status, 2); assert.equal(applyNoLock.json.code, 'LOCK_REQUIRED');
+    const undoNoReason = runCli(['ab-undo', '--out', out, '--shot', '2', '--apply', '--row', 'ab-1', '--if-sha', beforeSha, '--json']);
+    assert.equal(undoNoReason.status, 2); assert.equal(undoNoReason.json.code, 'REASON_REQUIRED');
+    // 只 select 不带 --apply：只改指针不改主片（兼容旧行为）
+    const selOnly = runCli(['ab-select', '--out', out, '--shot', '2', '--version', 'v1', '--json']);
+    assert.equal(selOnly.status, 0); assert.equal(selOnly.json.selected, 'v1');
+    assert.equal(JSON.parse(fs.readFileSync(path.join(out, 'row-result.json'), 'utf8')).videoSha256, beforeSha);
+    // 独立 ab-apply 回灌 v1（基线）
+    const ap1 = runCli(['ab-apply', '--out', out, '--row', 'ab-1', '--shot', '2', '--reason', '先回灌 v1 基线', '--if-sha', beforeSha, '--json']);
+    assert.equal(ap1.status, 0, ap1.stderr); assert.equal(ap1.json.ok, true); assert.equal(ap1.json.action, 'ab-apply'); assert.equal(ap1.json.version, 'v1');
+    assert.notEqual(ap1.json.after.videoSha256, beforeSha);
+    assert.equal(ap1.json.othersWavsUnchanged, true); assert.equal(ap1.json.othersFramesUnchanged, true); assert.equal(ap1.json.targetFrameChanged, true);
+    assert.equal(ap1.json.shotAsset.frameForeground.ok, true); assert.equal(ap1.json.shotAsset.ttsCallsDelta, 0); assert.equal(ap1.json.shotAsset.reusedShots, 5);
+    const v1VideoSha = ap1.json.after.videoSha256; const v1FrameSha = ap1.json.after.framesFingerprints[1].sha256; const v1FramePath = ap1.json.after.framesFingerprints[1].path;
+    assert.notEqual(v1FrameSha, beforeFrames[1].sha256);
+    assert.equal(ap1.json.reviewLog.length, 3); assert.equal(ap1.json.reviewLog[1].decision, 'reject'); assert.equal(ap1.json.reviewLog[1].targetNodeId, 'shot_2'); assert.ok(ap1.json.reviewLog[1].note.includes('驳回理由：先回灌 v1 基线')); assert.equal(ap1.json.reviewLog[2].decision, 'approve');
+    // ab-select v2 --apply（选新生成的 v2 素材回灌）
+    const s2 = runCli(['ab-select', '--out', out, '--shot', '2', '--version', 'v2', '--apply', '--row', 'ab-1', '--reason', '换用重新生成的 v2', '--if-sha', v1VideoSha, '--json']);
+    assert.equal(s2.status, 0, s2.stderr); assert.equal(s2.json.ok, true); assert.equal(s2.json.selected, 'v2'); assert.equal(s2.json.applied.version, 'v2');
+    assert.equal(s2.json.applied.shotAsset.assetSha256, newV2.sha256);
+    assert.equal(s2.json.othersWavsUnchanged, true); assert.equal(s2.json.othersFramesUnchanged, true); assert.equal(s2.json.targetFrameChanged, true);
+    const v2FrameSha = s2.json.after.framesFingerprints[1].sha256; assert.notEqual(v2FrameSha, v1FrameSha);
+    const v2VideoSha = s2.json.after.videoSha256; assert.notEqual(v2VideoSha, v1VideoSha);
+    assert.equal(s2.json.reviewLog.length, 5); assert.ok(s2.json.reviewLog[3].note.includes('驳回理由：换用重新生成的 v2'));
+    // ab-undo --apply 回退 v1：目标镜帧 SHA 与路径恢复为 v1
+    const u = runCli(['ab-undo', '--out', out, '--shot', '2', '--apply', '--row', 'ab-1', '--reason', 'v2 偏亮回退 v1', '--if-sha', v2VideoSha, '--json']);
+    assert.equal(u.status, 0, u.stderr); assert.equal(u.json.ok, true); assert.equal(u.json.selected, 'v1'); assert.equal(u.json.undo.selected, 'v1'); assert.equal(u.json.action, 'ab-undo');
+    assert.notEqual(u.json.after.videoSha256, v2VideoSha); assert.equal(u.json.othersWavsUnchanged, true); assert.equal(u.json.othersFramesUnchanged, true);
+    assert.equal(u.json.after.framesFingerprints[1].sha256, v1FrameSha, '回退后目标镜帧 SHA 必须恢复为 v1 帧');
+    assert.equal(u.json.after.framesFingerprints[1].assetVersion, 'v1'); assert.equal(u.json.after.framesFingerprints[1].path, v1FramePath);
+    assert.equal(u.json.reviewLog.length, 7); assert.equal(u.json.reviewLog[5].decision, 'reject'); assert.equal(u.json.reviewLog[5].targetNodeId, 'shot_2'); assert.ok(u.json.reviewLog[5].note.includes('驳回理由：v2 偏亮回退 v1')); assert.equal(u.json.reviewLog[6].decision, 'approve');
+    for (let i = 0; i < 6; i += 1) { if (i === 1) continue; assert.equal(u.json.after.framesFingerprints[i].sha256, beforeFrames[i].sha256); assert.equal(u.json.after.wavFingerprints[i].sha256, beforeWavs[i].sha256); }
+    // 导出一致
+    const ex = runCli(['export', '--out', out, '--row', 'ab-1', '--json']);
+    assert.equal(ex.status, 0, ex.stderr); assert.equal(ex.json.ok, true); assert.equal(ex.json.verify.ok, true); assert.equal(ex.json.verify.checkedCount, ex.json.verify.totalFilesExcludingChecksums);
+    assert.equal(ex.json.zipSha256, u.json.after.zipSha256); assert.equal(ex.json.reviewSummary.total, 7); assert.equal(ex.json.reviewSummary.rejects, 3); assert.equal(ex.json.reviewSummary.approves, 4); assert.equal(ex.json.reviewSummary.lastDecision, 'approve');
+    const rowFile = JSON.parse(fs.readFileSync(path.join(out, 'rows', 'ab-1', 'row-result.json'), 'utf8'));
+    assert.equal(rowFile.assetHistory.length, 3); assert.deepEqual(rowFile.assetHistory.map((h) => [h.action, h.version]), [['ab-apply', 'v1'], ['ab-apply', 'v2'], ['ab-undo', 'v1']]);
+    assert.equal(rowFile.videoSha256, u.json.after.videoSha256);
+    assert.ok(fs.existsSync(v1FramePath));
+  } finally { await stopMockComfy(mock); fs.rmSync(tmp, { recursive: true, force: true }); }
+});
+
+test('MCP stdio A/B 回灌工具链（fake worker）：9 工具、作用域/理由/乐观锁守卫、生成→回灌 v1→v2→撤销回退→导出全通', () => {
+  const tmp = tmpRoot();
+  try {
+    const out = path.join(tmp, 'mcp-ab');
+    const r = spawnSync(process.execPath, [path.join(ROOT, 'scripts', 'mcp-ab-verify.cjs'), '--out', out, '--worker', FAKE, '--scene', 'ecommerce', '--shot', '2'], { encoding: 'utf8', timeout: 180000, windowsHide: true });
+    assert.equal(r.status, 0, r.stderr + '\n' + String(r.stdout).slice(-1200));
+    const line = String(r.stdout).trim().split(/\r?\n/).filter((l) => l.startsWith('MCP_AB_VERIFY_SUMMARY ')).pop();
+    const summary = JSON.parse(line.slice('MCP_AB_VERIFY_SUMMARY '.length));
+    assert.equal(summary.ok, true, JSON.stringify(summary.checks));
+    assert.equal(summary.mode, 'full-fake-worker'); assert.equal(summary.checks.toolsCount, 9);
+    for (const k of ['initializeOk', 'pingOk', 'hasAllRequiredTools', 'everyToolHasInputSchema', 'abSelectScopeRejected', 'abSelectMissingReasonRejected', 'abSelectMissingLockRejected', 'abUndoScopeRejected', 'abUndoMissingReasonRejected', 'abUndoMissingLockRejected', 'runJobOk', 'abGenerateOk', 'selectLockRejectsStale', 'lockConflictNoMutation', 'abSelectV1Ok', 'abSelectV1ReviewLog', 'abSelectV2Ok', 'abSelectV2ReviewLog', 'undoLockRejectsStale', 'abUndoOk', 'abUndoReviewLog', 'exportOk', 'exportReviewSummary', 'exportZipShaMatchesUndo']) {
+      assert.equal(summary.checks[k], true, 'MCP A/B check 未通过：' + k);
+    }
+    assert.ok(summary.transcriptEvents > 20);
+    assert.ok(fs.existsSync(path.join(out, 'mcp-stdio-transcript.jsonl')));
+    assert.ok(fs.readFileSync(path.join(out, 'mcp-stdio-transcript.jsonl'), 'utf8').split(/\r?\n/).filter(Boolean).length > 20);
+    assert.ok(fs.existsSync(path.join(out, 'mcp-ab-verify-summary.json')));
+  } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+});
+
+test('sandbox-service.applyShotAsset：只重渲染目标镜并复用 5 镜帧与 6 镜 WAV、审校留痕、素材 SHA 校验、前景空白失败不写 state、预览场景不支持', async () => {
+  const { createSandboxService } = require('../electron/services/sandbox-service.cjs');
+  const tmp = tmpRoot();
+  try {
+    const ttsCalls = []; const renderCalls = []; const composeCalls = []; let failNextAssetRender = false;
+    const ttsEngine = { synthesizeShotAudio: async ({ shot, index, outDir }) => { ttsCalls.push(index); fs.mkdirSync(outDir, { recursive: true }); const p = path.join(outDir, `audio-0${index + 1}.wav`); fs.writeFileSync(p, Buffer.from('RIFF-fake-' + index + shot.narration)); return { ok: true, audioPath: p, durationSec: 2.4, text: shot.narration, engineUsed: 'fake-local-voice', voiceId: 'fake' }; } };
+    const frameRenderer = { renderSceneFrames: async ({ sceneId, inputs, outDir, onlyShotNos, shotAssets, fileSuffix }) => {
+      renderCalls.push({ sceneId, outDir, onlyShotNos: onlyShotNos || null, shotAssets: shotAssets || null, fileSuffix: fileSuffix || '' });
+      if (failNextAssetRender && shotAssets && Object.keys(shotAssets).length) { failNextAssetRender = false; const err = new Error('第 2 镜连续 3 次前景空白（测试注入）'); err.code = 'FRAME_FOREGROUND_EMPTY'; throw err; }
+      fs.mkdirSync(outDir, { recursive: true });
+      const list = onlyShotNos && onlyShotNos.length ? onlyShotNos : [1, 2, 3, 4, 5, 6];
+      const frames = list.map((n) => {
+        const asset = shotAssets && (shotAssets[n] || shotAssets[String(n)]);
+        const p = path.join(outDir, `scene-${sceneId}-shot-0${n}${fileSuffix || ''}.png`);
+        const buf = Buffer.from(`PNG-${sceneId}-${n}-${asset ? asset.sha256 : 'base'}-${(inputs.lines || [])[n - 1] || ''}`);
+        fs.writeFileSync(p, buf);
+        return { shotNo: n, path: p, bytes: buf.length, sha256: crypto.createHash('sha256').update(buf).digest('hex'), width: 1920, height: 1080, htmlSha256: 'h', maxFgBottom: 700, footer: { top: 1010, bottom: 1034 }, foreground: { ok: true, lumaStd: 42, colorBuckets: 300 }, foregroundAttempts: 1, asset: asset ? { version: asset.version, sha256: asset.sha256 } : null };
+      });
+      return { ok: true, sceneId, frames, elapsedMs: 1 };
+    } };
+    const ffmpegComposer = { composeFilm: async (payload) => { composeCalls.push(payload); fs.mkdirSync(payload.outDir, { recursive: true }); const mp4Path = path.join(payload.outDir, 'video-1080p.mp4'); fs.writeFileSync(mp4Path, Buffer.from('MP4|' + payload.visualFrames.map((f) => f.path).join('|'))); return { ok: true, mp4Path, vttPath: path.join(payload.outDir, 'v.vtt'), srtPath: path.join(payload.outDir, 's.srt'), callSheetPath: path.join(payload.outDir, 'c.html'), totalDurationSec: 16.8, width: 1920, height: 1080, audioMode: 'narration', fastLane: true, subtitleMode: 'per_shot_burn', motionMode: 'kenburns_push_1.04_bottom_anchor' }; } };
+    const svc = createSandboxService({ getFfmpegInfo: () => ({ ok: true, ffmpegPath: path.join(tmp, 'ffmpeg.exe'), ffprobePath: path.join(tmp, 'ffprobe.exe') }), templatesDir: path.join(ROOT, 'workflows'), framesDir: path.join(ROOT, 'electron', 'assets', 'sandbox'), sceneFramesDir: path.join(ROOT, 'electron', 'assets', 'scenes'), ttsEngine, ffmpegComposer, frameRenderer, getOutputBaseDir: () => tmp });
+    const first = await svc.quickCompose({ sceneId: 'ecommerce', inputs: { brand: '青禾', title: '晨露修护精华', spec: '350 毫升', lines: [] } });
+    assert.equal(first.ok, true, first.error);
+    const runId = first.state.runId;
+    assert.equal(renderCalls.length, 1); assert.equal(ttsCalls.length, 6); assert.equal(composeCalls.length, 1);
+    const orig = svc.get({ runId }).state;
+    const origFrames = orig.frames.dynamicFrames.map((f) => ({ path: f.path, sha256: f.sha256, baseSha256: f.baseSha256 }));
+    const origWavs = orig.voice.tracks.map((t) => ({ path: t.audioPath, sha: crypto.createHash('sha256').update(fs.readFileSync(t.audioPath)).digest('hex') }));
+    assert.equal(orig.reviewLog.length, 1); assert.equal(origFrames[1].baseSha256, origFrames[1].sha256);
+    const assetBuf = Buffer.concat([Buffer.from([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]), Buffer.alloc(64, 7)]);
+    const assetSha = crypto.createHash('sha256').update(assetBuf).digest('hex');
+    const assetFile = path.join(tmp, 'asset-v2.png'); fs.writeFileSync(assetFile, assetBuf);
+    const badSha = await svc.applyShotAsset({ runId, shotNo: 2, assetPath: assetFile, assetSha256: '0'.repeat(64), version: 'v2', reason: '错 SHA' });
+    assert.equal(badSha.ok, false); assert.equal(badSha.code, 'ASSET_SHA_MISMATCH');
+    const notImg = path.join(tmp, 'not-img.bin'); fs.writeFileSync(notImg, Buffer.from('this is not an image at all, just text bytes'));
+    const badImg = await svc.applyShotAsset({ runId, shotNo: 2, assetPath: notImg, assetSha256: crypto.createHash('sha256').update(fs.readFileSync(notImg)).digest('hex'), version: 'v2', reason: '非图片' });
+    assert.equal(badImg.ok, false); assert.equal(badImg.code, 'ASSET_INVALID');
+    const noReason = await svc.applyShotAsset({ runId, shotNo: 2, assetPath: assetFile, assetSha256: assetSha, version: 'v2', reason: '  ' });
+    assert.equal(noReason.ok, false); assert.equal(noReason.code, 'REASON_REQUIRED');
+    assert.equal(svc.get({ runId }).state.reviewLog.length, 1, '失败校验不得写入审校账本');
+    // 正常回灌 v2
+    const ap = await svc.applyShotAsset({ runId, shotNo: 2, assetPath: assetFile, assetSha256: assetSha, version: 'v2', label: 'ComfyUI · v2', reason: '第 2 镜换用 v2 素材', action: 'ab-apply' });
+    assert.equal(ap.ok, true, ap.error);
+    assert.ok(ap.apply.framePath.includes('-asset-v2.png')); assert.equal(ap.apply.ttsCallsDelta, 0); assert.equal(ap.apply.reusedShots, 5); assert.equal(ap.apply.frameForeground.ok, true);
+    const call2 = renderCalls[1]; assert.deepEqual(call2.onlyShotNos, [2]); assert.equal(call2.fileSuffix, '-asset-v2'); assert.equal(call2.shotAssets[2].sha256, assetSha); assert.ok(call2.shotAssets[2].dataUrl.startsWith('data:image/png;base64,'));
+    assert.equal(ttsCalls.length, 6, '素材回灌不得重新调用 TTS'); assert.equal(composeCalls.length, 2);
+    const vf = composeCalls[1].visualFrames; assert.equal(vf.length, 6); assert.ok(vf[1].path.includes('-asset-v2.png'));
+    for (let i = 0; i < 6; i += 1) { if (i === 1) continue; assert.equal(vf[i].path, origFrames[i].path); }
+    const st1 = svc.get({ runId }).state;
+    assert.equal(st1.frames.dynamicFrames[1].assetVersion, 'v2'); assert.equal(st1.frames.dynamicFrames[1].assetSha256, assetSha); assert.equal(st1.frames.dynamicFrames[1].baseSha256, origFrames[1].sha256);
+    for (let i = 0; i < 6; i += 1) { if (i === 1) continue; assert.equal(st1.frames.dynamicFrames[i].sha256, origFrames[i].sha256); }
+    assert.equal(st1.reviewLog.length, 3); assert.equal(st1.reviewLog[1].decision, 'reject'); assert.equal(st1.reviewLog[1].targetNodeId, 'shot_2'); assert.ok(st1.reviewLog[1].note.includes('驳回理由：第 2 镜换用 v2 素材')); assert.equal(st1.reviewLog[1].rejectReason, '第 2 镜换用 v2 素材'); assert.equal(st1.reviewLog[2].decision, 'approve');
+    assert.equal(st1.shotAssetHistory.length, 1); assert.equal(st1.shotAssetHistory[0].version, 'v2'); assert.equal(st1.counters.ttsShotSynthCalls, 6);
+    for (let i = 0; i < 6; i += 1) assert.equal(crypto.createHash('sha256').update(fs.readFileSync(origWavs[i].path)).digest('hex'), origWavs[i].sha);
+    const mp4ShaV2 = crypto.createHash('sha256').update(fs.readFileSync(st1.compose.mp4Path)).digest('hex');
+    // 前景空白失败：不写 state、不改审校、不重新合成
+    failNextAssetRender = true;
+    const blank = await svc.applyShotAsset({ runId, shotNo: 2, assetPath: assetFile, assetSha256: assetSha, version: 'v3', reason: '空白注入测试' });
+    assert.equal(blank.ok, false); assert.equal(blank.code, 'FRAME_FOREGROUND_EMPTY');
+    const st2 = svc.get({ runId }).state;
+    assert.equal(st2.reviewLog.length, 3); assert.equal(st2.shotAssetHistory.length, 1); assert.equal(st2.frames.dynamicFrames[1].assetVersion, 'v2'); assert.equal(composeCalls.length, 2);
+    assert.equal(crypto.createHash('sha256').update(fs.readFileSync(st2.compose.mp4Path)).digest('hex'), mp4ShaV2);
+    // 回退 v1
+    const back = await svc.applyShotAsset({ runId, shotNo: 2, assetPath: assetFile, assetSha256: assetSha, version: 'v1', label: 'ComfyUI · v1', reason: '撤销回退 v1', action: 'ab-undo' });
+    assert.equal(back.ok, true, back.error); assert.ok(back.apply.framePath.includes('-asset-v1.png')); assert.equal(back.apply.action, 'ab-undo');
+    const st3 = svc.get({ runId }).state; assert.equal(st3.frames.dynamicFrames[1].assetVersion, 'v1'); assert.equal(st3.reviewLog.length, 5); assert.equal(st3.shotAssetHistory.length, 2);
+    // 预览静态场景不支持素材回灌
+    const pre = await svc.quickCompose({ sceneId: 'training', inputs: { brand: '澄明设备', title: '退货处理流程' } });
+    assert.equal(pre.ok, true, pre.error);
+    const preApply = await svc.applyShotAsset({ runId: pre.state.runId, shotNo: 2, assetPath: assetFile, assetSha256: assetSha, version: 'v2', reason: '预览场景测试' });
+    assert.equal(preApply.ok, false); assert.equal(preApply.code, 'NOT_DYNAMIC_SCENE');
+  } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+});
+
+test('导演技能包与文档洁净化：skills/zaowu-producer/SKILL.md 覆盖标准流程、setup 输出 skill 加载说明、仓库无内部工单号；像素对比纯函数与 mock 两版图案可辨', () => {
+  const skillPath = path.join(ROOT, 'skills', 'zaowu-producer', 'SKILL.md');
+  assert.ok(fs.existsSync(skillPath), '缺少 skills/zaowu-producer/SKILL.md');
+  const skillText = fs.readFileSync(skillPath, 'utf8');
+  assert.ok(skillText.startsWith('---\nname: zaowu-producer\ndescription:'), 'SKILL.md 需标准 frontmatter');
+  for (const kw of ['zaowu_list_scenes_sops', 'SCOPE_REQUIRED', 'csvPath', 'zaowu_status_fingerprints', 'zaowu_redo_shot', 'expectedSha256', 'zaowu_comfyui_run', 'zaowu_ab_generate', 'zaowu_ab_select', 'zaowu_ab_undo', 'zaowu_export_pack', 'checksums', 'FRAME_FOREGROUND_EMPTY']) {
+    assert.ok(skillText.includes(kw), 'SKILL.md 缺少关键规程：' + kw);
+  }
+  const setup = spawnSync(process.execPath, [path.join(ROOT, 'scripts', 'zaowu-setup.cjs'), '--host', 'claude'], { encoding: 'utf8', timeout: 30000, windowsHide: true });
+  assert.equal(setup.status, 0);
+  const sj = JSON.parse(setup.stdout);
+  assert.equal(sj.skill.name, 'zaowu-producer'); assert.equal(sj.skill.exists, true); assert.equal(sj.skill.path, skillPath);
+  assert.ok(sj.skill.howToLoad.claude && sj.skill.howToLoad.claude.length > 0); assert.ok(sj.note.includes('skills/zaowu-producer/SKILL.md'));
+  const docs = fs.readFileSync(path.join(ROOT, 'docs', 'mcp-setup.md'), 'utf8');
+  for (const kw of ['加载导演技能包', 'zaowu_ab_generate', 'zaowu_ab_select', 'zaowu_ab_undo', 'ab-apply', 'LOCK_CONFLICT']) assert.ok(docs.includes(kw), 'docs/mcp-setup.md 缺少内容：' + kw);
+  // 仓库关键目录不得残留内部工单号字样（拼接关键字避免测试自身命中）
+  const forbidden = ['ZW-' + 'P1-', 'ZW-' + 'M1-', 'HEADLESS' + '-COMFY', 'VERTICAL' + '-3PACK', 'PSA' + '-EXP'];
+  const scanRoots = ['docs', 'skills', 'mcp', 'bin', 'shared', 'scripts', 'test', path.join('electron', 'workers'), path.join('src', 'styles')];
+  const textExt = /\.(cjs|js|jsx|mjs|json|md|html|css|toml|yml|yaml|txt)$/i;
+  const hits = [];
+  const scanFile = (file, rel) => {
+    if (!textExt.test(rel)) return;
+    const text = fs.readFileSync(file, 'utf8');
+    for (const k of forbidden) if (text.includes(k)) hits.push(`${rel} :: ${k}`);
+  };
+  for (const r of scanRoots) {
+    const dir = path.join(ROOT, r);
+    if (!fs.existsSync(dir)) continue;
+    for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, ent.name);
+      if (ent.isDirectory()) { for (const f of fs.readdirSync(full)) { if (fs.statSync(path.join(full, f)).isFile()) scanFile(path.join(full, f), path.join(r, ent.name, f)); } } else if (ent.isFile()) scanFile(full, path.join(r, ent.name));
+    }
+  }
+  for (const rootFile of ['README.md', 'README.en.md', 'package.json', 'docs/mcp-setup.md']) { const f = path.join(ROOT, rootFile); if (fs.existsSync(f)) scanFile(f, rootFile); }
+  assert.deepEqual(hits, [], '发现内部工单号残留：' + hits.join('; '));
+  // mock ComfyUI 两版图案：真实 640×360 PNG 且字节/像素显著不同
+  const { makeMockShotPng } = require('../scripts/mock-comfyui-server.cjs');
+  const pa = makeMockShotPng({ shot: 2, seed: 2048 }); const pb = makeMockShotPng({ shot: 2, seed: 2085 });
+  assert.equal(pa.readUInt32BE(16), 640); assert.equal(pa.readUInt32BE(20), 360); assert.ok(pa.length > 5000 && pb.length > 5000); assert.equal(pa.equals(pb), false);
+  const { diffRgb24 } = require('../scripts/compare-frame-pixels.cjs');
+  const w = 8; const h = 8; const a = Buffer.alloc(w * h * 3, 40); const b = Buffer.alloc(w * h * 3, 40);
+  assert.equal(diffRgb24(a, b, w, h).identical, true);
+  for (let i = 0; i < 4 * 3; i += 1) b[i] = 200;
+  const d = diffRgb24(a, b, w, h);
+  assert.equal(d.identical, false); assert.equal(d.changedPixels, 4); assert.equal(d.changedPixelRatio, Number((4 / 64).toFixed(6))); assert.ok(d.meanAbsDiff > 0 && d.maxAbsDiff === 160);
 });

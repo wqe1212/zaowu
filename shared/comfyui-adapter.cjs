@@ -1,6 +1,6 @@
 'use strict';
 /**
- * ZW-P1-PRO-HEADLESS-COMFY · ComfyUI 标准 API 适配器（无外部依赖，Node 18+ fetch）与单镜 A/B 抽卡状态。
+ * ComfyUI 标准 API 适配器（无外部依赖，Node 18+ fetch）与单镜 A/B 抽卡状态。
  * - 标准 ComfyUI /prompt → /history/{id} → /view 流程（API workflow JSON，可对接本机/内网 ComfyUI 或 mock）；
  * - 按镜状态落盘：服务中断时保留已完成镜头，重连后 --resume 只补失败/未完成镜头；
  * - A/B 抽卡：单镜多版本素材 + selected/undoStack；选择/撤销只改指针，不改其它镜头素材指纹。
@@ -188,7 +188,7 @@ function writeAbCompareHtml(outDir, ledger) {
   fs.writeFileSync(path.join(outDir, 'ab-compare.html'), html, 'utf8');
 }
 
-async function abGenerate({ outDir, url, shotNo = 1, versions = 2, row = {}, fetchImpl, client, force = false, pollMs = 80, timeoutMs = 20000 } = {}) {
+async function abGenerate({ outDir, url, shotNo = 1, versions = 2, row = {}, fetchImpl, client, force = false, seedBase = 0, pollMs = 80, timeoutMs = 20000 } = {}) {
   if (!outDir) throw new Error('abGenerate 缺少 outDir');
   const n = Math.max(2, Math.min(4, Number(versions) || 2));
   fs.mkdirSync(path.join(outDir, 'ab'), { recursive: true });
@@ -200,11 +200,12 @@ async function abGenerate({ outDir, url, shotNo = 1, versions = 2, row = {}, fet
   const beforeOthers = othersFingerprint(ledger, shotNo);
   const prev = ledger.shots[key] || { versions: [], selected: '', undoStack: [] };
   const generated = [];
+  const seedOffset = Math.max(0, Math.floor(Number(seedBase) || 0));
   for (let i = 1; i <= n; i += 1) {
     const version = `v${i}`;
     const existing = prev.versions.find((v) => v.version === version);
     if (existing && !force && existing.file && fs.existsSync(existing.file)) { generated.push({ ...existing, reused: true }); continue; }
-    const seed = Number(shotNo) * 1000 + i * 37 + 11;
+    const seed = Number(shotNo) * 1000 + i * 37 + 11 + seedOffset;
     const workflow = buildShotWorkflow(row, shotNo, seed, { shotText: row.lines ? row.lines[shotNo - 1] : '' });
     const res = await cli.runPrompt(workflow, { timeoutMs });
     const img = res.images[0];
@@ -256,8 +257,29 @@ function abUndo({ outDir, shotNo = 1 } = {}) {
   return { ok: true, outDir, shotNo: Number(shotNo), selected: shot.selected, undoDepth: shot.undoStack.length, othersUnchanged: othersFingerprint(ledger, shotNo) === beforeOthers, versionsUnchanged: beforeVersionShas === shot.versions.map((v) => `${v.version}:${v.sha256}`).join(','), otherShotsFingerprint: othersFingerprint(ledger, shotNo) };
 }
 
+/**
+ * 解析某镜可回灌的 A/B 素材：显式 version 优先，否则取 ledger 当前 selected；
+ * 校验文件存在且实际 SHA-256 与账本记录一致（防账本与素材漂移）。
+ */
+function resolveAbAsset({ outDir, shotNo = 1, version = '' } = {}) {
+  const lp = abLedgerPath(outDir);
+  const ledger = readJson(lp, null);
+  if (!ledger || !ledger.shots || !ledger.shots[String(shotNo)]) return { ok: false, code: 'NOT_FOUND', error: `未找到第 ${shotNo} 镜 A/B 记录` };
+  const shot = ledger.shots[String(shotNo)];
+  const wanted = String(version || shot.selected || '');
+  if (!wanted) return { ok: false, code: 'NO_SELECTION', error: `第 ${shotNo} 镜尚未选中任何版本，请先 ab-select 或显式指定版本` };
+  const v = (shot.versions || []).find((x) => x.version === wanted);
+  if (!v) return { ok: false, code: 'VERSION_NOT_FOUND', error: `第 ${shotNo} 镜版本不存在：${wanted}` };
+  if (!v.file || !fs.existsSync(v.file)) return { ok: false, code: 'ASSET_NOT_FOUND', error: `第 ${shotNo} 镜 ${wanted} 素材文件不存在：${v.file || '(空)'}` };
+  const actual = sha256(fs.readFileSync(v.file));
+  if (v.sha256 && actual !== v.sha256) {
+    return { ok: false, code: 'ASSET_SHA_MISMATCH', error: `第 ${shotNo} 镜 ${wanted} 素材文件指纹与 A/B 账本不一致，拒绝回灌`, expected: v.sha256, actual };
+  }
+  return { ok: true, shotNo: Number(shotNo), version: wanted, assetPath: v.file, sha256: actual, selected: shot.selected || '', promptId: v.promptId || '', seed: v.seed || 0 };
+}
+
 module.exports = {
   buildComfyWorkflow, buildShotWorkflow, promptForShot, createComfyClient, makeComfyError,
   runComfyShots, comfyLedgerPath, othersFingerprint,
-  abGenerate, abSelect, abUndo, abLedgerPath, writeAbCompareHtml,
+  abGenerate, abSelect, abUndo, abLedgerPath, writeAbCompareHtml, resolveAbAsset,
 };

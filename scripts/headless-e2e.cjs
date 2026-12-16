@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 'use strict';
 /**
- * ZW-P1-PRO-HEADLESS-COMFY 真机实测编排（Node）：
+ * 造物无头 CLI / MCP / ComfyUI 真机实测编排（Node）：
  *   node scripts/headless-e2e.cjs --out <evidenceDir> --ffmpeg-dir <binDir> [--skip-batch-first]
  * 用真实 Electron worker + FFmpeg 跑：
  *   CLI batch（3 行首跑 → 改中间行只重算该条 → 坏行隔离 → 修复后 --resume 只补该条 → redo 后复跑不覆盖）
