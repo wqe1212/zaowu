@@ -283,6 +283,13 @@ function ecommerceBody(scene, clean, idx) {
  * ==================================================================== */
 
 const KNOW_CSS = `
+.k-notes{position:absolute;right:104px;top:246px;width:640px;z-index:8;}
+.k-notes .kn{border-radius:28px;background:linear-gradient(140deg,#FFFFFF 0%,#F4E9D6 100%);border:1px solid var(--line-strong);box-shadow:0 22px 44px rgba(70,48,24,.12);padding:34px 36px 30px;}
+.k-notes .kn>small{display:block;font-family:Georgia,serif;font-style:italic;font-size:20px;letter-spacing:3px;color:var(--accent);}
+.k-notes .knrow{display:flex;align-items:flex-start;gap:16px;margin-top:22px;}
+.k-notes .knrow b{flex:none;width:42px;height:42px;border-radius:50%;background:var(--accent2);color:#F8F1E4;display:flex;align-items:center;justify-content:center;font-family:Bahnschrift,sans-serif;font-size:18px;}
+.k-notes .knrow span{font-size:30px;line-height:1.42;font-weight:700;color:var(--ink);letter-spacing:.5px;}
+
 .stage{--ink:#1D2B25;--soft:rgba(29,43,37,.72);--accent:#C25A2B;--accent2:#1D5447;--line:rgba(29,43,37,.20);--line-strong:rgba(29,43,37,.42);--chip:rgba(255,252,245,.72);--chipInk:#FFF8EC;--watermark:rgba(29,43,37,.055);background:linear-gradient(135deg,#F7F1E4 0%,#EFE3CE 56%,#E4D3B6 100%);}
 .tr{color:var(--soft);} .tr .shot{color:var(--ink);}
 .tr .pill{background:#1D5447;color:#F8F1E4;}
@@ -322,7 +329,7 @@ const KNOW_CSS = `
 .k-num{padding:16px 24px 13px;border-radius:16px;background:rgba(255,252,245,.72);border:1px solid var(--line-strong);}
 .k-num b{display:block;font-family:Bahnschrift,"Segoe UI",sans-serif;font-size:58px;font-weight:700;color:var(--accent);line-height:1.08;letter-spacing:1px;}
 .k-num small{display:block;margin-top:4px;font-size:16px;letter-spacing:2.4px;color:var(--soft);}
-.k-numbers{position:absolute;right:104px;top:310px;width:650px;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:22px;z-index:8;}
+.k-numbers{position:absolute;right:104px;top:246px;width:640px;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:22px;z-index:8;}
 .k-numcard{padding:26px 28px 22px;border-radius:22px;background:linear-gradient(140deg,#FFFFFF 0%,#F4E9D6 100%);border:1px solid var(--line-strong);box-shadow:0 22px 44px rgba(70,48,24,.12);}
 .k-numcard b{display:block;font-family:Bahnschrift,"Segoe UI",sans-serif;font-size:74px;font-weight:800;color:var(--accent);line-height:1.05;}
 .k-numcard small{display:block;margin-top:6px;font-size:17px;letter-spacing:2.4px;color:var(--soft);}
@@ -346,7 +353,7 @@ function knowledgeBody(scene, clean, idx) {
   let body = '';
   if (idx === 0) {
     body = `<div class="k-ghost">01</div>
-    <div class="k-copy" style="top:222px;width:1050px;" data-subtitle-fg="copy">
+    <div class="k-copy" style="top:222px;width:960px;" data-subtitle-fg="copy">
       <div class="kicker" style="margin-bottom:24px;">01 · 开场 / Hook</div>
       <div class="k-hook" style="font-size:${fitFont(line, 24, 62, 40)}px;">${esc(line)}</div>
       <div class="k-tags" style="margin-top:26px;"><span class="k-tag">${esc(brand)}</span><span class="k-tag alt">${esc(title)}</span></div>
@@ -360,7 +367,7 @@ function knowledgeBody(scene, clean, idx) {
     const stepLabel = ['01', '02', '03'][step - 1];
     const boardTitle = ['先记要点', '再做拆解', '形成流程'][step - 1];
     body = `<div class="k-ghost" style="color:rgba(194,90,43,.09);">0${step}</div>
-    <div class="k-copy" style="top:206px;width:1060px;" data-subtitle-fg="copy">
+    <div class="k-copy" style="top:206px;width:960px;" data-subtitle-fg="copy">
       <div class="kicker" style="margin-bottom:24px;">0${idx + 1} · 观点 / Point 0${step}</div>
       <div class="k-body" style="font-size:${fitFont(line, 28, 54, 36)}px;">${esc(line)}</div>
       <div class="k-note">${esc(brand)} · ${esc(title)} · 观点图卡 ${step} / 3</div>
@@ -379,20 +386,21 @@ function knowledgeBody(scene, clean, idx) {
     </div>`;
   } else if (idx === 4) {
     const tokens = extractNumberTokens(clean.lines.join(' ')).slice(0, 4);
-    const numCards = tokens.length >= 2
+    const fragments = (String(line).match(/[^，。！？；]+/g) || [line]).map((t) => t.trim()).filter(Boolean).slice(0, 3);
+    const rightCard = tokens.length >= 2
       ? `<div class="k-numbers" data-subtitle-fg="number-cards">${tokens.map((t) => `<div class="k-numcard"><b>${esc(t)}</b><small>原文数字</small></div>`).join('')}</div>`
-      : `<div class="k-numbers" data-subtitle-fg="number-cards">${(line.match(/[^，。！？；]+/g) || []).slice(0, 4).map((t, i) => `<div class="k-numcard"><b style="font-size:42px;">${esc(t.trim())}</b><small>记忆点 0${i + 1}</small></div>`).join('')}</div>`;
+      : `<div class="k-notes" data-subtitle-fg="number-cards"><div class="kn"><small>KEY POINTS · 记忆点</small>${fragments.map((t, i) => `<div class="knrow"><b>0${i + 1}</b><span>${esc(t)}</span></div>`).join('')}</div></div>`;
     body = `<div class="k-ghost" style="color:rgba(29,84,71,.09);">05</div>
-    <div class="k-copy" style="top:206px;width:990px;" data-subtitle-fg="copy">
+    <div class="k-copy" style="top:206px;width:960px;" data-subtitle-fg="copy">
       <div class="kicker" style="margin-bottom:24px;">05 · 记忆点 / Numbers</div>
       <div class="k-body" style="font-size:${fitFont(line, 26, 52, 34)}px;">${esc(line)}</div>
-      <div class="k-note">数字与公式直接来自你输入的口播要点，不编造任何数据。</div>
-      <div class="k-numgrid">${(tokens.length >= 2 ? tokens : (numMatch.length ? numMatch : [title])).slice(0, 4).map((t, i) => `<div class="k-num"><b>${esc(t)}</b><small>${tokens.length >= 2 ? '原文数字' : '记忆点 0' + (i + 1)}</small></div>`).join('')}</div>
+      <div class="k-note">${tokens.length >= 2 ? '数字与公式直接来自你输入的口播要点，不编造任何数据。' : '把这一段拆成记忆点，配合右侧图卡一起记。'}</div>
+      <div class="k-tags" style="margin-top:22px;"><span class="k-tag alt">${tokens.length >= 2 ? '原文数字完整保留' : '记忆点图卡'}</span><span class="k-tag alt">一句一镜</span></div>
     </div>
-    ${tokens.length >= 2 ? numCards : ''}`;
+    ${rightCard}`;
   } else {
     body = `<div class="k-ghost" style="color:rgba(194,90,43,.08);">06</div>
-    <div class="k-copy" style="top:212px;width:1040px;" data-subtitle-fg="copy">
+    <div class="k-copy" style="top:212px;width:960px;" data-subtitle-fg="copy">
       <div class="kicker" style="margin-bottom:24px;">06 · 收尾 / Action</div>
       <div class="k-hook" style="font-size:${fitFont(line, 28, 58, 38)}px;">${esc(line)}</div>
       <div class="k-cta">关注 ${esc(brand)} · 下期继续拆解 ${esc(title)} →</div>
@@ -612,7 +620,7 @@ function previewBody(scene, clean, idx) {
   .pv-tag.ghost{background:transparent;border:1px solid var(--line-strong);color:var(--ink);}
   .pv-preview-tag{display:inline-flex;align-items:center;gap:9px;margin-top:20px;padding:9px 18px;border-radius:10px;border:1px solid var(--line-strong);font-size:18px;letter-spacing:2px;color:${accent};font-weight:600;}
   `;
-  const copy = `<div class="pv-copy" style="top:220px;width:980px;" data-subtitle-fg="copy">
+  const copy = `<div class="pv-copy" style="top:220px;width:940px;" data-subtitle-fg="copy">
     <div class="kicker pv-kick">0${idx + 1} · ${esc(t.label)} · 专属示意帧</div>
     <div class="pv-h1">${esc(line)}</div>
     <div class="pv-tags"><span class="pv-tag">${esc(clean.brand)}</span><span class="pv-tag ghost">${esc(clean.title)}</span><span class="pv-tag ghost">${esc(scene.title)}</span></div>
