@@ -94,15 +94,45 @@ test('离线沙盒 SOP：合法性、拓扑、诚实标注与 6 镜样板脚本'
   assert.equal(plan.SANDBOX_FRAME_FILES.v2.length, 6);
   const allText = plan.SANDBOX_SHOTS.map((s) => s.narration + s.subtitle).join('\n');
   assert.doesNotMatch(allText, /根治|治愈|疗效|100%|第一/);
+  const frameDigests = [];
   for (const variant of ['v1', 'v2']) {
     for (const name of plan.SANDBOX_FRAME_FILES[variant]) {
       const file = path.join(ROOT, 'electron', 'assets', 'sandbox', name);
       assert.ok(fs.existsSync(file), `缺少内置分镜帧 ${name}`);
       const buf = fs.readFileSync(file);
       assert.equal(buf.slice(1, 4).toString('ascii'), 'PNG');
-      assert.ok(buf.length > 20000, `${name} 体积异常`);
+      // 高质感商业分镜帧门禁：12 张均为 1920x1080 真彩色 PNG 且体积达到成品样片帧水平（约 1.3-1.7MB），
+      // 防止回退成旧版深蓝底几何圆圈/无字横线的简陋占位图。
+      assert.equal(buf.readUInt32BE(16), 1920, `${name} 宽度必须为 1920`);
+      assert.equal(buf.readUInt32BE(20), 1080, `${name} 高度必须为 1080`);
+      assert.ok(buf[24] === 8, `${name} 位深必须为 8bit`);
+      assert.ok(buf.length > 1_000_000, `${name} 体积异常（疑似退回简陋占位帧）：${buf.length}`);
+      frameDigests.push(buf.toString('base64'));
     }
   }
+  assert.equal(new Set(frameDigests).size, 12, '12 张分镜帧必须互不相同');
+});
+
+test('离线沙盒分镜帧美术源：12 镜带清晰镜头编号与中英分镜排版，v1 暖橙 / v2 深蓝金双版本', () => {
+  const art = require('../scripts/sandbox-frames-art.cjs');
+  assert.equal(art.SHOTS.length, 6);
+  for (const variant of ['v1', 'v2']) {
+    for (let i = 0; i < 6; i += 1) {
+      const html = art.buildFrameHtml(variant, i);
+      assert.match(html, new RegExp(`SHOT 0${i + 1} / 06`));
+      assert.match(html, /栖木/);
+      assert.match(html, /晨露修护精华/);
+      assert.match(html, new RegExp(variant === 'v1' ? 'V1 初稿 · 暖橙' : 'V2 重做 · 深蓝金'));
+      assert.match(html, /离线演示样板 · 非 AI 实时生成/);
+      assert.match(html, /Microsoft YaHei/);
+      assert.doesNotMatch(html, /https?:\/\//, '分镜帧美术源禁止外链');
+    }
+  }
+  const v1 = art.buildFrameHtml('v1', 2);
+  const v2 = art.buildFrameHtml('v2', 2);
+  assert.match(v1, /every|Every|晨间护理/);
+  assert.match(v2, /深蓝玻璃瓶身与金色光影/);
+  assert.match(v2, /新主视觉 · V2 深蓝金 VI/);
 });
 
 test('computeRejectImpact 真实影响集：打回画面分支时并行配音 n5_voice 保留复用', () => {

@@ -18,7 +18,7 @@ Open-source desktop studio for Windows, macOS, and Linux. Planning, scripting, s
 
 - You already have a model or API key (OpenAI-compatible, Anthropic, Gemini, DashScope, or local Ollama) and want AI to follow a fixed workflow instead of rolling the dice every time.
 - You owe a client or a manager more than a video: the workflow file, the review log, the cost table, and a checksum list.
-- You can live with an unsigned open-source desktop app. The Windows portable build is ~87 MB and triggers SmartScreen on first launch.
+- You can live with an unsigned open-source desktop app. The Windows portable build is ~104 MB and triggers SmartScreen on first launch.
 
 **Three steps**
 
@@ -26,7 +26,7 @@ Open-source desktop studio for Windows, macOS, and Linux. Planning, scripting, s
 2. Add a model key, or start local Ollama; if FFmpeg is missing, use the one-click official static FFmpeg download and verification in the first-run wizard or Settings → Model Hub (no system PATH or registry changes), or keep your own path or existing install.
 3. Click "Run my first cut" and wait 2–3 minutes for a 1080p MP4 with audio.
 
-No key yet? The zero-key mode generates a document-only demo pack. It contains no video and does not pretend to be a finished cut.
+No key yet? The featured "Team Standard Production Line" in the first-run wizard and workspace hero opens a zero-key offline sandbox: using clearly labelled sample data, it walks through a rejection and rewrite, a signed review log, a 1080p sample film, and an acceptance pack in about a minute (not live AI generation). The classic zero-key mode still generates a document-only demo pack with no video and never pretends to be a finished cut.
 
 > The 51 s number comes from an isolated local run on 2026-12-14: Windows v0.0.08 build, fresh user data, Qwen/Qwen3.5-35B-A3B on a ModelScope free cloud tier, local speech and local FFmpeg (frames are local storyboard placeholders, with no video-generation model). The free tier is not guaranteed; your own model or key works too, and render time depends on model speed.
 
