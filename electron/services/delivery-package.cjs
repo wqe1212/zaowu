@@ -288,8 +288,13 @@ async function exportDeliveryPackage({
       const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
       if (entry.isDirectory()) addDir(full, rel);
       else if (entry.isFile()) {
-        zip.file(rel.replace(/\\/g, '/'), fs.readFileSync(full));
-        zipEntries.push(rel.replace(/\\/g, '/'));
+        const relNorm = rel.replace(/\\/g, '/');
+        const buf = fs.readFileSync(full);
+        // 已压缩媒体（MP4 / PNG 等）再 deflate 几乎不省体积却耗时明显，直接 STORE 无损写入；文本类仍走 DEFLATE。
+        const alreadyCompressed = ['.mp4', '.png', '.jpg', '.jpeg', '.webp', '.gif', '.zip'].includes(path.extname(full).toLowerCase());
+        if (alreadyCompressed) zip.file(relNorm, buf, { compression: 'STORE' });
+        else zip.file(relNorm, buf);
+        zipEntries.push(relNorm);
       }
     });
   };

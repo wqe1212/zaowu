@@ -128,7 +128,7 @@ function createSandboxService(deps = {}) {
   async function synthesizeVoices(state, shots, ffmpegInfo, outDir) {
     const voiceDir = outDir || pathImpl.join(state.runDir, 'voice');
     fsImpl.mkdirSync(voiceDir, { recursive: true });
-    // 6 镜口播互不依赖，本机并发合成以稳定控制在 60 秒体验窗内；每镜输出独立 WAV 文件。
+    // 6 镜口播互不依赖，本机并发合成以缩短预演等待；每镜输出独立 WAV 文件，后续按实际时长对齐画面。
     const tracks = await Promise.all(shots.map(async (shot, i) => {
       const res = await ttsEngine.synthesizeShotAudio({
         shot,
@@ -508,7 +508,7 @@ function createSandboxService(deps = {}) {
       const res = await ffmpegComposer.composeFilm({
         ffmpegPath: ffmpegInfo.ffmpegPath,
         ffprobePath: ffmpegInfo.ffprobePath || '',
-        projectTitle: '栖木晨露修护精华 · 30 秒宣发合规成片（离线演示样板）',
+        projectTitle: '栖木晨露修护精华 · 6 镜宣发合规成片（离线演示样板）',
         shots,
         visualFrames,
         voiceTracks,
@@ -536,6 +536,8 @@ function createSandboxService(deps = {}) {
         height: Number(res.height) || 1080,
         audioMode: res.audioMode || 'narration',
         framesVariant: variant,
+        fastLane: res.fastLane === true,
+        subtitleMode: res.subtitleMode || '',
         voiceReused: true,
         voiceBatchRunsAtCompose: state.counters.ttsBatchRuns,
         ttsShotSynthCallsAtCompose: state.counters.ttsShotSynthCalls,
@@ -625,7 +627,7 @@ function createSandboxService(deps = {}) {
       };
       const outDir = pathImpl.join(state.runDir, 'deliveries');
       const res = await deliveryPackage.exportDeliveryPackage({
-        projectTitle: projectTitle || '团队标准生产线 · 品牌 30 秒宣发合规成片（离线演示样板数据）',
+        projectTitle: projectTitle || '团队标准生产线 · 品牌 6 镜宣发合规成片（离线演示样板数据）',
         sop,
         sopVersion: SANDBOX_SOP_VERSION,
         manifest,

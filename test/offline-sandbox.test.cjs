@@ -14,6 +14,7 @@ const { topoSortNodes } = require('../shared/template-engine.cjs');
 const { createSandboxService } = require('../electron/services/sandbox-service.cjs');
 const { verifyChecksums, exportDeliveryPackage } = require('../electron/services/delivery-package.cjs');
 const { buildAcceptanceReport } = require('../shared/acceptance-report.cjs');
+const { requireFfmpeg } = require('./helpers/ffmpeg-test-env.cjs');
 
 function listWorkflowItems() {
   const dir = path.join(ROOT, 'workflows');
@@ -111,6 +112,19 @@ test('离线沙盒 SOP：合法性、拓扑、诚实标注与 6 镜样板脚本'
     }
   }
   assert.equal(new Set(frameDigests).size, 12, '12 张分镜帧必须互不相同');
+
+  for (const shot of plan.SANDBOX_SHOTS) {
+    assert.equal(shot.durationMode, 'voice_aligned', `第 ${shot.shotNo} 镜必须按配音对齐而非固定秒数`);
+    assert.ok(!Object.prototype.hasOwnProperty.call(shot, 'durationSec'), `第 ${shot.shotNo} 镜不得写死 durationSec`);
+  }
+  for (const shot of plan.SANDBOX_SHOTS_V2) {
+    assert.equal(shot.durationMode, 'voice_aligned');
+    assert.ok(!Object.prototype.hasOwnProperty.call(shot, 'durationSec'));
+  }
+  const sopText = JSON.stringify(sop);
+  assert.doesNotMatch(sopText, /30 秒|"durationSec":\s*4\b/, '离线沙盒 SOP 不应写死 30 秒或单镜 4 秒');
+  assert.match(sop.sandbox.timingNote, /不预设固定秒数/);
+  assert.match(sop.sandbox.timingNote, /本机配音实际长度/);
 });
 
 test('离线沙盒分镜帧美术源：12 镜带清晰镜头编号与中英分镜排版，v1 暖橙 / v2 深蓝金双版本', () => {
@@ -125,6 +139,10 @@ test('离线沙盒分镜帧美术源：12 镜带清晰镜头编号与中英分�
       assert.match(html, new RegExp(variant === 'v1' ? 'V1 初稿 · 暖橙' : 'V2 重做 · 深蓝金'));
       assert.match(html, /离线演示样板 · 非 AI 实时生成/);
       assert.match(html, /Microsoft YaHei/);
+      assert.match(html, /时长随配音对齐/, '分镜帧必须注明时长随配音对齐');
+      assert.doesNotMatch(html, /<span class="meta-dur">\s*\d+(?:\.\d+)?\s*(?:s|秒)\s*<\/span>/i, '分镜帧不得标注静态秒数');
+      assert.doesNotMatch(html, />\s*4s\s*</i, '分镜帧不得出现固定 4s 标注');
+      assert.doesNotMatch(html, /30 秒/, '分镜帧不得沿用与成片不符的 30 秒口径');
       assert.doesNotMatch(html, /https?:\/\//, '分镜帧美术源禁止外链');
     }
   }
@@ -133,6 +151,106 @@ test('离线沙盒分镜帧美术源：12 镜带清晰镜头编号与中英分�
   assert.match(v1, /every|Every|晨间护理/);
   assert.match(v2, /深蓝玻璃瓶身与金色光影/);
   assert.match(v2, /新主视觉 · V2 深蓝金 VI/);
+});
+
+test('样片时长口径：按本机配音实际长度对齐，不写死 4s / 30 秒 / 60 秒承诺', () => {
+  const composer = require('../electron/services/ffmpeg-composer.cjs');
+  const voiceDurs = [3.787574, 8.430295, 6.046939, 5.76, 4.305941, 5.355692];
+  let sum = 0;
+  voiceDurs.forEach((voiceDur, i) => {
+    const aligned = composer.resolveAlignedShotDuration(
+      { shotNo: i + 1, durationMode: 'voice_aligned', narration: '样板口播' },
+      { durationSec: voiceDur, engineUsed: 'windows-sapi-zh' },
+      { audioMode: 'narration' },
+    );
+    assert.equal(aligned, Number((voiceDur + 0.35).toFixed(2)), `第 ${i + 1} 镜应按配音 + 0.35s 对齐`);
+    sum += aligned;
+  });
+  assert.ok(Math.abs(sum - 35.79) < 0.06, `六镜合计应约 35.8 秒，实际 ${sum}`);
+  const shortAligned = composer.resolveAlignedShotDuration(
+    { shotNo: 1, durationMode: 'voice_aligned', narration: '短句' },
+    { durationSec: 2.5, engineUsed: 'windows-sapi-zh' },
+    { audioMode: 'narration' },
+  );
+  assert.equal(shortAligned, 2.85, '短配音不得被拉长到固定 4 秒');
+
+  const read = (p) => fs.readFileSync(path.join(ROOT, p), 'utf8');
+  const sandboxFiles = [
+    'shared/sandbox-plan.cjs', 'shared/template-catalog.cjs', 'shared/i18n.cjs',
+    'electron/services/sandbox-service.cjs', 'scripts/sandbox-frames-art.cjs',
+    'src/components/OfflineSandboxModal.jsx', 'src/components/DirectorPanel.jsx',
+    'src/components/SopMarketplaceModal.jsx',
+  ];
+  const banned = [
+    '30 秒宣发合规成片线', '30 秒脚本', '30s launch line', 'Brand 30s compliant launch film',
+    '60 秒免配置体验', '60 秒实战预演', '60s rehearsal', 'Start 60s rehearsal', '60s sandbox',
+    '约 60 秒', 'about 60s', '约 10-20 秒', 'about 10-20s',
+  ];
+  for (const rel of sandboxFiles) {
+    const text = read(rel);
+    for (const phrase of banned) {
+      assert.ok(!text.includes(phrase), `${rel} 不应再出现未兑现的固定承诺：${phrase}`);
+    }
+  }
+  const i18n = read('shared/i18n.cjs');
+  assert.match(i18n, /进入零密钥离线沙盒（约 1–2 分钟）/);
+  assert.match(i18n, /Open zero-key offline sandbox \(about 1–2 min\)/);
+  const modal = read('src/components/OfflineSandboxModal.jsx');
+  assert.match(modal, /全程通常 1–2 分钟/);
+  assert.match(modal, /实际耗时取决于本机性能与配音时长/);
+  const zhReadme = read('README.md');
+  const enReadme = read('README.en.md');
+  assert.doesNotMatch(zhReadme, /约 1 分钟，非 AI 实时生成/);
+  assert.match(zhReadme, /全程通常 1–2 分钟/);
+  assert.match(enReadme, /about 1–2 minutes/);
+});
+
+test('安全提速快车道：逐镜预烧字幕 + 流复制封装，仍产出对齐的 1080P H.264/AAC 成片', async (t) => {
+  const ff = requireFfmpeg(t);
+  if (!ff) return;
+  const os = require('os');
+  const { execFileSync } = require('child_process');
+  const ttsEngine = require('../electron/services/tts-engine.cjs');
+  const composer = require('../electron/services/ffmpeg-composer.cjs');
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'zaowu-sandbox-fastlane-'));
+  try {
+    const shots = [plan.SANDBOX_SHOTS[0], plan.SANDBOX_SHOTS[4]].map((s) => ({ ...s }));
+    const voiceDir = path.join(tmp, 'voice');
+    const tracks = await Promise.all(shots.map(async (shot, i) => {
+      const res = await ttsEngine.synthesizeShotAudio({
+        shot, index: i, outDir: path.join(voiceDir, `shot-${i + 1}`), providerConfig: {},
+        ffmpegPath: ff.ffmpegPath, ffprobePath: ff.ffprobePath, localOnly: true,
+      });
+      assert.equal(res.ok, true);
+      return { shotNo: shot.shotNo, audioPath: res.audioPath, durationSec: res.durationSec, text: shot.narration, engineUsed: res.engineUsed };
+    }));
+    const outDir = path.join(tmp, 'compose');
+    const expectedSec = tracks.reduce((sum, tr) => sum + Math.round((tr.durationSec + 0.35) * 25) / 25, 0);
+    const res = await composer.composeFilm({
+      ffmpegPath: ff.ffmpegPath, ffprobePath: ff.ffprobePath, projectTitle: '快车道测试',
+      shots, visualFrames: ['frame-v2-01.png', 'frame-v2-05.png'].map((name, i) => ({
+        path: path.join(ROOT, 'electron', 'assets', 'sandbox', name), shotNo: i + 1, mediaKind: 'image',
+      })),
+      voiceTracks: tracks, outDir, width: 1920, height: 1080, audioMode: 'narration', burnSubtitles: true,
+    });
+    assert.equal(res.ok, true);
+    assert.equal(res.fastLane, true, '静态图 + 真实配音 + 烧字幕应启用逐镜预烧字幕后流复制快车道');
+    assert.equal(res.subtitleMode, 'per_shot_burn');
+    assert.ok(Math.abs(res.plannedDurationSec - expectedSec) < 0.06, `字幕总时长应按配音实测对齐：${res.plannedDurationSec} vs ${expectedSec}`);
+    assert.ok(Math.abs(res.totalDurationSec - expectedSec) < 0.12, `成片时长应按配音实测对齐：${res.totalDurationSec} vs ${expectedSec}`);
+    assert.ok(fs.existsSync(res.mp4Path) && fs.statSync(res.mp4Path).size > 20000);
+    assert.equal(fs.readdirSync(outDir).filter((n) => /^seg-.*\.zh\.srt$/.test(n)).length, 0, '临时逐镜字幕应在合成后清理');
+    const probe = JSON.parse(execFileSync(ff.ffprobePath, ['-v', 'error', '-print_format', 'json', '-show_streams', '-show_format', res.mp4Path], { encoding: 'utf8' }));
+    const v = (probe.streams || []).find((s) => s.codec_type === 'video');
+    const a = (probe.streams || []).find((s) => s.codec_type === 'audio');
+    assert.ok(v && v.codec_name === 'h264' && Number(v.width) === 1920 && Number(v.height) === 1080);
+    assert.ok(a && a.codec_name === 'aac');
+    const srtText = fs.readFileSync(res.srtPath, 'utf8');
+    assert.match(srtText, /每个清晨，肌肤都值得一次温柔以待。/);
+    assert.match(srtText, /早晚两泵，轻拍吸收，陪你从容出门。/);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
 });
 
 test('computeRejectImpact 真实影响集：打回画面分支时并行配音 n5_voice 保留复用', () => {
@@ -231,6 +349,7 @@ test('零密钥离线全链路服务：预演→打回→签字→1080P 合成�
     assert.equal(call.width, 1920);
     assert.equal(call.height, 1080);
     assert.equal(call.shots.length, 6);
+    assert.ok(call.shots.every((s) => s.durationMode === 'voice_aligned' && !Object.prototype.hasOwnProperty.call(s, 'durationSec')), '沙盒传给 FFmpeg 合成的分镜必须按配音对齐而非固定 4s');
     assert.equal(call.visualFrames.length, 6);
     assert.match(call.visualFrames[0].path.replace(/\\/g, '/'), /frames\/v2\/frame-v2-01\.png$/);
     assert.equal(call.voiceTracks.length, 6);

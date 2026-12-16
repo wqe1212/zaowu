@@ -1,6 +1,6 @@
 'use strict';
 /**
- * 离线沙盒场景：基于主推模板 product-launch-ad-loop 的「品牌 / 电商 30 秒宣发合规成片线」。
+ * 离线沙盒场景：基于主推模板 product-launch-ad-loop 的「品牌 / 电商 6 镜宣发合规成片线」。
  *
  * 严格诚实边界：
  * - 剧本、事实卡、分镜画面与成本数字都是离线演示样板数据，不是 AI 实时生成；
@@ -19,6 +19,7 @@ const SANDBOX_TEMPLATE_FILE = 'product-launch-ad-loop.sop.json';
 const SANDBOX_SOP_VERSION = 1;
 const SANDBOX_SAMPLE_BRAND = '栖木（虚构示例品牌）';
 const SANDBOX_SAMPLE_PRODUCT = '晨露修护精华 30ml（虚构示例新品）';
+const SANDBOX_TIMING_NOTE = '各镜不预设固定秒数：成片时长按本机配音实际长度 + 0.35 秒换气停顿对齐，由 FFmpeg 合成时实测写入字幕与通告单。';
 
 const SANDBOX_NODES = [
   {
@@ -33,12 +34,12 @@ const SANDBOX_NODES = [
   },
   {
     id: 'n2_script',
-    title: '30 秒脚本与分镜策略',
+    title: '脚本与分镜策略',
     kind: 'llm',
     roleLabel: '编导',
     slot: 'llm',
     position: { x: 360, y: 40 },
-    plainText: '把事实卡写成 6 镜 30 秒宣发脚本：开场—痛点—产品—工艺—场景—收尾；每镜给出画面、口播与字幕，并把功效表述替换为合规的护理感受描述。离线沙盒使用固定样板脚本，不调用模型 API。',
+    plainText: '把事实卡写成 6 镜宣发脚本：开场—痛点—产品—工艺—场景—收尾；每镜给出画面、口播与字幕，并把功效表述替换为合规的护理感受描述。离线沙盒使用固定样板脚本，不调用模型 API；各镜时长不预设固定秒数，按本机配音实际长度对齐。',
     outputSchema: [{ key: 'shots', label: '分镜脚本', type: 'text' }],
   },
   {
@@ -49,7 +50,7 @@ const SANDBOX_NODES = [
     slot: 'none',
     position: { x: 680, y: 40 },
     requiresReview: true,
-    plainText: '审阅脚本的卖点依据、禁用词与品牌口径；不通过可填写意见退回「30 秒脚本与分镜策略」重写（最多 2 次）。',
+    plainText: '审阅脚本的卖点依据、禁用词与品牌口径；不通过可填写意见退回「脚本与分镜策略」重写（最多 2 次）。',
     outputSchema: [{ key: 'verdict', label: '审校结论', type: 'text' }],
   },
   {
@@ -79,7 +80,7 @@ const SANDBOX_NODES = [
     roleLabel: '后期合成',
     slot: 'none',
     position: { x: 1340, y: 120 },
-    plainText: '用本机 FFmpeg 把当前版本分镜帧、复用配音与对齐字幕合成为 1920×1080 H.264/AAC MP4，并做时长与音量探针。',
+    plainText: '用本机 FFmpeg 把当前版本分镜帧、复用配音与对齐字幕合成为 1920×1080 H.264/AAC MP4，并做时长与音量探针；每镜时长按本机配音实际长度对齐。',
     outputSchema: [{ key: 'mp4Path', label: '成片路径', type: 'text' }],
   },
   {
@@ -108,45 +109,48 @@ const SANDBOX_EDGES = [
   { id: 'e_rej_script_final', source: 'n7_review_final', target: 'n2_script', label: '脚本不通过 · 退回重写脚本', edgeType: 'reject', maxRetries: 2 },
 ];
 
-/** 6 镜离线样板脚本：口播文案刻意避开医疗疗效与绝对化用语。 */
+/**
+ * 6 镜离线样板脚本：口播文案刻意避开医疗疗效与绝对化用语。
+ * 不写死 durationSec：每镜标记 durationMode: 'voice_aligned'，由 ffmpeg-composer 按本机配音实际长度 + 0.35s 换气停顿对齐。
+ */
 const SANDBOX_SHOTS = [
   {
-    shotNo: 1, title: '开场 · 清晨', durationSec: 4,
+    shotNo: 1, title: '开场 · 清晨', durationMode: 'voice_aligned',
     narration: '每个清晨，肌肤都值得一次温柔以待。',
     subtitle: '每个清晨，肌肤都值得一次温柔以待。',
     visualPrompt: '深蓝晨光渐层与金色圆环，品牌开场氛围',
     sfx: '轻缓晨间氛围',
   },
   {
-    shotNo: 2, title: '痛点 · 换季', durationSec: 4,
+    shotNo: 2, title: '痛点 · 换季', durationMode: 'voice_aligned',
     narration: '换季干燥、上妆卡粉，很多时候是肌肤在提醒你，该换一套更温和的日常护理。',
     subtitle: '换季干燥、上妆卡粉，很多时候是肌肤在提醒你，该换一套更温和的日常护理。',
     visualPrompt: '屏障波纹与网格纹理，表达干燥紧绷感',
     sfx: '低频呼吸声',
   },
   {
-    shotNo: 3, title: '产品 · 亮相', durationSec: 4,
+    shotNo: 3, title: '产品 · 亮相', durationMode: 'voice_aligned',
     narration: '栖木晨露修护精华，三重植物精粹，质地清爽不黏腻。',
     subtitle: '栖木晨露修护精华，三重植物精粹，质地清爽不黏腻。',
     visualPrompt: '新品瓶身轮廓居中，冷金高光扫过',
     sfx: '清脆亮相音',
   },
   {
-    shotNo: 4, title: '工艺 · 品控', durationSec: 4,
+    shotNo: 4, title: '工艺 · 品控', durationMode: 'voice_aligned',
     narration: '低温萃取保留植物活性，每一批都经过十二道品控检验。',
     subtitle: '低温萃取保留植物活性，每一批都经过十二道品控检验。',
     visualPrompt: '滴管与液滴的极简几何，工艺秩序感',
     sfx: '滴落声',
   },
   {
-    shotNo: 5, title: '场景 · 通勤', durationSec: 4,
+    shotNo: 5, title: '场景 · 通勤', durationMode: 'voice_aligned',
     narration: '早晚两泵，轻拍吸收，陪你从容出门。',
     subtitle: '早晚两泵，轻拍吸收，陪你从容出门。',
     visualPrompt: '晨光窗景与通勤剪影，生活感',
     sfx: '城市清晨环境声',
   },
   {
-    shotNo: 6, title: '收尾 · 行动', durationSec: 4,
+    shotNo: 6, title: '收尾 · 行动', durationMode: 'voice_aligned',
     narration: '栖木晨露修护精华，现在下单，享首发礼盒装。',
     subtitle: '栖木晨露修护精华，现在下单，享首发礼盒装。',
     visualPrompt: '深蓝底品牌徽记与留白，收尾落版',
@@ -195,7 +199,7 @@ const SANDBOX_REJECT_TARGETS = [
   },
   {
     id: 'n2_script',
-    title: '30 秒脚本与分镜策略',
+    title: '脚本与分镜策略',
     hint: '整条重写：脚本及下游画面、合成、终审都受影响',
     defaultNote: '第 3 镜与收尾口播不够贴合新品卖点，请重写脚本并同步重做画面（已合成的配音 WAV 走缓存复用）。',
   },
@@ -206,7 +210,7 @@ function buildSandboxSop(notice = SANDBOX_NOTICE) {
     schemaVersion: '1.0',
     meta: {
       id: SANDBOX_TEMPLATE_ID,
-      name: '团队标准生产线 · 品牌 30 秒宣发合规成片线（离线演示样板）',
+      name: '团队标准生产线 · 品牌 6 镜宣发合规成片线（离线演示样板）',
       category: '品牌与电商宣发',
       version: '1.0.0',
       author: 'ZaoWu Community',
@@ -239,6 +243,7 @@ function buildSandboxSop(notice = SANDBOX_NOTICE) {
     sandbox: {
       dataSource: 'offline_sample',
       notice,
+      timingNote: SANDBOX_TIMING_NOTE,
       shots: SANDBOX_SHOTS,
       rejectTargets: SANDBOX_REJECT_TARGETS,
       visualFrames: SANDBOX_FRAME_FILES,
@@ -306,6 +311,7 @@ module.exports = {
   SANDBOX_SOP_VERSION,
   SANDBOX_SAMPLE_BRAND,
   SANDBOX_SAMPLE_PRODUCT,
+  SANDBOX_TIMING_NOTE,
   SANDBOX_NODES,
   SANDBOX_EDGES,
   SANDBOX_SHOTS,

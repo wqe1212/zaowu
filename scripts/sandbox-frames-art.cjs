@@ -4,6 +4,7 @@
  *  - v1：旧版暖橙初稿（6 张）；v2：打回后新版深蓝金重做（6 张）。
  *  - 全部离线自包含：系统字体 + 内联 SVG/CSS，不联网、不加载外部图片。
  *  - 文案为虚构示例品牌「栖木」的离线演示样板，不构成真实售卖信息。
+ *  - 分镜帧不标静态秒数：实际每镜时长由本机配音长度对齐（见 ffmpeg-composer），避免「帧上 4s、成片 8s」的自相矛盾。
  * 由 scripts/generate-sandbox-frames.cjs 用 Electron 离屏渲染导出 PNG。
  */
 
@@ -232,7 +233,7 @@ body{font-family:var(--sans);color:var(--ink);-webkit-font-smoothing:antialiased
 .shotmeta{display:flex;align-items:center;gap:17px;}
 .shotindex{font-family:var(--en);font-size:27px;font-weight:600;letter-spacing:3px;line-height:1;color:var(--ink);}
 .meta-dot{width:5px;height:5px;border-radius:50%;background:var(--accent);opacity:.9;}
-.meta-dur{font-family:var(--en);font-size:24px;font-weight:500;letter-spacing:1px;color:var(--ink);opacity:.85;}
+.meta-dur{font-family:var(--sans);font-size:19px;font-weight:500;letter-spacing:2px;color:var(--ink-soft);opacity:.9;white-space:nowrap;}
 .meta-title{font-size:24px;font-weight:600;letter-spacing:4px;color:var(--ink);}
 .meta-sep{width:1px;height:24px;background:var(--line-strong);margin:0 6px;}
 .verstamp{font-size:19px;font-weight:700;letter-spacing:2px;padding:9px 20px 8px;border-radius:999px;background:var(--stamp-bg);color:var(--stamp-ink);box-shadow:0 5px 18px var(--stamp-shadow);white-space:nowrap;}
@@ -451,7 +452,7 @@ function header(variant, idx) {
     <div class="shotmeta">
       <span class="shotindex">SHOT ${s.no} / 06</span>
       <span class="meta-dot"></span>
-      <span class="meta-dur">4s</span>
+      <span class="meta-dur">时长随配音对齐</span>
       <span class="meta-sep"></span>
       <span class="meta-title">${esc(s.title)}</span>
       <span class="meta-sep"></span>
@@ -463,7 +464,7 @@ function header(variant, idx) {
 
 function footer(variant) {
   return `<footer class="footbar">
-    <span class="fnote"><span class="fdash"></span>品牌 / 电商 30 秒宣发合规成片线 · 分镜概念帧</span>
+    <span class="fnote"><span class="fdash"></span>品牌 / 电商 6 镜宣发合规成片线 · 分镜概念帧</span>
     <span>离线演示样板 · 非 AI 实时生成 · ${variant === 'v1' ? '旧版暖橙初稿' : '新版深蓝金重做'}</span>
   </footer>`;
 }

@@ -196,9 +196,12 @@ function wrapSubtitleText(text, maxChars = 18) {
  * 统一单镜时长对齐：
  * 旁白模式下只要该镜有真实配音，就贴合实际语音时长（允许 0.35–0.55s 自然换气停顿），
  * 既不截断长台词，也不因规划 durationSec 虚高把镜尾拖出数秒死静音。
+ * 标记 durationMode: 'voice_aligned' 的镜头（如零密钥离线沙盒样片）不设固定秒数：
+ * 有真实配音时始终取「配音实际时长 + 0.35s 换气停顿」，与其他机器的语音快慢无关。
  */
 function resolveAlignedShotDuration(shot, voiceTrack = null, { audioMode = 'narration', maxTailSilenceSec = 0.55 } = {}) {
   const plannedDur = Number(shot?.durationSec) || 0;
+  const voiceAligned = String(shot?.durationMode || '').trim() === 'voice_aligned';
   const hasRealVoice = audioMode === 'narration'
     && voiceTrack
     && voiceTrack.engineUsed !== 'silent'
@@ -206,6 +209,7 @@ function resolveAlignedShotDuration(shot, voiceTrack = null, { audioMode = 'narr
   if (hasRealVoice) {
     const voiceDur = Number(voiceTrack.durationSec);
     const minDur = voiceDur + 0.35;
+    if (voiceAligned) return Number(minDur.toFixed(2));
     const maxDur = voiceDur + Math.max(0.35, Number(maxTailSilenceSec) || 0.55);
     const aligned = plannedDur > 0
       ? Math.max(minDur, Math.min(plannedDur, maxDur))
@@ -464,6 +468,33 @@ async function composeFilm({
   const effectiveFrames = [];
   let usedVideoClipsCount = 0;
 
+  // 安全提速快车道：静态分镜图 + 真实逐镜配音 + 无 BGM + 烧录字幕时，
+  // 每镜在分段编码时直接烧录本段字幕（每段独立 SRT，从 0 起算），concat 后只做流复制封装，
+  // 省掉对全片 1080P 的第二遍 libx264 重编码。不满足条件时完整保留原有两遍流程。
+  const SUB_FORCE_STYLE = "force_style='FontName=Microsoft YaHei,FontSize=20,PrimaryColour=&H00FFFFFF,OutlineColour=&H00111111,Outline=1.5,MarginV=34'";
+  const wantsNativeBgmMix = String(audioMode || '').trim().toLowerCase() === 'mix_native_bgm';
+  const willApplyBgm = wantsNativeBgmMix
+    || hasExternalBgm
+    || (effectiveAudioMode === 'bgm_only' && Boolean(addTechBgm || hasExternalBgm))
+    || Boolean(addTechBgm);
+  const effectiveBurnSub = burnSubtitles === undefined
+    ? (effectiveAudioMode === 'narration')
+    : Boolean(burnSubtitles);
+  const shotSubtitleTexts = framePlans.map(({ shot }, i) => wrapSubtitleText(String(shot?.subtitle || shot?.narration || voiceTracks[i]?.text || '')
+    .replace(/\\n/g, '\n')
+    .replace(/\r\n/g, '\n')
+    .trim()));
+  const perShotSubtitlePlan = Boolean(
+    effectiveBurnSub
+    && effectiveAudioMode === 'narration'
+    && !willApplyBgm
+    && framePlans.length > 0
+    && framePlans.every((p) => !p.matchedClip && p.hasVisualFile && p.frame?.mediaKind !== 'video')
+    && framePlans.every((_, i) => Boolean(voiceTracks[i]?.audioPath && fs.existsSync(voiceTracks[i].audioPath) && voiceTracks[i]?.engineUsed !== 'silent'))
+    && shotSubtitleTexts.every(Boolean)
+  );
+  const segSubPaths = [];
+
   for (let i = 0; i < framePlans.length; i++) {
     if (effSignal?.aborted) throw createAbortError();
     const { shot, matchedClip, frame, hasVisualFile, nativeAudio } = framePlans[i];
@@ -502,17 +533,29 @@ async function composeFilm({
     }
 
     const totalFrames = Math.max(25, Math.round(dur * 25));
+    const segTargetDur = perShotSubtitlePlan ? totalFrames / 25 : dur;
     // CV08：视频片段铺满裁切，静态图按动态分辨率缩放，9:16 竖屏输出 1080x1920 不加左右黑边
-    const videoFilter = frame?.mediaKind === 'video'
+    let videoFilter = frame?.mediaKind === 'video'
       ? `scale=${width}:${height}:force_original_aspect_ratio=increase,crop=${width}:${height},setsar=1,fps=25,tpad=stop_mode=clone:stop_duration=30,format=yuv420p`
       : `scale=${width}:${height}:force_original_aspect_ratio=decrease,pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2,setsar=1,zoompan=z='min(zoom+0.0006,1.08)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=${totalFrames}:s=${width}x${height}:fps=25,format=yuv420p`;
+    if (perShotSubtitlePlan) {
+      const segSrtName = `seg-${String(i + 1).padStart(2, '0')}.zh.srt`;
+      const segSrtPath = path.join(outDir, segSrtName);
+      fs.writeFileSync(
+        segSrtPath,
+        `1\n${formatSrtTime(0)} --> ${formatSrtTime(segTargetDur)}\n${shotSubtitleTexts[i]}\n`,
+        'utf8',
+      );
+      segSubPaths.push(segSrtPath);
+      videoFilter = `${videoFilter},subtitles=${segSrtName}:${SUB_FORCE_STYLE}`;
+    }
 
     args.push(
-      '-t', dur.toFixed(2),
+      '-t', perShotSubtitlePlan ? segTargetDur.toFixed(3) : dur.toFixed(2),
       '-map', '0:v:0',
       '-map', keepNativeAudio ? '0:a:0' : '1:a:0',
       '-vf', videoFilter,
-      '-af', `aresample=44100,aformat=channel_layouts=stereo,apad,afade=t=in:ss=0:d=0.04,afade=t=out:st=${Math.max(0.2, dur - 0.1).toFixed(2)}:d=0.08`,
+      '-af', `aresample=44100,aformat=channel_layouts=stereo,apad,afade=t=in:ss=0:d=0.04,afade=t=out:st=${Math.max(0.2, segTargetDur - 0.1).toFixed(2)}:d=0.08`,
       '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '18', '-maxrate', '10M', '-bufsize', '20M', '-pix_fmt', 'yuv420p',
       '-c:a', 'aac', '-b:a', '128k',
       '-shortest',
@@ -543,7 +586,7 @@ async function composeFilm({
   const rawMerged = path.join(outDir, 'merged-raw.mp4');
   await runFfmpeg(
     ffmpegPath,
-    ['-y', '-f', 'concat', '-safe', '0', '-i', 'concat.txt', '-c', 'copy', 'merged-raw.mp4'],
+    ['-y', '-f', 'concat', '-safe', '0', '-i', 'concat.txt', '-c', 'copy', '-movflags', '+faststart', 'merged-raw.mp4'],
     outDir,
     effSignal,
   );
@@ -559,17 +602,10 @@ async function composeFilm({
   fs.writeFileSync(srtPath, subs.srtText, 'utf8');
 
   const finalMp4 = path.join(outDir, 'video-1080p.mp4');
-  const effectiveBurnSub = burnSubtitles === undefined
-    ? (effectiveAudioMode === 'narration')
-    : Boolean(burnSubtitles);
   const shouldBurnSub = Boolean(effectiveBurnSub && subs.srtText.trim());
   const totalDur = Math.max(2, subs.totalDurationSec || 10);
 
-  const wantsNativeBgmMix = String(audioMode || '').trim().toLowerCase() === 'mix_native_bgm';
-  const shouldApplyBgm = wantsNativeBgmMix
-    || hasExternalBgm
-    || effectiveAudioMode === 'bgm_only' && Boolean(addTechBgm || hasExternalBgm)
-    || Boolean(addTechBgm);
+  const shouldApplyBgm = willApplyBgm;
   const defaultVol = effectiveAudioMode === 'bgm_only' ? 0.92 : (effectiveAudioMode === 'video_native' ? 0.35 : 0.28);
   const resolvedBgmVol = Math.max(0.05, Math.min(1.5, Number(bgmVolume) || defaultVol));
 
@@ -622,6 +658,9 @@ async function composeFilm({
         fs.renameSync(rawMerged, finalMp4);
       }
     }
+  } else if (shouldBurnSub && perShotSubtitlePlan) {
+    // 快车道：字幕已在分段编码时烧录，这里直接流复制封装，避免第二遍全片重编码。
+    fs.renameSync(rawMerged, finalMp4);
   } else if (shouldBurnSub) {
     await runFfmpeg(
       ffmpegPath,
@@ -639,6 +678,9 @@ async function composeFilm({
     try { fs.unlinkSync(rawMerged); } catch {}
   } else {
     fs.renameSync(rawMerged, finalMp4);
+  }
+  for (const segSubPath of segSubPaths) {
+    try { fs.unlinkSync(segSubPath); } catch {}
   }
 
   // 4. 导出可打印通告单 HTML
@@ -673,6 +715,8 @@ async function composeFilm({
     height,
     audioMode: effectiveAudioMode,
     usedVideoClipsCount,
+    fastLane: perShotSubtitlePlan,
+    subtitleMode: perShotSubtitlePlan ? 'per_shot_burn' : (shouldBurnSub ? 'full_burn' : 'none'),
   };
 }
 

@@ -2670,7 +2670,7 @@ export default function DirectorPanel({
               {onOpenSandbox && (
                 <button type="button" className="zw-btn pri sm" onClick={onOpenSandbox} data-testid="hero-sandbox-btn">
                   <ZwIcon name="play" size={13} />
-                  {isEn ? '60s sandbox: reject, sign, 1080P film & pack' : '60 秒免配置体验：打回签字 → 1080P 成片 → 验收包'}
+                  {isEn ? 'Zero-key sandbox: reject, sign, 1080P film & pack' : '零密钥实战体验：打回签字 → 1080P 成片 → 验收包'}
                 </button>
               )}
               {templatePartition.featured && onSelectSopForSession && (

@@ -196,7 +196,7 @@ export default function SopMarketplaceModal({
                     <span className="u-fs12 u-c3">
                       {item.ok
                         ? (featured
-                          ? '品牌 / 电商 30 秒宣发合规成片线：并行画面与配音分支 + 人工审校签字闸门，免 API Key 可先体验离线沙盒'
+                          ? '品牌 / 电商 6 镜宣发合规成片线：并行画面与配音分支 + 人工审校签字闸门，免 API Key 可先体验离线沙盒'
                           : `流程 · ${item.sop.nodes?.length || 0} 个节点 · ${item.sop.meta?.category || '通用'}`)
                         : (item.errors?.[0] || '文件校验未通过，载入后可自动补齐或修复')}
                     </span>

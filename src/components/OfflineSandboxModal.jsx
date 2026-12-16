@@ -327,8 +327,8 @@ export default function OfflineSandboxModal({
                 </div>
                 <div className="u-fs12 u-c3">
                   {tr(
-                    '品牌 / 电商 30 秒宣发合规成片线：事实卡 → 脚本 → 合规审校闸门 → 并行「分镜画面」与「本机配音」分支 → 1080P 合成 → 终审签字。可在下方展开完整明文，或先开始 60 秒实战预演。',
-                    'Brand / e-commerce 30s launch line: brief → script → compliance gate → parallel visual & local-voice branches → 1080P compose → final signature. Expand the plain text below or start the 60s rehearsal.',
+                    '品牌 / 电商 6 镜宣发合规成片线：事实卡 → 脚本 → 合规审校闸门 → 并行「分镜画面」与「本机配音」分支 → 1080P 合成 → 终审签字。可在下方展开完整明文，或先开始实战预演（主要在等待本机配音与 FFmpeg 合成，全程通常 1–2 分钟，取决于电脑性能与配音时长）。',
+                    'Brand / e-commerce 6-shot launch line: brief → script → compliance gate → parallel visual & local-voice branches → 1080P compose → final signature. Expand the plain text below or start the rehearsal (mostly waiting on local voice and FFmpeg compose; usually 1–2 minutes depending on the machine and voice length).',
                   )}
                 </div>
                 <div className="u-flex u-ac u-g8 u-wrap">
@@ -350,7 +350,7 @@ export default function OfflineSandboxModal({
                       <ZwIcon name="play" size={13} />
                       {busy === 'prepare'
                         ? tr('正在生成样板首稿并合成 6 段本机配音…', 'Generating sample draft and synthesizing 6 local voice tracks…')
-                        : tr('开始 60 秒实战预演（免 API Key · 生成首稿 + 本机配音）', 'Start 60s rehearsal (no API key · draft + local voice)')}
+                        : tr('开始实战预演（免 API Key · 生成首稿 + 本机配音）', 'Start rehearsal (no API key · draft + local voice)')}
                     </button>
                   )}
                   {stage !== 'created' && (
@@ -597,7 +597,7 @@ export default function OfflineSandboxModal({
                         data-testid="sandbox-compose-btn"
                       >
                         <ZwIcon name="play" size={13} />
-                        {busy === 'compose' ? tr('FFmpeg 正在合成 1080P 成片（约 10-20 秒）…', 'FFmpeg is composing the 1080P film (about 10-20s)…') : tr('本机配音复用 + FFmpeg 真实合成 1080P 成片', 'Reuse local voice + compose 1080P with FFmpeg')}
+                        {busy === 'compose' ? tr('FFmpeg 正在合成 1080P 成片（实际耗时取决于本机性能与配音时长）…', 'FFmpeg is composing the 1080P film (time depends on this machine and voice length)…') : tr('本机配音复用 + FFmpeg 真实合成 1080P 成片', 'Reuse local voice + compose 1080P with FFmpeg')}
                       </button>
                     </div>
                   )}
