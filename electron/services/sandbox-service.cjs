@@ -34,6 +34,7 @@ const {
   normalizeSceneInputs,
   resolveOnboardingShots,
   renderSceneLine,
+  isDynamicScene,
 } = require('../../shared/onboarding-scenes.cjs');
 const { verifyChecksums } = require('./delivery-package.cjs');
 
@@ -61,6 +62,7 @@ function createSandboxService(deps = {}) {
   const getOutputBaseDir = deps.getOutputBaseDir || (() => pathImpl.join(process.cwd(), 'outputs'));
   const templatesDir = deps.templatesDir || pathImpl.resolve(__dirname, '../../workflows');
   const framesDir = deps.framesDir || pathImpl.resolve(__dirname, '../assets/sandbox');
+  const sceneFramesDir = deps.sceneFramesDir || pathImpl.resolve(__dirname, '../assets/scenes');
   const ttsEngine = deps.ttsEngine || require('./tts-engine.cjs');
   const ffmpegComposer = deps.ffmpegComposer || require('./ffmpeg-composer.cjs');
   const deliveryPackage = deps.deliveryPackage || require('./delivery-package.cjs');
@@ -99,6 +101,10 @@ function createSandboxService(deps = {}) {
     return null;
   }
 
+  function cleanTextSafe(value, maxLen = 120) {
+    return String(value === null || value === undefined ? '' : value).replace(/[\r\n\t]+/g, ' ').replace(/\s{2,}/g, ' ').trim().slice(0, maxLen);
+  }
+
   function fail(error, code = 'SANDBOX_ERROR') {
     return { ok: false, error, code };
   }
@@ -131,6 +137,71 @@ function createSandboxService(deps = {}) {
     }
   }
 
+  /** 预览场景（企业培训 / 文章 / 3D）专属示意版式帧：复制进 runDir 供合成与导出。 */
+  function copyPreviewFrames(state, sceneId) {
+    const targetDir = pathImpl.join(state.runDir, 'frames', `preview-${sceneId}`);
+    const out = [];
+    fsImpl.mkdirSync(targetDir, { recursive: true });
+    for (let i = 1; i <= 6; i += 1) {
+      const name = `${sceneId}-shot-${String(i).padStart(2, '0')}.jpg`;
+      const src = pathImpl.join(sceneFramesDir, name);
+      if (!fsImpl.existsSync(src)) return null;
+      const dest = pathImpl.join(targetDir, name);
+      if (!fsImpl.existsSync(dest)) fsImpl.copyFileSync(src, dest);
+      out.push({ shotNo: i, path: dest });
+    }
+    return out;
+  }
+
+  /** 统一解析当前 state 应使用的 6 张分镜帧：动态版式帧 > 预览专属示意帧 > 内置 v1/v2 帧。 */
+  function resolveStateFramePaths(state, count = 6) {
+    const dFrames = Array.isArray(state.frames?.dynamicFrames) ? state.frames.dynamicFrames : null;
+    if (dFrames && dFrames.length === count && dFrames.every((f) => f && f.path && fsImpl.existsSync(f.path))) {
+      return { mode: 'dynamic', paths: [...dFrames].sort((a, b) => a.shotNo - b.shotNo).map((f) => f.path) };
+    }
+    const sFrames = Array.isArray(state.frames?.staticSceneFrames) ? state.frames.staticSceneFrames : null;
+    if (sFrames && sFrames.length === count && sFrames.every((f) => f && f.path && fsImpl.existsSync(f.path))) {
+      return { mode: 'preview-static', paths: [...sFrames].sort((a, b) => a.shotNo - b.shotNo).map((f) => f.path) };
+    }
+    const variant = state.frames?.revision === 'v2' ? 'v2' : 'v1';
+    return { mode: 'builtin', variant, paths: copyFrames(state, variant) };
+  }
+
+  /** 短剧双角色差异化声线：角色 A 保持本机清亮女声；角色 B 用本机 FFmpeg 降调成低沉第二声线（时长不变）。 */
+  async function transformDramaVoice(shot, audioPath, ffmpegInfo, res) {
+    if (!shot || shot.sceneId !== 'drama' || !shot.speakerId) return null;
+    if (deps.applyVoiceCharacter) {
+      const injected = await deps.applyVoiceCharacter({ shot, audioPath, ffmpegInfo, res, execFileAsync });
+      if (injected) return injected;
+    }
+    const isRoleB = shot.speakerId === 'b';
+    const baseEngine = res.engineUsed || 'local';
+    const suffix = isRoleB ? 'role-b-low' : 'role-a-clear';
+    const baseVoice = res.voiceId || baseEngine;
+    const voiceId = `${baseVoice}:${suffix}`;
+    let durationSec = Number(res.durationSec) || 0;
+    if (isRoleB && baseEngine === 'windows-sapi-zh' && ffmpegInfo?.ffmpegPath && audioPath && /\.wav$/i.test(audioPath) && fsImpl.existsSync(audioPath)) {
+      const tmp = audioPath.replace(/\.wav$/i, '.role-b.wav');
+      try {
+        await execFileAsync(ffmpegInfo.ffmpegPath, [
+          '-y', '-loglevel', 'error', '-i', audioPath,
+          '-af', 'aresample=44100,asetrate=44100*0.84,atempo=1.190476,aresample=44100',
+          '-ac', '1', '-c:a', 'pcm_s16le', tmp,
+        ], { timeout: 60000 });
+        if (fsImpl.existsSync(tmp) && fsImpl.statSync(tmp).size > 512) {
+          fsImpl.renameSync(tmp, audioPath);
+          if (typeof ttsEngine.probeAudioDurationAsync === 'function' && ffmpegInfo.ffprobePath) {
+            const d = await ttsEngine.probeAudioDurationAsync(ffmpegInfo.ffprobePath, audioPath);
+            if (Number(d) > 0.1) durationSec = Number(d);
+          }
+        }
+      } catch {
+        try { if (fsImpl.existsSync(tmp)) fsImpl.unlinkSync(tmp); } catch { /* ignore */ }
+      }
+    }
+    return { engineUsed: baseEngine, voiceId, durationSec };
+  }
+
   async function synthesizeVoices(state, shots, ffmpegInfo, outDir) {
     const voiceDir = outDir || pathImpl.join(state.runDir, 'voice');
     fsImpl.mkdirSync(voiceDir, { recursive: true });
@@ -146,14 +217,22 @@ function createSandboxService(deps = {}) {
         localOnly: true,
       });
       if (!res || !res.ok) throw new Error(`第 ${i + 1} 镜本机配音失败`);
-      return {
+      const meta = (await transformDramaVoice(shot, res.audioPath, ffmpegInfo, res)) || null;
+      const track = {
         shotNo: shot.shotNo,
         audioPath: res.audioPath,
-        durationSec: Number(res.durationSec) || 0,
+        durationSec: Number(meta?.durationSec ?? res.durationSec) || 0,
         text: res.text || shot.narration,
-        engineUsed: res.engineUsed || 'local',
-        voiceId: res.voiceId || '',
+        engineUsed: meta?.engineUsed || res.engineUsed || 'local',
+        voiceId: meta?.voiceId || res.voiceId || '',
       };
+      if (shot.sceneId === 'drama' && shot.speakerId) {
+        track.speakerId = shot.speakerId;
+        track.speakerName = shot.speakerName || '';
+        track.voiceProfile = shot.voiceProfile || '';
+        track.voiceLabel = shot.voiceLabel || '';
+      }
+      return track;
     }));
     state.counters.ttsShotSynthCalls += tracks.length;
     state.counters.ttsBatchRuns += 1;
@@ -166,6 +245,36 @@ function createSandboxService(deps = {}) {
       generatedAt: now().toISOString(),
     };
     return tracks;
+  }
+
+  /** 调用动态渲染器生成/更新 6 镜（或指定镜）1080P 动态版式帧；缺渲染器或文件缺失一律显式失败。 */
+  async function renderSceneDynamicFrames(scene, inputs, outDir, onlyShotNos = null) {
+    const renderer = deps.frameRenderer || require('./scene-frame-renderer.cjs');
+    const res = await renderer.renderSceneFrames({ sceneId: scene.id, inputs, outDir, onlyShotNos });
+    if (!res || !res.ok || !Array.isArray(res.frames) || !res.frames.length) {
+      const err = new Error('动态分镜帧渲染未返回有效结果');
+      err.code = 'FRAME_RENDER_FAILED';
+      throw err;
+    }
+    for (const f of res.frames) {
+      if (!f || !f.path || !fsImpl.existsSync(f.path)) {
+        const err = new Error(`动态分镜帧文件未生成：${f && f.shotNo ? `第 ${f.shotNo} 镜` : '未知镜头'}`);
+        err.code = 'FRAME_RENDER_FAILED';
+        throw err;
+      }
+    }
+    return res;
+  }
+
+  function toDynamicFrameRecord(f) {
+    return {
+      shotNo: f.shotNo,
+      path: f.path,
+      sha256: f.sha256 || '',
+      bytes: Number(f.bytes) || (fsImpl.existsSync(f.path) ? fsImpl.statSync(f.path).size : 0),
+      htmlSha256: f.htmlSha256 || '',
+      maxFgBottom: Number.isFinite(Number(f.maxFgBottom)) ? Number(f.maxFgBottom) : null,
+    };
   }
 
   async function start({ resumeRunId = '' } = {}) {
@@ -505,7 +614,8 @@ function createSandboxService(deps = {}) {
         };
       });
       const variant = state.frames?.revision === 'v2' ? 'v2' : 'v1';
-      const framePaths = copyFrames(state, variant);
+      const frameInfo = resolveStateFramePaths(state, shots.length);
+      const framePaths = frameInfo.paths;
       const visualFrames = framePaths.map((file, i) => ({ path: file, shotNo: i + 1, mediaKind: 'image' }));
       const outDir = pathImpl.join(state.runDir, 'compose');
       const t0 = Date.now();
@@ -540,6 +650,9 @@ function createSandboxService(deps = {}) {
         height: Number(res.height) || 1080,
         audioMode: res.audioMode || 'narration',
         framesVariant: variant,
+        framesMode: frameInfo.mode,
+        posterPath: framePaths[0] || '',
+        motionMode: res.motionMode || '',
         fastLane: res.fastLane === true,
         subtitleMode: res.subtitleMode || '',
         voiceReused: true,
@@ -618,20 +731,66 @@ function createSandboxService(deps = {}) {
       state.scriptRevision = Math.max(1, Number(state.scriptRevision) || 1);
       state.shots = resolveOnboardingShots(scene.id, cleanInputs);
       const variant = scene.frameVariant === 'v1' ? 'v1' : 'v2';
-      state.frames = { revision: variant, count: 6 };
-      copyFrames(state, variant);
-      await synthesizeVoices(state, state.shots, ffmpegInfo);
+      const dynamic = isDynamicScene(scene.id);
+      let frameRes = null;
+      const voicePromise = synthesizeVoices(state, state.shots, ffmpegInfo);
+      if (dynamic) {
+        // 动态版式帧渲染（Electron 离屏）与本机配音并行，尽量压进 45 秒门禁。
+        const outDir = pathImpl.join(state.runDir, 'frames', 'dynamic');
+        const [frameSettle, voiceSettle] = await Promise.allSettled([
+          renderSceneDynamicFrames(scene, cleanInputs, outDir),
+          voicePromise,
+        ]);
+        if (voiceSettle.status === 'rejected') throw voiceSettle.reason;
+        if (frameSettle.status === 'rejected') {
+          return fail(`动态分镜帧渲染失败：${frameSettle.reason?.message || frameSettle.reason}`, 'FRAME_RENDER_FAILED');
+        }
+        frameRes = frameSettle.value;
+        const byShot = [...frameRes.frames].sort((a, b) => a.shotNo - b.shotNo);
+        state.frames = {
+          revision: variant,
+          count: 6,
+          dynamic: true,
+          sceneId: scene.id,
+          dynamicFrames: byShot.map(toDynamicFrameRecord),
+          frameRenderMs: Number(frameRes.elapsedMs) || 0,
+          frameTemplate: 'shared/scene-frame-templates.cjs',
+          renderedAt: now().toISOString(),
+        };
+      } else {
+        await voicePromise;
+        const previewFrames = copyPreviewFrames(state, scene.id);
+        if (previewFrames) {
+          state.frames = {
+            revision: variant,
+            count: 6,
+            preview: true,
+            previewSceneId: scene.id,
+            staticSceneFrames: previewFrames,
+            framesNote: '预览专属示意版式，不随改词重绘（非 AI 实时生成）',
+          };
+        } else {
+          state.frames = { revision: variant, count: 6 };
+          copyFrames(state, variant);
+        }
+      }
 
       const sceneLabel = `${cleanInputs.brand} · ${cleanInputs.title}`;
       const set = (id, patch) => { const node = getNode(state, id); if (node) Object.assign(node, patch); };
+      const visualNote = dynamic
+        ? `${scene.title} 动态版式帧 6 镜（品牌「${cleanInputs.brand}」/ 标题「${cleanInputs.title}」${cleanInputs.spec ? ` / 规格「${cleanInputs.spec}」` : ''}${scene.id === 'drama' ? ` / 角色「${cleanInputs.roles.a}」「${cleanInputs.roles.b}」，双声线` : ''} 实时画入；非 AI 绘图）`
+        : `专属示意版式帧 6 镜（预览 · 不随改词重绘；非 AI 实时生成）`;
       set('n1_brief', { status: 'completed', revision: 1, note: `已写入自定义词：${sceneLabel}` });
       set('n2_script', { status: 'completed', revision: 1, note: `${scene.title} · 6 镜脚本（自定义词真实进入本机配音与字幕）` });
       set('n3_review_script', { status: 'completed', revision: 1, note: '离线预检：禁用词与卖点口径检查通过' });
-      set('n4_visual', { status: 'completed', revision: 1, note: `内置精调版式演示帧 ${variant}（非 AI 实时生成）` });
+      set('n4_visual', { status: 'completed', revision: 1, note: visualNote });
       set('n5_voice', { status: 'completed', revision: 1, note: `本机配音 ${state.voice.tracks.length} 段已就绪（${state.voice.engineUsed}，0 外部调用）` });
       set('n6_compose', { status: 'pending', revision: 0, note: '等待 FFmpeg 快车道合成 1080P 成片' });
       set('n7_review_final', { status: 'completed', revision: 1, note: '自动预检签字通过，写入 review-log.json' });
 
+      const frameHonesty = dynamic
+        ? '画面为按当前输入实时绘制的内置动态版式帧（非 AI 绘图），与配音字幕一致。'
+        : '画面为预览专属示意版式帧（不随改词重绘，非 AI 实时生成）。';
       const precheck = createReviewRecord({
         sopId: 'product-launch-ad-loop',
         sopVersion: SANDBOX_SOP_VERSION,
@@ -639,7 +798,7 @@ function createSandboxService(deps = {}) {
         nodeId: 'n7_review_final',
         nodeTitle: '主画布自动预检与合成放行',
         decision: 'approve',
-        note: `一屏主画布预检通过：自定义品牌「${cleanInputs.brand}」、标题「${cleanInputs.title}」已写入本机配音与烧录字幕，进入 1080P 快车道合成。画面为内置精调版式演示帧。`,
+        note: `一屏主画布预检通过：自定义品牌「${cleanInputs.brand}」、标题「${cleanInputs.title}」已写入本机配音与烧录字幕，进入 1080P 快车道合成。${frameHonesty}`,
         targetNodeId: '',
         targetNodeTitle: '',
         attempt: (state.reviewLog || []).filter((r) => r.nodeId === 'n7_review_final' && r.decision === 'approve').length + 1,
@@ -649,8 +808,11 @@ function createSandboxService(deps = {}) {
           sceneId: scene.id,
           scriptRevision: state.scriptRevision,
           framesRevision: variant,
+          frameMode: dynamic ? 'dynamic' : 'preview',
+          dynamicFrames: dynamic ? 6 : 0,
           brand: cleanInputs.brand,
           title: cleanInputs.title,
+          spec: cleanInputs.spec || '',
           lines: state.shots.map((s) => s.narration),
         },
         reviewer: '一屏预检助手',
@@ -663,6 +825,8 @@ function createSandboxService(deps = {}) {
           sceneId: scene.id,
           brandName: cleanInputs.brand,
           titleName: cleanInputs.title,
+          specName: cleanInputs.spec || '',
+          frameMode: dynamic ? 'dynamic' : 'preview',
           llmApiCallsAtSign: state.counters.llmApiCalls,
         },
       });
@@ -689,7 +853,7 @@ function createSandboxService(deps = {}) {
    * 单镜局部打回重做：只重新合成指定镜头的本机 WAV，其余 5 镜复用已有文件并重新合成 1080P 成片。
    * 审校账本记录一条局部驳回 + 一条自动复检通过。
    */
-  async function redoShot({ runId, shotNo, line = '' } = {}) {
+  async function redoShot({ runId, shotNo, line = '', speakerId = '' } = {}) {
     const state = loadState(runId);
     if (!state) return fail('未找到该离线沙盒记录，请先合成一条成片。', 'NOT_FOUND');
     if (!state.compose?.mp4Path || !fsImpl.existsSync(state.compose.mp4Path)) {
@@ -706,9 +870,27 @@ function createSandboxService(deps = {}) {
     }
     const t0 = Date.now();
     try {
-      const sceneId = state.sceneId || 'ecommerce';
-      const newLine = renderSceneLine(sceneId, state.customInputs || {}, line, idx);
-      const newShot = { ...shots[idx], narration: newLine, subtitle: newLine };
+      const scene = getOnboardingScene(state.sceneId || 'ecommerce');
+      const sceneId = scene.id;
+      const dynamic = isDynamicScene(sceneId);
+      const custom = { ...(state.customInputs || {}) };
+      custom.brand = cleanTextSafe(custom.brand) || scene.brandDefault;
+      custom.title = cleanTextSafe(custom.title) || scene.titleDefault;
+      if (scene.specDefault) custom.spec = cleanTextSafe(custom.spec) || scene.specDefault;
+      const currentLines = shots.map((s) => s.subtitle || s.narration || '');
+      custom.lines = currentLines.slice();
+      if (cleanTextSafe(line)) custom.lines[idx] = line;
+      if (scene.id === 'drama') {
+        const sp = Array.isArray(custom.speakers) && custom.speakers.length === 6 ? [...custom.speakers] : [...(scene.speakers || ['a', 'b', 'a', 'b', 'a', 'b'])];
+        if (speakerId === 'a' || speakerId === 'b') sp[idx] = speakerId;
+        custom.speakers = sp;
+        custom.roles = custom.roles && typeof custom.roles === 'object'
+          ? { ...custom.roles }
+          : { a: scene.roles[0].nameDefault, b: scene.roles[1].nameDefault };
+      }
+      const allShots = resolveOnboardingShots(sceneId, { ...custom, lines: custom.lines });
+      const newShot = allShots[idx];
+      const newLine = newShot.subtitle || newShot.narration || cleanTextSafe(line);
       const outDir = pathImpl.join(state.runDir, 'voice', `shot-${String(idx + 1).padStart(2, '0')}`);
       const res = await ttsEngine.synthesizeShotAudio({
         shot: newShot,
@@ -720,35 +902,95 @@ function createSandboxService(deps = {}) {
         localOnly: true,
       });
       if (!res || !res.ok) return fail(`第 ${idx + 1} 镜本机配音重做失败`, 'REDO_FAILED');
+      const meta = (await transformDramaVoice(newShot, res.audioPath, ffmpegInfo, res)) || null;
+
+      // 动态场景：只重渲染这一镜的 1080P 动态版式帧，其余 5 镜画面文件原样复用。
+      let frameUpdate = null;
+      let frameRenderMs = 0;
+      if (dynamic) {
+        const frameOutDir = pathImpl.join(state.runDir, 'frames', 'dynamic');
+        const renderInputs = { ...custom, lines: allShots.map((s) => s.subtitle) };
+        try {
+          const fr = await renderSceneDynamicFrames(scene, renderInputs, frameOutDir, [idx + 1]);
+          frameUpdate = fr.frames[0];
+          frameRenderMs = Number(fr.elapsedMs) || 0;
+        } catch (err) {
+          return fail(`第 ${idx + 1} 镜动态分镜帧重渲染失败：${err.message || err}`, 'FRAME_RENDER_FAILED');
+        }
+      }
+
       const prevTracks = state.voice.tracks || [];
       const reusedShotNos = prevTracks.map((_, i) => i + 1).filter((n) => n !== idx + 1);
       state.shots = shots.map((s, i) => (i === idx ? newShot : s));
-      state.voice.tracks = prevTracks.map((t, i) => (i === idx
-        ? {
+      state.customInputs = normalizeSceneInputs(sceneId, { ...custom, lines: allShots.map((s) => s.subtitle) });
+      state.voice.tracks = prevTracks.map((t, i) => {
+        if (i !== idx) return t;
+        const nextTrack = {
           ...t,
           shotNo: newShot.shotNo,
           audioPath: res.audioPath || t.audioPath,
-          durationSec: Number(res.durationSec) || 0,
-          text: res.text || newLine,
-          engineUsed: res.engineUsed || t.engineUsed || 'local',
-          voiceId: res.voiceId || t.voiceId || '',
+          durationSec: Number(meta?.durationSec ?? res.durationSec) || 0,
+          text: res.text || newShot.narration || newLine,
+          engineUsed: meta?.engineUsed || res.engineUsed || t.engineUsed || 'local',
+          voiceId: meta?.voiceId || res.voiceId || t.voiceId || '',
           redoCount: (Number(t.redoCount) || 0) + 1,
+        };
+        if (sceneId === 'drama' && newShot.speakerId) {
+          nextTrack.speakerId = newShot.speakerId;
+          nextTrack.speakerName = newShot.speakerName || '';
+          nextTrack.voiceProfile = newShot.voiceProfile || '';
+          nextTrack.voiceLabel = newShot.voiceLabel || '';
         }
-        : t));
+        return nextTrack;
+      });
+      if (frameUpdate) {
+        const prevFrames = Array.isArray(state.frames?.dynamicFrames) ? state.frames.dynamicFrames : [];
+        const nextFrames = prevFrames.map((f) => (f.shotNo === idx + 1
+          ? { ...f, ...toDynamicFrameRecord(frameUpdate) }
+          : f));
+        state.frames = {
+          ...state.frames,
+          dynamic: true,
+          sceneId,
+          dynamicFrames: nextFrames,
+          lastRedoFrameMs: frameRenderMs,
+          renderedAt: now().toISOString(),
+        };
+      }
       state.counters.ttsShotSynthCalls += 1;
       state.counters.ttsBatchRuns += 1;
+
       const redoCount = (state.shotRedos || []).filter((r) => r.shotNo === idx + 1).length;
+      const speakerNote = sceneId === 'drama' && newShot.speakerId ? `，由「${newShot.speakerName}」（${newShot.voiceLabel}）配音` : '';
+      const frameNote = frameUpdate ? `；仅重渲染第 ${idx + 1} 镜动态版式帧，其余 5 镜画面复用` : '';
       const redoEntry = {
         shotNo: idx + 1,
         line: newLine,
+        speakerId: newShot.speakerId || '',
+        speakerName: newShot.speakerName || '',
+        voiceId: state.voice.tracks[idx]?.voiceId || '',
         at: now().toISOString(),
         reusedShots: 5,
         reusedShotNos,
         ttsCallsDelta: 1,
+        frameRendered: Boolean(frameUpdate),
+        framePath: frameUpdate?.path || '',
+        frameSha256: frameUpdate?.sha256 || '',
+        frameRenderMs,
         elapsedMs: null,
       };
       state.shotRedos = [...(state.shotRedos || []), redoEntry];
 
+      const outputBase = {
+        shotNo: idx + 1,
+        line: newLine,
+        sceneId,
+        reusedShotNos,
+        speakerId: newShot.speakerId || '',
+        speakerName: newShot.speakerName || '',
+        voiceId: redoEntry.voiceId,
+        frameRendered: Boolean(frameUpdate),
+      };
       const rejectRecord = createReviewRecord({
         sopId: 'product-launch-ad-loop',
         sopVersion: SANDBOX_SOP_VERSION,
@@ -756,13 +998,13 @@ function createSandboxService(deps = {}) {
         nodeId: 'n4_visual',
         nodeTitle: '单镜局部打回',
         decision: 'reject',
-        note: `第 ${idx + 1} 镜台词重写为「${newLine}」；仅重做该镜本机配音，其余 5 镜复用已有 WAV。`,
+        note: `第 ${idx + 1} 镜台词重写为「${newLine}」${speakerNote}；仅重做该镜本机配音${frameNote}，其余 5 镜复用已有 WAV。`,
         targetNodeId: `shot_${idx + 1}`,
         targetNodeTitle: `第 ${idx + 1} 镜`,
         attempt: redoCount + 1,
         maxRetries: 2,
         applied: true,
-        output: { shotNo: idx + 1, line: newLine, sceneId, reusedShotNos },
+        output: outputBase,
         reviewer: '一屏导演台',
         reviewerRole: '单镜重做',
         createdAt: now().toISOString(),
@@ -772,6 +1014,8 @@ function createSandboxService(deps = {}) {
           localShotRedo: true,
           reusedShotNos,
           ttsCallsDelta: 1,
+          speakerId: newShot.speakerId || '',
+          frameRendered: Boolean(frameUpdate),
         },
       });
       const loggedReject = pushReviewRecord(state, rejectRecord);
@@ -783,13 +1027,13 @@ function createSandboxService(deps = {}) {
         nodeId: 'n7_review_final',
         nodeTitle: '单镜重做自动复检',
         decision: 'approve',
-        note: `第 ${idx + 1} 镜局部重做自动复检通过：该镜已重新配音并烧录新字幕，其余 5 镜复用已有本机 WAV。`,
+        note: `第 ${idx + 1} 镜局部重做自动复检通过：该镜已重新配音${frameNote}并烧录新字幕，其余 5 镜复用已有本机 WAV。`,
         targetNodeId: '',
         targetNodeTitle: '',
         attempt: (state.reviewLog || []).filter((r) => r.nodeId === 'n7_review_final' && r.decision === 'approve').length + 1,
         maxRetries: 2,
         applied: true,
-        output: { shotNo: idx + 1, line: newLine, sceneId, reusedShotNos },
+        output: outputBase,
         reviewer: '一屏预检助手',
         reviewerRole: '发布前预检',
         createdAt: now().toISOString(),
@@ -800,6 +1044,8 @@ function createSandboxService(deps = {}) {
           localShotRedo: true,
           reusedShotNos,
           ttsCallsDelta: 1,
+          speakerId: newShot.speakerId || '',
+          frameRendered: Boolean(frameUpdate),
         },
       });
       const loggedApprove = pushReviewRecord(state, approveRecord);
@@ -827,6 +1073,11 @@ function createSandboxService(deps = {}) {
         redo: {
           shotNo: idx + 1,
           line: newLine,
+          speakerId: newShot.speakerId || '',
+          speakerName: newShot.speakerName || '',
+          voiceId: redoEntry.voiceId,
+          frameRendered: Boolean(frameUpdate),
+          frameSha256: frameUpdate?.sha256 || '',
           elapsedMs,
           reusedShots: 5,
           reusedShotNos,
@@ -884,11 +1135,14 @@ function createSandboxService(deps = {}) {
     }
     try {
       const sop = buildSandboxSop(SANDBOX_NOTICE);
-      const variant = state.frames.revision === 'v2' ? 'v2' : 'v1';
-      const framePaths = copyFrames(state, variant);
+      const exportFrameInfo = resolveStateFramePaths(state, 6);
+      const framePaths = exportFrameInfo.paths;
       const artifacts = [
         { path: state.compose.mp4Path, name: 'video-1080p.mp4', kind: 'video' },
-        ...framePaths.map((file, i) => ({ path: file, name: `shot-${String(i + 1).padStart(2, '0')}.png`, kind: 'image' })),
+        ...framePaths.map((file, i) => {
+          const ext = /\.jpe?g$/i.test(file) ? '.jpg' : '.png';
+          return { path: file, name: `shot-${String(i + 1).padStart(2, '0')}${ext}`, kind: 'image' };
+        }),
       ];
       const lastImpact = state.impactHistory[state.impactHistory.length - 1] || null;
       const costRows = [

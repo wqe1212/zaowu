@@ -9,14 +9,46 @@ const assert = require('node:assert/strict');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const crypto = require('crypto');
 
 const ROOT = path.resolve(__dirname, '..');
 const scenes = require('../shared/onboarding-scenes.cjs');
 const { createSandboxService } = require('../electron/services/sandbox-service.cjs');
+const tpl = require('../shared/scene-frame-templates.cjs');
 
 function makeService() {
   const ttsCalls = [];
   const composeCalls = [];
+  const frameCalls = [];
+  const frameRenderer = {
+    renderSceneFrames: async ({ sceneId, inputs, outDir, onlyShotNos }) => {
+      fs.mkdirSync(outDir, { recursive: true });
+      const shotsWanted = Array.isArray(onlyShotNos) && onlyShotNos.length ? onlyShotNos.map(Number) : [1, 2, 3, 4, 5, 6];
+      const frames = shotsWanted.map((shotNo) => {
+        const p = path.join(outDir, `scene-${sceneId}-shot-0${shotNo}.png`);
+        const payload = [
+          sceneId, shotNo, inputs.brand || '', inputs.title || '', inputs.spec || '',
+          JSON.stringify(inputs.roles || null), JSON.stringify(inputs.speakers || null),
+          (inputs.lines || [])[shotNo - 1] || '',
+        ].join('|');
+        const buf = Buffer.from(`FAKE-DYNAMIC-PNG|${payload}|render-${frameCalls.length + 1}`, 'utf8');
+        fs.writeFileSync(p, buf);
+        return {
+          shotNo, path: p, bytes: buf.length,
+          sha256: crypto.createHash('sha256').update(buf).digest('hex'),
+          width: 1920, height: 1080, htmlSha256: 'fake-html-sha', maxFgBottom: 700,
+          footer: { top: 1010, bottom: 1034 },
+        };
+      });
+      frameCalls.push({ sceneId, inputs, outDir, onlyShotNos: Array.isArray(onlyShotNos) && onlyShotNos.length ? shotsWanted : null });
+      return { ok: true, sceneId, frames, elapsedMs: 1 };
+    },
+  };
+  const applyVoiceCharacter = async ({ shot, res }) => ({
+    engineUsed: 'windows-sapi-zh',
+    voiceId: `windows-sapi-zh:${shot.speakerId === 'b' ? 'role-b-low' : 'role-a-clear'}`,
+    durationSec: Number(res.durationSec) || 2.4,
+  });
   const ttsEngine = {
     synthesizeShotAudio: async ({ shot, index, outDir }) => {
       ttsCalls.push({ index, narration: shot.narration, subtitle: shot.subtitle });
@@ -44,6 +76,7 @@ function makeService() {
         audioMode: 'narration',
         fastLane: true,
         subtitleMode: 'per_shot_burn',
+        motionMode: 'kenburns_push_1.04_bottom_anchor',
       };
     },
   };
@@ -58,9 +91,11 @@ function makeService() {
     framesDir: path.join(ROOT, 'electron', 'assets', 'sandbox'),
     ttsEngine,
     ffmpegComposer,
+    frameRenderer,
+    applyVoiceCharacter,
     getOutputBaseDir: () => tmp,
   });
-  return { service, ttsCalls, composeCalls, tmp };
+  return { service, ttsCalls, composeCalls, frameCalls, tmp };
 }
 
 test('一屏式场景画廊：6 大商业场景数据完整、各 6 镜台词与独立封面', () => {
@@ -90,7 +125,7 @@ test('自定义改词：品牌名/标题/单句台词真实写入 6 镜 narratio
   assert.equal(shots.length, 6);
   assert.equal(shots[0].narration, '每个清晨，星野都值得一次温柔以待。');
   assert.equal(shots[1].narration, '换季干燥、上妆卡粉？用星野晨光修护乳做一次温和护理。');
-  assert.equal(shots[2].narration, '星野晨光修护乳，三重植物精粹，质地清爽不黏腻。');
+  assert.equal(shots[2].narration, '星野晨光修护乳，30ml日常装，三重植物精粹，质地清爽不黏腻。');
   assert.equal(shots[5].narration, '星野晨光修护乳，现在下单，享首发礼盒装。');
   for (const shot of shots) {
     assert.equal(shot.subtitle, shot.narration, '字幕必须与配音口播一致');
@@ -129,7 +164,7 @@ test('quickCompose：改词进入本机 TTS 与合成字幕，自动预检留痕
     assert.deepEqual(payload.voiceTracks.map((t) => t.shotNo), [1, 2, 3, 4, 5, 6]);
     assert.equal(payload.visualFrames.length, 6);
     for (const frame of payload.visualFrames) {
-      assert.match(frame.path, /frame-v2-0[1-6]\.png$/);
+      assert.match(frame.path, /scene-ecommerce-shot-0[1-6]\.png$/);
       assert.ok(fs.existsSync(frame.path));
     }
 
@@ -162,7 +197,7 @@ test('quickCompose：改词进入本机 TTS 与合成字幕，自动预检留痕
     assert.equal(res2.state.runId, state.runId);
     assert.equal(ttsCalls.length, 12);
     assert.equal(ttsCalls[6].narration, '每个清晨，松岚都值得一次温柔以待。');
-    assert.equal(composeCalls[1].shots[2].subtitle, '松岚云绒修护膏，三重植物精粹，质地清爽不黏腻。');
+    assert.equal(composeCalls[1].shots[2].subtitle, '松岚云绒修护膏，30ml日常装，三重植物精粹，质地清爽不黏腻。');
     assert.equal(res2.state.reviewLog.length, 2);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });

@@ -285,6 +285,7 @@ test('安全提速快车道：逐镜预烧字幕 + 流复制封装，仍产出�
     assert.equal(res.ok, true);
     assert.equal(res.fastLane, true, '静态图 + 真实配音 + 烧字幕应启用逐镜预烧字幕后流复制快车道');
     assert.equal(res.subtitleMode, 'per_shot_burn');
+    assert.equal(res.motionMode, 'kenburns_push_1.04_bottom_anchor', '静态图快车道应带底部锚定 1.00→1.04 平滑推近微动效');
     assert.ok(Math.abs(res.plannedDurationSec - expectedSec) < 0.06, `字幕总时长应按配音实测对齐：${res.plannedDurationSec} vs ${expectedSec}`);
     assert.ok(Math.abs(res.totalDurationSec - expectedSec) < 0.12, `成片时长应按配音实测对齐：${res.totalDurationSec} vs ${expectedSec}`);
     assert.ok(fs.existsSync(res.mp4Path) && fs.statSync(res.mp4Path).size > 20000);

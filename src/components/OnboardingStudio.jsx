@@ -1,11 +1,14 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState, useDeferredValue } from 'react';
 import { ZwIcon } from './Icons.jsx';
 import FfmpegSetupCard from './FfmpegSetupCard.jsx';
 import {
   ONBOARDING_SCENES,
   getOnboardingScene,
-  fillPlaceholders,
+  defaultSceneInputs,
+  buildKnowledgeForm,
+  isDynamicScene,
 } from '../../shared/onboarding-scenes.cjs';
+import { buildSceneFrameHtml } from '../../shared/scene-frame-templates.cjs';
 
 import coverEcommerce from '../assets/scenes/ecommerce.jpg';
 import coverKnowledge from '../assets/scenes/knowledge.jpg';
@@ -13,19 +16,6 @@ import coverDrama from '../assets/scenes/drama.jpg';
 import coverTraining from '../assets/scenes/training.jpg';
 import coverArticle from '../assets/scenes/article.jpg';
 import coverStage3d from '../assets/scenes/stage3d.jpg';
-
-import v1Shot01 from '../assets/scenes/v1-01.jpg';
-import v1Shot02 from '../assets/scenes/v1-02.jpg';
-import v1Shot03 from '../assets/scenes/v1-03.jpg';
-import v1Shot04 from '../assets/scenes/v1-04.jpg';
-import v1Shot05 from '../assets/scenes/v1-05.jpg';
-import v1Shot06 from '../assets/scenes/v1-06.jpg';
-import v2Shot01 from '../assets/scenes/v2-01.jpg';
-import v2Shot02 from '../assets/scenes/v2-02.jpg';
-import v2Shot03 from '../assets/scenes/v2-03.jpg';
-import v2Shot04 from '../assets/scenes/v2-04.jpg';
-import v2Shot05 from '../assets/scenes/v2-05.jpg';
-import v2Shot06 from '../assets/scenes/v2-06.jpg';
 
 const SCENE_COVERS = {
   ecommerce: coverEcommerce,
@@ -36,10 +26,49 @@ const SCENE_COVERS = {
   stage3d: coverStage3d,
 };
 
-const SHOT_THUMBS = {
-  v1: [v1Shot01, v1Shot02, v1Shot03, v1Shot04, v1Shot05, v1Shot06],
-  v2: [v2Shot01, v2Shot02, v2Shot03, v2Shot04, v2Shot05, v2Shot06],
-};
+// 预览场景（企业培训 / 文章 / 3D）的专属示意版式缩略图；动态三场景由同源 HTML 模板在 iframe 内实时渲染。
+const PREVIEW_MODULES = import.meta.glob('../assets/scenes/{training,article,stage3d}-[0-9][0-9].jpg', { eager: true, query: '?url', import: 'default' });
+function previewThumb(sceneId, index) {
+  const key = `../assets/scenes/${sceneId}-${String(index + 1).padStart(2, '0')}.jpg`;
+  const hit = PREVIEW_MODULES[key];
+  return typeof hit === 'string' ? hit : (hit && hit.default) || '';
+}
+
+function LiveShotFrame({ html, testId }) {
+  const boxRef = useRef(null);
+  const [scale, setScale] = useState(0.22);
+  useEffect(() => {
+    const el = boxRef.current;
+    if (!el) return undefined;
+    const update = () => {
+      const w = el.clientWidth || 0;
+      if (w > 0) setScale(w / 1920);
+    };
+    update();
+    let ro = null;
+    if (typeof ResizeObserver !== 'undefined') {
+      ro = new ResizeObserver(update);
+      ro.observe(el);
+    }
+    return () => { if (ro) ro.disconnect(); };
+  }, []);
+  return (
+    <div className="zw-shot-live-frame" ref={boxRef} data-testid={testId}>
+      <iframe
+        title={testId || 'dynamic-shot-frame'}
+        srcDoc={html}
+        sandbox=""
+        tabIndex={-1}
+        scrolling="no"
+        style={{
+          width: '1920px', height: '1080px', border: 0,
+          transform: `scale(${scale})`, transformOrigin: 'top left',
+          pointerEvents: 'none',
+        }}
+      />
+    </div>
+  );
+}
 
 const MODEL_PRESETS = [
   { id: 'deepseek', name: 'DeepSeek', note: '文案与脚本强，性价比高' },
@@ -50,13 +79,27 @@ const MODEL_PRESETS = [
 ];
 
 function defaultFormFor(sceneId) {
-  const scene = getOnboardingScene(sceneId);
-  const brand = scene.brandDefault;
-  const title = scene.titleDefault;
+  const base = defaultSceneInputs(sceneId);
   return {
-    brand,
-    title,
-    lines: scene.lines.map((tpl) => fillPlaceholders(tpl, { brand, title })),
+    brand: base.brand,
+    title: base.title,
+    spec: base.spec || '',
+    roles: base.roles || { a: '', b: '' },
+    speakers: base.speakers || [],
+    sourceText: '',
+    lines: base.lines,
+  };
+}
+
+function formInputs(form) {
+  return {
+    brand: form.brand,
+    title: form.title,
+    spec: form.spec,
+    roles: form.roles,
+    speakers: form.speakers,
+    sourceText: form.sourceText,
+    lines: form.lines,
   };
 }
 
@@ -90,6 +133,7 @@ export default function OnboardingStudio({
   const [view, setView] = useState(initialView === 'studio' ? 'studio' : 'gallery');
   const [sceneId, setSceneId] = useState(startSceneId);
   const [form, setForm] = useState(() => defaultFormFor(startSceneId));
+  const deferredForm = useDeferredValue(form);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [ffmpegCardOpen, setFfmpegCardOpen] = useState(false);
   const [runState, setRunState] = useState(null);
@@ -102,13 +146,17 @@ export default function OnboardingStudio({
   const [exportInfo, setExportInfo] = useState(null);
   const runIdRef = useRef('');
   const scene = useMemo(() => getOnboardingScene(sceneId), [sceneId]);
-  const thumbs = SHOT_THUMBS[scene.frameVariant] || SHOT_THUMBS.v1;
+  const dynamicScene = isDynamicScene(sceneId);
   const ffmpegMissing = appState?.ffmpeg?.ok === false;
   const stage = runState?.stage || '';
   const composed = Boolean(runState?.compose?.mp4Path);
   const mp4Url = useMemo(
     () => toFileUrl(runState?.compose?.mp4Path, `${runState?.compose?.calls || 1}-${runState?.compose?.composedAt || ''}`),
     [runState?.compose?.mp4Path, runState?.compose?.calls, runState?.compose?.composedAt],
+  );
+  const posterUrl = useMemo(
+    () => toFileUrl(runState?.compose?.posterPath || '', `poster-${runState?.compose?.calls || 1}-${runState?.compose?.composedAt || ''}`),
+    [runState?.compose?.posterPath, runState?.compose?.calls, runState?.compose?.composedAt],
   );
   const stateRunId = runState?.runId || '';
 
@@ -146,9 +194,13 @@ export default function OnboardingStudio({
     setForm((prev) => {
       const oldBrand = prev.brand;
       const nextBrand = String(value);
-      const lines = !nextBrand || !oldBrand || oldBrand === nextBrand
+      let lines = !nextBrand || !oldBrand || oldBrand === nextBrand
         ? prev.lines
         : prev.lines.map((line) => line.split(oldBrand).join(nextBrand));
+      if (scene.id === 'knowledge' && prev.sourceText.includes('{brand}')) {
+        const built = buildKnowledgeForm(prev.sourceText, { brand: nextBrand || scene.brandDefault, title: prev.title });
+        if (built) lines = built.lines;
+      }
       return { ...prev, brand: nextBrand, lines };
     });
   };
@@ -157,10 +209,62 @@ export default function OnboardingStudio({
     setForm((prev) => {
       const oldTitle = prev.title;
       const nextTitle = String(value);
-      const lines = !nextTitle || !oldTitle || oldTitle === nextTitle
+      let lines = !nextTitle || !oldTitle || oldTitle === nextTitle
         ? prev.lines
         : prev.lines.map((line) => line.split(oldTitle).join(nextTitle));
+      if (scene.id === 'knowledge' && prev.sourceText.includes('{title}')) {
+        const built = buildKnowledgeForm(prev.sourceText, { brand: prev.brand, title: nextTitle || scene.titleDefault });
+        if (built) lines = built.lines;
+      }
       return { ...prev, title: nextTitle, lines };
+    });
+  };
+
+  const updateSpec = (value) => {
+    setForm((prev) => {
+      const oldSpec = prev.spec;
+      const nextSpec = String(value);
+      const lines = !nextSpec || !oldSpec || oldSpec === nextSpec
+        ? prev.lines
+        : prev.lines.map((line) => line.split(oldSpec).join(nextSpec));
+      return { ...prev, spec: nextSpec, lines };
+    });
+  };
+
+  const updateRole = (roleId, value) => {
+    setForm((prev) => {
+      const oldName = prev.roles?.[roleId] || '';
+      const nextName = String(value);
+      const lines = !nextName || !oldName || oldName === nextName
+        ? prev.lines
+        : prev.lines.map((line) => line.split(oldName).join(nextName));
+      return { ...prev, roles: { ...(prev.roles || { a: '', b: '' }), [roleId]: nextName }, lines };
+    });
+  };
+
+  const updateSpeaker = (index, speakerId) => {
+    setForm((prev) => {
+      const speakers = Array.isArray(prev.speakers) && prev.speakers.length
+        ? [...prev.speakers]
+        : [...(scene.speakers || ['a', 'b', 'a', 'b', 'a', 'b'])];
+      speakers[index] = speakerId;
+      return { ...prev, speakers };
+    });
+  };
+
+  const updateSource = (value) => {
+    setForm((prev) => {
+      const next = String(value);
+      let lines = prev.lines;
+      if (scene.id === 'knowledge') {
+        if (!next.trim()) {
+          lines = defaultSceneInputs('knowledge').lines;
+        } else {
+          const built = buildKnowledgeForm(next, { brand: prev.brand || scene.brandDefault, title: prev.title || scene.titleDefault });
+          if (built) lines = built.lines;
+        }
+      }
+      return { ...prev, sourceText: next, lines };
     });
   };
 
@@ -187,7 +291,7 @@ export default function OnboardingStudio({
       const res = await window.zaowuAPI.sandboxQuickCompose({
         runId: runIdRef.current || '',
         sceneId,
-        inputs: { brand: form.brand, title: form.title, lines: form.lines },
+        inputs: formInputs(form),
         projectTitle: `${form.brand || scene.brandDefault} · ${scene.title}（离线演示样片）`,
       });
       if (!res?.ok) {
@@ -220,6 +324,7 @@ export default function OnboardingStudio({
         runId: stateRunId,
         shotNo,
         line: form.lines[shotNo - 1] || '',
+        speakerId: scene.id === 'drama' ? (form.speakers[shotNo - 1] || '') : '',
       });
       if (!res?.ok) {
         setError(res?.error || tr('单镜重做未完成，请重试。', 'Shot redo did not complete.'));
@@ -230,9 +335,10 @@ export default function OnboardingStudio({
       setLastRedo({ ...(res.redo || {}), elapsedMs: elapsed });
       setRedoneShots((prev) => (prev.includes(shotNo) ? prev : [...prev, shotNo]));
       setExportInfo(null);
+      const who = res.redo?.speakerName ? tr(`（${res.redo.speakerName}）`, ` (${res.redo.speakerName})`) : '';
       const msg = tr(
-        `第 ${shotNo} 镜已局部重做：仅重合成该镜配音，其余 5 镜复用已有 WAV（${(elapsed / 1000).toFixed(1)} 秒）`,
-        `Shot ${shotNo} redone locally; the other 5 shots reused cached WAV (${(elapsed / 1000).toFixed(1)}s)`,
+        `第 ${shotNo} 镜已局部重做${who}：仅重算该镜的配音${res.redo?.frameRendered ? '与动态版式帧' : ''}，其余 5 镜复用已有 WAV（${(elapsed / 1000).toFixed(1)} 秒）`,
+        `Shot ${shotNo} redone locally; only that shot's voice${res.redo?.frameRendered ? ' and dynamic frame were' : ' was'} regenerated (${(elapsed / 1000).toFixed(1)}s)`,
       );
       setNotice(msg);
       onShowToast?.(msg, 'ok');
@@ -255,7 +361,7 @@ export default function OnboardingStudio({
       }
       syncRunState(res.state);
       setExportInfo(res.state?.delivery || res.delivery || null);
-      setNotice(tr('离线验收包已导出：含成片、6 张分镜、审校账本与校验清单。', 'Offline acceptance pack exported with film, frames, review log and checksums.'));
+      setNotice(tr('离线验收包已导出：含成片、6 张当前分镜、审校账本与校验清单。', 'Offline acceptance pack exported with film, current frames, review log and checksums.'));
     } catch (err) {
       setError(String(err?.message || err));
     } finally {
@@ -347,8 +453,8 @@ export default function OnboardingStudio({
           <h1>{tr('今天想拍哪一类视频？', 'What kind of video do you want to make today?')}</h1>
           <p>
             {tr(
-              '点一张场景卡 → 改 1–2 句自己的品牌名或台词 → 点一下合成，45 秒内在本机拿到 1080P 有声成片。不用配 Key，也不用敲命令。',
-              'Pick a scene card, edit one or two lines, then compose. Get a 1080P narrated film on this PC within about 45 seconds, with no key and no command line.',
+              '点一张场景卡 → 改 1–2 句自己的品牌名、规格、要点或台词 → 点一下合成，约 45 秒内在本机拿到 1080P 有声成片。不用配 Key，也不用敲命令。',
+              'Pick a scene card, edit a brand, spec or line, then compose. Get a 1080P narrated film on this PC in about 45 seconds, with no key and no command line.',
             )}
           </p>
         </div>
@@ -377,13 +483,15 @@ export default function OnboardingStudio({
             key={item.id}
             type="button"
             role="listitem"
-            className="zw-scene-card"
+            className={`zw-scene-card is-${item.frameMode}`}
             data-testid={`scene-card-${item.id}`}
+            data-scene-index={item.index}
+            data-frame-mode={item.frameMode}
             onClick={() => enterScene(item.id)}
           >
             <img src={SCENE_COVERS[item.coverKey]} alt="" loading="eager" />
             <span className="zw-scene-shade" />
-            <span className="zw-scene-index">SHOT {String(item.index).padStart(2, '0')}</span>
+            <span className={`zw-scene-badge is-${item.frameMode}`}>{item.badge}</span>
             <span className="zw-scene-duration">{item.durationLabel}</span>
             <span className="zw-scene-meta">
               <span className="zw-scene-title-row">
@@ -402,8 +510,8 @@ export default function OnboardingStudio({
       </div>
       <p className="zw-studio-note" data-testid="gallery-honesty-note">
         {tr(
-          '画面说明：封面与分镜为内置精调版式演示帧，非 AI 实时生成；配音由本机语音真实合成、成片由本机 FFmpeg 真实合成。想自由生成新画面，点右上角「连接 AI 模型（自由生成）」。',
-          'Visuals are built-in tuned demo frames, not live AI generation. Narration and film are composed locally on this PC. Use “Connect AI model” for free-form generation.',
+          '画面说明：电商新品带货、知识口播、微短剧分镜 3 大场景为动态版式帧，品牌、规格、数字与角色会实时画入 6 镜画面；企业培训、文章与 3D 为预览示意版式帧。全部画面为内置精调版式演示帧，非 AI 实时生成；配音由本机语音真实合成、成片由本机 FFmpeg 真实合成。想自由生成新画面，点右上角「连接 AI 模型（自由生成）」。',
+          'E-commerce, knowledge and drama scenes draw your brand, spec, numbers and roles into the 6 dynamic frames; training, article and 3D are preview layouts. All visuals are built-in tuned demo frames, not live AI generation. Narration and film are composed locally on this PC.',
         )}
       </p>
     </div>
@@ -418,9 +526,11 @@ export default function OnboardingStudio({
             data-testid="studio-video-result"
             data-mp4-path={runState?.compose?.mp4Path || ''}
             data-compose-calls={runState?.compose?.calls || 0}
+            data-poster-path={runState?.compose?.posterPath || ''}
+            poster={posterUrl || undefined}
             controls
             playsInline
-            preload="metadata"
+            preload="auto"
             src={mp4Url}
           />
         ) : (
@@ -428,10 +538,9 @@ export default function OnboardingStudio({
             <ZwIcon name="film" size={30} />
             <b>{busy === 'compose' ? tr('正在本机配音并合成 1080P…', 'Composing 1080P locally…') : tr('你的 1080P 成片会出现在这里', 'Your 1080P film will appear here')}</b>
             <span>
-              {tr(
-                '改好左边的词，点「立即合成 1080P 预览成片」。画面走内置净空版式帧，声音由这台电脑真实配音并烧录字幕。',
-                'Edit the lines on the left and click Compose. Subtitles are burned from your edited lines.',
-              )}
+              {dynamicScene
+                ? tr('改好左边的品牌、规格或台词，点「立即合成 1080P 预览成片」。画面按当前输入实时绘制并带平滑推近动效，声音由这台电脑真实配音并烧录字幕。', 'Edit the fields on the left and click Compose. Frames follow your inputs with a gentle push-in; subtitles are burned from your lines.')
+                : tr('当前是预览示意版式：改词会进入本机配音与字幕，画面为专属示意帧；点「立即合成 1080P 预览成片」可直出。', 'Preview layout: your edits drive local narration and subtitles while visuals stay illustrative; compose to get the 1080P film.')}
             </span>
           </div>
         )}
@@ -442,10 +551,12 @@ export default function OnboardingStudio({
             <>
               <b data-testid="studio-video-meta">
                 {tr('1080P 有声成片', '1080P narrated film')} · {runState.compose.width}×{runState.compose.height} · H.264 + AAC · {Number(runState.compose.durationSec || 0).toFixed(2)}s
+                {runState.compose.motionMode ? tr(' · 平滑推近', ' · smooth push-in') : ''}
               </b>
               <span data-testid="studio-compose-meta">
                 {composeMs > 0 ? tr(`本次合成实测 ${(composeMs / 1000).toFixed(1)} 秒`, `Measured compose ${(composeMs / 1000).toFixed(1)}s`) : tr('由本机 FFmpeg 快车道合成', 'Composed by local FFmpeg fast lane')}
                 {runState?.compose?.fastLane ? tr(' · 逐镜烧录字幕快车道', ' · per-shot subtitle burn fast lane') : ''}
+                {runState?.compose?.framesMode === 'dynamic' ? tr(' · 动态版式帧', ' · dynamic frames') : ''}
               </span>
             </>
           ) : (
@@ -501,8 +612,8 @@ export default function OnboardingStudio({
       </button>
       <div className="zw-studio-hint" data-testid="studio-compose-hint">
         {tr(
-          '免 Key 直出：本机真实配音 + FFmpeg 1080P 快车道（逐镜烧录字幕，约 45 秒内完成，取决于电脑性能）。合成后可单独重做任意一镜，未改镜头复用已有配音。',
-          'No key needed: local narration + FFmpeg 1080P fast lane (per-shot burned subtitles, usually within 45s). After compose you can redo any single shot while the rest reuse cached audio.',
+          '免 Key 直出：本机真实配音 + FFmpeg 1080P 快车道（逐镜烧录字幕 + 平滑推近，约 45 秒内完成，取决于电脑性能）。合成后可单独重做任意一镜，其余镜头复用已有配音与画面。',
+          'No key needed: local narration + FFmpeg 1080P fast lane (per-shot burned subtitles with gentle push-in, usually within 45s). After compose you can redo any single shot while the rest reuse cached audio and frames.',
         )}
       </div>
       {notice && <div className="zw-studio-okline" data-testid="studio-notice">{notice}</div>}
@@ -533,10 +644,15 @@ export default function OnboardingStudio({
         <span className="zw-studio-chip">{scene.title}</span>
       </div>
       <div className="zw-studio-honesty" data-testid="studio-honesty-note">
-        {tr(
-          '当前画面为内置精调版式演示帧，右上角连接模型即可自由生成。你改写的品牌名、标题与口播会真实写入本机配音和烧录字幕。',
-          'Frames are built-in tuned demo visuals; connect a model for free generation. Your edited brand, title and lines are written into local narration and burned subtitles.',
-        )}
+        {dynamicScene
+          ? tr(
+            '当前为动态版式帧（内置精调版式演示帧，非 AI 绘图）：你改写的品牌名、商品名、规格、数字要点、台词与角色会实时画入 1080P 分镜，并真实写入本机配音和烧录字幕。',
+            'Dynamic built-in layouts (not AI painting): your brand, title, spec, numbers, lines and roles are drawn into the 1080p frames and written into local narration and subtitles.',
+          )
+          : tr(
+            '当前为预览示意版式：画面是专属示意帧，不随改词重绘（非 AI 实时生成）；你改写的品牌、标题与台词会写入本机配音和烧录字幕，可正常合成 1080P 成片。',
+            'Preview layout: visuals stay as dedicated illustrative frames while your edits drive local narration and subtitles.',
+          )}
       </div>
       {renderComposeActions()}
       <div className="zw-studio-field">
@@ -561,8 +677,70 @@ export default function OnboardingStudio({
           onChange={(e) => updateTitle(e.target.value)}
         />
       </div>
+      {scene.specDefault && (
+        <div className="zw-studio-field">
+          <label htmlFor="studio-spec-input">{scene.specLabel || tr('规格 / 容量', 'Spec')}</label>
+          <input
+            id="studio-spec-input"
+            data-testid="studio-spec-input"
+            type="text"
+            value={form.spec}
+            maxLength={20}
+            onChange={(e) => updateSpec(e.target.value)}
+          />
+        </div>
+      )}
+      {scene.id === 'drama' && (
+        <div className="zw-studio-field" data-testid="studio-role-fields">
+          <label>{tr('双角色与声线（不同角色自动切换声线与正反打机位）', 'Two roles and voices (voice and camera side follow the speaker)')}</label>
+          <div className="zw-role-row">
+            <div className="zw-role-card is-a">
+              <span className="zw-role-tag"><i />{tr('角色 A', 'Role A')}</span>
+              <input
+                data-testid="studio-role-a-input"
+                type="text"
+                value={form.roles.a}
+                maxLength={12}
+                aria-label={tr('角色 A 名称', 'Role A name')}
+                onChange={(e) => updateRole('a', e.target.value)}
+              />
+              <small>{scene.roles[0].voiceLabel}</small>
+            </div>
+            <div className="zw-role-card is-b">
+              <span className="zw-role-tag"><i />{tr('角色 B', 'Role B')}</span>
+              <input
+                data-testid="studio-role-b-input"
+                type="text"
+                value={form.roles.b}
+                maxLength={12}
+                aria-label={tr('角色 B 名称', 'Role B name')}
+                onChange={(e) => updateRole('b', e.target.value)}
+              />
+              <small>{scene.roles[1].voiceLabel}</small>
+            </div>
+          </div>
+        </div>
+      )}
+      {scene.id === 'knowledge' && (
+        <div className="zw-studio-field" data-testid="studio-source-field">
+          <label htmlFor="studio-source-input">{scene.sourceLabel}</label>
+          <textarea
+            id="studio-source-input"
+            className="zw-studio-source"
+            data-testid="studio-source-input"
+            rows={3}
+            maxLength={2000}
+            value={form.sourceText}
+            placeholder={scene.sourcePlaceholder}
+            onChange={(e) => updateSource(e.target.value)}
+          />
+          <small className="zw-studio-field-hint">
+            {tr('输入即自动拆成 6 镜：数字与百分比整块保留、不拆断；拆分后仍可在下方逐镜微调。', 'Pasting notes splits them into 6 shots while keeping numbers intact; you can still edit each shot below.')}
+          </small>
+        </div>
+      )}
       <div className="zw-studio-field">
-        <label>{tr('6 镜口播 / 字幕台词（可直接改）', '6-shot narration and subtitle lines')}</label>
+        <label>{scene.id === 'drama' ? tr('6 镜对白台词（可直接改；每镜说话人可在右侧分镜卡切换）', '6 dialogue lines (edit here; switch the speaker on each storyboard card)') : tr('6 镜口播 / 字幕台词（可直接改）', '6-shot narration and subtitle lines')}</label>
         {form.lines.map((line, i) => (
           <div className="zw-studio-line" key={i}>
             <span className="zw-studio-line-no">SHOT {String(i + 1).padStart(2, '0')}</span>
@@ -590,25 +768,56 @@ export default function OnboardingStudio({
     <div className="zw-studio-panel zw-studio-storyboard" data-testid="studio-storyboard">
       <div className="zw-studio-storyboard-head">
         <b>{tr('6 镜分镜预览与单镜重做', '6-shot storyboard and single-shot redo')}</b>
-        <span>{tr('改任意一镜台词，点「重做本镜」只重算这一镜', 'Edit a line then redo just that shot')}</span>
+        <span>
+          {dynamicScene
+            ? tr('画面按左侧输入实时绘制；改台词/角色后点「重做本镜」只重算这一镜（画面、配音与字幕同步）', 'Frames follow your inputs live; redo a single shot to regenerate only its frame, narration and subtitle')
+            : tr('预览示意版式：改词只更新配音与字幕，不重绘画面；可重新合成成片', 'Preview layout: edits update narration and subtitles only; re-compose to rebuild the film')}
+        </span>
       </div>
       <div className="zw-shot-grid">
-        {thumbs.map((thumb, i) => {
+        {form.lines.map((line, i) => {
           const shotNo = i + 1;
-          const rendered = fillPlaceholders(form.lines[i] || '', { brand: form.brand, title: form.title });
+          const rendered = line || '';
           const isRedone = redoneShots.includes(shotNo);
           const lastRedoHit = lastRedo?.shotNo === shotNo ? lastRedo : null;
+          const activeSpeaker = (form.speakers && form.speakers[i]) || 'a';
           return (
             <div className={`zw-shot-card${isRedone ? ' is-redone' : ''}`} key={shotNo} data-testid={`studio-shot-${shotNo}`}>
               <div className="zw-shot-thumb">
-                <img src={thumb} alt="" loading="lazy" />
+                {dynamicScene ? (
+                  <LiveShotFrame html={buildSceneFrameHtml(scene.id, deferredForm, i)} testId={`studio-frame-live-${shotNo}`} />
+                ) : (
+                  <img src={previewThumb(scene.id, i)} alt="" loading="lazy" />
+                )}
                 <span className="zw-shot-no">SHOT {String(shotNo).padStart(2, '0')}</span>
+                {!dynamicScene && <span className="zw-shot-preview-tag">{tr('预览示意', 'Preview')}</span>}
               </div>
+              {scene.id === 'drama' && (
+                <div className="zw-shot-speaker" data-testid={`studio-speaker-row-${shotNo}`} role="group" aria-label={tr(`第 ${shotNo} 镜说话人`, `Shot ${shotNo} speaker`)}>
+                  {['a', 'b'].map((sid) => {
+                    const roleMeta = scene.roles.find((r) => r.id === sid);
+                    const active = activeSpeaker === sid;
+                    return (
+                      <button
+                        key={sid}
+                        type="button"
+                        data-testid={`studio-speaker-${shotNo}-${sid}`}
+                        aria-pressed={active}
+                        className={`zw-speaker-btn is-${sid}${active ? ' is-active' : ''}`}
+                        onClick={() => updateSpeaker(i, sid)}
+                      >
+                        <i />{form.roles?.[sid] || roleMeta?.nameDefault || (sid === 'a' ? '角色 A' : '角色 B')}
+                        <small>{roleMeta?.voiceLabel || ''}</small>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
               <textarea
                 data-testid={`studio-shot-line-${shotNo}`}
                 rows={2}
                 maxLength={80}
-                value={form.lines[i] || ''}
+                value={line}
                 onChange={(e) => updateLine(i, e.target.value)}
                 aria-label={tr(`第 ${shotNo} 镜分镜台词`, `Shot ${shotNo} line`)}
               />
@@ -627,6 +836,8 @@ export default function OnboardingStudio({
               {lastRedoHit && (
                 <small className="zw-studio-redo-info" data-testid={`studio-redo-info-${shotNo}`}>
                   {tr(`本机实测 ${(lastRedoHit.elapsedMs / 1000).toFixed(1)} 秒 · 复用 ${lastRedoHit.reusedShots} 镜已有 WAV`, `Measured ${(lastRedoHit.elapsedMs / 1000).toFixed(1)}s · reused ${lastRedoHit.reusedShots} cached WAVs`)}
+                  {lastRedoHit.frameRendered ? tr(' · 仅重渲染本镜动态帧', ' · only this dynamic frame re-rendered') : ''}
+                  {lastRedoHit.speakerName ? tr(` · ${lastRedoHit.speakerName}`, ` · ${lastRedoHit.speakerName}`) : ''}
                 </small>
               )}
             </div>
@@ -643,6 +854,7 @@ export default function OnboardingStudio({
           <p className="zw-studio-kicker">{tr('主画布导演台 · 3 步直出', 'Main canvas studio · 3 steps')}</p>
           <h1 className="zw-studio-h1-sub">
             {scene.index}. {scene.title} <span className="zw-studio-scene-accent">{scene.subtitle}</span>
+            {dynamicScene ? <span className="zw-studio-live-badge">{tr('动态版式', 'Dynamic layout')}</span> : <span className="zw-studio-live-badge is-preview">{tr('预览版式', 'Preview layout')}</span>}
           </h1>
           <p className="zw-studio-subp">
             {tr('第 1 步已选好场景；第 2 步在左侧改词；第 3 步点合成。', 'Step 1 scene picked; step 2 edit on the left; step 3 compose.')}

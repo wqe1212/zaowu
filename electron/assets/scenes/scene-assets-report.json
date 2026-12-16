@@ -1,0 +1,350 @@
+{
+  "generatedAt": "2026-12-16T14:19:26.095Z",
+  "covers": [
+    {
+      "sceneId": "ecommerce",
+      "path": "D:\\claude code  专属\\公益广告网站\\zaowu\\src\\assets\\scenes\\ecommerce.jpg",
+      "width": 1280,
+      "height": 720,
+      "bytes": 96220,
+      "sha256": "e55f618355a6593530bb82132dab72d3c761ddeb76852b021f9f7cb5e514850d"
+    },
+    {
+      "sceneId": "knowledge",
+      "path": "D:\\claude code  专属\\公益广告网站\\zaowu\\src\\assets\\scenes\\knowledge.jpg",
+      "width": 1280,
+      "height": 720,
+      "bytes": 92145,
+      "sha256": "48143606c833b1ccf168552a8d6435f1a7a6d5cee60ad5012b0099f75a296c9d"
+    },
+    {
+      "sceneId": "drama",
+      "path": "D:\\claude code  专属\\公益广告网站\\zaowu\\src\\assets\\scenes\\drama.jpg",
+      "width": 1280,
+      "height": 720,
+      "bytes": 100638,
+      "sha256": "08c58e3e7d8c2e1fbe1970dffdbec0031fdd8bbfcc3a93af065263a2848bff32"
+    },
+    {
+      "sceneId": "training",
+      "path": "D:\\claude code  专属\\公益广告网站\\zaowu\\src\\assets\\scenes\\training.jpg",
+      "width": 1280,
+      "height": 720,
+      "bytes": 99217,
+      "sha256": "7e027802b11943cf5345d08670e35e105620fe87897b520457646207a0f2ec73"
+    },
+    {
+      "sceneId": "article",
+      "path": "D:\\claude code  专属\\公益广告网站\\zaowu\\src\\assets\\scenes\\article.jpg",
+      "width": 1280,
+      "height": 720,
+      "bytes": 86071,
+      "sha256": "41aa327febf25e54444f99c25137a69e88d6f34d93586c20f80ef5cd2e2f27fc"
+    },
+    {
+      "sceneId": "stage3d",
+      "path": "D:\\claude code  专属\\公益广告网站\\zaowu\\src\\assets\\scenes\\stage3d.jpg",
+      "width": 1280,
+      "height": 720,
+      "bytes": 99307,
+      "sha256": "b854198f0a7abaec2ed9c187c908ad11ccd3c80f860b24217f1bc5a22906a377"
+    }
+  ],
+  "previewFrames": [
+    {
+      "sceneId": "training",
+      "shotNo": 1,
+      "path": "D:\\claude code  专属\\公益广告网站\\zaowu\\electron\\assets\\scenes\\training-shot-01.jpg",
+      "width": 1920,
+      "height": 1080,
+      "bytes": 173931,
+      "sha256": "3e2f3cd0aee96725f9e57bb58bfeb83d97f857a4594462936ac118e8f606e0a8",
+      "maxFgBottom": 554.34,
+      "footer": {
+        "top": 1010,
+        "bottom": 1034,
+        "left": 84,
+        "right": 1836
+      }
+    },
+    {
+      "sceneId": "training",
+      "shotNo": 2,
+      "path": "D:\\claude code  专属\\公益广告网站\\zaowu\\electron\\assets\\scenes\\training-shot-02.jpg",
+      "width": 1920,
+      "height": 1080,
+      "bytes": 161072,
+      "sha256": "5d072d02b24c1e2b2113d4bd4b73a487af2586d1ee78060b17393b8b6d664f66",
+      "maxFgBottom": 554.34,
+      "footer": {
+        "top": 1010,
+        "bottom": 1034,
+        "left": 84,
+        "right": 1836
+      }
+    },
+    {
+      "sceneId": "training",
+      "shotNo": 3,
+      "path": "D:\\claude code  专属\\公益广告网站\\zaowu\\electron\\assets\\scenes\\training-shot-03.jpg",
+      "width": 1920,
+      "height": 1080,
+      "bytes": 159115,
+      "sha256": "19a72d5f8ba8e4005875a7a8b01892bdccef6b2d06fecd6f627bf5d7d6c52d20",
+      "maxFgBottom": 554.34,
+      "footer": {
+        "top": 1010,
+        "bottom": 1034,
+        "left": 84,
+        "right": 1836
+      }
+    },
+    {
+      "sceneId": "training",
+      "shotNo": 4,
+      "path": "D:\\claude code  专属\\公益广告网站\\zaowu\\electron\\assets\\scenes\\training-shot-04.jpg",
+      "width": 1920,
+      "height": 1080,
+      "bytes": 161964,
+      "sha256": "48a276c9a2525c4a83526e63806240a53a68b76bbf0109a046106080dce385ad",
+      "maxFgBottom": 554.34,
+      "footer": {
+        "top": 1010,
+        "bottom": 1034,
+        "left": 84,
+        "right": 1836
+      }
+    },
+    {
+      "sceneId": "training",
+      "shotNo": 5,
+      "path": "D:\\claude code  专属\\公益广告网站\\zaowu\\electron\\assets\\scenes\\training-shot-05.jpg",
+      "width": 1920,
+      "height": 1080,
+      "bytes": 161357,
+      "sha256": "ec0f6e0c512fc4df11897ea15856d0f63b6c4f474f7eaff10174a8fe790ff27b",
+      "maxFgBottom": 554.34,
+      "footer": {
+        "top": 1010,
+        "bottom": 1034,
+        "left": 84,
+        "right": 1836
+      }
+    },
+    {
+      "sceneId": "training",
+      "shotNo": 6,
+      "path": "D:\\claude code  专属\\公益广告网站\\zaowu\\electron\\assets\\scenes\\training-shot-06.jpg",
+      "width": 1920,
+      "height": 1080,
+      "bytes": 163100,
+      "sha256": "fae9b7ab81a9dd4e3374abdbe74fd7d500e12764687c6bf455c1b29062411fab",
+      "maxFgBottom": 554.34,
+      "footer": {
+        "top": 1010,
+        "bottom": 1034,
+        "left": 84,
+        "right": 1836
+      }
+    },
+    {
+      "sceneId": "article",
+      "shotNo": 1,
+      "path": "D:\\claude code  专属\\公益广告网站\\zaowu\\electron\\assets\\scenes\\article-shot-01.jpg",
+      "width": 1920,
+      "height": 1080,
+      "bytes": 144547,
+      "sha256": "9ae4a4ee61562b9b9afe1f3edd71ab0a2aa275e3c90aa6a65073406452ff330d",
+      "maxFgBottom": 554.34,
+      "footer": {
+        "top": 1010,
+        "bottom": 1034,
+        "left": 84,
+        "right": 1836
+      }
+    },
+    {
+      "sceneId": "article",
+      "shotNo": 2,
+      "path": "D:\\claude code  专属\\公益广告网站\\zaowu\\electron\\assets\\scenes\\article-shot-02.jpg",
+      "width": 1920,
+      "height": 1080,
+      "bytes": 146347,
+      "sha256": "a132bd519063bd5dfd90bc0ec8b95ace508e3ad8b1b1e6ef9140f4c12ad0f194",
+      "maxFgBottom": 554.34,
+      "footer": {
+        "top": 1010,
+        "bottom": 1034,
+        "left": 84,
+        "right": 1836
+      }
+    },
+    {
+      "sceneId": "article",
+      "shotNo": 3,
+      "path": "D:\\claude code  专属\\公益广告网站\\zaowu\\electron\\assets\\scenes\\article-shot-03.jpg",
+      "width": 1920,
+      "height": 1080,
+      "bytes": 147849,
+      "sha256": "85baa5077143a68e385e41e7231d2d1442bd4543c5b682c9e35a4df4bb03bc27",
+      "maxFgBottom": 554.34,
+      "footer": {
+        "top": 1010,
+        "bottom": 1034,
+        "left": 84,
+        "right": 1836
+      }
+    },
+    {
+      "sceneId": "article",
+      "shotNo": 4,
+      "path": "D:\\claude code  专属\\公益广告网站\\zaowu\\electron\\assets\\scenes\\article-shot-04.jpg",
+      "width": 1920,
+      "height": 1080,
+      "bytes": 150402,
+      "sha256": "f3267dabf17e1aa63db93a498186b73961a46ae924b0f814576baa05c286a777",
+      "maxFgBottom": 554.34,
+      "footer": {
+        "top": 1010,
+        "bottom": 1034,
+        "left": 84,
+        "right": 1836
+      }
+    },
+    {
+      "sceneId": "article",
+      "shotNo": 5,
+      "path": "D:\\claude code  专属\\公益广告网站\\zaowu\\electron\\assets\\scenes\\article-shot-05.jpg",
+      "width": 1920,
+      "height": 1080,
+      "bytes": 161494,
+      "sha256": "97d9ae075f91d42c077ed763e56cc43a9180ba339bd9816effa93af27363455e",
+      "maxFgBottom": 554.34,
+      "footer": {
+        "top": 1010,
+        "bottom": 1034,
+        "left": 84,
+        "right": 1836
+      }
+    },
+    {
+      "sceneId": "article",
+      "shotNo": 6,
+      "path": "D:\\claude code  专属\\公益广告网站\\zaowu\\electron\\assets\\scenes\\article-shot-06.jpg",
+      "width": 1920,
+      "height": 1080,
+      "bytes": 162192,
+      "sha256": "31b3f61c251dcfb96512e96c9d23c4fc5fd69f5a21cd1be05dbb84b071ade262",
+      "maxFgBottom": 545.81,
+      "footer": {
+        "top": 1010,
+        "bottom": 1034,
+        "left": 84,
+        "right": 1836
+      }
+    },
+    {
+      "sceneId": "stage3d",
+      "shotNo": 1,
+      "path": "D:\\claude code  专属\\公益广告网站\\zaowu\\electron\\assets\\scenes\\stage3d-shot-01.jpg",
+      "width": 1920,
+      "height": 1080,
+      "bytes": 182244,
+      "sha256": "098547d4535d59abf15935a843b116268be99ceac7295f6d0f0538acf3f4d936",
+      "maxFgBottom": 554.34,
+      "footer": {
+        "top": 1010,
+        "bottom": 1034,
+        "left": 84,
+        "right": 1836
+      }
+    },
+    {
+      "sceneId": "stage3d",
+      "shotNo": 2,
+      "path": "D:\\claude code  专属\\公益广告网站\\zaowu\\electron\\assets\\scenes\\stage3d-shot-02.jpg",
+      "width": 1920,
+      "height": 1080,
+      "bytes": 182633,
+      "sha256": "9c9ff2c1b7a0b9059e6689e00b2366fd187fef6e731e28d1070b442f6680d3a0",
+      "maxFgBottom": 554.34,
+      "footer": {
+        "top": 1010,
+        "bottom": 1034,
+        "left": 84,
+        "right": 1836
+      }
+    },
+    {
+      "sceneId": "stage3d",
+      "shotNo": 3,
+      "path": "D:\\claude code  专属\\公益广告网站\\zaowu\\electron\\assets\\scenes\\stage3d-shot-03.jpg",
+      "width": 1920,
+      "height": 1080,
+      "bytes": 175795,
+      "sha256": "393651eaa053f61ca688bbde34193364e007fb6c69c7339dbbd1c07485a313fd",
+      "maxFgBottom": 554.34,
+      "footer": {
+        "top": 1010,
+        "bottom": 1034,
+        "left": 84,
+        "right": 1836
+      }
+    },
+    {
+      "sceneId": "stage3d",
+      "shotNo": 4,
+      "path": "D:\\claude code  专属\\公益广告网站\\zaowu\\electron\\assets\\scenes\\stage3d-shot-04.jpg",
+      "width": 1920,
+      "height": 1080,
+      "bytes": 178507,
+      "sha256": "907bde68aec2e9fd1f12d0a144d07b076933449dead01ea920bb74b48a5837c5",
+      "maxFgBottom": 554.34,
+      "footer": {
+        "top": 1010,
+        "bottom": 1034,
+        "left": 84,
+        "right": 1836
+      }
+    },
+    {
+      "sceneId": "stage3d",
+      "shotNo": 5,
+      "path": "D:\\claude code  专属\\公益广告网站\\zaowu\\electron\\assets\\scenes\\stage3d-shot-05.jpg",
+      "width": 1920,
+      "height": 1080,
+      "bytes": 175584,
+      "sha256": "17ae742fb04e8a62362f79b749fb23d0703db3f53fec0daf8ec2d750cd85b508",
+      "maxFgBottom": 554.34,
+      "footer": {
+        "top": 1010,
+        "bottom": 1034,
+        "left": 84,
+        "right": 1836
+      }
+    },
+    {
+      "sceneId": "stage3d",
+      "shotNo": 6,
+      "path": "D:\\claude code  专属\\公益广告网站\\zaowu\\electron\\assets\\scenes\\stage3d-shot-06.jpg",
+      "width": 1920,
+      "height": 1080,
+      "bytes": 173109,
+      "sha256": "ae93d1003cbfe9eb6a05a21ff43706a00f67b5a911b353477de6359d458b22e3",
+      "maxFgBottom": 554.34,
+      "footer": {
+        "top": 1010,
+        "bottom": 1034,
+        "left": 84,
+        "right": 1836
+      }
+    }
+  ],
+  "summary": {
+    "covers": 6,
+    "previewFrames": 18,
+    "maxFgBottomPx": 554.34,
+    "minFooterTopPx": 1010,
+    "maxFooterBottomPx": 1034
+  }
+}

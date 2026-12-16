@@ -534,10 +534,19 @@ async function composeFilm({
 
     const totalFrames = Math.max(25, Math.round(dur * 25));
     const segTargetDur = perShotSubtitlePlan ? totalFrames / 25 : dur;
-    // CV08：视频片段铺满裁切，静态图按动态分辨率缩放，9:16 竖屏输出 1080x1920 不加左右黑边
-    let videoFilter = frame?.mediaKind === 'video'
-      ? `scale=${width}:${height}:force_original_aspect_ratio=increase,crop=${width}:${height},setsar=1,fps=25,tpad=stop_mode=clone:stop_duration=30,format=yuv420p`
-      : `scale=${width}:${height}:force_original_aspect_ratio=decrease,pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2,setsar=1,zoompan=z='min(zoom+0.0006,1.08)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=${totalFrames}:s=${width}x${height}:fps=25,format=yuv420p`;
+    // CV08：视频片段铺满裁切，静态图按动态分辨率缩放，9:16 竖屏输出 1080x1920 不加左右黑边。
+    // 安全快车道微运镜（去静态 PPT 感）：每镜 1.00→1.04 平滑推近；以画面底部为锚点，
+    // 页脚与底部烧录字幕区固定不动，前景只会略向上移，不会进入 y≥802 的字幕安全带。
+    let videoFilter;
+    if (frame?.mediaKind === 'video') {
+      videoFilter = `scale=${width}:${height}:force_original_aspect_ratio=increase,crop=${width}:${height},setsar=1,fps=25,tpad=stop_mode=clone:stop_duration=30,format=yuv420p`;
+    } else if (perShotSubtitlePlan) {
+      const kbDenom = Math.max(1, totalFrames - 1);
+      const kbZoom = `1+0.04*on/${kbDenom}`;
+      videoFilter = `scale=${width}:${height}:force_original_aspect_ratio=decrease,pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2,setsar=1,zoompan=z='${kbZoom}':x='iw/2-(iw/zoom/2)':y='ih-(ih/zoom)':d=${totalFrames}:s=${width}x${height}:fps=25,format=yuv420p`;
+    } else {
+      videoFilter = `scale=${width}:${height}:force_original_aspect_ratio=decrease,pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2,setsar=1,zoompan=z='min(zoom+0.0006,1.08)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=${totalFrames}:s=${width}x${height}:fps=25,format=yuv420p`;
+    }
     if (perShotSubtitlePlan) {
       const segSrtName = `seg-${String(i + 1).padStart(2, '0')}.zh.srt`;
       const segSrtPath = path.join(outDir, segSrtName);
@@ -717,6 +726,7 @@ async function composeFilm({
     usedVideoClipsCount,
     fastLane: perShotSubtitlePlan,
     subtitleMode: perShotSubtitlePlan ? 'per_shot_burn' : (shouldBurnSub ? 'full_burn' : 'none'),
+    motionMode: (perShotSubtitlePlan && framePlans.every((p) => p.frame?.mediaKind !== 'video')) ? 'kenburns_push_1.04_bottom_anchor' : 'none',
   };
 }
 
