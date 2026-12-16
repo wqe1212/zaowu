@@ -1,0 +1,363 @@
+'use strict';
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const JSZip = require('jszip');
+
+const ROOT = path.resolve(__dirname, '..');
+const catalog = require('../shared/template-catalog.cjs');
+const plan = require('../shared/sandbox-plan.cjs');
+const schema = require('../shared/sop-schema.cjs');
+const { topoSortNodes } = require('../shared/template-engine.cjs');
+const { createSandboxService } = require('../electron/services/sandbox-service.cjs');
+const { verifyChecksums, exportDeliveryPackage } = require('../electron/services/delivery-package.cjs');
+const { buildAcceptanceReport } = require('../shared/acceptance-report.cjs');
+
+function listWorkflowItems() {
+  const dir = path.join(ROOT, 'workflows');
+  return fs.readdirSync(dir).filter((f) => f.endsWith('.sop.json')).map((fileName) => {
+    const sop = JSON.parse(fs.readFileSync(path.join(dir, fileName), 'utf8'));
+    return { fileName, filePath: path.join(dir, fileName), ok: true, sop };
+  });
+}
+
+function makeFakes({ ffmpegOk = true } = {}) {
+  const composeCalls = [];
+  const ttsEngine = {
+    synthesizeShotAudio: async ({ shot, index, outDir }) => {
+      fs.mkdirSync(outDir, { recursive: true });
+      const audioPath = path.join(outDir, `audio-${String(index + 1).padStart(2, '0')}.wav`);
+      fs.writeFileSync(audioPath, Buffer.from('RIFF-fake-wav-' + index));
+      return { ok: true, audioPath, durationSec: 3.2, text: shot.narration, engineUsed: 'fake-local-voice', voiceId: 'fake-zh' };
+    },
+  };
+  const ffmpegComposer = {
+    composeFilm: async (payload) => {
+      composeCalls.push(payload);
+      fs.mkdirSync(payload.outDir, { recursive: true });
+      const mp4Path = path.join(payload.outDir, 'video-1080p.mp4');
+      fs.writeFileSync(mp4Path, Buffer.from('FAKE-MP4-BYTES-' + payload.visualFrames.length + '-' + payload.voiceTracks.length));
+      return {
+        ok: true, mp4Path, vttPath: path.join(payload.outDir, 'captions.vtt'), srtPath: path.join(payload.outDir, 'captions.srt'),
+        callSheetPath: path.join(payload.outDir, 'call-sheet.html'), totalDurationSec: 19.2, width: 1920, height: 1080, audioMode: 'narration',
+      };
+    },
+  };
+  return {
+    composeCalls,
+    deps: {
+      getFfmpegInfo: () => (ffmpegOk
+        ? { ok: true, ffmpegPath: path.join(os.tmpdir(), 'no-such-ffmpeg.exe'), ffprobePath: path.join(os.tmpdir(), 'no-such-ffprobe.exe') }
+        : { ok: false, ffmpegPath: '', ffprobePath: '' }),
+      templatesDir: path.join(ROOT, 'workflows'),
+      framesDir: path.join(ROOT, 'electron', 'assets', 'sandbox'),
+      ttsEngine,
+      ffmpegComposer,
+    },
+  };
+}
+
+test('模板目录分组：9 套内置模板中置顶 1 套商业主推模板，其余 8 套折叠', () => {
+  const items = listWorkflowItems();
+  assert.equal(items.length, 9);
+  const part = catalog.partitionTemplateItems(items);
+  assert.equal(part.total, 9);
+  assert.ok(part.featured);
+  assert.equal(part.featured.sop.meta.id, 'product-launch-ad-loop');
+  assert.equal(part.featured.fileName, catalog.FEATURED_TEMPLATE_FILE);
+  assert.equal(part.others.length, 8);
+  assert.ok(!part.others.some((x) => x.sop.meta.id === 'product-launch-ad-loop'));
+  assert.ok(part.others.some((x) => x.sop.meta.id === 'emotion-short-30s'));
+  assert.match(catalog.FEATURED_BADGE, /推荐：团队标准生产线（免配置体验）/);
+  assert.equal(catalog.partitionTemplateItems([]).featured, null);
+  assert.equal(catalog.partitionTemplateItems(items).moreCount, 8);
+});
+
+test('离线沙盒 SOP：合法性、拓扑、诚实标注与 6 镜样板脚本', () => {
+  const sop = plan.buildSandboxSop();
+  const check = schema.validateSop(sop);
+  assert.equal(check.ok, true, check.errors.join('; '));
+  const topo = topoSortNodes(sop.nodes, sop.edges);
+  assert.equal(topo.ok, true);
+  assert.equal(sop.nodes.length, 7);
+  assert.ok(sop.nodes.some((n) => n.kind === 'review' && n.id === 'n3_review_script'));
+  assert.ok(sop.nodes.some((n) => n.kind === 'review' && n.id === 'n7_review_final'));
+  assert.equal(sop.meta.offlineSample, true);
+  assert.equal(sop.meta.notice, plan.SANDBOX_NOTICE);
+  assert.match(sop.meta.notice, /离线演示样板数据（免 API Key 体验）/);
+  assert.match(sop.meta.notice, /接入自有模型 Key \/ 本地 Ollama 即切为真实项目生产/);
+  assert.equal(sop.meta.baseTemplateId, 'product-launch-ad-loop');
+  assert.equal(plan.SANDBOX_SHOTS.length, 6);
+  assert.equal(plan.SANDBOX_FRAME_FILES.v1.length, 6);
+  assert.equal(plan.SANDBOX_FRAME_FILES.v2.length, 6);
+  const allText = plan.SANDBOX_SHOTS.map((s) => s.narration + s.subtitle).join('\n');
+  assert.doesNotMatch(allText, /根治|治愈|疗效|100%|第一/);
+  for (const variant of ['v1', 'v2']) {
+    for (const name of plan.SANDBOX_FRAME_FILES[variant]) {
+      const file = path.join(ROOT, 'electron', 'assets', 'sandbox', name);
+      assert.ok(fs.existsSync(file), `缺少内置分镜帧 ${name}`);
+      const buf = fs.readFileSync(file);
+      assert.equal(buf.slice(1, 4).toString('ascii'), 'PNG');
+      assert.ok(buf.length > 20000, `${name} 体积异常`);
+    }
+  }
+});
+
+test('computeRejectImpact 真实影响集：打回画面分支时并行配音 n5_voice 保留复用', () => {
+  const nodes = plan.createInitialNodes().map((n) => (
+    ['n6_compose', 'n7_review_final'].includes(n.id) ? n : { ...n, status: 'completed', revision: 1 }
+  ));
+  const impact = plan.computeSandboxImpact({ nodeStates: nodes, targetNodeId: 'n4_visual' });
+  assert.equal(impact.ok, true);
+  assert.deepEqual(impact.resetNodeIds, ['n4_visual', 'n6_compose', 'n7_review_final']);
+  assert.deepEqual(impact.reusedNodeIds, ['n1_brief', 'n2_script', 'n3_review_script', 'n5_voice']);
+  assert.equal(impact.reusedParallelVoice, true);
+  assert.equal(impact.savedVoiceCalls, 1);
+  assert.match(impact.summary, /并行配音分支/);
+  const whole = plan.computeSandboxImpact({ nodeStates: nodes, targetNodeId: 'n2_script' });
+  assert.deepEqual(whole.resetNodeIds, ['n2_script', 'n3_review_script', 'n4_visual', 'n5_voice', 'n6_compose', 'n7_review_final']);
+  assert.deepEqual(whole.reusedNodeIds, ['n1_brief']);
+  assert.equal(whole.reusedParallelVoice, false);
+});
+
+test('零密钥离线全链路服务：预演→打回→签字→1080P 合成→验收包（真实 review-log 与 SHA-256）', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'zaowu-sandbox-'));
+  const fakes = makeFakes();
+  const service = createSandboxService({ ...fakes.deps, getOutputBaseDir: () => tmp });
+  try {
+    const started = await service.start({});
+    assert.equal(started.ok, true);
+    const state0 = started.state;
+    assert.equal(state0.stage, 'created');
+    assert.equal(state0.dataSource, 'offline_sample');
+    assert.equal(state0.counters.llmApiCalls, 0);
+    assert.ok(fs.existsSync(path.join(state0.runDir, 'sandbox-scene.sop.json')));
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(state0.runDir, 'sandbox-scene.sop.json'), 'utf8')).meta.notice, plan.SANDBOX_NOTICE);
+
+    const prepared = await service.prepare({ runId: state0.runId });
+    assert.equal(prepared.ok, true, prepared.error);
+    assert.equal(prepared.state.stage, 'prepared');
+    assert.equal(prepared.state.voice.tracks.length, 6);
+    assert.equal(prepared.state.counters.ttsShotSynthCalls, 6);
+    assert.equal(prepared.state.counters.ttsBatchRuns, 1);
+    assert.equal(prepared.state.nodes.find((n) => n.id === 'n5_voice').status, 'completed');
+    assert.equal(prepared.state.reviewLog.length, 0, '预演不得伪造人工签字记录');
+
+    // 用另一轮独立 run 验证未签字不能合成
+    const run2 = await service.start({});
+    const run2prep = await service.prepare({ runId: run2.state.runId });
+    assert.equal(run2prep.ok, true);
+    const earlyCompose = await service.compose({ runId: run2.state.runId });
+    assert.equal(earlyCompose.ok, false);
+    assert.equal(earlyCompose.code, 'NOT_APPROVED');
+
+    // 继续第 1 轮：打回必须带理由
+    const noNote = await service.reject({ runId: state0.runId, targetNodeId: 'n4_visual', note: '   ' });
+    assert.equal(noNote.ok, false);
+    assert.equal(noNote.code, 'NOTE_REQUIRED');
+
+    const rejected = await service.reject({
+      runId: state0.runId, targetNodeId: 'n4_visual', note: '第 3 镜主色偏旧版暖橙，按新版 VI 重做画面',
+      reviewerName: '测试审核人', reviewerRole: '内容负责人',
+    });
+    assert.equal(rejected.ok, true, rejected.error);
+    assert.deepEqual(rejected.impact.resetNodeIds, ['n4_visual', 'n6_compose', 'n7_review_final']);
+    assert.deepEqual(rejected.impact.reusedNodeIds, ['n1_brief', 'n2_script', 'n3_review_script', 'n5_voice']);
+    assert.equal(rejected.impact.reusedParallelVoice, true);
+    assert.equal(rejected.state.stage, 'rejected');
+    assert.equal(rejected.state.frames.revision, 'v2');
+    assert.equal(rejected.state.counters.ttsShotSynthCalls, 6, '打回画面分支不得重复合成配音');
+    assert.equal(rejected.state.counters.ttsBatchRuns, 1);
+    assert.equal(rejected.state.counters.voiceReuseCount, 1);
+    assert.equal(rejected.state.counters.llmApiCalls, 0);
+    assert.equal(rejected.state.nodes.find((n) => n.id === 'n5_voice').reusedCount, 1);
+    assert.equal(rejected.state.nodes.find((n) => n.id === 'n4_visual').revision, 2);
+    const logAfterReject = JSON.parse(fs.readFileSync(path.join(state0.runDir, 'review-log.json'), 'utf8'));
+    assert.equal(logAfterReject.length, 1);
+    assert.equal(logAfterReject[0].decision, 'reject');
+    assert.equal(logAfterReject[0].note, '第 3 镜主色偏旧版暖橙，按新版 VI 重做画面');
+    assert.equal(logAfterReject[0].outputHash.length, 64);
+    assert.equal(logAfterReject[0].dataSource, 'offline_sample');
+
+    const approved = service.approve({
+      runId: state0.runId, reviewerName: '测试审核人', reviewerRole: '内容负责人', note: '画面已重做，同意合成。',
+    });
+    assert.equal(approved.ok, true, approved.error);
+    assert.equal(approved.state.stage, 'approved');
+    assert.equal(approved.record.decision, 'approve');
+    assert.equal(approved.record.reviewer, '测试审核人');
+    const logAfterApprove = JSON.parse(fs.readFileSync(path.join(state0.runDir, 'review-log.json'), 'utf8'));
+    assert.equal(logAfterApprove.length, 2);
+    assert.deepEqual(logAfterApprove.map((r) => r.decision), ['reject', 'approve']);
+    assert.deepEqual(logAfterApprove[0].targetNodeId, 'n4_visual');
+
+    const composed = await service.compose({ runId: state0.runId });
+    assert.equal(composed.ok, true, composed.error);
+    assert.equal(composed.state.stage, 'composed');
+    assert.equal(fakes.composeCalls.length, 1);
+    const call = fakes.composeCalls[0];
+    assert.equal(call.width, 1920);
+    assert.equal(call.height, 1080);
+    assert.equal(call.shots.length, 6);
+    assert.equal(call.visualFrames.length, 6);
+    assert.match(call.visualFrames[0].path.replace(/\\/g, '/'), /frames\/v2\/frame-v2-01\.png$/);
+    assert.equal(call.voiceTracks.length, 6);
+    assert.ok(call.voiceTracks.every((t) => fs.existsSync(t.audioPath)));
+    assert.equal(composed.state.counters.ttsShotSynthCalls, 6);
+    assert.equal(composed.state.counters.composeCalls, 1);
+    assert.equal(composed.state.counters.realFfmpegCompose, true);
+    assert.equal(composed.state.counters.llmApiCalls, 0);
+    assert.equal(composed.state.compose.voiceReused, true);
+
+    const exported = await service.exportPack({ runId: state0.runId, locale: 'zh-CN' });
+    assert.equal(exported.ok, true, exported.error);
+    assert.equal(exported.state.stage, 'exported');
+    const d = exported.delivery;
+    assert.equal(d.checksum.ok, true, d.checksum.errors.join('; '));
+    assert.equal(d.checksum.checked, d.zippedFileCount - 1, 'checksums.txt 覆盖除自身外的全部文件');
+    assert.equal(verifyChecksums(d.unpackDir).ok, true);
+    assert.ok(fs.existsSync(d.zipPath));
+    assert.ok(fs.existsSync(d.reportPath));
+    const zip = await JSZip.loadAsync(fs.readFileSync(d.zipPath));
+    const names = Object.keys(zip.files).filter((n) => !zip.files[n].dir);
+    for (const required of ['review-log.json', 'review-log.csv', 'cost-report.csv', 'checksums.txt', 'acceptance-report.html', 'README.md']) {
+      assert.ok(names.includes(required), `验收包缺少 ${required}`);
+    }
+    assert.ok(names.includes('final/video-1080p.mp4'));
+    assert.ok(names.some((n) => n.startsWith('sop/') && n.endsWith('.sop.json')));
+    assert.equal(names.filter((n) => /^final\/shot-\d+\.png$/.test(n)).length, 6);
+    const zipLog = JSON.parse(await zip.file('review-log.json').async('string'));
+    assert.equal(zipLog.length, 2);
+    assert.equal(zipLog[0].decision, 'reject');
+    assert.equal(zipLog[1].decision, 'approve');
+    assert.equal(zipLog[1].reviewer, '测试审核人');
+    const report = await zip.file('acceptance-report.html').async('string');
+    assert.match(report, /离线演示样板数据（免 API Key 体验）/);
+    assert.doesNotMatch(report, /<script/i);
+    assert.doesNotMatch(report, /https?:\/\//i);
+    const readme = await zip.file('README.md').async('string');
+    assert.match(readme, /离线演示样板数据（免 API Key 体验）/);
+    assert.match(readme, /审校记录：2 条（通过 1 \/ 驳回 1）/);
+    const cost = await zip.file('cost-report.csv').async('string');
+    assert.match(cost, /离线样板（无模型 API 调用）/);
+    assert.match(cost, /并行配音分支复用 1 次/);
+    assert.match(cost, /0 次模型 API 调用；本机配音 6 段（1 次批量）/);
+    const summary = d.reviewSummary;
+    assert.equal(summary.total, 2);
+    assert.equal(summary.rejects, 1);
+    assert.equal(summary.approves, 1);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('打回脚本分支：受影响节点全部重做并重新本机配音；缺 FFmpeg 时给出明确错误', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'zaowu-sandbox-n2-'));
+  const fakes = makeFakes();
+  const service = createSandboxService({ ...fakes.deps, getOutputBaseDir: () => tmp });
+  try {
+    const started = await service.start({});
+    const runId = started.state.runId;
+    await service.prepare({ runId });
+    const rejected = await service.reject({ runId, targetNodeId: 'n2_script', note: '第 3 镜卖点不够清楚，重写脚本' });
+    assert.equal(rejected.ok, true, rejected.error);
+    assert.equal(rejected.impact.reusedParallelVoice, false);
+    assert.equal(rejected.state.counters.ttsBatchRuns, 2);
+    assert.equal(rejected.state.counters.ttsShotSynthCalls, 12);
+    assert.equal(rejected.state.scriptRevision, 2);
+    assert.equal(rejected.state.nodes.find((n) => n.id === 'n5_voice').revision, 2);
+    assert.equal(fakes.composeCalls.length, 0);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+
+  const tmp2 = fs.mkdtempSync(path.join(os.tmpdir(), 'zaowu-sandbox-noff-'));
+  const fakesNoFf = makeFakes({ ffmpegOk: false });
+  const service2 = createSandboxService({ ...fakesNoFf.deps, getOutputBaseDir: () => tmp2 });
+  try {
+    const started = await service2.start({});
+    const runId = started.state.runId;
+    await service2.prepare({ runId });
+    await service2.reject({ runId, targetNodeId: 'n4_visual', note: '画面重做' });
+    service2.approve({ runId, reviewerName: '体验者' });
+    const res = await service2.compose({ runId });
+    assert.equal(res.ok, false);
+    assert.equal(res.code, 'FFMPEG_MISSING');
+    assert.match(res.error, /一键下载并安装官方 FFmpeg/);
+  } finally {
+    fs.rmSync(tmp2, { recursive: true, force: true });
+  }
+});
+
+test('交付包 sampleNotice 扩展不破坏原有 demoMode 与英文交付', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'zaowu-sample-notice-'));
+  try {
+    const video = path.join(dir, 'final.mp4');
+    fs.writeFileSync(video, Buffer.from('fake-video'));
+    const res = await exportDeliveryPackage({
+      projectTitle: '离线样板', sop: plan.buildSandboxSop(), sopVersion: 1, reviewLog: [], artifacts: [video], outDir: path.join(dir, 'out'),
+      demoMode: true, sampleNotice: plan.SANDBOX_NOTICE, locale: 'zh-CN',
+    });
+    assert.equal(res.ok, true);
+    assert.match(res.reportHtml, /离线演示样板数据（免 API Key 体验）/);
+    assert.ok(!res.reportHtml.includes('非真人审校 · 非真实 AI 成片'), 'sampleNotice 模式不得误标为非真实合成');
+    assert.equal(res.acceptanceReport.sampleNotice, true);
+    const plain = buildAcceptanceReport({ projectTitle: 'Demo', demoMode: true, locale: 'zh-CN' });
+    assert.match(plain.html, /Demo Data（演示样本）/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('前端与主进程接线：首启向导/工作台首屏置顶主推模板与沙盒入口，其余 8 套折叠', () => {
+  const read = (p) => fs.readFileSync(path.join(ROOT, p), 'utf8');
+  const wizard = read('src/components/FirstRunWizard.jsx');
+  const director = read('src/components/DirectorPanel.jsx');
+  const market = read('src/components/SopMarketplaceModal.jsx');
+  const app = read('src/App.jsx');
+  const preload = read('electron/preload.cjs');
+  const main = read('electron/main.cjs');
+  const modal = read('src/components/OfflineSandboxModal.jsx');
+
+  assert.match(wizard, /partitionTemplateItems/);
+  assert.match(wizard, /onboarding-featured-template/);
+  assert.match(wizard, /onboarding-more-templates-btn/);
+  assert.match(wizard, /onOpenSandbox/);
+  assert.match(wizard, /onboarding\.featuredBadge/);
+  assert.match(wizard, /onboarding\.sandboxBtn/);
+  assert.match(wizard, /onboarding\.legacyDemoBtn/);
+  assert.match(wizard, /disabled=\{deliveryBusy \|\| runInProgress\}/, '既有导出禁用断言保持兼容');
+
+  assert.match(director, /partitionTemplateItems/);
+  assert.match(director, /hero-featured-template/);
+  assert.match(director, /hero-sandbox-btn/);
+  assert.match(director, /hero-more-templates-btn/);
+  assert.match(director, /FEATURED_BADGE/);
+
+  assert.match(market, /partitionTemplateItems/);
+  assert.match(market, /market-more-templates-btn/);
+  assert.match(market, /className="zw-ov is-submodal"/);
+
+  assert.match(app, /OfflineSandboxModal/);
+  assert.match(app, /onOpenSandbox=\{openOfflineSandbox\}/);
+  assert.match(app, /sandboxGet|sandboxSession/);
+
+  for (const api of ['sandboxStart', 'sandboxGet', 'sandboxPrepare', 'sandboxReject', 'sandboxApprove', 'sandboxCompose', 'sandboxExport']) {
+    assert.match(preload, new RegExp(`${api}:`), `preload 缺少 ${api}`);
+  }
+  assert.match(main, /registerSandboxIpc/);
+  assert.match(main, /createSandboxService/);
+
+  assert.match(modal, /SANDBOX_NOTICE/);
+  assert.match(modal, /SANDBOX_NOTICE_EN/);
+  assert.match(modal, /sandbox-prepare-btn/);
+  assert.match(modal, /sandbox-reject-btn/);
+  assert.match(modal, /sandbox-approve-btn/);
+  assert.match(modal, /sandbox-compose-btn/);
+  assert.match(modal, /sandbox-export-btn/);
+  assert.match(modal, /sandbox-switch-real/);
+  assert.match(modal, /computeRejectImpact/);
+  assert.match(modal, /FfmpegSetupCard/);
+});

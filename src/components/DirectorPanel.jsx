@@ -34,6 +34,15 @@ import {
   parseSlashCommand,
 } from '../../shared/director-ui-helpers.cjs';
 import { getToolDisplayLabel } from '../../shared/agent-tool-labels.cjs';
+import {
+  FEATURED_BADGE,
+  FEATURED_BADGE_EN,
+  FEATURED_SUBTITLE,
+  FEATURED_SUBTITLE_EN,
+  MORE_TEMPLATES_LABEL,
+  MORE_TEMPLATES_LABEL_EN,
+  partitionTemplateItems,
+} from '../../shared/template-catalog.cjs';
 
 const HERO_PRESETS = [
   {
@@ -677,6 +686,7 @@ export default function DirectorPanel({
   onExportMarkdown,
   onOpenSettings,
   onOpenFirstRun,
+  onOpenSandbox,
   onOpenCanvasSide,
   onOpenSopInExpertCanvas,
   onOpenSopForm,
@@ -748,6 +758,11 @@ export default function DirectorPanel({
     { icon: 'book-open', title: t('chat.preset2Title'), text: t('chat.preset2Text') },
     { icon: 'box', title: t('chat.preset3Title'), text: t('chat.preset3Text') },
   ];
+  const [showMoreTemplates, setShowMoreTemplates] = useState(false);
+  const templatePartition = useMemo(
+    () => partitionTemplateItems((Array.isArray(workflowItems) ? workflowItems : []).filter((w) => w && w.ok && w.sop)),
+    [workflowItems],
+  );
   const messages = activeSession?.messages || [];
   const assisting = Boolean(agentState.assisting);
   const liveThinking = agentState.liveThinking || '';
@@ -2643,6 +2658,64 @@ export default function DirectorPanel({
               {t('onboarding.openWizard')}
             </button>
           )}
+          <div className="u-bd u-r14 u-p12 u-grid u-g6" style={{ width: '100%', maxWidth: 660, textAlign: 'left', borderColor: 'var(--accent)', marginTop: 10 }} data-testid="hero-featured-template">
+            <div className="u-flex u-ac u-g8 u-wrap">
+              <ZwIcon name="sparkles" size={15} />
+              <b className="u-fs13">{isEn ? FEATURED_BADGE_EN : FEATURED_BADGE}</b>
+              <span className="sp" />
+              <span className="zw-badge acc">{isEn ? 'No API key · offline sample' : '免 API Key · 离线样板'}</span>
+            </div>
+            <div className="u-fs12 u-c3">{isEn ? FEATURED_SUBTITLE_EN : FEATURED_SUBTITLE}</div>
+            <div className="u-flex u-ac u-g8 u-wrap">
+              {onOpenSandbox && (
+                <button type="button" className="zw-btn pri sm" onClick={onOpenSandbox} data-testid="hero-sandbox-btn">
+                  <ZwIcon name="play" size={13} />
+                  {isEn ? '60s sandbox: reject, sign, 1080P film & pack' : '60 秒免配置体验：打回签字 → 1080P 成片 → 验收包'}
+                </button>
+              )}
+              {templatePartition.featured && onSelectSopForSession && (
+                <button type="button" className="zw-btn sm ghost" onClick={() => onSelectSopForSession(templatePartition.featured)} data-testid="hero-load-featured-btn">
+                  <ZwIcon name="workflow" size={13} />
+                  {isEn ? 'Load standard line template' : '载入标准生产线模板'}
+                </button>
+              )}
+            </div>
+            <div className="u-fs12 u-c3">
+              {isEn
+                ? 'Offline demo sample data (no API key needed) | Add your own model key or local Ollama to switch to real production'
+                : '离线演示样板数据（免 API Key 体验）｜接入自有模型 Key / 本地 Ollama 即切为真实项目生产'}
+            </div>
+            {templatePartition.others.length > 0 && (
+              <div className="u-grid u-g6">
+                <button
+                  type="button"
+                  className="zw-btn sm ghost"
+                  onClick={() => setShowMoreTemplates((v) => !v)}
+                  data-testid="hero-more-templates-btn"
+                  style={{ justifySelf: 'start' }}
+                >
+                  <ZwIcon name={showMoreTemplates ? 'chevron-down' : 'chevron-right'} size={13} />
+                  {isEn ? MORE_TEMPLATES_LABEL_EN : MORE_TEMPLATES_LABEL}（{templatePartition.others.length}）
+                </button>
+                {showMoreTemplates && (
+                  <div className="u-flex u-ac u-g6 u-wrap" data-testid="hero-more-templates-list">
+                    {templatePartition.others.map((item) => (
+                      <button
+                        key={item.filePath || item.fileName}
+                        type="button"
+                        className="zw-btn sm ghost"
+                        onClick={() => onSelectSopForSession?.(item)}
+                        title={item.sop?.meta?.description || ''}
+                      >
+                        <ZwIcon name="workflow" size={12} />
+                        {item.sop?.meta?.name || item.fileName}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
           <div className="zw-sugs">
             {localizedHeroPresets.map((item) => (
               <button

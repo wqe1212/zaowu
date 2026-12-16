@@ -43,6 +43,8 @@ const { createCollabClient } = require('./services/collab-client.cjs');
 const outputPaths = require('./services/output-paths.cjs');
 const { createLocalTranslatorEngine } = require('./services/local-translator-engine.cjs');
 const { createFfmpegInstaller } = require('./services/ffmpeg-installer.cjs');
+const { createSandboxService } = require('./services/sandbox-service.cjs');
+const { registerSandboxIpc } = require('./ipc/sandbox.cjs');
 const { createBatchManager } = require('./services/batch-runner.cjs');
 const { registerExtIpc } = require('./ipc/ext.cjs');
 const { registerSessionsIpc } = require('./ipc/sessions.cjs');
@@ -860,6 +862,13 @@ function registerIpc() {
   registerCollabIpc(ipcCtx);
   registerRunIpc(ipcCtx);
   registerMediaIpc(ipcCtx);
+  const sandboxService = createSandboxService({
+    getFfmpegInfo,
+    getOutputBaseDir,
+    templatesDir: getSeedWorkflowsDir(),
+    framesDir: path.resolve(__dirname, 'assets/sandbox'),
+  });
+  registerSandboxIpc({ ipcMain, sandboxService });
   registerOnboardingIpc({ ipcMain, configStore, getConfigPath });
 
   updateService = createUpdateService({ app, getWindow: () => mainWindow });

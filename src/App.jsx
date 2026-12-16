@@ -19,6 +19,7 @@ import InfiniteCanvasView from './components/InfiniteCanvasView.jsx';
 import SopNode from './components/SopNode.jsx';
 import OnboardingModal from './components/OnboardingModal.jsx';
 import FirstRunWizard from './components/FirstRunWizard.jsx';
+import OfflineSandboxModal from './components/OfflineSandboxModal.jsx';
 import SopMarketplaceModal from './components/SopMarketplaceModal.jsx';
 import SettingsModal from './components/SettingsModal.jsx';
 import CommandPalette from './components/CommandPalette.jsx';
@@ -57,6 +58,7 @@ export default function App() {
   const [cmdOpen, setCmdOpen] = useState(false);
   const [onboardingOpen, setOnboardingOpen] = useState(false);
   const [firstRunOpen, setFirstRunOpen] = useState(false);
+  const [sandboxSession, setSandboxSession] = useState({ open: false, runId: '' });
   const [showcaseOpen, setShowcaseOpen] = useState(false);
   const [confirmDialog, setConfirmDialog] = useState({ open: false });
   const confirmResolverRef = useRef(null);
@@ -109,6 +111,10 @@ export default function App() {
   }, [setRunStateForSession]);
 
   // SH28: 打开 SOP 市场弹窗时校验合法 tab，防止非法值（如旧 'comm'）落入空页签
+  const openOfflineSandbox = useCallback(() => {
+    setSandboxSession((prev) => ({ open: true, runId: prev.runId || '' }));
+  }, []);
+
   const openSopMarket = useCallback((rawTab = 'market') => {
     const validTabs = new Set(['local', 'new', 'market']);
     const tab = validTabs.has(rawTab) ? rawTab : 'market';
@@ -843,6 +849,7 @@ export default function App() {
             onCopyMarkdown={handleCopyMarkdown} onExportMarkdown={handleExportMarkdown}
             onOpenSettings={(pageId = 'model') => setSettingsModal({ open: true, page: pageId, teamTab: 'connect' })}
             onOpenFirstRun={() => setFirstRunOpen(true)}
+            onOpenSandbox={openOfflineSandbox}
             onOpenCanvasSide={(side) => ((side === 'R' || side === 'infinite') ? toggleRightCanvas(true) : toggleLeftCanvas(true))}
             onInspectWorkflowNode={(nodeId) => { toggleLeftCanvas(true); setSelectedNodeId(nodeId); setOpenInspectorSignal((n) => n + 1); }}
             onSyncImagesToInfinite={handleSyncImagesToInfinite} onSaveWorkflowAsSop={handleSaveWorkflowAsSop}
@@ -959,7 +966,20 @@ export default function App() {
         onOpenMarket={() => openSopMarket('local')}
         onStateChange={(nextState) => { if (nextState) setAppState(nextState); }}
         onShowToast={showToast}
+        onOpenSandbox={() => { setFirstRunOpen(false); openOfflineSandbox(); }}
         onDone={async () => { setFirstRunOpen(false); await updateUiPrefs({ onboarded: true }); }}
+      />
+
+      <OfflineSandboxModal
+        open={sandboxSession.open}
+        language={language}
+        appState={appState}
+        runId={sandboxSession.runId}
+        onRunIdChange={(runId) => setSandboxSession((prev) => (prev.runId === runId ? prev : { ...prev, runId }))}
+        onClose={() => setSandboxSession((prev) => ({ ...prev, open: false }))}
+        onOpenSettings={(pageId = 'model') => setSettingsModal({ open: true, page: pageId, teamTab: 'connect' })}
+        onStateChange={(nextState) => { if (nextState) setAppState(nextState); }}
+        onShowToast={showToast}
       />
 
       <SopMarketplaceModal

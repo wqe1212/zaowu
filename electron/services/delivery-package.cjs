@@ -66,14 +66,21 @@ function copyArtifact(srcPath, destDir, usedNames, fallbackName = '', allowedRoo
   return { ok: true, source: srcPath, name, dest, bytes: fs.statSync(dest).size, sha256: sha256File(dest) };
 }
 
-function buildReadme({ projectTitle, sop, sopVersion, manifest, reviewSummary, artifacts, costRows, createdAt, demoMode = false, ffmpegMissing = false, versionDiff = null, locale = 'zh-CN' }) {
+function buildReadme({ projectTitle, sop, sopVersion, manifest, reviewSummary, artifacts, costRows, createdAt, demoMode = false, sampleNotice = '', ffmpegMissing = false, versionDiff = null, locale = 'zh-CN' }) {
   const en = /^en(-|$)/i.test(String(locale || ''));
   const t = (zh, english) => (en ? english : zh);
   const lines = [
     `# ${projectTitle || sop?.meta?.name || t('造物交付包', 'ZaoWu Delivery Package')}`,
     '',
   ];
-  if (demoMode) {
+  if (sampleNotice) {
+    lines.push(
+      `> **${sampleNotice}**`,
+      '>',
+      t('> 剧本、画面与成本为离线样板数据；本机配音与 1080P 成片由本机真实合成；审校账本记录本次本机体验中的打回与签字操作。', '> Script, visuals and cost are offline sample data; voice-over and the 1080P film are really composed on this machine; the review ledger records the reject and signature actions taken in this local session.'),
+      '',
+    );
+  } else if (demoMode) {
     lines.push(
       t('> **Demo Data（演示样本）**', '> **Demo Data (sample)**'),
       '>',
@@ -167,6 +174,7 @@ async function exportDeliveryPackage({
   allowedRoots = null,
   createdAt = new Date().toISOString(),
   demoMode = false,
+  sampleNotice = '',
   ffmpegMissing = false,
   versionDiff = null,
   locale = 'zh-CN',
@@ -221,7 +229,7 @@ async function exportDeliveryPackage({
 
   fs.writeFileSync(path.join(workDir, 'README.md'), buildReadme({
     projectTitle, sop, sopVersion, manifest, reviewSummary, artifacts: copied, costRows, createdAt,
-    demoMode, ffmpegMissing, versionDiff, locale,
+    demoMode, sampleNotice, ffmpegMissing, versionDiff, locale,
   }), 'utf8');
 
   // 验收报告在最终 checksums.txt 之前生成：报告内列出其余文件的哈希，自身哈希由 checksums.txt 收录。
@@ -251,6 +259,7 @@ async function exportDeliveryPackage({
     checksums: preReportChecksums,
     versionDiff,
     demoMode,
+    sampleNotice,
     ffmpegMissing,
     createdAt,
     locale,
@@ -312,9 +321,11 @@ async function exportDeliveryPackage({
       fileName: acceptanceReport.fileName,
       verdict: acceptanceReport.verdict,
       demoMode: acceptanceReport.demoMode,
+      sampleNotice: acceptanceReport.sampleNotice,
       costConfigured: acceptanceReport.costConfigured,
       versionText: acceptanceReport.versionText,
     },
+    reportHtml: acceptanceReport.html,
   };
 }
 

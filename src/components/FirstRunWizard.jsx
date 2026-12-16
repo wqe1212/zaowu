@@ -16,6 +16,7 @@ import {
   collectRunArtifacts,
 } from '../../shared/onboarding-plan.cjs';
 import { explainError } from '../../shared/error-explain.cjs';
+import { partitionTemplateItems, FEATURED_TEMPLATE_FILE } from '../../shared/template-catalog.cjs';
 import { useI18n } from '../hooks/useI18n.js';
 
 const PANEL_STYLE = {
@@ -72,6 +73,7 @@ export default function FirstRunWizard({
   onCancelRun,
   onOpenSettings,
   onOpenMarket,
+  onOpenSandbox,
   onStateChange,
   onShowToast,
   onDone,
@@ -87,6 +89,7 @@ export default function FirstRunWizard({
   const [deliveryResult, setDeliveryResult] = useState(null);
   const [deliveryError, setDeliveryError] = useState('');
   const [reviewBusy, setReviewBusy] = useState(false);
+  const [showMoreTemplates, setShowMoreTemplates] = useState(false);
   const probeRequestedRef = useRef(false);
   const prevSettingsOpenRef = useRef(false);
 
@@ -103,6 +106,12 @@ export default function FirstRunWizard({
     () => findTemplateItem(workflowItems),
     [workflowItems],
   );
+  const templatePartition = useMemo(
+    () => partitionTemplateItems((Array.isArray(workflowItems) ? workflowItems : []).filter((w) => w && w.ok && w.sop)),
+    [workflowItems],
+  );
+  const featuredItem = templatePartition.featured || templateItem;
+  const featuredIsRecommended = Boolean(templatePartition.featured);
   const rowCount = Array.isArray(activeSop?.nodes) ? activeSop.nodes.length : 0;
 
   const errorCard = useMemo(() => {
@@ -228,17 +237,18 @@ export default function FirstRunWizard({
     }
   }, [onResumeReview, runInfo.reviewPending?.output]);
 
-  const handleLoadTemplate = useCallback(() => {
-    if (!templateItem) {
+  const handleLoadTemplate = useCallback((itemOverride = null) => {
+    const item = (itemOverride && itemOverride.filePath) ? itemOverride : featuredItem;
+    if (!item) {
       onShowToast?.(t('onboarding.templateMissingToast'), 'err');
       return;
     }
-    onLoadTemplate?.(templateItem);
+    onLoadTemplate?.(item);
     setState((prev) => ({
       ...goToStep(prev, 3),
-      template: { status: 'loaded', filePath: templateItem.filePath || '', error: '' },
+      template: { status: 'loaded', filePath: item.filePath || '', error: '' },
     }));
-  }, [templateItem, onLoadTemplate, onShowToast, t]);
+  }, [featuredItem, onLoadTemplate, onShowToast, t]);
 
   const handleExport = useCallback(async (demo = false) => {
     if (!demo && (runInfo.phase === 'running' || runInfo.phase === 'waiting_review')) {
@@ -475,39 +485,75 @@ export default function FirstRunWizard({
 
           {step === 2 && (
             <>
-              <div className="u-bd u-r14 u-p16 u-grid u-g10">
-                <div className="u-flex u-ac u-g10">
+              <div className="u-bd u-r14 u-p16 u-grid u-g10" data-testid="onboarding-featured-template" style={{ borderColor: featuredIsRecommended ? 'var(--accent)' : undefined }}>
+                <div className="u-flex u-ac u-g8 u-wrap">
                   <ZwIcon name="clapperboard" size={18} />
-                  <b>{templateItem?.sop?.meta?.name || t('onboarding.templateName')}</b>
+                  <b>{featuredIsRecommended ? t('onboarding.featuredName') : (templateItem?.sop?.meta?.name || t('onboarding.templateName'))}</b>
                   <span className="sp" />
+                  {featuredIsRecommended && <span className="zw-badge acc">{t('onboarding.featuredBadge')}</span>}
                   <span className={`zw-badge ${loaded ? 'ok' : ''}`}>{loaded ? t('onboarding.loaded') : t('onboarding.notLoaded')}</span>
                 </div>
                 <div className="u-fs12 u-c3">
-                  {templateItem?.sop?.meta?.description || t('onboarding.templateDesc')}
+                  {featuredIsRecommended ? t('onboarding.featuredDesc') : (templateItem?.sop?.meta?.description || t('onboarding.templateDesc'))}
                 </div>
                 <div className="u-fs12 u-c3">
-                  {t('onboarding.fileName')}<span style={CODE_STYLE}>{templateItem?.fileName || DEFAULT_TEMPLATE_FILE}</span>
+                  {t('onboarding.fileName')}<span style={CODE_STYLE}>{featuredItem?.fileName || (featuredIsRecommended ? FEATURED_TEMPLATE_FILE : DEFAULT_TEMPLATE_FILE)}</span>
                   {rowCount > 0 ? t('onboarding.stepsCount', { count: rowCount }) : ''}
                 </div>
-                {!templateItem && (
+                {!featuredItem && (
                   <div className="zw-badge warn" style={{ height: 'auto', padding: '8px 10px' }}>
                     {t('onboarding.templateMissing')}
                   </div>
                 )}
-                <div className="u-flex u-g8">
+                <div className="u-flex u-g8 u-wrap">
                   <button type="button" className="zw-btn ghost" onClick={() => setState((prev) => prevStep(prev))}>
                     <ZwIcon name="chevron-left" size={14} />
                     {t('onboarding.prev')}
                   </button>
                   <span className="sp" />
+                  {onOpenSandbox && (
+                    <button type="button" className="zw-btn sm ghost" onClick={onOpenSandbox} data-testid="onboarding-sandbox-btn">
+                      <ZwIcon name="play" size={13} />
+                      {t('onboarding.sandboxBtn')}
+                    </button>
+                  )}
                   <button type="button" className="zw-btn sm ghost" onClick={onOpenMarket}>
                     {t('onboarding.openMarket')}
                   </button>
-                  <button type="button" className="zw-btn pri" onClick={handleLoadTemplate} disabled={!templateItem}>
+                  <button type="button" className="zw-btn pri" onClick={() => handleLoadTemplate()} disabled={!featuredItem} data-testid="onboarding-load-featured-btn">
                     <ZwIcon name="play" size={13} />
-                    {t('onboarding.loadContinue')}
+                    {t('onboarding.loadFeatured')}
                   </button>
                 </div>
+                {templatePartition.others.length > 0 && (
+                  <div className="u-grid u-g6">
+                    <button
+                      type="button"
+                      className="zw-btn sm ghost"
+                      onClick={() => setShowMoreTemplates((v) => !v)}
+                      style={{ justifySelf: 'start' }}
+                      data-testid="onboarding-more-templates-btn"
+                    >
+                      <ZwIcon name={showMoreTemplates ? 'chevron-down' : 'chevron-right'} size={13} />
+                      {t('onboarding.moreTemplates')}{t('onboarding.moreCount', { count: templatePartition.others.length })}
+                    </button>
+                    {showMoreTemplates && (
+                      <div className="u-grid u-g6" data-testid="onboarding-more-templates-list">
+                        {templatePartition.others.map((item) => (
+                          <div key={item.filePath || item.fileName} className="u-flex u-ac u-g8 u-bd u-r10 u-p8 u-wrap">
+                            <span className="u-f1 u-fs12">
+                              <b>{item.sop?.meta?.name || item.fileName}</b>
+                              <span className="u-c3"> · {item.sop?.meta?.category || ''} · {item.sop?.nodes?.length || 0} 个节点</span>
+                            </span>
+                            <button type="button" className="zw-btn sm ghost" onClick={() => handleLoadTemplate(item)}>
+                              {t('onboarding.loadOther')}
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
             </>
           )}
@@ -615,22 +661,32 @@ export default function FirstRunWizard({
                           </button>
                         )}
                       </div>
-                      <div className="u-bd u-r12 u-p12" style={{ borderColor: 'var(--warn)' }}>
-                        <b className="u-fs13">{t('onboarding.pathDemo')}</b>
-                        <div className="u-fs12 u-c3 u-mt4">
-                          {t('onboarding.demoDesc')}
+                      <div className="u-bd u-r12 u-p12 u-grid u-g6" style={{ borderColor: 'var(--accent)' }} data-testid="onboarding-sandbox-card">
+                        <b className="u-fs13">{t('onboarding.sandboxTitle')}</b>
+                        <div className="u-fs12 u-c3">
+                          {t('onboarding.sandboxDesc')}
                         </div>
-                        <div className="u-fs12 u-cwarn u-lh145 u-mt4">
-                          {t('onboarding.demoOnlyNote')}
+                        <div className="u-fs12 u-cwarn u-lh145">
+                          {t('onboarding.sandboxNote')}
                         </div>
                         <button
                           type="button"
-                          className={`zw-btn u-mt8${readiness.canRunReal ? '' : ' pri'}`}
+                          className={`zw-btn u-mt4${readiness.canRunReal ? '' : ' pri'}`}
+                          onClick={() => onOpenSandbox?.()}
+                          disabled={!onOpenSandbox}
+                          data-testid="onboarding-open-sandbox-btn"
+                        >
+                          <ZwIcon name="play" size={13} />
+                          {t('onboarding.sandboxBtn')}
+                        </button>
+                        <button
+                          type="button"
+                          className="zw-btn sm ghost"
                           onClick={() => handleExport(true)}
                           disabled={deliveryBusy}
                         >
                           <ZwIcon name="box" size={13} />
-                          {deliveryBusy ? t('onboarding.packing') : t('onboarding.generateDemo')}
+                          {deliveryBusy ? t('onboarding.packing') : t('onboarding.legacyDemoBtn')}
                         </button>
                       </div>
                     </div>

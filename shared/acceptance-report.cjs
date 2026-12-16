@@ -200,6 +200,7 @@ function buildAcceptanceReport(options = {}) {
   const version = normalizeVersionDiff(options.versionDiff, locale);
   const demoMode = options.demoMode === true;
   const ffmpegMissing = options.ffmpegMissing === true;
+  const sampleNotice = safeText(options.sampleNotice || '', '');
   const projectTitle = safeText(options.projectTitle || options.sop?.meta?.name || t('造物交付项目', 'ZaoWu Delivery'), t('造物交付项目', 'ZaoWu Delivery'));
   const sopName = safeText(options.sop?.meta?.name || t('未命名 SOP', 'Untitled SOP'), t('未命名 SOP', 'Untitled SOP'));
   const sopId = safeText(options.sop?.meta?.id || t('无 ID', 'No ID'), t('无 ID', 'No ID'));
@@ -251,12 +252,17 @@ function buildAcceptanceReport(options = {}) {
     </tr>`).join('\n')
     : `<tr><td colspan="2" class="empty">${t('校验清单为空或尚未生成。', 'Checksum manifest is empty or not generated yet.')}</td></tr>`;
 
-  const demoBanner = demoMode
+  const demoBanner = sampleNotice
     ? `<div class="demo-banner">
+      <b>${escapeHtml(sampleNotice)}</b>
+      <span>${t('剧本、画面与成本为离线样板数据；本机配音与 1080P 成片由本机真实合成；审校账本记录本次本机体验中的打回与签字操作。', 'Script, visuals and cost are offline sample data; voice-over and the 1080P film are really composed on this machine; the review ledger records the reject and signature actions taken in this local session.')}</span>
+    </div>`
+    : (demoMode
+      ? `<div class="demo-banner">
       <b>${t('Demo Data（演示样本）', 'Demo Data (sample)')}</b>
       <span>${t('非真人审校 · 非真实 AI 成片 · 不调用任何模型 API', 'No human review · not a real AI film · no model API called')}</span>
     </div>`
-    : '';
+      : '');
 
   const ffmpegNotice = ffmpegMissing
     ? `<div class="notice warn">
@@ -374,7 +380,9 @@ ${checksumRows}
 
   <footer class="footer">
     ${t('本报告由造物 ZaoWu 在本地离线生成，不调用模型、不联网、不包含外部脚本或外链。', 'This report was generated offline by ZaoWu. It calls no model, uses no network and contains no external scripts or links.')}
-    ${demoMode ? t('Demo Data：演示样本，非真人审校、非真实 AI 成片。', 'Demo Data: sample only, no human review and no real AI film.') : t('审校记录与 SOP 哈希用于交付留痕，不替代客户或平台的最终验收。', 'Review records and SOP hashes are delivery evidence, not a substitute for customer or platform acceptance.')}
+    ${sampleNotice
+    ? t('离线演示样板数据：剧本、画面与成本为样板数据；配音与成片由本机真实合成，审校账本记录本机体验操作。', 'Offline demo sample data: script, visuals and cost are samples; voice-over and the film are composed locally; the review ledger records this local session.')
+    : (demoMode ? t('Demo Data：演示样本，非真人审校、非真实 AI 成片。', 'Demo Data: sample only, no human review and no real AI film.') : t('审校记录与 SOP 哈希用于交付留痕，不替代客户或平台的最终验收。', 'Review records and SOP hashes are delivery evidence, not a substitute for customer or platform acceptance.'))}
   </footer>
 </main>
 </body>
@@ -387,6 +395,7 @@ ${checksumRows}
     reviewSummary,
     verdict,
     demoMode,
+    sampleNotice: Boolean(sampleNotice),
     costConfigured,
     versionText: version.text,
   };

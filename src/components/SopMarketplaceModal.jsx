@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { ZwIcon } from './Icons.jsx';
 import SopVersionHistoryPanel from './SopVersionHistoryPanel.jsx';
 import { usePresence } from '../hooks/usePresence.js';
+import { partitionTemplateItems } from '../../shared/template-catalog.cjs';
 
 export default function SopMarketplaceModal({
   open,
@@ -32,6 +33,7 @@ export default function SopMarketplaceModal({
   });
   const [shareConfirmOpen, setShareConfirmOpen] = useState(false);
   const [versionItem, setVersionItem] = useState(null);
+  const [showMoreTemplates, setShowMoreTemplates] = useState(false);
   const [statusMsg, setStatusMsg] = useState('');
   const { mounted, state } = usePresence(open, 170);
 
@@ -153,75 +155,103 @@ export default function SopMarketplaceModal({
             />
           ) : (
             <>
-          {tab === 'local' && (
-            <div className="u-grid">
-              {workflowItems.map((item) => {
-                const isCur = item.filePath === activePath;
-                const title = item.ok ? item.sop.meta.name : item.fileName;
-                return (
-                  <div
-                    key={item.filePath}
+          {tab === 'local' && (() => {
+            const partition = partitionTemplateItems(workflowItems);
+            const renderRow = (item, featured = false) => {
+              const isCur = item.filePath === activePath;
+              const title = item.ok ? item.sop.meta.name : item.fileName;
+              return (
+                <div
+                  key={item.filePath}
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 12,
+                    padding: '12px 0',
+                    borderBottom: '1px solid var(--line)',
+                  }}
+                  data-testid={featured ? 'market-featured-template' : undefined}
+                >
+                  <span
                     style={{
-                      display: 'flex',
-                      alignItems: 'center',
-                      gap: 12,
-                      padding: '12px 0',
-                      borderBottom: '1px solid var(--line)',
+                      width: 34,
+                      height: 34,
+                      borderRadius: 10,
+                      display: 'grid',
+                      placeItems: 'center',
+                      background: 'var(--surface-2)',
+                      color: 'var(--text-2)',
+                      flex: 'none',
                     }}
                   >
-                    <span
-                      style={{
-                        width: 34,
-                        height: 34,
-                        borderRadius: 10,
-                        display: 'grid',
-                        placeItems: 'center',
-                        background: 'var(--surface-2)',
-                        color: 'var(--text-2)',
-                        flex: 'none',
+                    <ZwIcon name="workflow" size={16} />
+                  </span>
+                  <div className="u-f1 u-minw0">
+                    <b style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 'var(--fs-14)', fontWeight: 500, flexWrap: 'wrap' }}>
+                      <span>{title}</span>
+                      {featured && <span className="zw-badge acc">推荐：团队标准生产线（免配置体验）</span>}
+                      {isCur && <span className="zw-badge acc">当前</span>}
+                      {!item.ok && <span className="zw-badge warn">异常 · 待修复</span>}
+                    </b>
+                    <span className="u-fs12 u-c3">
+                      {item.ok
+                        ? (featured
+                          ? '品牌 / 电商 30 秒宣发合规成片线：并行画面与配音分支 + 人工审校签字闸门，免 API Key 可先体验离线沙盒'
+                          : `流程 · ${item.sop.nodes?.length || 0} 个节点 · ${item.sop.meta?.category || '通用'}`)
+                        : (item.errors?.[0] || '文件校验未通过，载入后可自动补齐或修复')}
+                    </span>
+                  </div>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, flex: 'none' }}>
+                    <button
+                      type="button"
+                      className="zw-btn sm ghost"
+                      onClick={() => setVersionItem(item)}
+                      title="查看明文 SOP 版本历史、diff、回滚与交付包"
+                    >
+                      <ZwIcon name="history" size={13} />
+                      <span>版本</span>
+                    </button>
+                    <button
+                      type="button"
+                      className={`zw-btn sm${isCur ? ' ghost' : ' pri'}`}
+                      onClick={() => {
+                        onSelectWorkflow?.(item);
+                        onClose?.();
                       }}
                     >
-                      <ZwIcon name="workflow" size={16} />
-                    </span>
-                    <div className="u-f1 u-minw0">
-                      <b style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 'var(--fs-14)', fontWeight: 500 }}>
-                        <span>{title}</span>
-                        {isCur && <span className="zw-badge acc">当前</span>}
-                        {!item.ok && <span className="zw-badge warn">异常 · 待修复</span>}
-                      </b>
-                      <span className="u-fs12 u-c3">
-                        {item.ok
-                          ? `流程 · ${item.sop.nodes?.length || 0} 个节点 · ${item.sop.meta?.category || '通用'}`
-                          : (item.errors?.[0] || '文件校验未通过，载入后可自动补齐或修复')}
-                      </span>
-                    </div>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 6, flex: 'none' }}>
-                      <button
-                        type="button"
-                        className="zw-btn sm ghost"
-                        onClick={() => setVersionItem(item)}
-                        title="查看明文 SOP 版本历史、diff、回滚与交付包"
-                      >
-                        <ZwIcon name="history" size={13} />
-                        <span>版本</span>
-                      </button>
-                      <button
-                        type="button"
-                        className={`zw-btn sm${isCur ? ' ghost' : ' pri'}`}
-                        onClick={() => {
-                          onSelectWorkflow?.(item);
-                          onClose?.();
-                        }}
-                      >
-                        {!item.ok && <ZwIcon name="triangle-alert" size={13} />}
-                        <span>{item.ok ? '载入此流程' : '载入并修复'}</span>
-                      </button>
-                    </div>
+                      {!item.ok && <ZwIcon name="triangle-alert" size={13} />}
+                      <span>{item.ok ? '载入此流程' : '载入并修复'}</span>
+                    </button>
                   </div>
-                );
-              })}
-            </div>
-          )}
+                </div>
+              );
+            };
+            return (
+              <div className="u-grid">
+                {partition.featured && (
+                  <div className="u-bd u-r12 u-p12" style={{ borderColor: 'var(--accent)' }}>
+                    {renderRow(partition.featured, true)}
+                  </div>
+                )}
+                {partition.others.length > 0 && (
+                  <>
+                    <button
+                      type="button"
+                      className="zw-btn sm ghost"
+                      onClick={() => setShowMoreTemplates((v) => !v)}
+                      style={{ justifySelf: 'start' }}
+                      data-testid="market-more-templates-btn"
+                    >
+                      <ZwIcon name={showMoreTemplates ? 'chevron-down' : 'chevron-right'} size={13} />
+                      更多行业模板（{partition.others.length} 套）
+                    </button>
+                    {(showMoreTemplates || !partition.featured) && partition.others.map((item) => renderRow(item, false))}
+                  </>
+                )}
+                {partition.total === 0 && <div className="u-fs12 u-c3">暂无本地工作流</div>}
+              </div>
+            );
+          })()}
 
           {tab === 'new' && (
             <div className="u-grid u-g14">
