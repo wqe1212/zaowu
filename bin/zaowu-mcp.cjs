@@ -8,6 +8,7 @@
  * 安全作用域：所有执行类工具必须给出明确范围（csvPath 或单条 row；redo 必须给 rowId + shotNo + reason + expectedSha256 乐观锁）。
  */
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
 const ROOT = path.resolve(__dirname, '..');
@@ -23,6 +24,22 @@ const TOOLS = [
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
   },
   {
+    name: 'zaowu_compliance_check',
+    description: '合规违禁词只读预检（广告法极限词 / 医疗功效夸大词 / 金融保本承诺词，支持自定义词表 JSON）：对账本行（outDir + rowId）、单条 row 对象或 scene + inputs 输出结构化合规报告（命中镜头、字段、原文片段、词条、类别、级别 block/warn、替换建议、规则版本与校验时间戳）。不写账本、不出片。',
+    inputSchema: {
+      type: 'object', additionalProperties: false,
+      properties: {
+        outDir: { type: 'string', description: '账本目录（配合 rowId 检查账本内某行；单条输出可省略 rowId）' },
+        rowId: { type: 'string', description: '账本内行 id（可选）' },
+        row: { type: 'object', description: '直接给出的单条行对象（至少含 scene；与 outDir/rowId 互斥优先使用）' },
+        scene: { type: 'string', description: '场景 id（配 inputs 直接预检，如 ecommerce|knowledge|drama|training|article|stage3d）' },
+        inputs: { type: 'object', description: '场景输入（brand/title/spec/lines/sourceText 等，配 scene 使用）' },
+        mode: { type: 'string', enum: ['strict', 'warn', 'off'], description: '预检模式，默认 warn；strict 时命中 block 级词条报告 status=blocked/allowed=false' },
+        dictPath: { type: 'string', description: '可选，自定义词表 JSON 路径（增删词条、按场景开关）' },
+      },
+    },
+  },
+  {
     name: 'zaowu_run_job',
     description: '运行单条或 CSV 批量出片任务（真实本机配音 + FFmpeg 1080P + 动态版式帧 + 离线验收包）。必须且只能给出明确作用域：csvPath（批量）或 row（单条）；同一输出目录按内容指纹增量复用，未变行不会重算。',
     inputSchema: {
@@ -32,6 +49,8 @@ const TOOLS = [
         csvPath: { type: 'string', description: 'CSV 路径（列：id,scene,brand,title,spec,sourceText,roleA,roleB,line1..6,speaker1..6 可选）；与 row 二选一' },
         row: { type: 'object', description: '单条行对象（至少含 scene：ecommerce|knowledge|drama|training|article|stage3d 与可选 brand/title/spec/sourceText/lines 等）；与 csvPath 二选一' },
         resume: { type: 'boolean', description: '批量断点续跑（复用已完成且未变更的行，只补坏行/失败行/变更行）' },
+        complianceMode: { type: 'string', enum: ['strict', 'warn', 'off'], description: '合规预检模式，默认 warn；strict 命中 block 级违禁词直接返回 COMPLIANCE_BLOCKED 与修改建议（不写污染成片；CSV 批量仅隔离违规行，其余合规行继续出片）' },
+        complianceDict: { type: 'string', description: '可选，自定义词表 JSON 路径（增删词条、按场景开关）' },
         ffmpegDir: { type: 'string', description: '包含 ffmpeg/ffprobe 的目录（省略则用 ZAOWU_FFMPEG_DIR 或 PATH）' },
       },
       required: ['outDir'],
@@ -57,6 +76,8 @@ const TOOLS = [
         speakerId: { type: 'string', enum: ['a', 'b'], description: '可选，短剧该镜说话人' },
         reason: { type: 'string', description: '驳回理由（必填，非空，写入审校账本）' },
         expectedSha256: { type: 'string', description: '乐观锁：当前成片 videoSha256（必填）' },
+        complianceMode: { type: 'string', enum: ['strict', 'warn', 'off'], description: '合规预检模式，默认 warn；strict 命中 block 级违禁词返回 COMPLIANCE_BLOCKED 且不改任何文件' },
+        complianceDict: { type: 'string', description: '可选，自定义词表 JSON 路径' },
         ffmpegDir: { type: 'string' },
       },
       required: ['outDir', 'rowId', 'shotNo', 'reason', 'expectedSha256'],
@@ -107,6 +128,8 @@ const TOOLS = [
         version: { type: 'string', description: 'A/B 版本标识，如 v1 / v2' },
         reason: { type: 'string', description: '选择并回灌理由（必填，写入审校账本）' },
         expectedSha256: { type: 'string', description: '乐观锁：当前成片 videoSha256（必填）' },
+        complianceMode: { type: 'string', enum: ['strict', 'warn', 'off'], description: '可选，回灌前合规预检模式（默认 warn）' },
+        complianceDict: { type: 'string', description: '可选，自定义词表 JSON 路径' },
         ffmpegDir: { type: 'string' },
       },
       required: ['outDir', 'rowId', 'shotNo', 'version', 'reason', 'expectedSha256'],
@@ -121,6 +144,8 @@ const TOOLS = [
         outDir: { type: 'string' }, rowId: { type: 'string' }, shotNo: { type: 'integer', minimum: 1, maximum: 6 },
         reason: { type: 'string', description: '撤销并回退理由（必填，写入审校账本）' },
         expectedSha256: { type: 'string', description: '乐观锁：当前成片 videoSha256（必填）' },
+        complianceMode: { type: 'string', enum: ['strict', 'warn', 'off'], description: '可选，回退前合规预检模式（默认 warn）' },
+        complianceDict: { type: 'string', description: '可选，自定义词表 JSON 路径' },
         ffmpegDir: { type: 'string' },
       },
       required: ['outDir', 'rowId', 'shotNo', 'reason', 'expectedSha256'],
@@ -142,11 +167,58 @@ function execCli(args) {
 
 function badRequest(code, message) { return { ok: false, code, error: message }; }
 
+/** 把 complianceMode / complianceDict 转成 CLI 参数；非法模式在 MCP 层直接拒绝。 */
+function complianceArgs(a) {
+  const argv = [];
+  if (a.complianceMode !== undefined && a.complianceMode !== null && a.complianceMode !== '') {
+    const mode = String(a.complianceMode).trim().toLowerCase();
+    if (!['strict', 'warn', 'off'].includes(mode)) return { ok: false, error: 'complianceMode 只能是 strict / warn / off' };
+    argv.push('--compliance-mode', mode);
+  }
+  if (a.complianceDict) argv.push('--compliance-dict', String(a.complianceDict));
+  return { ok: true, argv };
+}
+
 async function callTool(name, args = {}) {
   const a = args && typeof args === 'object' ? args : {};
   if (name === 'zaowu_list_scenes_sops') {
     const scenes = execCli(['scenes']); const sops = execCli(['sops']);
     return { ok: scenes.ok && sops.ok, scenes: scenes.scenes || [], dynamicSceneIds: scenes.dynamicSceneIds || [], sops: sops.sops || [] };
+  }
+  if (name === 'zaowu_compliance_check') {
+    const mode = String(a.mode || 'warn').trim().toLowerCase();
+    if (!['strict', 'warn', 'off'].includes(mode)) return badRequest('BAD_COMPLIANCE_MODE', 'mode 只能是 strict / warn / off');
+    const argv = ['compliance-check', '--compliance-mode', mode];
+    if (a.dictPath) argv.push('--compliance-dict', String(a.dictPath));
+    const outDir = String(a.outDir || '').trim();
+    const rowId = String(a.rowId || '').trim();
+    const writeRowFile = (rowObj) => {
+      const scopeDir = outDir ? path.join(outDir, '.mcp-check') : path.join(os.tmpdir(), 'zaowu-mcp-compliance');
+      fs.mkdirSync(scopeDir, { recursive: true });
+      const rowFile = path.join(scopeDir, `row-${Date.now()}-${Math.random().toString(36).slice(2, 6)}.json`);
+      fs.writeFileSync(rowFile, JSON.stringify(rowObj, null, 2), 'utf8');
+      return rowFile;
+    };
+    if (a.row && typeof a.row === 'object' && !Array.isArray(a.row)) {
+      if (!String(a.row.scene || '').trim()) return badRequest('SCOPE_INVALID', 'row.scene 必填（明确场景）');
+      const rowFile = writeRowFile(a.row);
+      argv.push('--row', '@' + rowFile);
+      const res = execCli(argv);
+      return { ...res, scope: { rowFile } };
+    }
+    if (outDir) {
+      argv.push('--out', outDir);
+      if (rowId) argv.push('--row', rowId);
+      return execCli(argv);
+    }
+    if (a.scene) {
+      const row = { id: 'precheck', scene: String(a.scene), ...(a.inputs && typeof a.inputs === 'object' && !Array.isArray(a.inputs) ? a.inputs : {}) };
+      const rowFile = writeRowFile(row);
+      argv.push('--row', '@' + rowFile);
+      const res = execCli(argv);
+      return { ...res, scope: { rowFile } };
+    }
+    return badRequest('SCOPE_REQUIRED', '必须提供 outDir（可配 rowId）、row 对象，或 scene + inputs 之一');
   }
   if (name === 'zaowu_run_job') {
     const outDir = String(a.outDir || '').trim();
@@ -155,9 +227,10 @@ async function callTool(name, args = {}) {
     const hasRow = a.row && typeof a.row === 'object' && !Array.isArray(a.row);
     if (hasCsv && hasRow) return badRequest('SCOPE_AMBIGUOUS', 'csvPath 与 row 只能二选一，拒绝模糊范围');
     if (!hasCsv && !hasRow) return badRequest('SCOPE_REQUIRED', '必须明确作用域：提供 csvPath（批量）或 row（单条），不支持空范围全量运行');
+    const ca = complianceArgs(a); if (!ca.ok) return badRequest('BAD_COMPLIANCE_MODE', ca.error);
     const ff = typeof a.ffmpegDir === 'string' && a.ffmpegDir ? ['--ffmpeg-dir', a.ffmpegDir] : [];
     if (hasCsv) {
-      const argv = ['batch', '--csv', a.csvPath, '--out', outDir, ...ff]; if (a.resume) argv.push('--resume');
+      const argv = ['batch', '--csv', a.csvPath, '--out', outDir, ...ca.argv, ...ff]; if (a.resume) argv.push('--resume');
       const res = execCli(argv);
       return res;
     }
@@ -166,7 +239,7 @@ async function callTool(name, args = {}) {
     const scopeDir = path.join(outDir, '.mcp'); fs.mkdirSync(scopeDir, { recursive: true });
     const rowFile = path.join(scopeDir, `row-${Date.now()}-${Math.random().toString(36).slice(2, 6)}.json`);
     fs.writeFileSync(rowFile, JSON.stringify(a.row, null, 2), 'utf8');
-    const res = execCli(['compose', '--out', outDir, '--row', '@' + rowFile, ...ff]);
+    const res = execCli(['compose', '--out', outDir, '--row', '@' + rowFile, ...ca.argv, ...ff]);
     res.scope = { outDir, rowFile };
     return res;
   }
@@ -181,7 +254,8 @@ async function callTool(name, args = {}) {
     if (!outDir || !rowId || !Number.isInteger(shotNo) || shotNo < 1 || shotNo > 6) return badRequest('SCOPE_REQUIRED', '必须明确 outDir、rowId 与 1–6 的 shotNo');
     if (!reason) return badRequest('REASON_REQUIRED', '必须提供非空 reason（驳回理由写入审校账本）');
     if (!/^[a-f0-9]{64}$/i.test(expected)) return badRequest('LOCK_REQUIRED', '必须提供 64 位 expectedSha256 乐观锁（来自 zaowu_status_fingerprints 的 videoSha256）');
-    const argv = ['redo', '--out', outDir, '--row', rowId, '--shot', String(shotNo), '--reason', reason, '--if-sha', expected];
+    const ca = complianceArgs(a); if (!ca.ok) return badRequest('BAD_COMPLIANCE_MODE', ca.error);
+    const argv = ['redo', '--out', outDir, '--row', rowId, '--shot', String(shotNo), '--reason', reason, '--if-sha', expected, ...ca.argv];
     if (a.line !== undefined && a.line !== null) argv.push('--line', String(a.line));
     if (a.speakerId === 'a' || a.speakerId === 'b') argv.push('--speaker', a.speakerId);
     if (a.ffmpegDir) argv.push('--ffmpeg-dir', String(a.ffmpegDir));
@@ -216,7 +290,8 @@ async function callTool(name, args = {}) {
     if (!outDir || !rowId || !Number.isInteger(shotNo) || shotNo < 1 || shotNo > 6 || !version) return badRequest('SCOPE_REQUIRED', '必须明确 outDir、rowId、shotNo（1–6）与 version');
     if (!reason) return badRequest('REASON_REQUIRED', '必须提供非空 reason（选择并回灌理由写入审校账本）');
     if (!/^[a-f0-9]{64}$/i.test(expected)) return badRequest('LOCK_REQUIRED', '必须提供 64 位 expectedSha256 乐观锁（来自 zaowu_status_fingerprints 的 videoSha256）');
-    const argv = ['ab-select', '--out', outDir, '--shot', String(shotNo), '--version', version, '--apply', '--row', rowId, '--reason', reason, '--if-sha', expected];
+    const ca = complianceArgs(a); if (!ca.ok) return badRequest('BAD_COMPLIANCE_MODE', ca.error);
+    const argv = ['ab-select', '--out', outDir, '--shot', String(shotNo), '--version', version, '--apply', '--row', rowId, '--reason', reason, '--if-sha', expected, ...ca.argv];
     if (a.ffmpegDir) argv.push('--ffmpeg-dir', String(a.ffmpegDir));
     return execCli(argv);
   }
@@ -226,7 +301,8 @@ async function callTool(name, args = {}) {
     if (!outDir || !rowId || !Number.isInteger(shotNo) || shotNo < 1 || shotNo > 6) return badRequest('SCOPE_REQUIRED', '必须明确 outDir、rowId 与 shotNo（1–6）');
     if (!reason) return badRequest('REASON_REQUIRED', '必须提供非空 reason（撤销并回退理由写入审校账本）');
     if (!/^[a-f0-9]{64}$/i.test(expected)) return badRequest('LOCK_REQUIRED', '必须提供 64 位 expectedSha256 乐观锁（来自 zaowu_status_fingerprints 的 videoSha256）');
-    const argv = ['ab-undo', '--out', outDir, '--shot', String(shotNo), '--apply', '--row', rowId, '--reason', reason, '--if-sha', expected];
+    const ca = complianceArgs(a); if (!ca.ok) return badRequest('BAD_COMPLIANCE_MODE', ca.error);
+    const argv = ['ab-undo', '--out', outDir, '--shot', String(shotNo), '--apply', '--row', rowId, '--reason', reason, '--if-sha', expected, ...ca.argv];
     if (a.ffmpegDir) argv.push('--ffmpeg-dir', String(a.ffmpegDir));
     return execCli(argv);
   }
@@ -247,7 +323,7 @@ async function handle(msg) {
   try {
     if (method === 'initialize') {
       const v = params && params.protocolVersion ? params.protocolVersion : '2025-06-18';
-      reply(id, { protocolVersion: v, capabilities: { tools: {}, resources: {} }, serverInfo: { name: 'zaowu-mcp', version: VERSION }, instructions: '造物确定性白盒视频产线：先 zaowu_list_scenes_sops，再用 zaowu_run_job（明确 csvPath 或 row）；redo / ab-select / ab-undo 回灌主片均需 expectedSha256 乐观锁与 reason。完整导演规程见仓库 skills/zaowu-producer/SKILL.md。' });
+      reply(id, { protocolVersion: v, capabilities: { tools: {}, resources: {} }, serverInfo: { name: 'zaowu-mcp', version: VERSION }, instructions: '造物确定性白盒视频产线：先 zaowu_list_scenes_sops，再用 zaowu_compliance_check 只读预检违禁词，最后 zaowu_run_job（明确 csvPath 或 row，complianceMode 默认 warn，strict 命中阻断级词条返回 COMPLIANCE_BLOCKED）；redo / ab-select / ab-undo 回灌主片均需 expectedSha256 乐观锁与 reason。完整导演规程见仓库 skills/zaowu-producer/SKILL.md。' });
       return;
     }
     if (method === 'ping') { reply(id, {}); return; }

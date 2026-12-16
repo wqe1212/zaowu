@@ -3,7 +3,7 @@
 /**
  * 造物 MCP stdio 单镜 A/B 选优回灌主片实测自检（真实 MCP Server 子进程 + 本地 mock ComfyUI）：
  *   node scripts/mcp-ab-verify.cjs --out <dir> [--ffmpeg-dir <dir>] [--worker <fake-worker.cjs>] [--scene ecommerce|knowledge|drama] [--shot 2]
- * 流程：initialize → tools/list（9 工具）→ 作用域/理由/乐观锁守卫 → zaowu_run_job 首片合成
+ * 流程：initialize → tools/list（10 工具）→ 作用域/理由/乐观锁守卫 → zaowu_run_job 首片合成
  *   → zaowu_ab_generate 单镜两版 → zaowu_ab_select v1 回灌 → zaowu_ab_select v2 回灌（错误锁先被拒）
  *   → zaowu_ab_undo 回退 v1 回灌 → zaowu_export_pack 校验。
  * 完整 JSON-RPC 记录写入 <out>/mcp-stdio-transcript.jsonl，摘要写入 <out>/mcp-ab-verify-summary.json。
@@ -94,7 +94,7 @@ async function main() {
   });
   const notify = (method, params = {}) => sendRaw({ jsonrpc: '2.0', method, params });
   const checks = {}; const steps = [];
-  const requireTools = ['zaowu_list_scenes_sops', 'zaowu_run_job', 'zaowu_status_fingerprints', 'zaowu_redo_shot', 'zaowu_export_pack', 'zaowu_comfyui_run', 'zaowu_ab_generate', 'zaowu_ab_select', 'zaowu_ab_undo'];
+  const requireTools = ['zaowu_list_scenes_sops', 'zaowu_run_job', 'zaowu_status_fingerprints', 'zaowu_redo_shot', 'zaowu_export_pack', 'zaowu_comfyui_run', 'zaowu_ab_generate', 'zaowu_ab_select', 'zaowu_ab_undo', 'zaowu_compliance_check'];
   try {
     const init = await request('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'zaowu-mcp-ab-verify', version: '0.0.8' } });
     checks.initializeOk = Boolean(init.result && init.result.serverInfo && init.result.serverInfo.name === 'zaowu-mcp' && init.result.capabilities && init.result.capabilities.tools);

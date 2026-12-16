@@ -4,7 +4,15 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const JSZip = require('jszip');
+const complianceGuard = require('../../shared/compliance-guard.cjs');
 const sha256 = (buf) => crypto.createHash('sha256').update(buf).digest('hex');
+
+/** 与真实 worker/sandbox-service 一致：按 job.complianceMode / complianceDictPath 生成合规报告。 */
+function buildComplianceReport(job, sceneId, inputs) {
+  let dict = null;
+  if (job.complianceDictPath) dict = complianceGuard.loadComplianceDict(job.complianceDictPath);
+  return complianceGuard.checkCompliance({ sceneId: sceneId || 'ecommerce', inputs: inputs || {}, mode: job.complianceMode || 'warn', dict });
+}
 
 function arg(name) { const h = process.argv.find((a) => a.startsWith(`--${name}=`)); return h ? h.slice(name.length + 3) : ''; }
 function write(file, text) { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, text, 'utf8'); return { path: file, sha256: sha256(Buffer.from(text, 'utf8')), bytes: Buffer.byteLength(text) }; }
@@ -43,10 +51,12 @@ async function main() {
     const entries = { 'final/video-1080p.mp4': fs.readFileSync(video.path), 'sop/sample.sop.json': '{"meta":{"id":"product-launch-ad-loop"}}' };
     for (let i = 1; i <= 6; i += 1) entries[`final/shot-0${i}.png`] = fs.readFileSync(frames[i - 1].path);
     entries['review-log.json'] = JSON.stringify([{ decision: 'approve', reviewer: 'fake', note: 'fake approve' }]);
+    const compliance = buildComplianceReport(job, job.sceneId, job.inputs || {});
+    entries['compliance-report.json'] = JSON.stringify(compliance, null, 2) + '\n';
     const zip = await makeZip(path.join(baseDir, 'pack.zip'), entries);
     const reviewLog = [{ decision: 'approve', reviewer: '一屏预检助手', reviewerRole: '发布前预检', note: 'fake precheck approve', targetNodeId: '', outputHash: sha256(Buffer.from(video.sha256)), attempt: 1, createdAt: new Date().toISOString() }];
     result = {
-      ok: true, action: 'compose', runId, stage: 'exported', sceneId: job.sceneId, projectTitle: job.projectTitle,
+      ok: true, action: 'compose', runId, stage: 'exported', sceneId: job.sceneId, projectTitle: job.projectTitle, compliance,
       videoPath: video.path, videoSha256: video.sha256, videoBytes: video.bytes, durationSec: 9.0, width: 1920, height: 1080,
       framesMode: job.sceneId === 'training' ? 'preview-static' : 'dynamic', motionMode: 'kenburns_push_1.04_bottom_anchor', fastLane: true, subtitleMode: 'per_shot_burn',
       posterPath: frames[0].path, srtPath: srtInfo.path, srtText: srt, frames, wavs, tracks, shots, reviewLog,
@@ -77,12 +87,15 @@ async function main() {
     const video = write(path.join(baseDir, 'video-1080p.mp4'), `FAKE-MP4-REDO|${job.runId}|${shotNo}|${line}|${attempt}|${prev.videoSha256 || ''}`);
     const entries = { 'final/video-1080p.mp4': fs.readFileSync(video.path) };
     for (let i = 1; i <= 6; i += 1) entries[`final/shot-0${i}.png`] = fs.readFileSync(frames[i - 1].path);
+    const redoLines = (prev.lines || []).slice(); redoLines[shotNo - 1] = line;
+    const compliance = buildComplianceReport(job, job.sceneId || prev.sceneId || 'ecommerce', { ...(prev.inputs || {}), lines: redoLines });
+    entries['compliance-report.json'] = JSON.stringify(compliance, null, 2) + '\n';
     const zip = await makeZip(path.join(baseDir, 'pack.zip'), entries);
     const reject = { decision: 'reject', reviewer: '一屏导演台', reviewerRole: '单镜重做', note: `驳回理由：${job.reason}；第 ${shotNo} 镜台词重写为「${line}」；仅重做该镜本机配音，其余 5 镜复用已有 WAV。`, targetNodeId: `shot_${shotNo}`, outputHash: sha256(Buffer.from(String(attempt))), attempt, createdAt: new Date().toISOString() };
     const approve = { decision: 'approve', reviewer: '一屏预检助手', reviewerRole: '发布前预检', note: `第 ${shotNo} 镜局部重做自动复检通过`, targetNodeId: '', outputHash: sha256(Buffer.from(String(attempt) + 'a')), attempt: attempt + 1, createdAt: new Date().toISOString() };
     const reviewLog = [...(prev.reviewLog || []), reject, approve];
     result = {
-      ok: true, action: 'redo', runId: job.runId, stage: 'exported', sceneId: '', videoPath: video.path, videoSha256: video.sha256, videoBytes: video.bytes,
+      ok: true, action: 'redo', runId: job.runId, stage: 'exported', sceneId: job.sceneId || prev.sceneId || '', compliance, videoPath: video.path, videoSha256: video.sha256, videoBytes: video.bytes,
       durationSec: 9.0, width: 1920, height: 1080, framesMode: 'dynamic', motionMode: 'kenburns_push_1.04_bottom_anchor', fastLane: true, subtitleMode: 'per_shot_burn',
       posterPath: frames[0].path, srtPath: '', srtText: '', frames, wavs, tracks, shots, reviewLog,
       delivery: { zipPath: zip.zipPath, zipName: 'fake-pack.zip', bytes: zip.bytes, zipSha256: zip.zipSha256, files: Object.keys(entries), unpackDir: '' },
@@ -123,10 +136,12 @@ async function main() {
     };
     const reviewLog = [...prevReview, reject, approve];
     entries['review-log.json'] = JSON.stringify(reviewLog);
+    const compliance = buildComplianceReport(job, job.sceneId || prev.sceneId || 'ecommerce', { ...(prev.inputs || {}), lines: prev.lines || [] });
+    entries['compliance-report.json'] = JSON.stringify(compliance, null, 2) + '\n';
     const zip = await makeZip(path.join(assetBaseDir, 'pack.zip'), entries);
     const targetFrame = frames[shotNo - 1];
     result = {
-      ok: true, action: 'applyShotAsset', runId: job.runId, stage: 'exported', sceneId: prev.sceneId || '', videoPath: video.path, videoSha256: video.sha256, videoBytes: video.bytes,
+      ok: true, action: 'applyShotAsset', runId: job.runId, stage: 'exported', sceneId: job.sceneId || prev.sceneId || '', compliance, videoPath: video.path, videoSha256: video.sha256, videoBytes: video.bytes,
       durationSec: 9.0, width: 1920, height: 1080, framesMode: 'dynamic', motionMode: 'kenburns_push_1.04_bottom_anchor', fastLane: true, subtitleMode: 'per_shot_burn',
       posterPath: frames[0].path, srtPath: '', srtText: '', frames, wavs, tracks, shots, reviewLog,
       delivery: { zipPath: zip.zipPath, zipName: 'fake-pack.zip', bytes: zip.bytes, zipSha256: zip.zipSha256, files: Object.keys(entries), unpackDir: '' },

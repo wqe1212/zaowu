@@ -271,6 +271,53 @@ function buildAcceptanceReport(options = {}) {
     </div>`
     : '';
 
+  // 合规预检摘要：未命中时明确呈现通过；命中 warn / block 时逐条列出供法务/甲方签字复核
+  const compliance = options.complianceReport && typeof options.complianceReport === 'object' ? options.complianceReport : null;
+  let complianceNotice = '';
+  let complianceRows = '';
+  if (!compliance) {
+    complianceNotice = `<div class="notice muted">${t('本包未随附合规预检报告（仅离线样板成片流程随包生成 compliance-report.json）。', 'No compliance pre-check report was provided with this package.')}</div>`;
+  } else {
+    const hits = Array.isArray(compliance.hits) ? compliance.hits : [];
+    const cStatus = String(compliance.status || '');
+    const ruleVersion = safeText(compliance.ruleVersion || '', '—');
+    const checkedAtText = fmtTime(compliance.checkedAt || '', locale);
+    const summaryLine = t(
+      `检查字段 ${Number(compliance.fieldCount) || 0} 个 · 命中 ${hits.length} 条（阻断级 ${Number(compliance.blockCount) || 0} / 提示级 ${Number(compliance.warnCount) || 0}） · 模式 ${safeText(compliance.mode || '', '—')} · 规则版本 ${ruleVersion} · 校验时间 ${checkedAtText}`,
+      `Fields checked: ${Number(compliance.fieldCount) || 0} · hits: ${hits.length} (block ${Number(compliance.blockCount) || 0} / warn ${Number(compliance.warnCount) || 0}) · mode ${safeText(compliance.mode || '', '—')} · rules ${ruleVersion} · checked ${checkedAtText}`,
+    );
+    if (cStatus === 'pass') {
+      complianceNotice = `<div class="compliance-ok"><b>${t('合规预检通过：未命中违禁词', 'Compliance pre-check passed: no prohibited terms found')}</b><br>${escapeHtml(summaryLine)}</div>`;
+    } else if (cStatus === 'skipped') {
+      complianceNotice = `<div class="notice muted"><b>${t('合规预检已跳过（模式 off 或该场景已关闭合规检查）', 'Compliance pre-check skipped (mode off or scene disabled)')}</b><br>${escapeHtml(summaryLine)}</div>`;
+    } else {
+      const label = cStatus === 'blocked'
+        ? t('合规预检已阻断：命中阻断级违禁词（strict 模式已拒绝出片）', 'Compliance blocked: strict mode rejected this script')
+        : t('合规预检提示：命中违禁/风险词条，请法务 / 甲方逐条复核并签字确认', 'Compliance notice: prohibited / risky terms found; legal or client sign-off required');
+      complianceNotice = `<div class="notice ${cStatus === 'blocked' ? 'danger' : 'warn'}"><b>${escapeHtml(label)}</b><br>${escapeHtml(summaryLine)}</div>`;
+    }
+    complianceRows = hits.length
+      ? hits.map((h) => `<tr>
+      <td>${escapeHtml(h.shotNo ? `第 ${h.shotNo} 镜` : t('全局字段', 'Global'))}</td>
+      <td>${escapeHtml(safeText(h.fieldLabel || h.field || '—'))}</td>
+      <td>${escapeHtml(safeText(h.snippet || '—'))}</td>
+      <td>${escapeHtml(safeText(h.word || '—'))}</td>
+      <td>${escapeHtml(safeText(h.categoryLabel || h.category || '—'))}</td>
+      <td>${escapeHtml(h.level === 'block' ? t('阻断', 'Block') : t('提示', 'Warn'))}</td>
+      <td>${escapeHtml(safeText(h.suggestion || '—'))}</td>
+    </tr>`).join('\n')
+      : `<tr><td colspan="7" class="empty">${t('未命中违禁词，无需替换。', 'No prohibited terms found.')}</td></tr>`;
+  }
+  const complianceTable = compliance
+    ? `<table class="grid">
+      <thead><tr><th>${t('镜头', 'Shot')}</th><th>${t('字段', 'Field')}</th><th>${t('原文片段', 'Source snippet')}</th><th>${t('命中词条', 'Matched term')}</th><th>${t('类别', 'Category')}</th><th>${t('级别', 'Level')}</th><th>${t('替换建议', 'Suggested replacement')}</th></tr></thead>
+      <tbody>
+${complianceRows}
+      </tbody>
+    </table>
+    <div class="sub" style="margin-top:6px;">${t('完整结构化报告见包内 compliance-report.json，其哈希已计入 checksums.txt。替换建议仅供参考，正式发布前须由法务 / 甲方复核。', 'The full structured report is in compliance-report.json and is covered by checksums.txt. Suggested replacements are advisory and require legal or client sign-off before publishing.')}</div>`
+    : '';
+
   const html = `<!doctype html>
 <html lang="${en ? 'en' : 'zh-CN'}">
 <head>
@@ -294,6 +341,10 @@ function buildAcceptanceReport(options = {}) {
   .verdict { margin: 10px 0 0; padding: 9px 12px; background: #f6f8fa; border-left: 3px solid #6b7785; }
   .notice { margin: 10px 0 0; padding: 9px 12px; border-radius: 6px; }
   .notice.warn { background: #fff8e1; border: 1px solid #e0b34d; color: #6b4d00; }
+  .notice.danger { background: #fff0f0; border: 1px solid #d9480f; color: #a61e00; }
+  .notice.muted { background: #f6f8fa; border: 1px solid #d8dcE2; color: #5b6573; }
+  .compliance-ok { margin: 10px 0 0; padding: 10px 12px; border-radius: 6px; background: #ecfdf3; border: 1px solid #3fb950; color: #14532d; }
+  .compliance-ok b { font-size: 13px; }
   table.grid { width: 100%; border-collapse: collapse; margin-top: 6px; }
   table.grid th, table.grid td { border: 1px solid #d8dcE2; padding: 5px 7px; text-align: left; vertical-align: top; }
   table.grid th { background: #f2f4f7; font-weight: 600; font-size: 11px; }
@@ -347,7 +398,13 @@ ${reviewRows}
   </section>
 
   <section>
-    <h2>${t('三、成本记录', '3. Cost Records')}</h2>
+    <h2>${t('三、合规预检摘要', '3. Compliance Pre-check Summary')}</h2>
+    ${complianceNotice}
+    ${complianceTable}
+  </section>
+
+  <section>
+    <h2>${t('四、成本记录', '4. Cost Records')}</h2>
     <table class="grid">
       <thead><tr><th>${t('项目', 'Item')}</th><th>${t('模型槽位', 'Model slot')}</th><th>${t('估算费用', 'Estimated cost')}</th><th>${t('实际费用', 'Actual cost')}</th><th>${t('备注', 'Note')}</th></tr></thead>
       <tbody>
@@ -358,7 +415,7 @@ ${costBody}
   </section>
 
   <section>
-    <h2>${t('四、交付产物', '4. Deliverables')}</h2>
+    <h2>${t('五、交付产物', '5. Deliverables')}</h2>
     <table class="grid">
       <thead><tr><th>${t('文件名', 'File')}</th><th>${t('大小', 'Size')}</th><th>${t('SHA-256（前 16 位）', 'SHA-256 (first 16)')}</th></tr></thead>
       <tbody>
@@ -368,7 +425,7 @@ ${artifactRows}
   </section>
 
   <section>
-    <h2>${t('五、校验清单', '5. Checksum Manifest')}</h2>
+    <h2>${t('六、校验清单', '6. Checksum Manifest')}</h2>
     <table class="grid">
       <thead><tr><th>${t('文件', 'File')}</th><th>SHA-256</th></tr></thead>
       <tbody>
@@ -398,6 +455,8 @@ ${checksumRows}
     sampleNotice: Boolean(sampleNotice),
     costConfigured,
     versionText: version.text,
+    complianceStatus: compliance ? String(compliance.status || '') : 'unavailable',
+    complianceHitCount: compliance && Array.isArray(compliance.hits) ? compliance.hits.length : 0,
   };
 }
 

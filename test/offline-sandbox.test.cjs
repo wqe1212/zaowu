@@ -421,7 +421,7 @@ test('零密钥离线全链路服务：预演→打回→签字→1080P 合成�
     assert.ok(fs.existsSync(d.reportPath));
     const zip = await JSZip.loadAsync(fs.readFileSync(d.zipPath));
     const names = Object.keys(zip.files).filter((n) => !zip.files[n].dir);
-    for (const required of ['review-log.json', 'review-log.csv', 'cost-report.csv', 'checksums.txt', 'acceptance-report.html', 'README.md']) {
+    for (const required of ['review-log.json', 'review-log.csv', 'cost-report.csv', 'compliance-report.json', 'checksums.txt', 'acceptance-report.html', 'README.md']) {
       assert.ok(names.includes(required), `验收包缺少 ${required}`);
     }
     assert.ok(names.includes('final/video-1080p.mp4'));

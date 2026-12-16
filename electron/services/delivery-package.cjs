@@ -66,7 +66,7 @@ function copyArtifact(srcPath, destDir, usedNames, fallbackName = '', allowedRoo
   return { ok: true, source: srcPath, name, dest, bytes: fs.statSync(dest).size, sha256: sha256File(dest) };
 }
 
-function buildReadme({ projectTitle, sop, sopVersion, manifest, reviewSummary, artifacts, costRows, createdAt, demoMode = false, sampleNotice = '', ffmpegMissing = false, versionDiff = null, locale = 'zh-CN' }) {
+function buildReadme({ projectTitle, sop, sopVersion, manifest, reviewSummary, artifacts, costRows, createdAt, demoMode = false, sampleNotice = '', ffmpegMissing = false, versionDiff = null, locale = 'zh-CN', hasComplianceReport = false }) {
   const en = /^en(-|$)/i.test(String(locale || ''));
   const t = (zh, english) => (en ? english : zh);
   const lines = [
@@ -119,6 +119,7 @@ function buildReadme({ projectTitle, sop, sopVersion, manifest, reviewSummary, a
     t('- `sop/`：本版明文工作流 `.sop.json`，可直接文本编辑或进 Git。', '- `sop/`: the plain-text workflow `.sop.json` for this version; edit directly or commit to Git.'),
     t('- `review-log.json`：审校账本，记录审校节点、驳回理由、重试次数、输出哈希。', '- `review-log.json`: the review ledger with review gates, rejection reasons, retry counts and output hashes.'),
     t('- `review-log.csv`：同一账本的表格版，便于客户/财务查看。', '- `review-log.csv`: the same ledger as a spreadsheet for clients and finance.'),
+    ...(hasComplianceReport ? [t('- `compliance-report.json`：合规违禁词预检报告（命中镜头、字段、原文片段、词条、类别、级别与替换建议，规则版本与校验时间戳）。', '- `compliance-report.json`: compliance pre-check report (matched shot, field, source snippet, term, category, level, suggested replacement, rule version and timestamp).')] : []),
     t('- `cost-report.csv`：本版成本估算/实际记录（没有价格数据时留空，不编造）。', '- `cost-report.csv`: estimated/actual cost for this version (left empty when no price data exists, never fabricated).'),
     t('- `acceptance-report.html`：离线验收报告，含审校结论、成本、版本变化、产物与校验清单，可直接打印或存档。', '- `acceptance-report.html`: offline acceptance report with verdict, cost, version change, artifacts and checksums; print or archive it directly.'),
     t('- `final/`：成片/图片/音频等交付物。', '- `final/`: films, images, audio and other deliverables.'),
@@ -178,6 +179,7 @@ async function exportDeliveryPackage({
   ffmpegMissing = false,
   versionDiff = null,
   locale = 'zh-CN',
+  complianceReport = null,
 } = {}) {
   const en = /^en(-|$)/i.test(String(locale || ''));
   const t = (zh, english) => (en ? english : zh);
@@ -209,6 +211,12 @@ async function exportDeliveryPackage({
   fs.writeFileSync(path.join(workDir, 'review-log.json'), JSON.stringify(reviewLog, null, 2) + '\n', 'utf8');
   fs.writeFileSync(path.join(workDir, 'review-log.csv'), reviewLogToCsv(reviewLog), 'utf8');
 
+  // 合规预检报告随包落盘：其哈希随后由 checksums.txt 统一收录，verifyChecksums 会一并校验
+  const compliance = complianceReport && typeof complianceReport === 'object' ? complianceReport : null;
+  if (compliance) {
+    fs.writeFileSync(path.join(workDir, 'compliance-report.json'), JSON.stringify(compliance, null, 2) + '\n', 'utf8');
+  }
+
   const costHeader = en
     ? 'Item,SOP version,Model slot,Estimated cost,Actual cost,Note\n'
     : '项目,SOP版本,模型槽位,估算费用,实际费用,备注\n';
@@ -229,7 +237,7 @@ async function exportDeliveryPackage({
 
   fs.writeFileSync(path.join(workDir, 'README.md'), buildReadme({
     projectTitle, sop, sopVersion, manifest, reviewSummary, artifacts: copied, costRows, createdAt,
-    demoMode, sampleNotice, ffmpegMissing, versionDiff, locale,
+    demoMode, sampleNotice, ffmpegMissing, versionDiff, locale, hasComplianceReport: Boolean(compliance),
   }), 'utf8');
 
   // 验收报告在最终 checksums.txt 之前生成：报告内列出其余文件的哈希，自身哈希由 checksums.txt 收录。
@@ -263,6 +271,7 @@ async function exportDeliveryPackage({
     ffmpegMissing,
     createdAt,
     locale,
+    complianceReport: compliance,
   });
   fs.writeFileSync(path.join(workDir, acceptanceReport.fileName), acceptanceReport.html, 'utf8');
 
@@ -329,7 +338,17 @@ async function exportDeliveryPackage({
       sampleNotice: acceptanceReport.sampleNotice,
       costConfigured: acceptanceReport.costConfigured,
       versionText: acceptanceReport.versionText,
+      complianceStatus: acceptanceReport.complianceStatus,
+      complianceHitCount: acceptanceReport.complianceHitCount,
     },
+    complianceReport: compliance ? {
+      fileName: 'compliance-report.json',
+      status: compliance.status || '',
+      ruleVersion: compliance.ruleVersion || '',
+      totalHits: Number(compliance.totalHits) || 0,
+      blockCount: Number(compliance.blockCount) || 0,
+      warnCount: Number(compliance.warnCount) || 0,
+    } : null,
     reportHtml: acceptanceReport.html,
   };
 }

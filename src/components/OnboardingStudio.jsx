@@ -9,6 +9,7 @@ import {
   isDynamicScene,
 } from '../../shared/onboarding-scenes.cjs';
 import { buildSceneFrameHtml } from '../../shared/scene-frame-templates.cjs';
+import complianceGuard from '../../shared/compliance-guard.cjs';
 
 import coverEcommerce from '../assets/scenes/ecommerce.jpg';
 import coverKnowledge from '../assets/scenes/knowledge.jpg';
@@ -144,6 +145,14 @@ export default function OnboardingStudio({
   const [lastRedo, setLastRedo] = useState(null);
   const [redoneShots, setRedoneShots] = useState([]);
   const [exportInfo, setExportInfo] = useState(null);
+  const [complianceMode, setComplianceMode] = useState('strict');
+  const [assetPanelShot, setAssetPanelShot] = useState(0);
+  const [assetPick, setAssetPick] = useState(null);
+  const [assetReason, setAssetReason] = useState('');
+  const [abAssets, setAbAssets] = useState([]);
+  const [abAssetsLoading, setAbAssetsLoading] = useState(false);
+  const [lastAsset, setLastAsset] = useState(null);
+  const [assetError, setAssetError] = useState('');
   const runIdRef = useRef('');
   const scene = useMemo(() => getOnboardingScene(sceneId), [sceneId]);
   const dynamicScene = isDynamicScene(sceneId);
@@ -159,6 +168,25 @@ export default function OnboardingStudio({
     [runState?.compose?.posterPath, runState?.compose?.calls, runState?.compose?.composedAt],
   );
   const stateRunId = runState?.runId || '';
+  // 合成前实时合规预检（与后端/CLI/MCP 共用 shared/compliance-guard.cjs 同一词库）：输入即标红、给替换建议
+  const compliance = useMemo(
+    () => complianceGuard.checkCompliance({ sceneId, inputs: formInputs(form), mode: complianceMode }),
+    [form, sceneId, complianceMode],
+  );
+  const complianceFixes = useMemo(
+    () => complianceGuard.applyComplianceFixes({ sceneId, inputs: formInputs(form) }),
+    [form, sceneId],
+  );
+  const hitsByShot = useMemo(() => {
+    const map = {};
+    for (const h of compliance.hits || []) {
+      if (h.shotNo > 0) {
+        if (!map[h.shotNo]) map[h.shotNo] = [];
+        map[h.shotNo].push(h);
+      }
+    }
+    return map;
+  }, [compliance]);
 
   if (!open) return null;
 
@@ -180,6 +208,13 @@ export default function OnboardingStudio({
     setLastRedo(null);
     setRedoneShots([]);
     setExportInfo(null);
+    setAssetPanelShot(0);
+    setAssetPick(null);
+    setAssetReason('');
+    setAbAssets([]);
+    setAbAssetsLoading(false);
+    setLastAsset(null);
+    setAssetError('');
     setDrawerOpen(false);
     setView('studio');
   };
@@ -281,11 +316,22 @@ export default function OnboardingStudio({
       setError(tr('当前环境不支持本机合成，请在造物桌面客户端中打开。', 'Local compose requires the ZaoWu desktop app.'));
       return;
     }
+    // 合成前合规预检：strict 命中阻断级违禁词直接拦截，不调用后端、不写任何成片或账本文件
+    if (!compliance.allowed) {
+      const tip = (compliance.suggestions || []).find((s) => s.changed);
+      setError(tr(
+        `合规预检未通过（strict）：${compliance.summaryText}${tip ? `。请点下方「一键采用建议词」把「${tip.before}」改为「${tip.after}」后再合成。` : '。请按下方标红建议修改后再合成。'}`,
+        `Compliance pre-check blocked (strict): ${compliance.summaryText}${tip ? `. Apply the suggested wording "${tip.before}" → "${tip.after}" and compose again.` : ''}`,
+      ));
+      return;
+    }
     setBusy('compose');
     setError('');
     setNotice('');
     setExportInfo(null);
     setLastRedo(null);
+    setLastAsset(null);
+    setAssetError('');
     const t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
     try {
       const res = await window.zaowuAPI.sandboxQuickCompose({
@@ -293,6 +339,7 @@ export default function OnboardingStudio({
         sceneId,
         inputs: formInputs(form),
         projectTitle: `${form.brand || scene.brandDefault} · ${scene.title}（离线演示样片）`,
+        complianceMode,
       });
       if (!res?.ok) {
         setError(res?.error || tr('合成未完成，请重试。', 'Compose did not complete. Please retry.'));
@@ -315,6 +362,10 @@ export default function OnboardingStudio({
 
   const handleRedoShot = async (shotNo) => {
     if (busy || !stateRunId) return;
+    if (!compliance.allowed) {
+      setError(tr('当前文案未通过严格合规预检，请先按标红建议修改台词后再重做本镜。', 'Fix the compliance hits in the script before redoing this shot.'));
+      return;
+    }
     setBusy(`redo-${shotNo}`);
     setError('');
     setNotice('');
@@ -325,6 +376,7 @@ export default function OnboardingStudio({
         shotNo,
         line: form.lines[shotNo - 1] || '',
         speakerId: scene.id === 'drama' ? (form.speakers[shotNo - 1] || '') : '',
+        complianceMode,
       });
       if (!res?.ok) {
         setError(res?.error || tr('单镜重做未完成，请重试。', 'Shot redo did not complete.'));
@@ -333,6 +385,7 @@ export default function OnboardingStudio({
       const elapsed = Math.round((typeof performance !== 'undefined' ? performance.now() : Date.now()) - t0);
       syncRunState(res.state);
       setLastRedo({ ...(res.redo || {}), elapsedMs: elapsed });
+      setLastAsset(null);
       setRedoneShots((prev) => (prev.includes(shotNo) ? prev : [...prev, shotNo]));
       setExportInfo(null);
       const who = res.redo?.speakerName ? tr(`（${res.redo.speakerName}）`, ` (${res.redo.speakerName})`) : '';
@@ -361,9 +414,178 @@ export default function OnboardingStudio({
       }
       syncRunState(res.state);
       setExportInfo(res.state?.delivery || res.delivery || null);
-      setNotice(tr('离线验收包已导出：含成片、6 张当前分镜、审校账本与校验清单。', 'Offline acceptance pack exported with film, current frames, review log and checksums.'));
+      setNotice(tr('离线验收包已导出：含成片、6 张当前分镜、合规预检报告、审校账本与校验清单。', 'Offline acceptance pack exported with film, current frames, compliance report, review log and checksums.'));
     } catch (err) {
       setError(String(err?.message || err));
+    } finally {
+      setBusy('');
+    }
+  };
+
+  const applyFieldFix = (field) => {
+    const fix = (complianceFixes.fixedFields || []).find((f) => f && f.field === field);
+    if (!fix) return;
+    if (field === 'brand' || field === 'title' || field === 'spec') {
+      setForm((prev) => ({ ...prev, [field]: fix.after }));
+      return;
+    }
+    const m = /^line([1-6])$/.exec(field);
+    if (m) updateLine(Number(m[1]) - 1, fix.after);
+  };
+
+  const renderFieldCompliance = (field, shotNo = 0) => {
+    const hits = (compliance.hits || []).filter((h) => (shotNo > 0 ? (h.shotNo === shotNo && h.field === `line${shotNo}`) : h.field === field));
+    if (!hits.length) return null;
+    const fix = (complianceFixes.fixedFields || []).find((f) => f && f.field === field);
+    const worst = hits.some((h) => h.level === 'block') ? 'block' : 'warn';
+    const keyPart = shotNo > 0 ? `line` : 'field';
+    const idPart = shotNo > 0 ? String(shotNo) : field;
+    return (
+      <div className={`zw-studio-compliance-hit is-${worst}`} data-testid={`studio-${keyPart}-hit-${idPart}`} data-hits={hits.length} data-worst-level={worst}>
+        {hits.map((h, k) => (
+          <div key={`${h.word}-${k}`} className="zw-studio-compliance-hit-row">
+            <span className="zw-studio-compliance-tag">{h.level === 'block' ? tr('阻断', 'Block') : tr('提示', 'Warn')}</span>
+            <span className="zw-studio-compliance-text">
+              {tr(`命中「${h.word}」（${h.categoryLabel}）`, `Matched "${h.word}" (${h.categoryLabel})`)}
+              {h.suggestion ? <b>{tr(` → 建议改为「${h.suggestion}」`, ` → use "${h.suggestion}"`)}</b> : null}
+            </span>
+            <span className="zw-studio-compliance-snippet">“{h.snippet}”</span>
+          </div>
+        ))}
+        {fix && fix.changed ? (
+          <button
+            type="button"
+            className="zw-studio-btn is-sm zw-studio-compliance-fix"
+            data-testid={`studio-${keyPart}-fix-${idPart}`}
+            onClick={() => applyFieldFix(field)}
+            title={fix.after}
+          >
+            {tr(`一键采用建议词：${fix.after}`, `Apply suggested wording: ${fix.after}`)}
+          </button>
+        ) : null}
+      </div>
+    );
+  };
+
+  const openAssetPanel = async (shotNo) => {
+    if (busy || !stateRunId) return;
+    setAssetError('');
+    if (assetPanelShot === shotNo) { setAssetPanelShot(0); return; }
+    setAssetPanelShot(shotNo);
+    setAssetPick(null);
+    setAssetReason('');
+    setAbAssets([]);
+    if (typeof window !== 'undefined' && window.zaowuAPI?.sandboxListShotAssets) {
+      setAbAssetsLoading(true);
+      try {
+        const res = await window.zaowuAPI.sandboxListShotAssets({ runId: stateRunId, shotNo });
+        if (res?.ok && Array.isArray(res.assets)) setAbAssets(res.assets.filter((a) => Number(a.shotNo) === shotNo));
+      } catch { /* 列表失败不阻断本地图片选择 */ } finally {
+        setAbAssetsLoading(false);
+      }
+    }
+  };
+
+  const handlePickAssetFile = (shotNo, file) => {
+    if (!file) return;
+    setAssetError('');
+    const localPath = (typeof window !== 'undefined' && window.zaowuAPI?.getPathForFile) ? window.zaowuAPI.getPathForFile(file) : (file.path || '');
+    if (!localPath) {
+      setAssetError(tr('无法读取所选图片的本地路径，请重新选择。', 'Could not read the local path of the selected image.'));
+      return;
+    }
+    const baseName = String(localPath).split(/[\\/]/).pop() || file.name || tr('本地图片', 'local image');
+    const version = `local-${Date.now().toString(36)}`;
+    setAssetPick({ path: localPath, name: baseName, version, sha256: '', label: `本地素材 · ${baseName}`, source: 'local' });
+  };
+
+  const chooseAbAsset = (shotNo, asset) => {
+    setAssetError('');
+    const baseName = String(asset.file || '').split(/[\\/]/).pop() || asset.version || 'ab-asset';
+    setAssetPick({ path: asset.file, name: baseName, version: asset.version, sha256: asset.sha256 || '', label: asset.label || `A/B · ${asset.version}`, source: 'ab' });
+  };
+
+  const handleApplyAsset = async (shotNo) => {
+    if (busy || !stateRunId) return;
+    const reasonText = String(assetReason || '').trim();
+    if (!assetPick || !assetPick.path) {
+      setAssetError(tr('请先选择本地 PNG/JPG 图片，或选择一个已有 A/B 版本。', 'Pick a local PNG/JPG image or an existing A/B version first.'));
+      return;
+    }
+    if (!reasonText) {
+      setAssetError(tr('请填写修改理由（必填，会写入审校账本）。', 'Please enter a reason (required, written to the review ledger).'));
+      return;
+    }
+    if (!compliance.allowed) {
+      setAssetError(tr('当前文案未通过严格合规预检，请先按标红建议修改台词后再回灌。', 'Fix the compliance hits in the script before applying shot assets.'));
+      return;
+    }
+    setBusy(`asset-${shotNo}`);
+    setAssetError('');
+    setError('');
+    setNotice('');
+    const t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    try {
+      const res = await window.zaowuAPI.sandboxApplyShotAsset({
+        runId: stateRunId, shotNo, assetPath: assetPick.path, assetSha256: assetPick.sha256 || '', version: assetPick.version,
+        label: assetPick.label || '', reason: reasonText, action: 'ab-apply', complianceMode,
+      });
+      if (!res?.ok) {
+        setAssetError(res?.error || tr('单镜素材回灌未完成，请重试。', 'Shot asset apply did not complete.'));
+        return;
+      }
+      const elapsed = Math.round((typeof performance !== 'undefined' ? performance.now() : Date.now()) - t0);
+      syncRunState(res.state);
+      setLastAsset({ ...(res.apply || {}), shotNo, elapsedMs: elapsed });
+      setExportInfo(null);
+      setRedoneShots([]);
+      setAssetPick(null);
+      setAssetReason('');
+      setAssetPanelShot(0);
+      const msg = tr(`第 ${shotNo} 镜素材已回灌并重新合成 1080P 成片：只重渲染本镜，其余 5 镜动态帧与 6 镜配音复用（${(elapsed / 1000).toFixed(1)} 秒）`, `Shot ${shotNo} asset applied and film recomposed locally in ${(elapsed / 1000).toFixed(1)}s; other 5 frames and all 6 voice tracks reused.`);
+      setNotice(msg);
+      onShowToast?.(msg, 'ok');
+    } catch (err) {
+      setAssetError(String(err?.message || err));
+    } finally {
+      setBusy('');
+    }
+  };
+
+  const handleUndoAsset = async (shotNo) => {
+    if (busy || !stateRunId) return;
+    const reasonText = String(assetReason || '').trim();
+    if (!reasonText) {
+      setAssetError(tr('请先填写撤销理由（必填，会写入审校账本）。', 'Please enter an undo reason first (required).'));
+      return;
+    }
+    setBusy(`undo-asset-${shotNo}`);
+    setAssetError('');
+    setError('');
+    setNotice('');
+    const t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    try {
+      const res = await window.zaowuAPI.sandboxUndoShotAsset({ runId: stateRunId, shotNo, reason: reasonText, complianceMode });
+      if (!res?.ok) {
+        setAssetError(res?.error || tr('撤销恢复上一版未完成，请重试。', 'Undo to the previous version did not complete.'));
+        return;
+      }
+      const elapsed = Math.round((typeof performance !== 'undefined' ? performance.now() : Date.now()) - t0);
+      syncRunState(res.state);
+      setLastAsset({ ...(res.undo || {}), shotNo, action: 'undo-asset', elapsedMs: elapsed });
+      setExportInfo(null);
+      setRedoneShots([]);
+      setAssetPick(null);
+      setAssetReason('');
+      setAssetPanelShot(0);
+      const restoredLabel = res.undo?.restoredVersion && res.undo.restoredVersion !== 'base'
+        ? tr(`恢复到素材版本 ${res.undo.restoredVersion}`, `restored asset ${res.undo.restoredVersion}`)
+        : tr('恢复为原始版式帧', 'restored the original layout frame');
+      const msg = tr(`第 ${shotNo} 镜已撤销素材回灌并${restoredLabel}：重新合成完成（${(elapsed / 1000).toFixed(1)} 秒）`, `Shot ${shotNo} asset reverted (${restoredLabel}) and film recomposed in ${(elapsed / 1000).toFixed(1)}s`);
+      setNotice(msg);
+      onShowToast?.(msg, 'ok');
+    } catch (err) {
+      setAssetError(String(err?.message || err));
     } finally {
       setBusy('');
     }
@@ -589,7 +811,7 @@ export default function OnboardingStudio({
           {exportInfo.zipName || ''} · {Number(exportInfo.bytes || 0).toLocaleString()} B ·{' '}
           {tr('校验', 'checksum')} {exportInfo.checksum?.ok ? tr('通过', 'passed') : tr('未通过', 'failed')}（{tr('已校验', 'checked')} {exportInfo.checksum?.checked ?? 0} {tr('项', 'files')} · {tr('共', 'total')} {exportInfo.zippedFileCount ?? exportInfo.files?.length ?? 0} {tr('个文件', 'files')}）
           <div>{exportInfo.zipPath}</div>
-          <div>{tr('含 review-log.json / acceptance-report.html / checksums.txt', 'Includes review-log.json / acceptance-report.html / checksums.txt')}</div>
+          <div>{tr('含 compliance-report.json / review-log.json / acceptance-report.html / checksums.txt', 'Includes compliance-report.json / review-log.json / acceptance-report.html / checksums.txt')}</div>
         </div>
       )}
       {error && <div className="zw-studio-error zw-studio-mt12" data-testid="studio-error">{error}</div>}
@@ -598,6 +820,33 @@ export default function OnboardingStudio({
 
   const renderComposeActions = () => (
     <>
+      <div
+        className={`zw-studio-compliance is-${compliance.status}`}
+        data-testid="studio-compliance-summary"
+        data-compliance-status={compliance.status}
+        data-compliance-hits={compliance.totalHits}
+        data-compliance-mode={compliance.mode}
+      >
+        <div className="zw-studio-compliance-head">
+          <b data-testid="studio-compliance-title">
+            {compliance.status === 'pass'
+              ? tr('合规预检通过：未命中违禁词', 'Compliance passed: no prohibited terms')
+              : (compliance.status === 'blocked'
+                ? tr(`合规预检阻断：命中 ${compliance.blockCount} 条阻断级词条`, `Compliance blocked: ${compliance.blockCount} block-level hit(s)`)
+                : tr(`合规预检提示：命中 ${compliance.totalHits} 条，请复核`, `Compliance notice: ${compliance.totalHits} hit(s), review required`))}
+          </b>
+          <label className="zw-studio-compliance-mode" title={tr('勾选：命中阻断级词条时拦截合成；取消：仅提示仍可合成', 'Checked: block compose on block-level hits; unchecked: warn only')}>
+            <input
+              type="checkbox"
+              data-testid="studio-compliance-strict"
+              checked={complianceMode === 'strict'}
+              onChange={(e) => setComplianceMode(e.target.checked ? 'strict' : 'warn')}
+            />
+            {tr('严格合规（命中即拦截）', 'Strict (block on hits)')}
+          </label>
+        </div>
+        <small>{compliance.summaryText}</small>
+      </div>
       <button
         type="button"
         className="zw-studio-btn is-primary is-lg"
@@ -664,7 +913,10 @@ export default function OnboardingStudio({
           value={form.brand}
           maxLength={24}
           onChange={(e) => updateBrand(e.target.value)}
+          className={((compliance.hits || []).some((h) => h.field === 'brand' && h.level === 'block')) ? 'is-compliance-block' : (((compliance.hits || []).some((h) => h.field === 'brand')) ? 'is-compliance-warn' : undefined)}
+          aria-invalid={((compliance.hits || []).some((h) => h.field === 'brand' && h.level === 'block')) ? 'true' : undefined}
         />
+        {renderFieldCompliance('brand')}
       </div>
       <div className="zw-studio-field">
         <label htmlFor="studio-title-input">{scene.titleLabel}</label>
@@ -675,7 +927,10 @@ export default function OnboardingStudio({
           value={form.title}
           maxLength={28}
           onChange={(e) => updateTitle(e.target.value)}
+          className={((compliance.hits || []).some((h) => h.field === 'title' && h.level === 'block')) ? 'is-compliance-block' : (((compliance.hits || []).some((h) => h.field === 'title')) ? 'is-compliance-warn' : undefined)}
+          aria-invalid={((compliance.hits || []).some((h) => h.field === 'title' && h.level === 'block')) ? 'true' : undefined}
         />
+        {renderFieldCompliance('title')}
       </div>
       {scene.specDefault && (
         <div className="zw-studio-field">
@@ -687,7 +942,10 @@ export default function OnboardingStudio({
             value={form.spec}
             maxLength={20}
             onChange={(e) => updateSpec(e.target.value)}
+            className={((compliance.hits || []).some((h) => h.field === 'spec' && h.level === 'block')) ? 'is-compliance-block' : (((compliance.hits || []).some((h) => h.field === 'spec')) ? 'is-compliance-warn' : undefined)}
+            aria-invalid={((compliance.hits || []).some((h) => h.field === 'spec' && h.level === 'block')) ? 'true' : undefined}
           />
+          {renderFieldCompliance('spec')}
         </div>
       )}
       {scene.id === 'drama' && (
@@ -741,19 +999,28 @@ export default function OnboardingStudio({
       )}
       <div className="zw-studio-field">
         <label>{scene.id === 'drama' ? tr('6 镜对白台词（可直接改；每镜说话人可在右侧分镜卡切换）', '6 dialogue lines (edit here; switch the speaker on each storyboard card)') : tr('6 镜口播 / 字幕台词（可直接改）', '6-shot narration and subtitle lines')}</label>
-        {form.lines.map((line, i) => (
-          <div className="zw-studio-line" key={i}>
-            <span className="zw-studio-line-no">SHOT {String(i + 1).padStart(2, '0')}</span>
-            <textarea
-              data-testid={`studio-line-${i + 1}`}
-              rows={2}
-              maxLength={80}
-              value={line}
-              onChange={(e) => updateLine(i, e.target.value)}
-              aria-label={tr(`第 ${i + 1} 镜台词`, `Shot ${i + 1} line`)}
-            />
-          </div>
-        ))}
+        {form.lines.map((line, i) => {
+          const shotHits = hitsByShot[i + 1] || [];
+          const worst = shotHits.some((h) => h.level === 'block') ? 'block' : (shotHits.length ? 'warn' : '');
+          return (
+            <div className={`zw-studio-line${worst ? ` is-compliance-${worst}` : ''}`} key={i} data-compliance={worst || 'ok'}>
+              <span className="zw-studio-line-no">SHOT {String(i + 1).padStart(2, '0')}</span>
+              <div className="zw-studio-line-body">
+                <textarea
+                  data-testid={`studio-line-${i + 1}`}
+                  className={worst ? `is-compliance-${worst}` : undefined}
+                  rows={2}
+                  maxLength={80}
+                  value={line}
+                  onChange={(e) => updateLine(i, e.target.value)}
+                  aria-label={tr(`第 ${i + 1} 镜台词`, `Shot ${i + 1} line`)}
+                  aria-invalid={worst === 'block' ? 'true' : undefined}
+                />
+                {renderFieldCompliance(`line${i + 1}`, i + 1)}
+              </div>
+            </div>
+          );
+        })}
       </div>
       {scene.id === 'stage3d' && (
         <button type="button" className="zw-studio-btn" data-testid="studio-open-infinite-btn" onClick={() => onOpenInfiniteCanvas?.()}>
@@ -781,8 +1048,14 @@ export default function OnboardingStudio({
           const isRedone = redoneShots.includes(shotNo);
           const lastRedoHit = lastRedo?.shotNo === shotNo ? lastRedo : null;
           const activeSpeaker = (form.speakers && form.speakers[i]) || 'a';
+          const cardHits = hitsByShot[shotNo] || [];
+          const cardWorst = cardHits.some((h) => h.level === 'block') ? 'block' : (cardHits.length ? 'warn' : '');
+          const frameRec = (runState?.frames?.dynamicFrames || []).find((f) => f && f.shotNo === shotNo);
+          const assetVersion = frameRec?.assetVersion || '';
+          const lastAssetHit = lastAsset?.shotNo === shotNo ? lastAsset : null;
+          const hasAssetHistory = (runState?.shotAssetHistory || []).some((h) => h && h.shotNo === shotNo && h.undone !== true && h.previousFrameRecord);
           return (
-            <div className={`zw-shot-card${isRedone ? ' is-redone' : ''}`} key={shotNo} data-testid={`studio-shot-${shotNo}`}>
+            <div className={`zw-shot-card${isRedone ? ' is-redone' : ''}${cardWorst ? ` is-compliance-${cardWorst}` : ''}`} key={shotNo} data-testid={`studio-shot-${shotNo}`}>
               <div className="zw-shot-thumb">
                 {dynamicScene ? (
                   <LiveShotFrame html={buildSceneFrameHtml(scene.id, deferredForm, i)} testId={`studio-frame-live-${shotNo}`} />
@@ -815,30 +1088,135 @@ export default function OnboardingStudio({
               )}
               <textarea
                 data-testid={`studio-shot-line-${shotNo}`}
+                className={cardWorst ? `is-compliance-${cardWorst}` : undefined}
                 rows={2}
                 maxLength={80}
                 value={line}
                 onChange={(e) => updateLine(i, e.target.value)}
                 aria-label={tr(`第 ${shotNo} 镜分镜台词`, `Shot ${shotNo} line`)}
+                aria-invalid={cardWorst === 'block' ? 'true' : undefined}
               />
+              {cardWorst && (
+                <small className={`zw-shot-compliance-inline is-${cardWorst}`} data-testid={`studio-shot-compliance-${shotNo}`}>
+                  {tr(`台词命中 ${cardHits.length} 条合规词条，请在左侧台词区按建议修改`, `${cardHits.length} compliance hit(s) in this line; fix on the left`)}
+                </small>
+              )}
               <div className="zw-shot-foot">
                 <small>{isRedone ? tr('已局部重做', 'Redone locally') : rendered.length > 18 ? `${rendered.slice(0, 18)}…` : rendered}</small>
-                <button
-                  type="button"
-                  className="zw-studio-btn is-sm"
-                  data-testid={`studio-redo-btn-${shotNo}`}
-                  disabled={!composed || Boolean(busy)}
-                  onClick={() => handleRedoShot(shotNo)}
-                >
-                  {busy === `redo-${shotNo}` ? tr('重做中…', 'Redoing…') : tr('重做本镜', 'Redo shot')}
-                </button>
+                <div className="zw-shot-foot-actions">
+                  <button
+                    type="button"
+                    className="zw-studio-btn is-sm"
+                    data-testid={`studio-redo-btn-${shotNo}`}
+                    disabled={!composed || Boolean(busy)}
+                    onClick={() => handleRedoShot(shotNo)}
+                  >
+                    {busy === `redo-${shotNo}` ? tr('重做中…', 'Redoing…') : tr('重做本镜', 'Redo shot')}
+                  </button>
+                  {dynamicScene && composed && (
+                    <button
+                      type="button"
+                      className="zw-studio-btn is-sm"
+                      data-testid={`studio-asset-btn-${shotNo}`}
+                      disabled={Boolean(busy)}
+                      aria-expanded={assetPanelShot === shotNo}
+                      onClick={() => openAssetPanel(shotNo)}
+                    >
+                      {assetVersion ? tr(`替换配图 · ${assetVersion}`, `Replace image · ${assetVersion}`) : tr('替换该镜配图', 'Replace shot image')}
+                    </button>
+                  )}
+                </div>
               </div>
-              {lastRedoHit && (
-                <small className="zw-studio-redo-info" data-testid={`studio-redo-info-${shotNo}`}>
-                  {tr(`本机实测 ${(lastRedoHit.elapsedMs / 1000).toFixed(1)} 秒 · 复用 ${lastRedoHit.reusedShots} 镜已有 WAV`, `Measured ${(lastRedoHit.elapsedMs / 1000).toFixed(1)}s · reused ${lastRedoHit.reusedShots} cached WAVs`)}
-                  {lastRedoHit.frameRendered ? tr(' · 仅重渲染本镜动态帧', ' · only this dynamic frame re-rendered') : ''}
-                  {lastRedoHit.speakerName ? tr(` · ${lastRedoHit.speakerName}`, ` · ${lastRedoHit.speakerName}`) : ''}
+              {assetVersion && (
+                <small className="zw-shot-asset-badge" data-testid={`studio-asset-badge-${shotNo}`}>
+                  {tr(`当前配图素材：${assetVersion}`, `Current shot asset: ${assetVersion}`)}
                 </small>
+              )}
+              {lastAssetHit && (
+                <small className="zw-studio-redo-info" data-testid={`studio-asset-info-${shotNo}`} data-asset-action={lastAssetHit.action || 'ab-apply'}>
+                  {lastAssetHit.action === 'undo-asset'
+                    ? tr(`本机实测 ${((lastAssetHit.elapsedMs || 0) / 1000).toFixed(1)} 秒 · 已撤销恢复上一版（${lastAssetHit.restoredVersion && lastAssetHit.restoredVersion !== 'base' ? `素材版本 ${lastAssetHit.restoredVersion}` : '原始版式帧'}）· 复用 5 镜动态帧与 6 镜配音`, `Measured ${((lastAssetHit.elapsedMs || 0) / 1000).toFixed(1)}s · reverted to ${lastAssetHit.restoredVersion && lastAssetHit.restoredVersion !== 'base' ? `asset ${lastAssetHit.restoredVersion}` : 'original frame'} · 5 frames and 6 voice tracks reused`)
+                    : tr(`本机实测 ${((lastAssetHit.elapsedMs || 0) / 1000).toFixed(1)} 秒 · 素材版本 ${lastAssetHit.version || ''} · 复用 5 镜动态帧与 6 镜配音（0 次 TTS）`, `Measured ${((lastAssetHit.elapsedMs || 0) / 1000).toFixed(1)}s · asset ${lastAssetHit.version || ''} · 5 frames and 6 voice tracks reused (0 TTS calls)`)}
+                </small>
+              )}
+              {assetPanelShot === shotNo && (
+                <div className="zw-shot-asset-panel" data-testid={`studio-asset-panel-${shotNo}`}>
+                  <div className="zw-shot-asset-panel-title">
+                    <b>{tr(`替换第 ${shotNo} 镜配图并重新合成`, `Replace shot ${shotNo} image and recompose`)}</b>
+                    <small>{tr('只重渲染本镜动态帧，其余 5 镜与全部 6 镜配音 WAV 复用；修改理由必填并写入审校账本。', 'Only this dynamic frame is re-rendered; the other 5 frames and all 6 voice tracks are reused. A reason is required and written to the review ledger.')}</small>
+                  </div>
+                  <label className="zw-studio-btn is-sm zw-shot-asset-file-btn">
+                    <input
+                      type="file"
+                      accept="image/png,image/jpeg"
+                      data-testid={`studio-asset-file-${shotNo}`}
+                      onChange={(e) => { const f = e.target.files && e.target.files[0]; if (f) handlePickAssetFile(shotNo, f); }}
+                    />
+                    {tr('选择本地 PNG/JPG', 'Choose local PNG/JPG')}
+                  </label>
+                  <div className="zw-shot-asset-ab" data-testid={`studio-asset-ab-list-${shotNo}`}>
+                    {abAssetsLoading ? (
+                      <small>{tr('正在查找已有 A/B 版本…', 'Looking for existing A/B versions…')}</small>
+                    ) : (abAssets.length ? (
+                      <>
+                        <small>{tr('或接入已有 A/B 版本：', 'Or use an existing A/B version:')}</small>
+                        <div className="zw-shot-asset-ab-btns">
+                          {abAssets.map((a) => (
+                            <button
+                              key={`${a.source}-${a.version}-${a.sha256}`}
+                              type="button"
+                              className={`zw-studio-btn is-sm${assetPick && assetPick.path === a.file && assetPick.version === a.version ? ' is-primary' : ''}`}
+                              data-testid={`studio-asset-ab-${shotNo}-${a.version}`}
+                              onClick={() => chooseAbAsset(shotNo, a)}
+                            >
+                              {a.label || `A/B · ${a.version}`}{a.selected ? tr('（当前选中）', ' (selected)') : ''}
+                            </button>
+                          ))}
+                        </div>
+                      </>
+                    ) : (
+                      <small>{tr('未发现已有 A/B 版本，可直接选择本地 PNG/JPG。', 'No existing A/B versions found; choose a local PNG/JPG instead.')}</small>
+                    ))}
+                  </div>
+                  {assetPick && (
+                    <div className="zw-shot-asset-picked" data-testid={`studio-asset-picked-${shotNo}`}>
+                      {tr('已选素材：', 'Selected asset: ')}<b>{assetPick.name || assetPick.version}</b>
+                      <span>{assetPick.source === 'ab' ? ` · A/B ${assetPick.version}` : ` · ${assetPick.version}`}</span>
+                      {assetPick.sha256 ? <small> · SHA-256 {assetPick.sha256.slice(0, 12)}…</small> : null}
+                    </div>
+                  )}
+                  <input
+                    type="text"
+                    className="zw-shot-asset-reason"
+                    data-testid={`studio-asset-reason-${shotNo}`}
+                    maxLength={120}
+                    placeholder={tr('修改理由（必填，写入审校账本）', 'Reason for the change (required)')}
+                    value={assetReason}
+                    onChange={(e) => setAssetReason(e.target.value)}
+                    aria-label={tr(`第 ${shotNo} 镜素材修改理由`, `Shot ${shotNo} asset reason`)}
+                  />
+                  <div className="zw-shot-asset-actions">
+                    <button
+                      type="button"
+                      className="zw-studio-btn is-sm is-primary"
+                      data-testid={`studio-asset-apply-${shotNo}`}
+                      disabled={Boolean(busy) || !assetPick || !String(assetReason || '').trim()}
+                      onClick={() => handleApplyAsset(shotNo)}
+                    >
+                      {busy === `asset-${shotNo}` ? tr('正在回灌并重新合成…', 'Applying and recomposing…') : tr('回灌并重新合成', 'Apply and recompose')}
+                    </button>
+                    <button
+                      type="button"
+                      className="zw-studio-btn is-sm"
+                      data-testid={`studio-asset-undo-${shotNo}`}
+                      disabled={Boolean(busy) || !hasAssetHistory || !String(assetReason || '').trim()}
+                      onClick={() => handleUndoAsset(shotNo)}
+                    >
+                      {busy === `undo-asset-${shotNo}` ? tr('正在撤销并恢复上一版…', 'Undoing and recomposing…') : tr('撤销恢复上一版', 'Undo to previous version')}
+                    </button>
+                  </div>
+                  {assetError && <div className="zw-studio-error" data-testid={`studio-asset-error-${shotNo}`}>{assetError}</div>}
+                </div>
               )}
             </div>
           );

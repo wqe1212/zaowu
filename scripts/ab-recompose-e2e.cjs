@@ -10,7 +10,7 @@
  *   → ab-select v2 --apply 回灌主片（目标镜帧/抽帧真实变化，其余 5 镜 WAV/帧 SHA 不变，前景非空）
  *   → ab-undo --apply 回退 v1（目标镜帧资产与抽帧恢复为 v1）
  *   → 作用域/理由/乐观锁守卫测试
- *   → export 14 文件可验交付包（checksums 13/13）
+ *   → export 15 文件可验交付包（checksums 14/14，含 compliance-report.json）
  *   → MCP stdio 真机 A/B 回灌全链路（scripts/mcp-ab-verify.cjs）。
  */
 const fs = require('fs');
@@ -233,15 +233,15 @@ async function main() {
     assert(undoStale.status === 3 && undoStale.json && undoStale.json.code === 'LOCK_CONFLICT', 'guardAbUndoLockConflict');
     step('guards_no_mutation', { missingReason: missingReason.json && missingReason.json.code, missingLock: missingLock.json && missingLock.json.code, staleLock: staleLock.status + ':' + (staleLock.json && staleLock.json.code), selectedStill: abAfterGuards.shots['2'].selected, videoStill: rowAfterGuards.videoSha256.slice(0, 16) });
 
-    // 7) export 校验（14 文件 ZIP / checksums 13/13；目标镜帧为回退后的 v1）
+    // 7) export 校验（15 文件 ZIP / checksums 14/14，含 compliance-report.json；目标镜帧为回退后的 v1）
     const exp = runCli(['export', '--out', mainDir, '--row', row.id, '--ffmpeg-dir', FF], '07-export');
     assert(exp.status === 0 && exp.json && exp.json.ok === true && exp.json.verify && exp.json.verify.ok === true, 'exportOk');
-    assert(exp.json.verify.checkedCount === 13 && exp.json.verify.totalFilesExcludingChecksums === 13 && exp.json.verify.unchecked.length === 0 && exp.json.verify.errors.length === 0, 'exportChecksums13of13');
+    assert(exp.json.verify.checkedCount === 14 && exp.json.verify.totalFilesExcludingChecksums === 14 && exp.json.verify.unchecked.length === 0 && exp.json.verify.errors.length === 0, 'exportChecksums14of14');
     assert(exp.json.zipSha256 === undo.zipSha256, 'exportZipMatchesUndo');
     assert(exp.json.reviewSummary && exp.json.reviewSummary.total === 7 && exp.json.reviewSummary.rejects === 3 && exp.json.reviewSummary.approves === 4 && exp.json.reviewSummary.lastDecision === 'approve', 'exportReviewSummary7_3_4');
     const zip = await JSZip.loadAsync(fs.readFileSync(exp.json.zipPath));
     const zipNames = Object.keys(zip.files).filter((n) => !zip.files[n].dir);
-    assert(zipNames.length === 14 && zipNames.includes('checksums.txt') && zipNames.includes('final/video-1080p.mp4') && zipNames.includes('final/shot-02.png'), 'exportZipHas14Files');
+    assert(zipNames.length === 15 && zipNames.includes('checksums.txt') && zipNames.includes('compliance-report.json') && zipNames.includes('final/video-1080p.mp4') && zipNames.includes('final/shot-02.png'), 'exportZipHas15Files');
     const zipShot2Sha = sha256(await zip.file('final/shot-02.png').async('nodebuffer'));
     const zipVideoSha = sha256(await zip.file('final/video-1080p.mp4').async('nodebuffer'));
     assert(zipShot2Sha === v1.targetFrameSha256, 'exportZipShot2IsRestoredV1Frame');

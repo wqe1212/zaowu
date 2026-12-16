@@ -373,7 +373,7 @@ test('MCP stdio A/B 回灌工具链（fake worker）：9 工具、作用域/理�
     const line = String(r.stdout).trim().split(/\r?\n/).filter((l) => l.startsWith('MCP_AB_VERIFY_SUMMARY ')).pop();
     const summary = JSON.parse(line.slice('MCP_AB_VERIFY_SUMMARY '.length));
     assert.equal(summary.ok, true, JSON.stringify(summary.checks));
-    assert.equal(summary.mode, 'full-fake-worker'); assert.equal(summary.checks.toolsCount, 9);
+    assert.equal(summary.mode, 'full-fake-worker'); assert.equal(summary.checks.toolsCount, 10);
     for (const k of ['initializeOk', 'pingOk', 'hasAllRequiredTools', 'everyToolHasInputSchema', 'abSelectScopeRejected', 'abSelectMissingReasonRejected', 'abSelectMissingLockRejected', 'abUndoScopeRejected', 'abUndoMissingReasonRejected', 'abUndoMissingLockRejected', 'runJobOk', 'abGenerateOk', 'selectLockRejectsStale', 'lockConflictNoMutation', 'abSelectV1Ok', 'abSelectV1ReviewLog', 'abSelectV2Ok', 'abSelectV2ReviewLog', 'undoLockRejectsStale', 'abUndoOk', 'abUndoReviewLog', 'exportOk', 'exportReviewSummary', 'exportZipShaMatchesUndo']) {
       assert.equal(summary.checks[k], true, 'MCP A/B check 未通过：' + k);
     }
@@ -464,7 +464,7 @@ test('导演技能包与文档洁净化：skills/zaowu-producer/SKILL.md 覆盖�
   assert.ok(fs.existsSync(skillPath), '缺少 skills/zaowu-producer/SKILL.md');
   const skillText = fs.readFileSync(skillPath, 'utf8');
   assert.ok(skillText.startsWith('---\nname: zaowu-producer\ndescription:'), 'SKILL.md 需标准 frontmatter');
-  for (const kw of ['zaowu_list_scenes_sops', 'SCOPE_REQUIRED', 'csvPath', 'zaowu_status_fingerprints', 'zaowu_redo_shot', 'expectedSha256', 'zaowu_comfyui_run', 'zaowu_ab_generate', 'zaowu_ab_select', 'zaowu_ab_undo', 'zaowu_export_pack', 'checksums', 'FRAME_FOREGROUND_EMPTY']) {
+  for (const kw of ['zaowu_list_scenes_sops', 'zaowu_compliance_check', 'SCOPE_REQUIRED', 'csvPath', 'zaowu_status_fingerprints', 'zaowu_redo_shot', 'expectedSha256', 'zaowu_comfyui_run', 'zaowu_ab_generate', 'zaowu_ab_select', 'zaowu_ab_undo', 'zaowu_export_pack', 'checksums', 'FRAME_FOREGROUND_EMPTY', 'COMPLIANCE_BLOCKED']) {
     assert.ok(skillText.includes(kw), 'SKILL.md 缺少关键规程：' + kw);
   }
   const setup = spawnSync(process.execPath, [path.join(ROOT, 'scripts', 'zaowu-setup.cjs'), '--host', 'claude'], { encoding: 'utf8', timeout: 30000, windowsHide: true });
@@ -473,7 +473,7 @@ test('导演技能包与文档洁净化：skills/zaowu-producer/SKILL.md 覆盖�
   assert.equal(sj.skill.name, 'zaowu-producer'); assert.equal(sj.skill.exists, true); assert.equal(sj.skill.path, skillPath);
   assert.ok(sj.skill.howToLoad.claude && sj.skill.howToLoad.claude.length > 0); assert.ok(sj.note.includes('skills/zaowu-producer/SKILL.md'));
   const docs = fs.readFileSync(path.join(ROOT, 'docs', 'mcp-setup.md'), 'utf8');
-  for (const kw of ['加载导演技能包', 'zaowu_ab_generate', 'zaowu_ab_select', 'zaowu_ab_undo', 'ab-apply', 'LOCK_CONFLICT']) assert.ok(docs.includes(kw), 'docs/mcp-setup.md 缺少内容：' + kw);
+  for (const kw of ['加载导演技能包', 'zaowu_ab_generate', 'zaowu_ab_select', 'zaowu_ab_undo', 'zaowu_compliance_check', 'compliance-report.json', 'ab-apply', 'LOCK_CONFLICT', 'COMPLIANCE_BLOCKED']) assert.ok(docs.includes(kw), 'docs/mcp-setup.md 缺少内容：' + kw);
   // 仓库关键目录不得残留内部工单号字样（拼接关键字避免测试自身命中）
   const forbidden = ['ZW-' + 'P1-', 'ZW-' + 'M1-', 'HEADLESS' + '-COMFY', 'VERTICAL' + '-3PACK', 'PSA' + '-EXP'];
   const scanRoots = ['docs', 'skills', 'mcp', 'bin', 'shared', 'scripts', 'test', path.join('electron', 'workers'), path.join('src', 'styles')];

@@ -8,6 +8,10 @@
  *   zaowu-cli status   --out <dir> [--row id]
  *   zaowu-cli redo     --out <dir> --row id --shot N [--line text] [--speaker a|b] --reason text [--if-sha <sha256>] [--ffmpeg-dir dir]
  *   zaowu-cli export   --out <dir> [--row id] [--ffmpeg-dir dir]
+ *   zaowu-cli compliance-check --out <dir> [--row id] | --row-json '<json>' | --row @file.json [--compliance-mode strict|warn|off] [--compliance-dict <json>] [--report-out <file>]
+ *   合规预检（企业级违禁词预检与阻断）：compose / batch / redo / ab-select --apply / ab-apply / ab-undo --apply 均支持
+ *   --compliance-mode strict|warn|off（默认 warn，strict 命中 block 词返回 COMPLIANCE_BLOCKED 并不写任何成片/账本变更）与
+ *   --compliance-dict <自定义词表.json>；CSV 批量 strict 模式只隔离违规行（status=compliance_blocked），其余合规行正常出片。
  *   zaowu-cli comfy-run --out <dir> --url <comfyUrl> --shots 1,2,3 [--scene training] [--resume] [--no-resume]
  *   zaowu-cli ab-generate --out <dir> --url <comfyUrl> --shot N [--versions 2] [--force]
  *   zaowu-cli ab-select --out <dir> --shot N --version v2 [--apply --row id --reason text --if-sha <sha256> --ffmpeg-dir dir]
@@ -23,6 +27,7 @@ const os = require('os');
 const { spawnSync } = require('child_process');
 const core = require('../shared/headless-core.cjs');
 const scenesMod = require('../shared/onboarding-scenes.cjs');
+const complianceGuard = require('../shared/compliance-guard.cjs');
 const ROOT = path.resolve(__dirname, '..');
 const { sha256, fileSha256, readJson, writeJson, TEMPLATE_VERSION, parseCsv, validateAndNormalizeRow, diffShotFingerprints, ONBOARDING_SCENES, DYNAMIC_SCENE_IDS } = core;
 
@@ -89,7 +94,40 @@ function applyWorkerResult(rec, res, meta = {}) {
   });
   if (res.redo) rec.lastRedo = res.redo;
   if (res.shotAsset) rec.lastShotAsset = res.shotAsset;
+  if (res.compliance) rec.compliance = res.compliance;
   return rec;
+}
+
+/** 解析 --compliance-mode / --compliance-dict；非法模式或坏词表直接以 CLI 错误退出（exit 2）。 */
+function complianceOptsOf(args, overrideMode = null) {
+  const rawMode = overrideMode !== null && overrideMode !== undefined && overrideMode !== '' ? overrideMode : args['compliance-mode'];
+  const modeInput = rawMode === undefined || rawMode === true ? 'warn' : String(rawMode);
+  const mode = complianceGuard.normalizeMode(modeInput);
+  if (!mode) fail('BAD_COMPLIANCE_MODE', `--compliance-mode 只能是 strict / warn / off（实际：${modeInput}）`);
+  const dictRaw = args['compliance-dict'];
+  const dictPath = dictRaw && dictRaw !== true ? path.resolve(String(dictRaw)) : '';
+  let dict = null;
+  if (dictPath) {
+    try { dict = complianceGuard.loadComplianceDict(dictPath); } catch (e) { fail(e.code || 'COMPLIANCE_DICT_INVALID', e.message); }
+  }
+  return { mode, dict, dictPath };
+}
+
+/** 合规预检：strict 命中 block 级违禁词直接抛 COMPLIANCE_BLOCKED（发生在写任何文件 / 调 worker 之前）。 */
+function precheckRowCompliance({ sceneId, inputs, compliance }) {
+  let report;
+  try {
+    report = complianceGuard.checkCompliance({ sceneId, inputs, mode: compliance.mode, dict: compliance.dict });
+  } catch (e) { fail(e.code || 'COMPLIANCE_ERROR', e.message); }
+  if (!report.allowed) {
+    fail('COMPLIANCE_BLOCKED', `合规预检未通过（strict）：${report.summaryText}`, { compliance: report, suggestions: report.suggestions, blocked: true });
+  }
+  return report;
+}
+
+function complianceSignature(report) {
+  if (!report) return '';
+  return `${report.ruleVersion || ''}|${report.mode || ''}|${report.status || ''}|${Number(report.totalHits) || 0}|${(report.hits || []).map((h) => `${h.field}:${h.word}:${h.level}`).join(',')}`;
 }
 
 function rowFromNormalized(normalized, rawRow, rowIndex) {
@@ -127,12 +165,18 @@ function summarizeRows(rows) {
   const ok = rows.filter((r) => r.status === 'ok').length;
   const badRow = rows.filter((r) => r.status === 'bad_row').length;
   const error = rows.filter((r) => r.status === 'error').length;
+  const complianceBlocked = rows.filter((r) => r.status === 'compliance_blocked').length;
   return {
-    total: rows.length, ok, badRow, error,
+    total: rows.length, ok, badRow, error, complianceBlocked,
     reused: rows.filter((r) => r.reused).length,
     workerInvoked: rows.filter((r) => r.workerInvoked).length,
-    allOk: rows.length > 0 && ok === rows.length && badRow === 0 && error === 0,
+    allOk: rows.length > 0 && ok === rows.length && badRow === 0 && error === 0 && complianceBlocked === 0,
   };
+}
+
+function complianceSummaryOfRows(rows) {
+  const count = (status) => rows.filter((r) => r && r.compliance && r.compliance.status === status).length;
+  return { pass: count('pass'), warn: count('warn'), blocked: rows.filter((r) => r && r.status === 'compliance_blocked').length, skipped: count('skipped') };
 }
 
 function writeBatchLedger(outDir, { csvPath = '', rows, workerCalls = 0, prev = null, resume = false, force = false }) {
@@ -143,7 +187,7 @@ function writeBatchLedger(outDir, { csvPath = '', rows, workerCalls = 0, prev = 
     runCount: ((prev && prev.runCount) || 0) + 1,
     workerCallsTotal: ((prev && prev.workerCallsTotal) || 0) + workerCalls,
     lastRun: { at: now(), workerCalls, reused: summary.reused, resume: Boolean(resume), force: Boolean(force) },
-    summary, rows, reviewLedger: buildReviewLedger(rows),
+    summary, complianceSummary: complianceSummaryOfRows(rows), rows, reviewLedger: buildReviewLedger(rows),
   };
   const ledgerPath = path.join(outDir, 'batch-ledger.json');
   writeJson(ledgerPath, ledger);
@@ -217,18 +261,22 @@ async function cmdCompose(args) {
   if (args.id && !row.id) row.id = String(args.id);
   const v = validateAndNormalizeRow(row, 0);
   if (!v.ok) fail('BAD_ROW', v.errors.join('；'), { rowId: v.rowId, errors: v.errors });
+  // 合规预检在任何账本/输出文件写入之前：strict 命中 block 级违禁词直接阻断（不写污染成片、不改已有产物）
+  const compliance = complianceOptsOf(args);
+  const preReport = precheckRowCompliance({ sceneId: v.normalized.sceneId, inputs: v.normalized.inputs, compliance });
   const prev = readJson(path.join(outDir, 'row-result.json'), null);
   fs.mkdirSync(outDir, { recursive: true });
   const prevLedger = readJson(path.join(outDir, 'batch-ledger.json'), null);
-  const same = prev && prev.status === 'ok' && prev.sourceRowFingerprint === v.normalized.rowFingerprint && artifactsExist(prev);
+  const same = prev && prev.status === 'ok' && prev.sourceRowFingerprint === v.normalized.rowFingerprint && artifactsExist(prev)
+    && complianceSignature(prev.compliance) === complianceSignature(preReport);
   if (same && !args.force) {
-    const out = { ...prev, reused: true, workerInvoked: false, workerCallsDelta: 0, updatedAt: now() };
+    const out = { ...prev, compliance: prev.compliance || preReport, reused: true, workerInvoked: false, workerCallsDelta: 0, updatedAt: now() };
     writeJson(path.join(outDir, 'row-result.json'), out);
     const { ledger, ledgerPath } = writeBatchLedger(outDir, { csvPath: '', rows: [out], workerCalls: 0, prev: prevLedger, resume: false, force: false });
-    return { ok: true, command: 'compose', outDir, ledgerPath, workerCalls: 0, summary: ledger.summary, row: out };
+    return { ok: true, command: 'compose', outDir, ledgerPath, workerCalls: 0, summary: ledger.summary, compliance: out.compliance || preReport, row: out };
   }
   const rec = rowFromNormalized(v.normalized, row, 0);
-  const job = { action: 'compose', outRoot: path.join(outDir, 'sandbox-runs'), sceneId: rec.sceneId, inputs: rec.inputs, projectTitle: rec.projectTitle, ffmpegDir: ffmpegDirOf(args), rowId: rec.rowId, rowFingerprint: rec.sourceRowFingerprint };
+  const job = { action: 'compose', outRoot: path.join(outDir, 'sandbox-runs'), sceneId: rec.sceneId, inputs: rec.inputs, projectTitle: rec.projectTitle, ffmpegDir: ffmpegDirOf(args), rowId: rec.rowId, rowFingerprint: rec.sourceRowFingerprint, complianceMode: compliance.mode, complianceDictPath: compliance.dictPath };
   const res = runWorkerJob(outDir, job);
   if (!res.ok) {
     rec.status = 'error'; rec.error = res.error || res.code || 'worker failed'; rec.code = res.code || ''; rec.workerInvoked = true; rec.workerCallsDelta = 1; rec.updatedAt = now();
@@ -237,9 +285,10 @@ async function cmdCompose(args) {
     fail(res.code || 'WORKER_FAILED', rec.error, { command: 'compose', outDir, ledgerPath, summary: ledger.summary, row: rec });
   }
   applyWorkerResult(rec, res, { workerInvoked: true, reused: false, incremental: 'row', recomputedShots: [1, 2, 3, 4, 5, 6] });
+  if (!rec.compliance) rec.compliance = preReport;
   writeJson(path.join(outDir, 'row-result.json'), rec);
   const { ledger, ledgerPath } = writeBatchLedger(outDir, { csvPath: '', rows: [rec], workerCalls: 1, prev: prevLedger });
-  return { ok: true, command: 'compose', outDir, ledgerPath, workerCalls: 1, summary: ledger.summary, row: rec };
+  return { ok: true, command: 'compose', outDir, ledgerPath, workerCalls: 1, summary: ledger.summary, compliance: rec.compliance, row: rec };
 }
 
 async function cmdBatch(args) {
@@ -248,6 +297,7 @@ async function cmdBatch(args) {
   if (!args.out || !args.csv) fail('ARGS_REQUIRED', 'batch 需要 --csv <file> 与 --out <dir>');
   if (!fs.existsSync(csvPath)) fail('CSV_NOT_FOUND', 'CSV 不存在：' + csvPath);
   const csv = parseCsv(fs.readFileSync(csvPath, 'utf8'));
+  const baseCompliance = complianceOptsOf(args);
   const prevLedger = readJson(path.join(outDir, 'batch-ledger.json'), null);
   const stored = new Map(((prevLedger && prevLedger.rows) || []).map((r) => [r.rowId, r]));
   fs.mkdirSync(outDir, { recursive: true });
@@ -265,22 +315,46 @@ async function cmdBatch(args) {
       rows.push({ rowId: v.rowId, rowIndex: i, lineNo: raw.__line || null, sceneId: v.sceneId || '', status: 'bad_row', errors: v.errors, error: v.errors.join('；'), reused: false, workerInvoked: false, workerCallsDelta: 0, updatedAt: now() });
       continue;
     }
+    // 行级合规模式：CSV 可选 complianceMode 列覆盖全局；非法值按坏行隔离
+    const rowModeRaw = raw.complianceMode !== undefined && String(raw.complianceMode).trim() !== '' ? String(raw.complianceMode).trim() : baseCompliance.mode;
+    const rowMode = complianceGuard.normalizeMode(rowModeRaw);
+    if (!rowMode) {
+      rows.push({ rowId: v.rowId, rowIndex: i, lineNo: raw.__line || null, sceneId: v.normalized.sceneId, status: 'bad_row', errors: [`complianceMode 只能是 strict / warn / off（实际：${rowModeRaw}）`], error: `complianceMode 只能是 strict / warn / off（实际：${rowModeRaw}）`, reused: false, workerInvoked: false, workerCallsDelta: 0, updatedAt: now() });
+      continue;
+    }
+    const preReport = complianceGuard.checkCompliance({ sceneId: v.normalized.sceneId, inputs: v.normalized.inputs, mode: rowMode, dict: baseCompliance.dict });
+    // strict 命中 block 级违禁词：仅隔离本行（不调 worker、不出片），其余合规行继续批量出片
+    if (!preReport.allowed) {
+      const blockHits = preReport.hits.filter((h) => h.level === 'block');
+      rows.push({
+        rowId: v.rowId, rowIndex: i, lineNo: raw.__line || null, sceneId: v.normalized.sceneId, brand: v.normalized.brand, title: v.normalized.title,
+        status: 'compliance_blocked', code: 'COMPLIANCE_BLOCKED',
+        error: `合规预检未通过（strict）：${preReport.summaryText}`,
+        errors: blockHits.map((h) => `${h.fieldLabel}命中「${h.word}」→ 建议改为「${h.suggestion || '人工复核'}」`),
+        compliance: preReport, suggestions: preReport.suggestions,
+        reused: false, workerInvoked: false, workerCallsDelta: 0, updatedAt: now(),
+      });
+      continue;
+    }
     const prev = stored.get(v.rowId);
-    const same = prev && prev.status === 'ok' && prev.sourceRowFingerprint === v.normalized.rowFingerprint && artifactsExist(prev);
+    const same = prev && prev.status === 'ok' && prev.sourceRowFingerprint === v.normalized.rowFingerprint && artifactsExist(prev)
+      && complianceSignature(prev.compliance) === complianceSignature(preReport);
     if (!args.force && same) {
-      rows.push({ ...prev, rowIndex: i, lineNo: raw.__line || prev.lineNo || null, reused: true, workerInvoked: false, workerCallsDelta: 0, incremental: prev.incremental || 'row', recomputedShots: prev.recomputedShots || [] });
+      rows.push({ ...prev, compliance: prev.compliance || preReport, rowIndex: i, lineNo: raw.__line || prev.lineNo || null, reused: true, workerInvoked: false, workerCallsDelta: 0, incremental: prev.incremental || 'row', recomputedShots: prev.recomputedShots || [] });
       continue;
     }
     const rec = rowFromNormalized(v.normalized, raw, i);
     if (prev && prev.redoHistory) rec.redoHistory = prev.redoHistory;
     const changedShots = prev && Array.isArray(prev.shotFingerprints) ? diffShotFingerprints(prev.shotFingerprints, rec.shotFingerprints) : [1, 2, 3, 4, 5, 6];
-    const job = { action: 'compose', outRoot: path.join(outDir, 'sandbox-runs'), sceneId: rec.sceneId, inputs: rec.inputs, projectTitle: rec.projectTitle, ffmpegDir: ffmpegDirOf(args), rowId: rec.rowId, rowFingerprint: rec.sourceRowFingerprint };
+    const job = { action: 'compose', outRoot: path.join(outDir, 'sandbox-runs'), sceneId: rec.sceneId, inputs: rec.inputs, projectTitle: rec.projectTitle, ffmpegDir: ffmpegDirOf(args), rowId: rec.rowId, rowFingerprint: rec.sourceRowFingerprint, complianceMode: rowMode, complianceDictPath: baseCompliance.dictPath };
     workerCalls += 1;
     const res = runWorkerJob(outDir, job);
     if (!res.ok) {
       rec.status = 'error'; rec.error = res.error || res.code || 'worker failed'; rec.code = res.code || ''; rec.workerInvoked = true; rec.workerCallsDelta = 1; rec.changedShotsSinceLast = changedShots; rec.updatedAt = now();
+      if (res.compliance) rec.compliance = res.compliance;
     } else {
       applyWorkerResult(rec, res, { workerInvoked: true, reused: false, incremental: 'row', recomputedShots: [1, 2, 3, 4, 5, 6] });
+      if (!rec.compliance) rec.compliance = preReport;
       rec.changedShotsSinceLast = changedShots;
       writeJson(path.join(outDir, 'rows', rec.rowId, 'row-result.json'), rec);
     }
@@ -288,7 +362,7 @@ async function cmdBatch(args) {
   }
   const { ledger, ledgerPath } = writeBatchLedger(outDir, { csvPath, rows, workerCalls, prev: prevLedger, resume: Boolean(args.resume), force: Boolean(args.force) });
   const ok = ledger.summary.allOk;
-  return { ok, command: 'batch', outDir, csvPath, ledgerPath, workerCalls, summary: ledger.summary, reviewCount: ledger.reviewLedger.length, rows: rows.map((r) => ({ rowId: r.rowId, lineNo: r.lineNo, sceneId: r.sceneId, status: r.status, error: r.error || '', errors: r.errors || [], reused: r.reused === true, workerInvoked: r.workerInvoked === true, videoSha256: r.videoSha256 || '', zipSha256: r.zipSha256 || '', recomputedShots: r.recomputedShots || [], changedShotsSinceLast: r.changedShotsSinceLast || [] })), reviewLedger: ledger.reviewLedger, exitHint: ok ? 0 : 2 };
+  return { ok, command: 'batch', outDir, csvPath, ledgerPath, workerCalls, summary: ledger.summary, complianceSummary: ledger.complianceSummary, complianceMode: baseCompliance.mode, reviewCount: ledger.reviewLedger.length, rows: rows.map((r) => ({ rowId: r.rowId, lineNo: r.lineNo, sceneId: r.sceneId, status: r.status, code: r.code || '', error: r.error || '', errors: r.errors || [], complianceStatus: (r.compliance && r.compliance.status) || '', complianceHits: (r.compliance && r.compliance.totalHits) || 0, reused: r.reused === true, workerInvoked: r.workerInvoked === true, videoSha256: r.videoSha256 || '', zipSha256: r.zipSha256 || '', recomputedShots: r.recomputedShots || [], changedShotsSinceLast: r.changedShotsSinceLast || [] })), reviewLedger: ledger.reviewLedger, exitHint: ok ? 0 : 2 };
 }
 
 async function cmdStatus(args) {
@@ -331,7 +405,10 @@ async function cmdRedo(args) {
   for (let i = 1; i <= 6; i += 1) { raw[`line${i}`] = newLines[i - 1] || ''; if (inputs.speakers && inputs.speakers[i - 1]) raw[`speaker${i}`] = inputs.speakers[i - 1]; }
   const v = validateAndNormalizeRow(raw, row.rowIndex || 0);
   if (!v.ok) fail('BAD_ROW', v.errors.join('；'), { errors: v.errors });
-  const job = { action: 'redo', outRoot: path.join(outDir, 'sandbox-runs'), runId: row.runId, shotNo, line: v.normalized.lines[shotNo - 1], speakerId: args.speaker || v.normalized.speakers?.[shotNo - 1] || '', reason, ffmpegDir: ffmpegDirOf(args), rowId: row.rowId, previous: { videoSha256: row.videoSha256, frames: row.frames || [], wavs: row.wavs || [], reviewLog: row.reviewLog || [], lines: row.lines || [], shots: row.shots || [] } };
+  // 单镜重做前合规预检：strict 命中 block 级违禁词直接阻断，不写 row-result / 账本 / 配音 / 成片
+  const compliance = complianceOptsOf(args);
+  const preReport = precheckRowCompliance({ sceneId: v.normalized.sceneId, inputs: v.normalized.inputs, compliance });
+  const job = { action: 'redo', outRoot: path.join(outDir, 'sandbox-runs'), runId: row.runId, sceneId: row.sceneId, shotNo, line: v.normalized.lines[shotNo - 1], speakerId: args.speaker || v.normalized.speakers?.[shotNo - 1] || '', reason, ffmpegDir: ffmpegDirOf(args), rowId: row.rowId, complianceMode: compliance.mode, complianceDictPath: compliance.dictPath, previous: { videoSha256: row.videoSha256, frames: row.frames || [], wavs: row.wavs || [], reviewLog: row.reviewLog || [], lines: row.lines || [], shots: row.shots || [] } };
   const before = { videoSha256: row.videoSha256, wavFingerprints: row.wavFingerprints || [], framesFingerprints: row.framesFingerprints || [], rowFingerprint: row.effectiveRowFingerprint };
   const res = runWorkerJob(outDir, job);
   if (!res.ok) fail(res.code || 'REDO_FAILED', res.error || 'redo worker failed', { rowId: row.rowId, shotNo });
@@ -341,6 +418,7 @@ async function cmdRedo(args) {
   updated.roles = v.normalized.roles; updated.speakers = v.normalized.speakers; updated.projectTitle = v.normalized.projectTitle;
   // 源 CSV 行指纹保持不变：若后续 batch 以同一 CSV 行复跑，则按 sourceRowFingerprint 复用当前（含重做）结果
   applyWorkerResult(updated, res, { workerInvoked: true, reused: false, incremental: 'shot', recomputedShots: [shotNo] });
+  if (!updated.compliance) updated.compliance = preReport;
   const othersWavsUnchanged = before.wavFingerprints.filter((w) => w.shotNo !== shotNo).every((w) => (updated.wavFingerprints || []).some((n) => n.shotNo === w.shotNo && n.sha256 === w.sha256));
   const othersFramesUnchanged = before.framesFingerprints.filter((f) => f.shotNo !== shotNo).every((f) => (updated.framesFingerprints || []).some((n) => n.shotNo === f.shotNo && n.sha256 === f.sha256));
   const redoEntry = { at: now(), rowId: row.rowId, shotNo, line: updated.lines[shotNo - 1], speakerId: job.speakerId, reason, lockSha256: lockSha, beforeVideoSha256: before.videoSha256, afterVideoSha256: updated.videoSha256, recomputedShots: [shotNo], othersWavsUnchanged, othersFramesUnchanged, redo: res.redo || null };
@@ -349,7 +427,7 @@ async function cmdRedo(args) {
   if (!prevLedger || (!prevLedger.csvPath && prevLedger.rows && prevLedger.rows.length === 1)) writeJson(path.join(outDir, 'row-result.json'), updated);
   const rows = prevLedger ? prevLedger.rows.map((r) => (r.rowId === row.rowId ? updated : r)) : [updated];
   const { ledger, ledgerPath } = writeBatchLedger(outDir, { csvPath: prevLedger?.csvPath || '', rows, workerCalls: 1, prev: prevLedger });
-  return { ok: true, command: 'redo', outDir, ledgerPath, rowId: row.rowId, shotNo, reason, lockChecked: Boolean(lockSha), redo: res.redo || null, before, after: { videoSha256: updated.videoSha256, videoPath: updated.videoPath, zipSha256: updated.zipSha256, zipPath: updated.zipPath, framesFingerprints: updated.framesFingerprints, wavFingerprints: updated.wavFingerprints }, othersWavsUnchanged, othersFramesUnchanged, reviewLog: updated.reviewLog, reviewCount: ledger.reviewLedger.length, summary: ledger.summary };
+  return { ok: true, command: 'redo', outDir, ledgerPath, rowId: row.rowId, shotNo, reason, lockChecked: Boolean(lockSha), redo: res.redo || null, before, after: { videoSha256: updated.videoSha256, videoPath: updated.videoPath, zipSha256: updated.zipSha256, zipPath: updated.zipPath, framesFingerprints: updated.framesFingerprints, wavFingerprints: updated.wavFingerprints }, compliance: updated.compliance || preReport, othersWavsUnchanged, othersFramesUnchanged, reviewLog: updated.reviewLog, reviewCount: ledger.reviewLedger.length, summary: ledger.summary };
 }
 
 /**
@@ -357,7 +435,7 @@ async function cmdRedo(args) {
  * 强制 --row（明确作用域）、--reason（具体理由）、--if-sha（64 位乐观锁，不匹配 exit 3 不改任何文件）；
  * worker 只重渲染目标镜动态帧并重新合成 1080P 成片 + 导出验收包，其余 5 镜动态帧与 6 镜 WAV 复用不变。
  */
-function applySelectedAsset({ outDir, rowId, shotNo, reason, lockSha, ffmpegDir, action, version = '' }) {
+function applySelectedAsset({ outDir, rowId, shotNo, reason, lockSha, ffmpegDir, action, version = '', compliance = null }) {
   const reasonText = String(reason || '').trim();
   if (!reasonText) fail('REASON_REQUIRED', '素材回灌/回退必须提供具体理由（--reason）');
   if (!Number.isInteger(shotNo) || shotNo < 1 || shotNo > 6) fail('BAD_SHOT', '--shot 只能是 1–6');
@@ -370,6 +448,9 @@ function applySelectedAsset({ outDir, rowId, shotNo, reason, lockSha, ffmpegDir,
   if (lock !== row.videoSha256) {
     fail('LOCK_CONFLICT', 'SHA-256 乐观锁不匹配：当前成片 SHA 与 expectedSha256 不一致，未执行任何修改', { currentVideoSha256: row.videoSha256, expectedSha256: lock, rowId: row.rowId }, 3);
   }
+  // 回灌/回退主片前合规预检：strict 命中 block 级违禁词直接阻断（不改 A/B 指针、不改主片与账本）
+  const comp = compliance || { mode: 'warn', dict: null, dictPath: '' };
+  const preReport = precheckRowCompliance({ sceneId: row.sceneId, inputs: row.inputs || { lines: row.lines || [] }, compliance: comp });
   const comfy = require('../shared/comfyui-adapter.cjs');
   const resolved = comfy.resolveAbAsset({ outDir, shotNo, version });
   if (!resolved.ok) fail(resolved.code, resolved.error, { rowId: row.rowId, shotNo, version: version || '' });
@@ -385,13 +466,15 @@ function applySelectedAsset({ outDir, rowId, shotNo, reason, lockSha, ffmpegDir,
     action: 'applyShotAsset', outRoot: path.join(outDir, 'sandbox-runs'), runId: row.runId, shotNo,
     assetPath: resolved.assetPath, assetSha256: resolved.sha256, version: resolved.version,
     label: `ComfyUI · ${resolved.version}`, reason: reasonText, composeAction: action,
-    ffmpegDir: ffmpegDir || '', rowId: row.rowId,
-    previous: { videoSha256: row.videoSha256, zipSha256: row.zipSha256 || '', frames: row.frames || [], wavs: row.wavs || [], reviewLog: row.reviewLog || [], lines: row.lines || [], shots: row.shots || [], assetHistory: row.assetHistory || [] },
+    ffmpegDir: ffmpegDir || '', rowId: row.rowId, sceneId: row.sceneId,
+    complianceMode: comp.mode, complianceDictPath: comp.dictPath || '',
+    previous: { videoSha256: row.videoSha256, zipSha256: row.zipSha256 || '', sceneId: row.sceneId, inputs: row.inputs || null, frames: row.frames || [], wavs: row.wavs || [], reviewLog: row.reviewLog || [], lines: row.lines || [], shots: row.shots || [], assetHistory: row.assetHistory || [] },
   };
   const res = runWorkerJob(outDir, job);
   if (!res.ok) fail(res.code || 'ASSET_RECOMPOSE_FAILED', res.error || 'applyShotAsset worker failed', { rowId: row.rowId, shotNo, version: resolved.version });
   const updated = { ...row };
   applyWorkerResult(updated, res, { workerInvoked: true, reused: false, incremental: 'shot-asset', recomputedShots: [shotNo] });
+  if (!updated.compliance) updated.compliance = preReport;
   const after = {
     videoSha256: updated.videoSha256, videoPath: updated.videoPath, videoBytes: updated.videoBytes || 0, zipSha256: updated.zipSha256, zipPath: updated.zipPath,
     framesFingerprints: updated.framesFingerprints || [], wavFingerprints: updated.wavFingerprints || [], reviewCount: (updated.reviewLog || []).length,
@@ -416,8 +499,46 @@ function applySelectedAsset({ outDir, rowId, shotNo, reason, lockSha, ffmpegDir,
     ok: true, outDir, ledgerPath, rowId: row.rowId, shotNo, version: resolved.version, action, reason: reasonText,
     lockChecked: true, before, after, targetFrameChanged, othersWavsUnchanged, othersFramesUnchanged,
     shotAsset: res.shotAsset || null, assetHistory: updated.assetHistory, reviewLog: updated.reviewLog,
+    compliance: updated.compliance || preReport,
     reviewCount: ledger.reviewLedger.length, summary: ledger.summary,
   };
+}
+
+/**
+ * 只读合规预检：对账本中的某行（--out <dir> [--row <rowId>]）或直接给定的行对象（--row-json <json> / --row @file.json）
+ * 运行合规违禁词预检，返回结构化合规报告（不写任何文件；--report-out <file> 可显式另存报告）。
+ */
+async function cmdComplianceCheck(args) {
+  const compliance = complianceOptsOf(args);
+  let sceneId = ''; let inputs = null; let rowRef = '';
+  const rawRow = args['row-json'] !== undefined ? args['row-json'] : args.row;
+  const rawStr = rawRow !== undefined && rawRow !== null && rawRow !== true ? String(rawRow) : '';
+  const looksLikeRowJson = args['row-json'] !== undefined || rawStr.trim().startsWith('@') || rawStr.trim().startsWith('{');
+  if (looksLikeRowJson) {
+    let row = null;
+    if (rawStr.trim().startsWith('@')) row = readJson(path.resolve(rawStr.trim().slice(1)), null);
+    else { try { row = JSON.parse(rawStr); } catch (e) { fail('BAD_ROW_JSON', `行 JSON 不合法：${e.message}`); } }
+    if (!row || typeof row !== 'object') fail('BAD_ROW_JSON', '无法解析行对象（请用 --row-json <json> 或 --row @file.json）');
+    const v = validateAndNormalizeRow(row, 0);
+    if (!v.ok) fail('BAD_ROW', v.errors.join('；'), { errors: v.errors });
+    sceneId = v.normalized.sceneId; inputs = v.normalized.inputs; rowRef = v.normalized.rowId;
+  } else {
+    if (!args.out || args.out === true) fail('ARGS_REQUIRED', 'compliance-check 需要 --out <dir> [--row <rowId>]（账本行）或 --row-json <json> / --row @file.json');
+    const outDir = path.resolve(String(args.out));
+    const rowId = rawStr.trim();
+    const { row } = findLedgerRow(outDir, rowId);
+    if (!row) fail('ROW_NOT_FOUND', '账本中无该行：' + (rowId || '(默认)'));
+    sceneId = row.sceneId; inputs = row.inputs || { lines: row.lines || [] }; rowRef = row.rowId || '';
+  }
+  let report;
+  try { report = complianceGuard.checkCompliance({ sceneId, inputs, mode: compliance.mode, dict: compliance.dict }); } catch (e) { fail(e.code || 'COMPLIANCE_ERROR', e.message); }
+  const result = { ok: true, command: 'compliance-check', sceneId, rowId: rowRef, mode: compliance.mode, blocked: !report.allowed, compliance: report, suggestions: report.suggestions, report };
+  if (args['report-out'] && args['report-out'] !== true) {
+    const file = path.resolve(String(args['report-out']));
+    writeJson(file, report);
+    result.reportPath = file;
+  }
+  return result;
 }
 
 async function cmdExport(args) {
@@ -438,7 +559,7 @@ async function cmdExport(args) {
   }
   const verify = await verifyZip(rec.zipPath);
   const reviewLog = rec.reviewLog || [];
-  return { ok: verify.ok, command: 'export', outDir, rowId: rec.rowId, runId: rec.runId, zipPath: rec.zipPath, zipName: path.basename(rec.zipPath || ''), zipSha256: rec.zipSha256, zipBytes: rec.zipBytes, videoSha256: rec.videoSha256, verify, reviewLog, reviewSummary: { total: reviewLog.length, rejects: reviewLog.filter((r) => r.decision === 'reject').length, approves: reviewLog.filter((r) => r.decision === 'approve').length, lastDecision: reviewLog.length ? reviewLog[reviewLog.length - 1].decision : '' } };
+  return { ok: verify.ok, command: 'export', outDir, rowId: rec.rowId, runId: rec.runId, zipPath: rec.zipPath, zipName: path.basename(rec.zipPath || ''), zipSha256: rec.zipSha256, zipBytes: rec.zipBytes, videoSha256: rec.videoSha256, verify, reviewLog, compliance: rec.compliance || null, complianceSummary: complianceGuard.summarizeComplianceReport(rec.compliance || null), reviewSummary: { total: reviewLog.length, rejects: reviewLog.filter((r) => r.decision === 'reject').length, approves: reviewLog.filter((r) => r.decision === 'approve').length, lastDecision: reviewLog.length ? reviewLog[reviewLog.length - 1].decision : '' } };
 }
 
 function rowForComfy(args) {
@@ -452,7 +573,7 @@ async function main() {
   let result; let exitCode = 0;
   try {
     if (!cmd || cmd === 'help' || cmd === '--help') {
-      result = { ok: true, command: 'help', usage: 'zaowu-cli <scenes|sops|version|compose|batch|status|redo|export|comfy-run|ab-generate|ab-select|ab-apply|ab-undo> [options] [--json]' };
+      result = { ok: true, command: 'help', usage: 'zaowu-cli <scenes|sops|version|compose|batch|status|redo|export|compliance-check|comfy-run|ab-generate|ab-select|ab-apply|ab-undo> [options] [--json]', complianceOptions: 'compose/batch/redo/ab-apply/ab-select --apply/ab-undo --apply 支持 --compliance-mode strict|warn|off（默认 warn）与 --compliance-dict <自定义词表.json>；compliance-check 只读预检（--out <dir> [--row <id>] 或 --row-json <json> / --row @file.json，--report-out <file> 可另存报告）' };
     } else if (cmd === 'version') result = { ok: true, command: 'version', version: require('../package.json').version, templateVersion: TEMPLATE_VERSION };
     else if (cmd === 'scenes') result = await cmdScenes();
     else if (cmd === 'sops') result = await cmdSops();
@@ -461,6 +582,7 @@ async function main() {
     else if (cmd === 'status') result = await cmdStatus(args);
     else if (cmd === 'redo') result = await cmdRedo(args);
     else if (cmd === 'export') { result = await cmdExport(args); exitCode = result.ok ? 0 : 2; }
+    else if (cmd === 'compliance-check') result = await cmdComplianceCheck(args);
     else if (cmd === 'comfy-run') {
       const comfy = require('../shared/comfyui-adapter.cjs');
       const outDir = path.resolve(String(args.out || ''));
@@ -493,12 +615,14 @@ async function main() {
         if (lock !== row.videoSha256) {
           fail('LOCK_CONFLICT', 'SHA-256 乐观锁不匹配：当前成片 SHA 与 expectedSha256 不一致，未执行任何修改', { currentVideoSha256: row.videoSha256, expectedSha256: lock, rowId: row.rowId }, 3);
         }
+        const compliance = complianceOptsOf(args);
+        precheckRowCompliance({ sceneId: row.sceneId, inputs: row.inputs || { lines: row.lines || [] }, compliance });
         const pre = comfy.resolveAbAsset({ outDir, shotNo, version });
         if (!pre.ok) fail(pre.code, pre.error, { shotNo, version });
         const sel = comfy.abSelect({ outDir, shotNo, version });
         if (!sel.ok) { result = { ...sel, command: 'ab-select' }; exitCode = 2; }
         else {
-          const applied = applySelectedAsset({ outDir, rowId: String(args.row), shotNo, reason, lockSha: lock, ffmpegDir: ffmpegDirOf(args), action: 'ab-apply', version });
+          const applied = applySelectedAsset({ outDir, rowId: String(args.row), shotNo, reason, lockSha: lock, ffmpegDir: ffmpegDirOf(args), action: 'ab-apply', version, compliance });
           result = { ...sel, ...applied, command: 'ab-select', selected: sel.selected, select: sel, applied };
         }
       } else {
@@ -508,7 +632,8 @@ async function main() {
     } else if (cmd === 'ab-apply') {
       const outDir = path.resolve(String(args.out || ''));
       if (!args.out || !args.row || !args.shot) fail('ARGS_REQUIRED', 'ab-apply 需要 --out <dir> --row <id> --shot <N> --reason <text> --if-sha <sha256>');
-      const applied = applySelectedAsset({ outDir, rowId: String(args.row), shotNo: Number(args.shot), reason: args.reason, lockSha: args['if-sha'], ffmpegDir: ffmpegDirOf(args), action: 'ab-apply', version: args.version ? String(args.version) : '' });
+      const compliance = complianceOptsOf(args);
+      const applied = applySelectedAsset({ outDir, rowId: String(args.row), shotNo: Number(args.shot), reason: args.reason, lockSha: args['if-sha'], ffmpegDir: ffmpegDirOf(args), action: 'ab-apply', version: args.version ? String(args.version) : '', compliance });
       result = { ...applied, command: 'ab-apply' };
     } else if (cmd === 'ab-undo') {
       const comfy = require('../shared/comfyui-adapter.cjs');
@@ -532,12 +657,14 @@ async function main() {
         if (!shotRec) fail('NOT_FOUND', `未找到第 ${shotNo} 镜 A/B 记录`);
         if (!Array.isArray(shotRec.undoStack) || !shotRec.undoStack.length) fail('NOTHING_TO_UNDO', '没有可撤销的选择');
         const restoredVersion = shotRec.undoStack[shotRec.undoStack.length - 1];
+        const compliance = complianceOptsOf(args);
+        precheckRowCompliance({ sceneId: row.sceneId, inputs: row.inputs || { lines: row.lines || [] }, compliance });
         const pre = comfy.resolveAbAsset({ outDir, shotNo, version: restoredVersion });
         if (!pre.ok) fail(pre.code, pre.error, { shotNo, version: restoredVersion });
         const undone = comfy.abUndo({ outDir, shotNo });
         if (!undone.ok) { result = { ...undone, command: 'ab-undo' }; exitCode = 2; }
         else {
-          const applied = applySelectedAsset({ outDir, rowId: String(args.row), shotNo, reason, lockSha: lock, ffmpegDir: ffmpegDirOf(args), action: 'ab-undo', version: restoredVersion });
+          const applied = applySelectedAsset({ outDir, rowId: String(args.row), shotNo, reason, lockSha: lock, ffmpegDir: ffmpegDirOf(args), action: 'ab-undo', version: restoredVersion, compliance });
           result = { ...undone, ...applied, command: 'ab-undo', selected: undone.selected, undo: undone, applied };
         }
       } else {

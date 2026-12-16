@@ -29,9 +29,11 @@ function fitFont(text, comfortableLen, base, min) {
   return Math.max(min, Math.round(base * comfortableLen / len));
 }
 
-// 单镜抽卡/ComfyUI 素材画框（回灌主片时注入）：位于右侧视觉区 y=176..736（底边 ≤ 790 字幕安全线），不压左侧文案与页脚。
+// 单镜抽卡/ComfyUI 素材画框（回灌主片时注入）：位于右侧视觉区 y=216..744（底边 ≤ 790 字幕安全线），
+// 顶边下移并收窄外阴影（阴影只向下沉、不向上扩散），让出电商第 2 镜右上斜徽章（.e-callout y≈140..197.7），
+// 像素级校验确认徽章区域零遮挡，且不压左侧文案与页脚。
 const SHOT_ASSET_CSS = `
-.shot-asset{position:absolute;right:96px;top:176px;width:760px;height:560px;z-index:30;border-radius:26px;overflow:hidden;border:2px solid rgba(240,196,120,.88);box-shadow:0 28px 70px rgba(0,0,0,.48);background:#081428;}
+.shot-asset{position:absolute;right:96px;top:216px;width:760px;height:528px;z-index:30;border-radius:26px;overflow:hidden;border:2px solid rgba(240,196,120,.88);box-shadow:0 18px 24px -16px rgba(0,0,0,.55);background:#081428;}
 .shot-asset img{display:block;width:100%;height:100%;object-fit:cover;}
 .shot-asset .sa-badge{position:absolute;left:18px;top:18px;padding:9px 18px;border-radius:999px;background:rgba(6,16,32,.82);color:#F8F0E2;font:700 18px/1 "Microsoft YaHei","Segoe UI",sans-serif;letter-spacing:2px;border:1px solid rgba(240,196,120,.62);white-space:nowrap;}
 `;
@@ -656,7 +658,7 @@ function buildPreviewFrameHtml(sceneId, shotIndex = 0) {
 
 /**
  * @param {object} [opts] 可选：`{ shotAsset: { dataUrl, version, label } }` 把单镜抽卡/ComfyUI 素材画框注入当前镜
- *   （仅动态场景的 wrap 模板会在 `.well` 前注入；素材底边 y=736 ≤ 790 字幕净空线，前景测量元素不变）。
+ *   （仅动态场景的 wrap 模板会在 `.well` 前注入；素材画框 y=216..744，底边 ≤ 790 字幕净空线，且避开电商右上斜徽章；前景测量元素不变）。
  */
 function buildSceneFrameHtml(sceneId, inputs = {}, shotIndex = 0, opts = {}) {
   const scene = getOnboardingScene(sceneId);

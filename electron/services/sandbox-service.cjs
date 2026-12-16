@@ -37,6 +37,7 @@ const {
   isDynamicScene,
 } = require('../../shared/onboarding-scenes.cjs');
 const { verifyChecksums } = require('./delivery-package.cjs');
+const complianceGuard = require('../../shared/compliance-guard.cjs');
 
 function sha256Text(text) {
   return crypto.createHash('sha256').update(String(text)).digest('hex');
@@ -107,6 +108,40 @@ function createSandboxService(deps = {}) {
 
   function fail(error, code = 'SANDBOX_ERROR') {
     return { ok: false, error, code };
+  }
+
+  /** 解析合规词表：complianceDictPath（JSON 文件）优先，其次 complianceDict（对象/JSON 字符串）；失败返回 { ok:false }。 */
+  function resolveComplianceDict({ complianceDict = null, complianceDictPath = '' } = {}) {
+    try {
+      const dict = complianceDictPath
+        ? complianceGuard.loadComplianceDict(complianceDictPath)
+        : complianceGuard.normalizeCustomDict(complianceDict);
+      return { ok: true, dict };
+    } catch (e) {
+      return fail(String(e.message || e), e.code || 'COMPLIANCE_DICT_INVALID');
+    }
+  }
+
+  /** 生成当前 state 对应的合规预检（只读）；strict 阻断时返回带 compliance 的失败对象，不写任何文件。 */
+  function precheckCompliance({ sceneId, inputs, complianceMode = 'warn', complianceDict = null, complianceDictPath = '' } = {}) {
+    const dictRes = resolveComplianceDict({ complianceDict, complianceDictPath });
+    if (!dictRes.ok) return { ok: false, result: dictRes };
+    let report;
+    try {
+      report = complianceGuard.checkCompliance({ sceneId, inputs, mode: complianceMode, dict: dictRes.dict });
+    } catch (e) {
+      return { ok: false, result: fail(String(e.message || e), e.code || 'COMPLIANCE_ERROR') };
+    }
+    if (!report.allowed) {
+      return { ok: false, result: { ...fail(`合规预检未通过（strict）：${report.summaryText}`, 'COMPLIANCE_BLOCKED'), compliance: report, suggestions: report.suggestions } };
+    }
+    return { ok: true, report };
+  }
+
+  function stateComplianceInputs(state) {
+    if (state && state.customInputs && typeof state.customInputs === 'object') return state.customInputs;
+    const lines = (state && Array.isArray(state.shots) ? state.shots : []).map((s) => (s && (s.subtitle || s.narration)) || '');
+    return { lines };
   }
 
   function getNode(state, id) {
@@ -710,13 +745,17 @@ function createSandboxService(deps = {}) {
    * 新建或复用沙盒 run → 把自定义品牌名/标题/口播写入 shots → 本机真实配音 → 自动预检留痕
    * → FFmpeg 快车道真实合成 1080P H.264/AAC（逐镜烧录字幕）。
    */
-  async function quickCompose({ sceneId = 'ecommerce', inputs = {}, runId = '', projectTitle = '' } = {}) {
+  async function quickCompose({ sceneId = 'ecommerce', inputs = {}, runId = '', projectTitle = '', complianceMode = 'warn', complianceDict = null, complianceDictPath = '' } = {}) {
     const ffmpegInfo = getFfmpegInfo();
     if (!ffmpegInfo?.ok || !ffmpegInfo.ffmpegPath) {
       return fail('本机还没有可用的 FFmpeg：点顶部提示可应用内一键安装，只需一次。', 'FFMPEG_MISSING');
     }
     if (!framesExist()) return fail('内置分镜视觉帧缺失，无法合成。', 'FRAMES_MISSING');
     const scene = getOnboardingScene(sceneId);
+    // 合成前合规预检：strict 命中 block 级违禁词直接阻断，发生在任何 state / 帧 / 配音写入之前（不写污染成片）
+    const pre = precheckCompliance({ sceneId: scene.id, inputs, complianceMode, complianceDict, complianceDictPath });
+    if (!pre.ok) return pre.result;
+    const complianceReport = pre.report;
     const t0 = Date.now();
     try {
       let state = runId ? loadState(runId) : null;
@@ -728,6 +767,7 @@ function createSandboxService(deps = {}) {
       const cleanInputs = normalizeSceneInputs(scene.id, inputs);
       state.sceneId = scene.id;
       state.customInputs = cleanInputs;
+      state.compliance = complianceReport;
       state.projectTitle = String(projectTitle || '').trim()
         || `${cleanInputs.brand} · ${scene.title}（离线演示样片）`;
       state.scriptRevision = Math.max(1, Number(state.scriptRevision) || 1);
@@ -785,7 +825,12 @@ function createSandboxService(deps = {}) {
         : `专属示意版式帧 6 镜（预览 · 不随改词重绘；非 AI 实时生成）`;
       set('n1_brief', { status: 'completed', revision: 1, note: `已写入自定义词：${sceneLabel}` });
       set('n2_script', { status: 'completed', revision: 1, note: `${scene.title} · 6 镜脚本（自定义词真实进入本机配音与字幕）` });
-      set('n3_review_script', { status: 'completed', revision: 1, note: '离线预检：禁用词与卖点口径检查通过' });
+      const complianceNote = complianceReport.status === 'pass'
+        ? '离线预检：禁用词与卖点口径检查通过（合规预检 0 命中）'
+        : (complianceReport.status === 'skipped'
+          ? '离线预检：合规检查已跳过（模式 off）'
+          : `离线预检：合规提示 ${complianceReport.totalHits} 条（阻断级 ${complianceReport.blockCount} / 提示级 ${complianceReport.warnCount}），详见 compliance-report.json，需法务/甲方复核`);
+      set('n3_review_script', { status: 'completed', revision: 1, note: complianceNote });
       set('n4_visual', { status: 'completed', revision: 1, note: visualNote });
       set('n5_voice', { status: 'completed', revision: 1, note: `本机配音 ${state.voice.tracks.length} 段已就绪（${state.voice.engineUsed}，0 外部调用）` });
       set('n6_compose', { status: 'pending', revision: 0, note: '等待 FFmpeg 快车道合成 1080P 成片' });
@@ -831,6 +876,9 @@ function createSandboxService(deps = {}) {
           specName: cleanInputs.spec || '',
           frameMode: dynamic ? 'dynamic' : 'preview',
           llmApiCallsAtSign: state.counters.llmApiCalls,
+          complianceStatus: complianceReport.status,
+          complianceHits: complianceReport.totalHits,
+          complianceRuleVersion: complianceReport.ruleVersion,
         },
       });
       const logged = pushReviewRecord(state, precheck);
@@ -846,7 +894,7 @@ function createSandboxService(deps = {}) {
 
       const composed = await composeCurrent(state, ffmpegInfo);
       if (!composed.ok) return composed;
-      return { ok: true, state: clone(state), compose: clone(state.compose), elapsedMs: Date.now() - t0 };
+      return { ok: true, state: clone(state), compose: clone(state.compose), compliance: complianceReport, elapsedMs: Date.now() - t0 };
     } catch (err) {
       return fail(`一屏合成失败：${err.message || err}`, 'QUICK_COMPOSE_FAILED');
     }
@@ -856,7 +904,7 @@ function createSandboxService(deps = {}) {
    * 单镜局部打回重做：只重新合成指定镜头的本机 WAV，其余 5 镜复用已有文件并重新合成 1080P 成片。
    * 审校账本记录一条局部驳回 + 一条自动复检通过。
    */
-  async function redoShot({ runId, shotNo, line = '', speakerId = '', reason = '' } = {}) {
+  async function redoShot({ runId, shotNo, line = '', speakerId = '', reason = '', complianceMode = 'warn', complianceDict = null, complianceDictPath = '' } = {}) {
     const state = loadState(runId);
     if (!state) return fail('未找到该离线沙盒记录，请先合成一条成片。', 'NOT_FOUND');
     if (!state.compose?.mp4Path || !fsImpl.existsSync(state.compose.mp4Path)) {
@@ -894,6 +942,13 @@ function createSandboxService(deps = {}) {
       const allShots = resolveOnboardingShots(sceneId, { ...custom, lines: custom.lines });
       const newShot = allShots[idx];
       const newLine = newShot.subtitle || newShot.narration || cleanTextSafe(line);
+      // 单镜重做前合规预检：strict 命中 block 级违禁词直接阻断（不写配音、不渲染帧、不改 state 与账本）
+      const compliancePre = precheckCompliance({
+        sceneId, inputs: { ...custom, lines: allShots.map((s) => s.subtitle) },
+        complianceMode, complianceDict, complianceDictPath,
+      });
+      if (!compliancePre.ok) return compliancePre.result;
+      const complianceReport = compliancePre.report;
       const outDir = pathImpl.join(state.runDir, 'voice', `shot-${String(idx + 1).padStart(2, '0')}`);
       const res = await ttsEngine.synthesizeShotAudio({
         shot: newShot,
@@ -1066,6 +1121,7 @@ function createSandboxService(deps = {}) {
         note: approveRecord.note,
       };
       setNodeRedoNote(state, idx, newLine);
+      state.compliance = complianceReport;
       state.stage = 'approved';
       saveState(state);
 
@@ -1079,6 +1135,7 @@ function createSandboxService(deps = {}) {
       return {
         ok: true,
         state: clone(state),
+        compliance: complianceReport,
         redo: {
           shotNo: idx + 1,
           line: newLine,
@@ -1125,7 +1182,7 @@ function createSandboxService(deps = {}) {
    * - 渲染器自动做前景非空校验（最多 3 次重试）与字幕净空校验，失败不写 state；
    * - 审校账本写入一条带驳回理由的 reject + 一条自动复检 approve，历史记录到 shotAssetHistory。
    */
-  async function applyShotAsset({ runId, shotNo, assetPath = '', assetSha256 = '', version = '', label = '', reason = '', action = 'ab-apply' } = {}) {
+  async function applyShotAsset({ runId, shotNo, assetPath = '', assetSha256 = '', version = '', label = '', reason = '', action = 'ab-apply', complianceMode = 'warn', complianceDict = null, complianceDictPath = '' } = {}) {
     const state = loadState(runId);
     if (!state) return fail('未找到该离线沙盒记录，请先合成一条成片。', 'NOT_FOUND');
     if (!state.compose?.mp4Path || !fsImpl.existsSync(state.compose.mp4Path)) {
@@ -1148,6 +1205,13 @@ function createSandboxService(deps = {}) {
     const actionText = cleanAction === 'ab-undo' ? '回退' : '回灌';
     const cleanVersion = String(version || '').trim().slice(0, 32);
     if (!/^[A-Za-z0-9._-]{1,32}$/.test(cleanVersion)) return fail('素材版本标识非法（仅允许字母数字 . _ -）。', 'BAD_VERSION');
+    // 回灌/回退前按当前文案再跑一次合规预检：strict 命中 block 级违禁词直接拒绝，不改 state / 帧 / 成片
+    const compliancePre = precheckCompliance({
+      sceneId: scene.id, inputs: stateComplianceInputs(state),
+      complianceMode, complianceDict, complianceDictPath,
+    });
+    if (!compliancePre.ok) return compliancePre.result;
+    const complianceReport = compliancePre.report;
     const resolvedAsset = assetPath ? pathImpl.resolve(String(assetPath)) : '';
     if (!resolvedAsset || !fsImpl.existsSync(resolvedAsset) || !fsImpl.statSync(resolvedAsset).isFile()) {
       return fail(`素材文件不存在：${assetPath || '(空)'}`, 'ASSET_NOT_FOUND');
@@ -1236,6 +1300,9 @@ function createSandboxService(deps = {}) {
         previousFrameSha256: prevFrame.sha256 || '',
         baseFramePath: basePath,
         baseFrameSha256: baseSha,
+        // 保存回灌前的完整帧记录，供桌面端「撤销恢复上一版」精确回退
+        previousFrameRecord: clone(prevFrame),
+        undone: false,
         reusedShots: 5,
         reusedShotNos,
         ttsCallsDelta: 0,
@@ -1326,6 +1393,7 @@ function createSandboxService(deps = {}) {
       const n7 = getNode(state, 'n7_review_final');
       if (n7) { n7.status = 'completed'; n7.revision = (n7.revision || 1) + 1; n7.note = `第 ${idx + 1} 镜素材${actionText}自动复检通过`; }
       state.stage = 'approved';
+      state.compliance = complianceReport;
       state.shotAssetHistory = [...(state.shotAssetHistory || []), historyEntry];
       saveState(state);
 
@@ -1342,6 +1410,7 @@ function createSandboxService(deps = {}) {
       return {
         ok: true,
         state: clone(state),
+        compliance: complianceReport,
         apply: {
           action: cleanAction,
           shotNo: idx + 1,
@@ -1362,6 +1431,249 @@ function createSandboxService(deps = {}) {
       };
     } catch (err) {
       return fail(`单镜素材${actionText}失败：${err.message || err}`, 'ASSET_RECOMPOSE_FAILED');
+    }
+  }
+
+  /**
+   * 桌面端「撤销单镜素材回灌，恢复上一版」：
+   * 按 shotAssetHistory 中该镜最近一条未撤销的回灌记录，精确恢复其 previousFrameRecord（可能是原始版式帧或上一个素材帧），
+   * 其余 5 镜动态帧与 6 镜 WAV 复用（0 次 TTS），写审校 reject + approve 并重新合成 1080P 成片。
+   */
+  async function undoShotAsset({ runId, shotNo, reason = '', complianceMode = 'warn', complianceDict = null, complianceDictPath = '' } = {}) {
+    const state = loadState(runId);
+    if (!state) return fail('未找到该离线沙盒记录，请先合成一条成片。', 'NOT_FOUND');
+    if (!state.compose?.mp4Path || !fsImpl.existsSync(state.compose.mp4Path)) {
+      return fail('请先合成一条 1080P 成片，再撤销单镜素材回灌。', 'NOT_COMPOSED');
+    }
+    const ffmpegInfo = getFfmpegInfo();
+    if (!ffmpegInfo?.ok || !ffmpegInfo.ffmpegPath) return fail('本机还没有可用的 FFmpeg，无法重新合成。', 'FFMPEG_MISSING');
+    const idx = Number(shotNo) - 1;
+    const shots = Array.isArray(state.shots) ? state.shots : [];
+    if (!Number.isInteger(idx) || idx < 0 || idx >= shots.length) return fail('镜头编号无效（仅支持 1–6 镜）。', 'BAD_SHOT');
+    const scene = getOnboardingScene(state.sceneId || 'ecommerce');
+    if (!isDynamicScene(scene.id) || !Array.isArray(state.frames?.dynamicFrames) || state.frames.dynamicFrames.length !== 6) {
+      return fail('当前场景没有动态版式帧（仅电商/知识/短剧动态场景支持单镜素材回退）。', 'NOT_DYNAMIC_SCENE');
+    }
+    const cleanReason = String(reason || '').trim().slice(0, 240);
+    if (!cleanReason) return fail('撤销单镜素材回灌必须提供具体理由（写入审校账本）。', 'REASON_REQUIRED');
+    const compliancePre = precheckCompliance({
+      sceneId: scene.id, inputs: stateComplianceInputs(state),
+      complianceMode, complianceDict, complianceDictPath,
+    });
+    if (!compliancePre.ok) return compliancePre.result;
+    const complianceReport = compliancePre.report;
+    const history = Array.isArray(state.shotAssetHistory) ? state.shotAssetHistory : [];
+    const last = [...history].reverse().find((h) => h && h.shotNo === idx + 1 && h.undone !== true && h.previousFrameRecord && h.previousFrameRecord.path);
+    if (!last) return fail('没有可撤销的单镜素材回灌记录。', 'NOTHING_TO_UNDO');
+    const t0 = Date.now();
+    try {
+      const prevFrames = state.frames.dynamicFrames;
+      const prevFrame = prevFrames.find((f) => f && f.shotNo === idx + 1);
+      if (!prevFrame) return fail(`未找到第 ${idx + 1} 镜动态帧记录。`, 'FRAME_NOT_FOUND');
+      const restored = clone(last.previousFrameRecord);
+      if (!fsImpl.existsSync(restored.path)) return fail(`上一版帧文件不存在，无法恢复：${restored.path}`, 'FRAME_NOT_FOUND');
+      const actualSha = crypto.createHash('sha256').update(fsImpl.readFileSync(restored.path)).digest('hex');
+      if (restored.sha256 && actualSha !== restored.sha256) {
+        return fail(`上一版帧文件哈希与记录不一致，拒绝恢复：${pathImpl.basename(restored.path)}`, 'ASSET_RESTORE_MISMATCH');
+      }
+      const nextFrames = prevFrames.map((f) => (f.shotNo === idx + 1 ? restored : f));
+      const reusedShotNos = shots.map((_, i) => i + 1).filter((n) => n !== idx + 1);
+      const redoCount = history.filter((h) => h.shotNo === idx + 1).length;
+      const restoredVersion = restored.assetVersion || '';
+      const versionText = restoredVersion ? `恢复到素材版本 ${restoredVersion}` : '恢复为原始版式帧';
+      const undoneVersion = last.version || '';
+      const outputBase = {
+        shotNo: idx + 1, sceneId: scene.id, assetVersion: restoredVersion, assetSha256: restored.assetSha256 || '',
+        framePath: restored.path, frameSha256: restored.sha256 || '', reusedShotNos, ttsCallsDelta: 0,
+        composeAction: 'undo-asset', undoneVersion,
+      };
+      const rejectRecord = createReviewRecord({
+        sopId: 'product-launch-ad-loop',
+        sopVersion: SANDBOX_SOP_VERSION,
+        runId: state.runId,
+        nodeId: 'n4_visual',
+        nodeTitle: '单镜素材回退',
+        decision: 'reject',
+        note: `驳回理由：${cleanReason}；第 ${idx + 1} 镜撤销素材版本 ${undoneVersion || '(本地素材)'}，${versionText}（帧 SHA-256 ${String(restored.sha256 || '').slice(0, 12)}…）；仅重新合成 1080P 成片，其余 5 镜动态帧与本机 WAV 全部复用（0 次 TTS 调用）。`,
+        targetNodeId: `shot_${idx + 1}`,
+        targetNodeTitle: `第 ${idx + 1} 镜`,
+        attempt: redoCount + 1,
+        maxRetries: 2,
+        applied: true,
+        output: outputBase,
+        reviewer: '一屏导演台',
+        reviewerRole: '单镜素材回退',
+        createdAt: now().toISOString(),
+        extra: {
+          dataSource: 'offline_sample', offlineSample: true, localShotAsset: true, composeAction: 'undo-asset',
+          undoneVersion, assetVersion: restoredVersion, assetSha256: restored.assetSha256 || '', rejectReason: cleanReason,
+          reusedShotNos, ttsCallsDelta: 0, frameRendered: false,
+        },
+      });
+      const loggedReject = pushReviewRecord(state, rejectRecord);
+      if (!loggedReject.ok) return fail(`审校账本校验失败：${loggedReject.errors.join('；')}`, 'REVIEW_INVALID');
+      const approveRecord = createReviewRecord({
+        sopId: 'product-launch-ad-loop',
+        sopVersion: SANDBOX_SOP_VERSION,
+        runId: state.runId,
+        nodeId: 'n7_review_final',
+        nodeTitle: '单镜素材回退自动复检',
+        decision: 'approve',
+        note: `第 ${idx + 1} 镜素材回退自动复检通过：已${versionText}（帧 SHA-256 ${String(restored.sha256 || '').slice(0, 12)}…），其余 5 镜动态帧与本机 WAV 复用未改动，成片重新合成完成。`,
+        targetNodeId: '',
+        targetNodeTitle: '',
+        attempt: (state.reviewLog || []).filter((r) => r.nodeId === 'n7_review_final' && r.decision === 'approve').length + 1,
+        maxRetries: 2,
+        applied: true,
+        output: outputBase,
+        reviewer: '一屏预检助手',
+        reviewerRole: '发布前预检',
+        createdAt: now().toISOString(),
+        extra: {
+          dataSource: 'offline_sample', offlineSample: true, autoPrecheck: true, localShotAsset: true, composeAction: 'undo-asset',
+          undoneVersion, assetVersion: restoredVersion, assetSha256: restored.assetSha256 || '', reusedShotNos, ttsCallsDelta: 0, frameRendered: false,
+        },
+      });
+      const loggedApprove = pushReviewRecord(state, approveRecord);
+      if (!loggedApprove.ok) return fail(`审校账本校验失败：${loggedApprove.errors.join('；')}`, 'REVIEW_INVALID');
+      state.frames = { ...state.frames, dynamic: true, sceneId: scene.id, dynamicFrames: nextFrames, renderedAt: now().toISOString() };
+      state.signature = { reviewer: approveRecord.reviewer, reviewerRole: approveRecord.reviewerRole, signedAt: approveRecord.createdAt, note: approveRecord.note };
+      const n4 = getNode(state, 'n4_visual');
+      if (n4) { n4.status = 'completed'; n4.revision = (n4.revision || 1) + 1; n4.note = `第 ${idx + 1} 镜素材回退：${versionText}（其余 5 镜动态帧与本机 WAV 复用）`; }
+      const n7 = getNode(state, 'n7_review_final');
+      if (n7) { n7.status = 'completed'; n7.revision = (n7.revision || 1) + 1; n7.note = `第 ${idx + 1} 镜素材回退自动复检通过`; }
+      const undoEntry = {
+        at: now().toISOString(), action: 'undo-asset', shotNo: idx + 1,
+        version: restoredVersion || 'base', undoneVersion, assetSha256: last.assetSha256 || '', reason: cleanReason,
+        framePath: restored.path, frameSha256: restored.sha256 || '',
+        previousFramePath: prevFrame.path, previousFrameSha256: prevFrame.sha256 || '',
+        baseFramePath: restored.basePath || '', baseFrameSha256: restored.baseSha256 || '',
+        reusedShots: 5, reusedShotNos, ttsCallsDelta: 0, elapsedMs: null, composedAt: '', videoSha256: '',
+      };
+      last.undone = true; last.undoneAt = undoEntry.at;
+      state.shotAssetHistory = [...history, undoEntry];
+      state.compliance = complianceReport;
+      state.stage = 'approved';
+      saveState(state);
+      const composed = await composeCurrent(state, ffmpegInfo);
+      if (!composed.ok) return composed;
+      const elapsedMs = Date.now() - t0;
+      const lastEntry = state.shotAssetHistory[state.shotAssetHistory.length - 1];
+      lastEntry.elapsedMs = elapsedMs;
+      lastEntry.composedAt = now().toISOString();
+      lastEntry.videoSha256 = state.compose?.mp4Path && fsImpl.existsSync(state.compose.mp4Path)
+        ? crypto.createHash('sha256').update(fsImpl.readFileSync(state.compose.mp4Path)).digest('hex')
+        : '';
+      saveState(state);
+      return {
+        ok: true, state: clone(state), compliance: complianceReport,
+        undo: {
+          shotNo: idx + 1, undoneVersion, restoredVersion: restoredVersion || 'base', restoredAssetSha256: restored.assetSha256 || '',
+          framePath: restored.path, frameSha256: restored.sha256 || '', previousFramePath: prevFrame.path, previousFrameSha256: prevFrame.sha256 || '',
+          reusedShots: 5, reusedShotNos, ttsCallsDelta: 0, elapsedMs, reviewCount: state.reviewLog.length,
+        },
+      };
+    } catch (err) {
+      return fail(`撤销单镜素材回灌失败：${err.message || err}`, 'ASSET_UNDO_FAILED');
+    }
+  }
+
+  /**
+   * 列出桌面端可回灌的单镜素材：扫描已有 A/B 账本（ZAOWU_AB_DIR / 输出目录 / 本 run 及其上级）与该 run 的回灌历史。
+   * 只读，供桌面工作台「接入已有 A/B 版本」选择。
+   */
+  function listShotAssets({ runId = '', shotNo = 0 } = {}) {
+    const assets = [];
+    const seen = new Set();
+    const dirsScanned = [];
+    const wantedShot = Number(shotNo) > 0 ? Number(shotNo) : 0;
+    const addAsset = (a) => {
+      const key = `${a.shotNo}|${a.version}|${a.sha256}|${a.file}`;
+      if (seen.has(key)) return;
+      seen.add(key);
+      assets.push(a);
+    };
+    const inspectLedger = (ledgerPath) => {
+      let ledger = null;
+      try { ledger = JSON.parse(fsImpl.readFileSync(ledgerPath, 'utf8')); } catch { return; }
+      if (!ledger || !ledger.shots || typeof ledger.shots !== 'object') return;
+      const dir = pathImpl.dirname(ledgerPath);
+      for (const [k, s] of Object.entries(ledger.shots)) {
+        const n = Number(k);
+        if (!Number.isInteger(n) || (wantedShot && n !== wantedShot)) continue;
+        for (const v of (s && Array.isArray(s.versions) ? s.versions : [])) {
+          if (!v || !v.version) continue;
+          const candidates = [];
+          if (v.file) {
+            candidates.push(fsImpl.existsSync(v.file) ? pathImpl.resolve(v.file) : pathImpl.resolve(dir, String(v.file)));
+          }
+          candidates.push(pathImpl.join(dir, 'ab', `shot-${String(n).padStart(2, '0')}-${v.version}.png`));
+          const file = candidates.find((p) => p && fsImpl.existsSync(p));
+          if (!file) continue;
+          let actualSha = '';
+          try { actualSha = crypto.createHash('sha256').update(fsImpl.readFileSync(file)).digest('hex'); } catch { continue; }
+          if (v.sha256 && actualSha !== v.sha256) continue; // 账本与素材漂移的不列出，避免错误素材
+          addAsset({
+            source: 'ab-ledger', shotNo: n, version: String(v.version), sha256: actualSha, file,
+            selected: s.selected === v.version, label: `A/B · ${v.version}`, ledgerPath,
+          });
+        }
+      }
+    };
+    const scanRoot = (root, depth = 0) => {
+      if (!root || depth > 1) return;
+      const abs = pathImpl.resolve(String(root));
+      if (!fsImpl.existsSync(abs)) return;
+      if (dirsScanned.includes(abs)) return;
+      dirsScanned.push(abs);
+      for (const cand of [pathImpl.join(abs, 'ab-ledger.json'), pathImpl.join(abs, 'ab', 'ab-ledger.json')]) {
+        if (fsImpl.existsSync(cand)) inspectLedger(cand);
+      }
+      let ents = [];
+      try { ents = fsImpl.readdirSync(abs, { withFileTypes: true }); } catch { return; }
+      for (const ent of ents) {
+        if (!ent.isDirectory()) continue;
+        if (['node_modules', 'offline-sandbox', 'sandbox-runs', 'jobs', 'deliveries', 'voices', 'voice', 'ab'].includes(ent.name) || ent.name.startsWith('.')) continue;
+        const sub = pathImpl.join(abs, ent.name);
+        for (const cand of [pathImpl.join(sub, 'ab-ledger.json'), pathImpl.join(sub, 'ab', 'ab-ledger.json')]) {
+          if (fsImpl.existsSync(cand)) inspectLedger(cand);
+        }
+        scanRoot(sub, depth + 1);
+      }
+    };
+    if (process.env.ZAOWU_AB_DIR) scanRoot(process.env.ZAOWU_AB_DIR);
+    scanRoot(getOutputBaseDir());
+    const state = runId ? loadState(runId) : null;
+    if (state) {
+      if (state.runDir) {
+        scanRoot(state.runDir);
+        scanRoot(pathImpl.dirname(state.runDir));
+      }
+      for (const h of (Array.isArray(state.shotAssetHistory) ? state.shotAssetHistory : [])) {
+        if (!h || !h.assetPath || !h.version) continue;
+        if (wantedShot && Number(h.shotNo) !== wantedShot) continue;
+        if (!fsImpl.existsSync(h.assetPath)) continue;
+        let actualSha = '';
+        try { actualSha = crypto.createHash('sha256').update(fsImpl.readFileSync(h.assetPath)).digest('hex'); } catch { continue; }
+        addAsset({
+          source: 'history', shotNo: Number(h.shotNo), version: String(h.version), sha256: actualSha, file: pathImpl.resolve(h.assetPath),
+          selected: false, label: `历史素材 · ${h.version}`, ledgerPath: '',
+        });
+      }
+    }
+    assets.sort((a, b) => (Number(b.selected) - Number(a.selected)) || a.shotNo - b.shotNo || String(a.version).localeCompare(String(b.version)));
+    return { ok: true, assets, dirsScanned };
+  }
+
+  /** 只读合规预检（桌面端与 MCP 共用同一引擎）；不写盘。 */
+  function checkCompliance({ sceneId = 'ecommerce', inputs = {}, mode = 'warn', dict = null, dictPath = '' } = {}) {
+    const dictRes = resolveComplianceDict({ complianceDict: dict, complianceDictPath: dictPath });
+    if (!dictRes.ok) return dictRes;
+    try {
+      const report = complianceGuard.checkCompliance({ sceneId, inputs, mode, dict: dictRes.dict });
+      return { ok: true, compliance: report, report };
+    } catch (e) {
+      return fail(String(e.message || e), e.code || 'COMPLIANCE_ERROR');
     }
   }
 
@@ -1435,6 +1747,14 @@ function createSandboxService(deps = {}) {
         estimatedCost: 0,
       };
       const outDir = pathImpl.join(state.runDir, 'deliveries');
+      let complianceReport = state.compliance;
+      if (!complianceReport || complianceReport.schema !== complianceGuard.REPORT_SCHEMA) {
+        // 旧 run 或未经过 quickCompose 的 state：导出前按当前文案补跑一次 warn 模式预检，保证验收包含合规报告
+        complianceReport = complianceGuard.checkCompliance({
+          sceneId: state.sceneId || 'ecommerce', inputs: stateComplianceInputs(state), mode: 'warn',
+        });
+      }
+      state.compliance = complianceReport;
       const res = await deliveryPackage.exportDeliveryPackage({
         projectTitle: projectTitle || state.projectTitle || '团队标准生产线 · 品牌 6 镜宣发合规成片（离线演示样板数据）',
         sop,
@@ -1449,6 +1769,7 @@ function createSandboxService(deps = {}) {
         sampleNotice: SANDBOX_NOTICE,
         ffmpegMissing: false,
         locale,
+        complianceReport,
       });
       if (!res?.ok) return fail(res?.error || '导出离线验收包失败', 'EXPORT_FAILED');
       const stamp = Date.now().toString(36);
@@ -1468,6 +1789,7 @@ function createSandboxService(deps = {}) {
         reportPath,
         unpackDir,
         reviewSummary: summarizeReviewLog(state.reviewLog),
+        complianceSummary: complianceGuard.summarizeComplianceReport(complianceReport),
         exportedAt: now().toISOString(),
       };
       state.stage = 'exported';
@@ -1488,6 +1810,9 @@ function createSandboxService(deps = {}) {
     quickCompose,
     redoShot,
     applyShotAsset,
+    undoShotAsset,
+    listShotAssets,
+    checkCompliance,
     exportPack,
   };
 }

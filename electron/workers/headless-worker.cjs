@@ -92,7 +92,8 @@ function collectResult(state, action, extra = {}) {
     tracks: (state.voice?.tracks || []).map((t) => ({ shotNo: t.shotNo, voiceId: t.voiceId || '', engineUsed: t.engineUsed || '', speakerId: t.speakerId || '', speakerName: t.speakerName || '', text: t.text || '', durationSec: Number(t.durationSec) || 0, audioPath: t.audioPath || '' })),
     shots: (state.shots || []).map((s) => ({ shotNo: s.shotNo, subtitle: s.subtitle, narration: s.narration, speakerId: s.speakerId || '', speakerName: s.speakerName || '', voiceLabel: s.voiceLabel || '' })),
     reviewLog: state.reviewLog || [],
-    delivery: { zipPath: delivery.zipPath || '', zipName: delivery.zipName || '', bytes: zip.bytes || 0, zipSha256: zip.sha256 || '', files: delivery.files || [], unpackDir: delivery.unpackDir || '', deliveryChecksum: delivery.checksum || null, reviewSummary: delivery.reviewSummary || null },
+    delivery: { zipPath: delivery.zipPath || '', zipName: delivery.zipName || '', bytes: zip.bytes || 0, zipSha256: zip.sha256 || '', files: delivery.files || [], unpackDir: delivery.unpackDir || '', deliveryChecksum: delivery.checksum || null, reviewSummary: delivery.reviewSummary || null, complianceSummary: delivery.complianceSummary || null },
+    compliance: state.compliance || null,
     verify,
     counters: state.counters || {},
     ...extra,
@@ -119,18 +120,26 @@ async function main() {
     sceneFramesDir: path.join(ROOT, 'electron', 'assets', 'scenes'),
     getOutputBaseDir: () => outRoot,
   });
+  const complianceOpts = {
+    complianceMode: job.complianceMode || 'warn',
+    complianceDictPath: job.complianceDictPath || '',
+  };
+  const failureOf = (r, fallbackCode, fallbackError) => ({
+    ok: false, code: r.code || fallbackCode, error: r.error || fallbackError,
+    ...(r.compliance ? { compliance: r.compliance, suggestions: r.suggestions || r.compliance.suggestions || [] } : {}),
+  });
   let result;
   if (job.action === 'compose') {
-    const r = await svc.quickCompose({ sceneId: job.sceneId, inputs: job.inputs || {}, projectTitle: job.projectTitle || '' });
-    if (!r.ok) result = { ok: false, code: r.code || 'COMPOSE_FAILED', error: r.error || 'compose failed' };
+    const r = await svc.quickCompose({ sceneId: job.sceneId, inputs: job.inputs || {}, projectTitle: job.projectTitle || '', ...complianceOpts });
+    if (!r.ok) result = failureOf(r, 'COMPOSE_FAILED', 'compose failed');
     else {
       const ex = await svc.exportPack({ runId: r.state.runId, locale: 'zh-CN' });
       if (!ex.ok) result = { ok: false, code: ex.code || 'EXPORT_FAILED', error: ex.error || 'export failed', runId: r.state.runId };
       else result = collectResult(ex.state, 'compose');
     }
   } else if (job.action === 'redo') {
-    const r = await svc.redoShot({ runId: job.runId, shotNo: Number(job.shotNo), line: job.line || '', speakerId: job.speakerId || '', reason: job.reason || '' });
-    if (!r.ok) result = { ok: false, code: r.code || 'REDO_FAILED', error: r.error || 'redo failed' };
+    const r = await svc.redoShot({ runId: job.runId, shotNo: Number(job.shotNo), line: job.line || '', speakerId: job.speakerId || '', reason: job.reason || '', ...complianceOpts });
+    if (!r.ok) result = failureOf(r, 'REDO_FAILED', 'redo failed');
     else {
       const ex = await svc.exportPack({ runId: job.runId, locale: 'zh-CN' });
       if (!ex.ok) result = { ok: false, code: ex.code || 'EXPORT_FAILED', error: ex.error || 'export failed', runId: job.runId };
@@ -139,9 +148,9 @@ async function main() {
   } else if (job.action === 'applyShotAsset') {
     const r = await svc.applyShotAsset({
       runId: job.runId, shotNo: Number(job.shotNo), assetPath: job.assetPath || '', assetSha256: job.assetSha256 || '',
-      version: job.version || '', label: job.label || '', reason: job.reason || '', action: job.composeAction || 'ab-apply',
+      version: job.version || '', label: job.label || '', reason: job.reason || '', action: job.composeAction || 'ab-apply', ...complianceOpts,
     });
-    if (!r.ok) result = { ok: false, code: r.code || 'ASSET_RECOMPOSE_FAILED', error: r.error || 'applyShotAsset failed' };
+    if (!r.ok) result = failureOf(r, 'ASSET_RECOMPOSE_FAILED', 'applyShotAsset failed');
     else {
       const ex = await svc.exportPack({ runId: job.runId, locale: 'zh-CN' });
       if (!ex.ok) result = { ok: false, code: ex.code || 'EXPORT_FAILED', error: ex.error || 'export failed', runId: job.runId };

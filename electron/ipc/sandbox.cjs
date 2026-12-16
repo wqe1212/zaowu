@@ -13,6 +13,10 @@ function registerSandboxIpc(ctx) {
     ['sandbox:compose', (payload) => sandboxService.compose(payload)],
     ['sandbox:quickCompose', (payload) => sandboxService.quickCompose(payload)],
     ['sandbox:redoShot', (payload) => sandboxService.redoShot(payload)],
+    ['sandbox:applyShotAsset', (payload) => sandboxService.applyShotAsset(payload)],
+    ['sandbox:undoShotAsset', (payload) => sandboxService.undoShotAsset(payload)],
+    ['sandbox:listShotAssets', (payload) => sandboxService.listShotAssets(payload)],
+    ['sandbox:complianceCheck', (payload) => sandboxService.checkCompliance(payload)],
     ['sandbox:export', (payload) => sandboxService.exportPack(payload)],
   ];
   for (const [channel, handler] of channels) {
