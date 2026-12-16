@@ -2,191 +2,174 @@
 
 # 造物 · ZaoWu
 
-**把内容流程写成一份可读的 JSON，改哪一步就只重跑哪一步。**
+**别让一条视频卡在「改第 3 镜」上。**
 
-开源桌面软件，Windows / macOS / Linux。策划、脚本、分镜、审校、合成放在明文 `.sop.json` 里，画布用来看全局和逐镜微调，模型和 Key 都是你自己的。
+面向电商、MCN 与企业团队的白盒视频产线（Video CI/CD）：零密钥先跑出 1080P 有声样板，改一镜只重算一镜，每次交付带审校账本与校验包；源码主线已合入 CSV 表格批产与原生 MCP 外部编程助手直连。
 
-[**下载 v0.0.08**](https://github.com/wqe1212/zaowu/releases/latest) · [看 12 秒实机成片](./docs/assets/zaowu-real-run-1080p.mp4) · [9 套工作流](./workflows) · [English](./README.en.md)
+`简体中文` · [English](./README.en.md)
 
-[![造物在隔离环境跑出的 12 秒 1080P 成片：三幕脚本、分镜、配音、合成，全程没有用视频生成模型](./docs/assets/zaowu-real-run-poster.png)](./docs/assets/zaowu-real-run-1080p.mp4)
+[![License: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](./LICENSE)
+[![Release v0.0.08](https://img.shields.io/badge/release-v0.0.08-d4a017.svg)](https://github.com/wqe1212/zaowu/releases/latest)
+[![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-4b5563.svg)](#download)
+[![Zero-key demo](https://img.shields.io/badge/zero--key%20demo-ready-0f766e.svg)](#zero-key-quick-start)
 
-`51 秒` 跑完 · `1920×1080` H.264 + AAC · `11.68 秒` · ModelScope 云端免费额度 `Qwen/Qwen3.5-35B-A3B` + 本机 FFmpeg 合成 · 无视频生成模型
+[**下载 v0.0.08**](https://github.com/wqe1212/zaowu/releases/latest) · [Windows 便携版](https://github.com/wqe1212/zaowu/releases/download/v0.0.08/ZaoWu-0.0.8-x64-Portable.exe) · [Windows 安装版](https://github.com/wqe1212/zaowu/releases/download/v0.0.08/ZaoWu-0.0.8-x64-Setup.exe) · [macOS Apple Silicon](https://github.com/wqe1212/zaowu/releases/download/v0.0.08/ZaoWu-0.0.8-arm64.dmg) · [macOS Intel](https://github.com/wqe1212/zaowu/releases/download/v0.0.08/ZaoWu-0.0.8-x64.dmg) · [Linux AppImage](https://github.com/wqe1212/zaowu/releases/download/v0.0.08/ZaoWu-0.0.8-x86_64.AppImage) · [校验文件](https://github.com/wqe1212/zaowu/releases/download/v0.0.08/SHA256SUMS.txt)
+
+<sub>三端桌面包于 2026-12-17 00:08 CST 刷新。目前仅 Windows x64 Portable 完成两轮隔离真机 E2E；Setup 与 macOS / Linux 尚未做真机全流程验证。未签名，首次打开 SmartScreen 请点「更多信息 → 仍要运行」。</sub>
+
+[![造物 ZaoWu 真实工作台：一屏 6 大商业场景画廊，上方 3 张动态版式，下方 3 张预览示意版式](./docs/assets/readme-v2/01-scene-gallery.png)](https://github.com/wqe1212/zaowu/releases/latest)
+
+`零密钥实测` 两轮 9 案例 19.99–43.48 秒出 1080P 有声样板（9/9 通过，均 ≤45 秒；单机单次非承诺） · `改第 3 镜` 只重算该镜，其余 5 镜文件哈希不变 · `交付包` 14 文件 / 13/13 校验，9 包共 117/117 · `源码主线` CSV 批量矩阵 + 原生 MCP 一条命令接编程助手
 
 </div>
 
 **先看适不适合你**
 
-- 手里已经有模型或 Key（OpenAI 兼容、Anthropic、Gemini、百炼、本机 Ollama 都行），想让 AI 按固定流程干活，而不是每次重新抽卡。
-- 要交给客户或老板的不只是一条视频，还有流程文件、审校记录、费用表和校验清单。
-- 能接受一个未签名的开源桌面软件：Windows 免安装包约 107 MB，首次打开会弹 SmartScreen。
+- **适合**：电商、MCN、企业内容团队；片子要上量、要交甲方；受够了改一版就整条重抽；需要每次交付都带审校记录和逐文件校验；或者希望让 Claude Code / Codex / Cursor 等编程助手通过标准 MCP 调起确定性视频产线。
+- **也适合**：独立创作者想先用 0 模型 Key 的方式，在本机看清一条 6 镜片从分镜到成片长什么样。
+- **暂时不适合**：只想要云端多人 SaaS 订阅、纯大模型实时生成写实电影画面，或者需要无需拉源码、在桌面安装包里直接一键跑本地 GPU 生图并自动回灌主片（见「现在能用什么，与开发中」）。
 
-**三步跑起来**
+<a id="workbench"></a>
+## 真实工作台截图（6 张）
 
-1. 下载 Windows 免安装包，双击。首次打开点「更多信息 → 仍要运行」。
-2. 填一个模型 Key，或让本机 Ollama 跑起来；缺 FFmpeg 时在首启向导或「设置 → 模型中心」点「一键下载并校验官方静态 FFmpeg」（不修改系统 PATH 与注册表），也可手动指定路径或使用本机已有环境。
-3. 点「跑我的第一支片」，等 2 到 3 分钟，得到一条带音轨的 1080P MP4。
+<details>
+<summary><strong>展开：界面实拍 4 张 + 成片抽帧 2 组（Windows v0.0.08，2026-12-16 隔离环境）</strong></summary>
 
-没有 Key 也能先体验：首启与工作台入口是一屏式 6 大商业场景画廊——电商新品带货、知识干货口播、微短剧分镜预演 3 大场景支持改词实时绘制 1080P 动态版式帧（品牌/规格/数字/角色与台词随输入更新，内置版式渲染、非 AI 绘图）、1080P 平滑推近微动效、短剧双声线与正反打、单镜局部重做与离线验收包；企业培训、文章一键成片、3D 运镜为预览示意版式帧。本机真实配音与 FFmpeg 成片，全程通常 1–2 分钟，取决于电脑性能与配音时长；传统零密钥模式仍只生成文档演示包，不含视频，也不冒充成片。
+1. **一屏 6 大商业场景画廊**（界面实拍）：上方 3 张是动态版式（改词即画入），下方 3 张是预览示意版式。
 
-> 上面的 51 秒 来自 2026-12-14 的本地隔离环境：Windows v0.0.08 构建、全新用户目录、ModelScope 云端免费额度上的 Qwen/Qwen3.5-35B-A3B（关闭长思维链）、本机语音与本机 FFmpeg（画面为本地占位分镜预演帧，不含视频生成模型）。免费额度不承诺长期可用；换成你自己的模型或 Key 也能跑，时间取决于模型速度。
+![一屏 6 大商业场景画廊](./docs/assets/readme-v2/01-scene-gallery.png)
 
-> 未签名、本地桌面、BYOK。不送云端算力，不做云同步。三端都打了包，Windows 包实测最多；macOS / Linux 还没做真机全流程验证。
+2. **电商改词主画布**（界面实拍）：品牌名改成「青禾」、规格改成「350 毫升」，改词已实时画进 6 个故事板。
 
----
+![电商改词主画布：青禾 / 350 毫升](./docs/assets/readme-v2/02-ecommerce-custom-edited.png)
 
-## 一、这条 12 秒的片子是怎么跑出来的
+3. **第 3 镜局部重做前后**（成片抽帧）：只改第 3 镜台词并点「重做本镜 3」；只 +1 次本机配音、只重渲染该镜，其余 5 镜配音与画面文件 SHA-256 不变。
 
-**别把造物当成又一个无限画布或抽卡网页。** 无限画布在造物里只是呈现和逐镜微调层；造物真正的底座是**把团队内容流程写成明文**（`.sop.json`）——把策划、脚本、分镜、审校、合成环节沉淀为可读、可改、可版本回滚的 JSON 产线。编排专家节点本身就是创意，流程文件归你自己，随时换模型、随时带走。
+![第 3 镜局部重做前后成片抽帧](./docs/assets/readme-v2/03-redo-shot3-before-after.png)
 
-上面的实机成片来自内置模板 [emotion-short-30s.sop.json](./workflows/emotion-short-30s.sop.json)：8 个节点自动串联，期间在「04 三幕脚本审校卡点」与「06 分镜表与字幕草稿」停下来等人审校，通过后自动逐镜配音并由本机 FFmpeg 合成 1080P MP4。
+4. **三条动态产线完整成片抽帧**（电商默认 / 知识默认 / 短剧 A/B 交替正反打）：6 镜 × 3 行，18 帧完整展示动态版式、字幕净空与收尾双人同框。
 
-![造物 3 步开箱：环境探测、一键载入模板、门禁与演示交付包](./docs/assets/01-onboarding-3step.png)
+![三条动态产线完整成片抽帧](./docs/assets/readme-v2/04-dynamic-default-3scenes.png)
 
-首启向导只探测本机 `127.0.0.1:11434` 与已保存的 Key，3 秒严格超时，不读取 Key 内容、不写入磁盘、不发外网请求。缺模型或 FFmpeg 时会在开跑前直接亮红灯提示；FFmpeg 缺失时可在向导或「设置 → 模型中心」内一键下载并校验官方静态包（展示可信源、实时进度与取消，校验官方 SHA-256 并做 ZIP 路径穿越防护，仅解压 `ffmpeg.exe` 与 `ffprobe.exe` 到应用私有目录，不改系统 PATH 或注册表），装完自动回填并即时转绿，仍保留手动选择路径与自带环境回退；零密钥模式只生成带黄色 `Demo Data` 标注的文档演示包（不含视频），绝不冒充真实成片。
+5. **知识口播改词工作台**（界面实拍局部，裁去含本机导出路径的回执区）：输入「毛利率和加价率有什么区别？进价80元，售价100元，毛利率20%，加价率25%。」自动拆成 6 镜。
 
----
+![知识口播改词工作台](./docs/assets/readme-v2/05-knowledge-workbench-crop.png)
 
-## 二、打回之前，先把账算清
+6. **双角色短剧改词工作台**（界面实拍局部，裁去含本机导出路径的回执区）：林晚 / 周屿双角色，前四句对白换序成 A、A、B、B 后，正反打与字幕归属逐镜同步。
 
-审校卡点不是摆设。每个审校节点支持显式 `edgeType: "reject"` 驳回边：
+![双角色短剧改词工作台](./docs/assets/readme-v2/06-drama-workbench-crop.png)
 
-```json
-{ "id": "e_reject_script", "source": "n3b_review", "target": "n3_director", "label": "退回重写三幕脚本", "edgeType": "reject", "maxRetries": 2 }
-```
+> 截图内耗时是当时单次运行界面显示的实测读数，各轮会波动；下方成本表给出两轮 9 案例口径。全部品牌与数据为虚构离线样板；画面为内置精调版式帧，非 AI 实时绘图。
+</details>
 
-点击「打回上游重做」前，系统用前后端同源的 DAG 影响集算法（`shared/reject-impact.cjs`）先把账算清：左列是**将重跑 · 会调用模型**，右列是**将复用 · 不重复扣费**。与驳回目标无依赖关系的并行分支、已锁定且有有效产出的节点不会跟着重跑，BYOK 场景下不白烧模型费用。
+<a id="why-zaowu"></a>
+## 为什么不是又一个抽卡画布？
 
-![造物审校卡点：打回前实时显示将重跑与将复用两列](./docs/assets/02-partial-reject-billing-guard.png)
+**自由画布适合独立创作者拍单条样片、试风格、找灵感；造物不是不做短剧，也不是说自由画布没用。** 但当一个团队从「拍一条」走到「每周上量、交甲方验收」，真正卡人的是三件事：
 
----
+1. **改第 3 镜重烧全片，费钱。** 抽卡式画布里改一镜，常常要重抽该镜甚至回退重跑，结果靠运气，费用随模型 / 积分走。造物把单镜做成可独立重算的单元：改第 3 镜台词只重算第 3 镜的配音与动态版式帧，其余 5 镜文件原样复用，最后整条在本机重新合出。实测只 **+1 次本机配音**、重做 **37.42 秒**（另一轮 23.99 秒）；整条成片仍由本机 FFmpeg 重新编码，不吹「只编那几秒」。
+2. **50 条同类商品片，手工逐条跑不起。** 造物在 `main` 源码主线已合入无头 CSV 批量矩阵（`node bin/zaowu-cli.cjs batch --csv matrix.csv`）：喂入多行表格一次跑出多条 1080P 成片、各自验收包与汇总审校账本；改其中一行只重算该行，坏行隔离跳过、修好后 `--resume` 只补该行（尚未打入 v0.0.08 桌面安装包，开发者拉源码即可实跑）。
+3. **出了错没审校账本，没法验收。** 造物每一轮留下审校账本与 14 文件交付包：`.sop.json` 快照、审校记录（实测 3 条：approve → reject `shot_3` → approve）、成本表、checksums 与离线验收报告，13/13 校验、9 个实测包 117/117 全过。
 
-## 三、交付不是一条视频，是一包证据
+**造物把「单条创作画布」升级为面向量产与验收的白盒视频产线（Video CI/CD）：可增量重算、可局部审校、交付可核、本地零抽成。**
 
-一键导出交付包（`.delivery.zip`），不依赖造物客户端即可离线核验：
+### 15 秒对照：造物 vs 自由抽卡式 AI 影视画布 / 云端订阅工具
 
-- `sop/`：本版明文工作流 `.sop.json`，可直接文本编辑或进 Git 复用；
-- `review-log.json` / `review-log.csv`：审校账本（节点、驳回理由、重试次数、输出哈希）；
-- `cost-report.csv`：费用表（没有价格数据时留空，绝不编造）；
-- `checksums.txt`：全部文件 SHA-256 校验清单；
-- `acceptance-report.html`：无外链可打印离线验收报告（没有审校记录时绝不写成「通过」）。
-
-![造物交付包：导出路径、文件数、SHA-256 与验收报告](./docs/assets/03-verifiable-delivery-pack.png)
-
-> **早鸟捉虫**：[报 Bug](https://github.com/wqe1212/zaowu/issues/new?template=01-bug-report.yml) · [提体验建议](https://github.com/wqe1212/zaowu/issues/new?template=02-ux-feedback.yml) · [讨论区 #1](https://github.com/wqe1212/zaowu/discussions/1) · [兼容性实测 #3](https://github.com/wqe1212/zaowu/issues/3) · [产品哲学](./docs/product-philosophy.md) · [更新日志](./CHANGELOG.md)
-
----
-
-## 四、它和画布 / 节点工具的区别
-
-| 关注点 | 云端抽卡 / 画布与节点工具 | 造物 ZaoWu（开源 Apache-2.0） |
+| 你遇到的断点 | 自由抽卡式 AI 影视画布 / 云端订阅工具（类别） | 造物 ZaoWu（Apache-2.0 · 本地桌面 + 源码产线） |
 | :--- | :--- | :--- |
-| **流程归属与复用** | 平台黑盒，或偏底层模型算子难以给内容团队交接 | **明文 `.sop.json`**，Git 可管理、团队可复用、可脱离软件带走 |
-| **人工审核与打回** | 抽卡不满意全量重跑，并行分支跟着重复扣费 | **内置审校卡点 + DAG 影响集**，打回前明列「将重跑 / 将复用」 |
-| **交付与密钥边界** | 仅导出单条视频，多绑定云账号与云积分 | **100% BYOK + 本机加密**，一键导出含审校与 SHA-256 的交付包 |
+| **起步与费用** | 通常先接模型 Key 或登录云端订阅，按模型调用 / 积分计费 | **零密钥先跑**：0 模型 API Key、0 次模型调用；内置精调版式帧 + 本机语音 + 本机 FFmpeg；实测两轮 9 案例 19.99–43.48 秒（均 ≤45 秒，非固定承诺）；软件不收订阅抽成 |
+| **改第 3 镜** | 常见做法是重抽这一镜或回退重跑，费用随所选模型走 | **只重算第 3 镜**：只重渲染该镜动态版式帧、只重新合成该镜配音（实测 +1 次本机配音）；其余 5 镜 WAV 与画面文件 SHA-256 不变；整条成片由本机 FFmpeg 重新合出 |
+| **50 条同类商品片** | 通常逐条手工抽卡，靠人力和并发堆量 | **`main` 源码已合入**（不在 v0.0.08 桌面包）：`zaowu-cli` + CSV 表格批量矩阵与汇总审校账本；改一行只重算该行，坏行隔离可 `--resume` 续跑 |
+| **交甲方验收** | 过程常散在会话或聊天记录里，交出去往往只剩成片或分享链接 | **14 文件交付包**：明文 `.sop.json`、审校账本、成本表、`checksums.txt`、离线验收报告；真实 E2E 9 包 117/117 通过、每包 13/13 |
+| **接本地工作流 / 编程助手** | 以云端模型为主，单镜防误覆盖与审校锁约束深浅不一 | **`main` 源码已合入**（不在 v0.0.08 桌面包）：原生 MCP stdio（6 工具 + 乐观锁单镜重做）与 `npm run setup -- --host claude\|codex\|cursor\|antigravity`；ComfyUI 断线续跑与单镜 A/B 已在本地模拟服务跑通（回灌主片重合成开发中） |
 
----
+<a id="cost"></a>
+## 真实单条成片 / 返工成本对照
 
-## 五、适合谁 / 不适合谁
+| 成本项 | 造物 v0.0.08 实测（Windows 便携包） | 自由画布 / 云端订阅工具（类别） |
+| :--- | :--- | :--- |
+| 单条 6 镜电商改词成片（青禾 / 350 毫升，首轮） | 点击合成 → 画布可播 **43.29 秒**（同包另一时段 28.90 秒）；成片 35.76 秒 | 由所选模型 / 订阅方案与重抽次数决定；本轮未测同行单价，不列数字 |
+| 改第 3 镜台词后局部重做 | **37.42 秒**（另一时段 23.99 秒）；重做成片 35.04 秒、音画差 0.023 秒；只 +1 次本机配音（6→7 次）、只重渲染第 3 镜；其余 5 镜配音与画面文件哈希不变 | 通常需重新生成该镜，按次计费；重做结果可控性有限 |
+| 9 个案例主合成（3 动态默认 / 改词 + 3 预览改词） | 同包两轮 **19.99–43.48 秒**（两轮各 9/9 通过，均 ≤45 秒） | 云端并发受订阅配额与积分影响，单价各异 |
+| 每次交付包 | **14 个文件 / 13 项校验全部通过**（每包 13/13；9 包 117/117）；离线可核验 | 往往只有成片或分享链接，审校与校验另购 / 另接 |
+| 零密钥路径的模型 API 费用 | **0 元**（0 模型 API Key、0 次调用）；成本为本机耗时与电费 | 按模型 / 积分或订阅付费 |
+| 接自己模型的费用 | 本轮未测 BYOK 模式；费用由你的模型服务商结算，造物本地不收订阅抽成、不经手模型费 | 自带 Key 或使用平台模型订阅，由平台规则决定 |
 
-| 适合你 | 暂时不适合你 |
-| :--- | :--- |
-| 已有本机 Ollama 或任意兼容 API Key，想把内容流程固化下来反复跑 | 希望下载完零配置、免密钥直接免费白嫖云端 AI 生成视频 |
-| 需要给客户、老板或内部团队交付「流程 + 审校记录 + 校验清单」 | 需要成熟云端多人 SaaS 同步账号体系或商业签名免弹窗安装包 |
-| 想用 Windows（或自行从源码运行）参与开源共创、按需改写工作流 | 依赖 macOS / Linux 已经过完整真机实测的零障碍商用体验 |
+> **口径**：造物桌面包数字来自 2026-12-16 至 17 凌晨、同包同代码两轮隔离真机 E2E（Windows x64 Portable，空用户目录，0 API Key，本机 Windows SAPI 中文女声，私有官方静态 FFmpeg 9.1）。同轮 9 案例的点击合成 → 可播范围：最终轮 28.43–43.48 秒、上一时段 19.99–31.46 秒；单机单次、受 CPU / 磁盘负载影响，不是固定耗时承诺。实测包为同源码本地构建（107,199,258 字节，SHA-256 `692237e8…e158ba82`）；公开 v0.0.08 三端包已于 2026-12-17 00:08 CST 刷新，公开 Portable 为 107,199,255 字节，与本地实测包不是同一字节文件，本轮未在公开下载包上复跑。
 
-> **首次启动系统提示说明**：当前三端开源构建均未购买商业代码签名证书。Windows SmartScreen 点 **「更多信息 → 仍要运行」**；macOS 右键应用 → **打开**，或执行 `xattr -cr "/Applications/造物 ZaoWu.app"`；Linux 先 `chmod +x` 再运行 AppImage。下载后可用 `SHA256SUMS.txt` 核对完整性。
+<a id="download"></a>
+<a id="zero-key-quick-start"></a>
+## 零密钥先看片（3 步）
 
----
+1. **下载并打开**：[Windows 便携版](https://github.com/wqe1212/zaowu/releases/download/v0.0.08/ZaoWu-0.0.8-x64-Portable.exe)（约 107 MB）；未签名，首次打开 SmartScreen 点「更多信息 → 仍要运行」。若本机缺 FFmpeg，按首启向导或「设置 → 模型中心」提示一键下载并校验官方静态 FFmpeg（不改系统 PATH）。macOS / Linux 包见上方直链。
+2. **第一眼选场景**：打开后是一屏 6 张场景卡，点「电商新品带货」「知识干货口播」「微短剧分镜预演」任一动态场景，或「企业培训宣教」「文章一键成片」「3D 运镜与多分支画布」任一预览场景。不填模型 Key，也不用敲命令。
+3. **改词 → 合成 → 局部重做 → 导出**：在导演表单把品牌名 / 规格 / 标题 / 要点 / 台词改成自己的话（也可以直接用默认），点「立即合成 1080P 预览成片」；成片在画布内可播后，改某一镜台词点「重做本镜」，只重算这一镜；最后「一键导出离线验收包」，按 `checksums.txt` 核对 14 个文件。
 
-## 六、快速开始（按你的目的选一条路）
+> 界面如实标注：3 个动态场景是内置精调版式帧（程序化渲染，非 AI 实时绘图），你改的词会真实画进 1080P 分镜并进入本机配音与烧录字幕；3 个预览场景是专属示意帧，改词进入配音、字幕与成片，但画面不随改词重绘。零密钥路径全程 0 平台模型调用。
 
-- **A. 只想先看结构（零密钥）**：打开软件 → 3 步向导选「一键生成演示包」，立即导出含 `.sop.json`、审校骨架、验收报告与 `checksums.txt` 的文档演示包（不含视频）。
-- **B. 想跑一条真实有声成片**：配置任一文本模型（本机 Ollama 或任意兼容 API Key），缺 FFmpeg 时在首启向导或「设置 → 模型中心」点「一键下载并校验官方静态 FFmpeg」即可自动安装到应用私有目录并即时转绿（也保留手动指定 `ffmpeg.exe`、系统 PATH 或自带环境回退，不改系统 PATH 与注册表），点击「一键跑通」约 2–3 分钟产出 1080P MP4。
-- **C. 想改流程或二次开发**：直接编辑 `workflows/*.sop.json` 或通过源码运行：
+<a id="ships-today"></a>
+## 现在能用什么，与开发中
 
-### 环境要求与源码开发
+### 1. v0.0.08 公开桌面包已实测可用（Windows x64 Portable，隔离环境）
 
-- **桌面端支持**：三端均已配置打包（Windows x64 安装版/便携版实测最多；macOS Apple Silicon / Intel `.dmg` 与 Linux x64 AppImage 已打包，尚未在真机完成全流程验证）
-- **源码运行时**：Node.js `20+`（推荐 `22` / `24`）+ 可选本地 `FFmpeg`（用于视频抽帧与 1080P 合成）
+- **一屏 6 大商业场景**：3 个动态版式（电商新品带货 / 知识干货口播 / 微短剧分镜预演）+ 3 个预览示意版式（企业培训宣教 / 文章一键成片 / 3D 运镜与多分支画布）；首屏零环境报错墙、零命令行黑话、弹层嵌套 0。
+- **改词即画入**：电商改「青禾 / 350 毫升」后 6/6 镜画入新品牌、5/6 镜画入新规格（第 2 镜痛点版式不设规格位）；知识短要点自动拆 6 镜并保留 80 / 100 / 20% / 25% 数字卡；短剧换序后说话人、字幕归属与正反打逐镜一致。
+- **零密钥模式**：两轮隔离真机 E2E 各 9 个案例全部通过（9/9），0 模型 API Key、0 次模型调用；主合成 19.99–43.48 秒（两轮范围，均 ≤45 秒）；9 案例音画差均为 0.023 秒。
+- **单镜局部重做**：改第 3 镜台词只重算第 3 镜，实测 +1 次本机配音；其余 5 镜 WAV 与动态版式帧文件 SHA-256 不变；重做 37.42 秒 / 23.99 秒（两轮）。
+- **审校与可验交付**：审校账本记录首轮 approve → reject `shot_3` → 复检 approve；14 文件交付包，checksums 13/13，9 个实测包共 117/117 通过。
+- **观感与硬校验**：1080P 成片、底部锚定推近微动效、主画布 `<video>` 首帧 poster；动态模板 36 帧前景底边最大 760px（≤790px），成片抽帧 66 帧中进入字幕带上方（y<810）的白字为 0。
+
+### 2. `main` 源码已合入（开发者与外部编程助手直连，尚未打入 v0.0.08 安装包）
+
+- **无头 CSV 批量矩阵（`bin/zaowu-cli.cjs`）**：喂入 CSV 表格一次跑出多条 1080P 成片、各自验收包与汇总审校账本；改其中一行只重算该行（其余行成片与指纹逐字节不变）；插入坏行自动隔离跳过、修复后 `--resume` 只补该行。
+- **原生 MCP stdio 服务与一条命令接入编程助手（`bin/zaowu-mcp.cjs`）**：提供 6 个标准工具与 2 个 Resources，支持明确作用域防误跑、带必填理由与 SHA-256 乐观锁的单镜局部重做；通过 `npm run setup -- --host claude|codex|cursor|antigravity|generic` 生成接入配置、`npm run mcp:check -- --handshake-only` 做握手自检（完整指南见 [docs/mcp-setup.md](./docs/mcp-setup.md)）。
+- **本地 ComfyUI 标准 API 桥接与单镜 A/B 选优（`shared/comfyui-adapter.cjs`）**：支持按镜生成、单镜断线保留已完成镜头、恢复后 `--resume` 只补失败镜，以及单镜多版本切换与撤销恢复（目前为本地模拟服务实测通过，尚未连真实 GPU ComfyUI）。
+
+### 3. 下一批开发中（尚未合入）
+
+- **单镜选中素材回灌主片重合成**：将 ComfyUI 产出或 A/B 选中的新画面直接回灌主片重合成 1080P 成片并支持撤销回退。
+- **外部编程助手标准导演技能包** + **多行业合规违禁词表** + **长文 / 长视频 9:16 与 16:9 双比例切片矩阵**。
+
+### 边界与尚未验证
+
+- 桌面包本轮只对 **Windows x64 Portable** 做了完整真机 E2E；Setup 未做真机安装；macOS / Linux 三端虽已生成安装包，但尚未做真机全流程验证。
+- **接模型 / 自由生成模式本轮未测**；动态版式帧不是 AI 实时绘图；预览三场景不随改词重绘；短剧第二声线是本机 FFmpeg 降调近似，不是真实男声或双语音引擎；知识口播仅对短要点实测，数千字长文拆 6 镜未真机验证。
+- ComfyUI 桥接目前仅在本地模拟服务通过断线续跑与 A/B 实测，未连外部真实 ComfyUI / GPU，亦尚未接入主片成片重合成。
+- 所有耗时均为单机单次实测，受机器负载影响，不承诺固定秒数。
+
+<a id="developers"></a>
+## 开发者快速上手与外部编程助手接入
 
 ```bash
 git clone https://github.com/wqe1212/zaowu.git
 cd zaowu
-
 npm install
-npm test        # 全量自动化测试（447 项：446 通过 / 0 失败 / 1 跳过，含安全、计费幂等与设计门禁）
-npm run dev     # 启动 Vite 渲染层 + Electron 桌面端开发窗口
+npm test
+npm run dev
 ```
+
+**一条命令生成外部编程助手 MCP 接入配置（`main` 源码可用，默认只打印片段，绝不擅改全局配置）：**
 
 ```bash
-npm run build        # 编译渲染层
-npm run pack:dir     # 构建绿色目录产物（release/win-unpacked/造物 ZaoWu.exe）
-npm run pack:win     # 构建 Windows NSIS 安装包与 Portable 便携版
+npm run setup -- --host claude        # 可选: claude | codex | cursor | antigravity | generic
+npm run mcp:check -- --handshake-only # stdio 握手自检
 ```
 
-> 如需部署企业私有协同服务端，详见 [zaowu-server/README.md](./zaowu-server/README.md)（支持 Node.js 与 Docker Compose）。
+**无头 CSV 批量矩阵示例（`--ffmpeg-dir` 指向本机 FFmpeg 目录）：**
 
----
-
-## 七、内置 9 套明文开源工作流（`workflows/`）
-
-全部模板以可读 `.sop.json` 随仓库分发，免费开源、无阉割，支持直接运行、克隆复用或对话改写：
-
-| 工作流文件 | 分类 | 节点数 | 核心场景与能力 |
-| :--- | :---: | :---: | :--- |
-| [brand-story-launch.sop.json](./workflows/brand-story-launch.sop.json) | 品牌 | 7 | 品牌故事与新品发布短片：提炼价值观、三段式脚本、人工审校打回闭环至成片合成 |
-| [campaign-review.sop.json](./workflows/campaign-review.sop.json) | 投放复盘 | 4 | 纯文字分析工作流：读入投放 CSV 与素材清单，输出胜负归因与下轮测试计划 |
-| [direct-assets-to-film.sop.json](./workflows/direct-assets-to-film.sop.json) | 直出成片 | 7 | 面向成熟编导/剪辑团队：直投已有脚本、实拍图与投流数据，审核后直出 1080P 成片 |
-| [ecommerce-ad-variants.sop.json](./workflows/ecommerce-ad-variants.sop.json) | 电商 | 7 | 电商投流素材多钩子批量裂变：按 5 种前 3 秒钩子快速产出差异化竖屏成片 |
-| [ecommerce-data-script.sop.json](./workflows/ecommerce-data-script.sop.json) | 电商 | 5 | 商品评价与投流真实痛点数据驱动短片，经人工审校打回后成片 |
-| [emotion-short-30s.sop.json](./workflows/emotion-short-30s.sop.json) | 情绪短片 | 8 | 30 秒克制叙事三幕短片：日常细节开场、情感转折、留白收尾与双审校打回闭环 |
-| [product-launch-ad-loop.sop.json](./workflows/product-launch-ad-loop.sop.json) | 广告投放 | 10 | 新品发布双闭环：三源资料融合→策略分镜→人工审校→HTML/SVG 与 3D 白模出片→配音→合成→模拟投流台归因回写 |
-| [short-drama-industrial.sop.json](./workflows/short-drama-industrial.sop.json) | 影视短剧 | 10 | 短剧工业化全链路：剧本概要→全局角色/定妆审校→场景→分镜审校打回→逐镜画面/视频→配音合成 |
-| [short-drama-pilot.sop.json](./workflows/short-drama-pilot.sop.json) | 短剧 | 6 | 微短剧首集高能开篇：前 3 秒冲突钩子、首集反转审校、角色锁脸与成片输出 |
-
----
-
-## 八、三大工作区与系统架构
-
-顶栏一体化切换三大工作区（**造物 Agent** / **专家画布** / **无限画布与 3D 导演台**），同一套项目、对话历史与产物跨视图互通：
-
-```mermaid
-flowchart TB
-  subgraph Renderer["前端渲染层 (src/ · React 19 + Vite 8 + 离线 Design Tokens)"]
-    A1["造物 Agent 三栏调度台"]
-    A2["专家画布 (@xyflow/react) & 员工表单"]
-    A3["无限画布 & 双视图 3D 导演台 (Three.js)"]
-    A4["12 页设置中心 & 布局魔方 & 批量队列"]
-  end
-
-  subgraph Bridge["安全通信边界 (electron/preload.cjs + electron/ipc/)"]
-    B1["IPC 白名单与统一 Command Bus (shared/command-registry.cjs)"]
-  end
-
-  subgraph Main["Electron 主进程引擎 (electron/services/)"]
-    C1["Agent 编排器与工具集 (agent-orchestrator / agent-tools)"]
-    C2["闭环工作流与批量执行器 (workflow-runner / batch-runner / sop-patch)"]
-    C3["多协议模型中心 (model-hub / llm-client / cli bridge)"]
-    C4["多模态渲染与资料解析 (text-creative-engine / media-gen / ffmpeg-composer / context-ingest)"]
-    C5["分片持久化与系统加密 (project-store / session-store / config-store safeStorage)"]
-  end
-
-  subgraph Assets["开放资产与私有协同"]
-    D1["workflows/*.sop.json (9 套明文开源工作流)"]
-    D2["zaowu-server/ (Node.js / Docker 同构协同服务端)"]
-  end
-
-  Renderer <--> Bridge <--> Main
-  Main <--> D1
-  Main <--> D2
+```bash
+node bin/zaowu-cli.cjs batch --csv matrix.csv --out ./out/batch --ffmpeg-dir /path/to/ffmpeg/bin --json
+node bin/zaowu-cli.cjs batch --csv matrix.csv --out ./out/batch --ffmpeg-dir /path/to/ffmpeg/bin --resume --json
 ```
 
-- **多协议模型中心（Model Hub）**：兼容 OpenAI Chat / Responses、Anthropic Messages、Google Gemini、阿里云百炼、本地 Ollama 及主流聚合网关；密钥全部经操作系统 `safeStorage` 加密存储，无加密器拒绝明文落盘，零遥测、零隐蔽追踪。
-- **计费幂等与离线翻译**：付费 POST 与只读轮询彻底隔离并携带 `Idempotency-Key`；内置本地离线神经翻译（Bergamot WASM）翻译模型英文思考过程，零额外安装包体积与 API 费用。
-- **目录结构**：`docs/`（哲学、手册与演示素材）、`electron/`（主进程服务与 IPC）、`shared/`（前后端共享 Schema 与规则）、`src/`（React 19 渲染层）、`workflows/`（9 套开源模板）、`zaowu-server/`（私有协同服务端）、`test/`（447 项自动化测试与安全/设计门禁）。
+- 源码运行时：Node.js 20+（推荐 22 / 24）；可选本机 FFmpeg；桌面端基于 Electron + React + Vite（具体版本见 `package.json`）。
+- 更多 MCP 工具清单、乐观锁单镜重做与 ComfyUI 命令见 [docs/mcp-setup.md](./docs/mcp-setup.md)。
+- 参与：报 Bug / 提体验建议用仓库 Issue 模板；经验交流见 [讨论区 #1](https://github.com/wqe1212/zaowu/discussions/1)，兼容性实测见 [#3](https://github.com/wqe1212/zaowu/issues/3)，更新见 [CHANGELOG](./CHANGELOG.md)。
 
----
+<a id="license"></a>
+## 开源协议与致谢
 
-## 九、开源许可
-
-本项目采用 [Apache License 2.0](./LICENSE) 开源许可，允许自由使用、修改、商业分发及二次开发。
+- **License**：[Apache License 2.0](./LICENSE)。允许自由使用、修改、商业分发与二次开发；请保留版权与许可声明。
+- **门面写法致谢**：感谢 OpenDesign TV 把多语 README、折叠式截图、三端直链与「模板画廊 + 开发者接入」的开源门面写法带到台前。本 README 的门面结构参考了这些公开实践；造物的动态版式帧、无头产线、MCP 协议实现、截图与成片素材均由本仓库独立实现，未使用其模板、代码或素材。
+- **技术与社区致谢**：FFmpeg（音视频合成）、Electron、React、Vite、Node.js、Windows SAPI（本机语音），以及所有提交 Issue、反馈与参与实测的朋友。
+- 商标与第三方项目归各自权利人所有；本项目的实测数字仅对应上文的隔离环境与版本，不构成对其他环境的性能承诺。

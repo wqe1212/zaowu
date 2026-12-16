@@ -1,194 +1,175 @@
 <div align="center">
 
-# ZaoWu
+# ZaoWu · 造物
 
-**Your content workflow as a readable JSON file. Reject one step without rerunning the rest.**
+**Don't let one video get stuck on "change Shot 3".**
 
-Open-source desktop studio for Windows, macOS, and Linux. Planning, scripting, storyboarding, review, and rendering live in plain-text `.sop.json`. The canvas is for seeing the whole picture and tweaking shots; models and keys stay yours.
+A white-box video production line (Video CI/CD) for e-commerce, MCN and enterprise teams: run a 1080p narrated demo without an API key, recompute only the shot you change, and ship every cut with a review ledger and a checksummed delivery pack. CSV batch production and native MCP hookup for coding agents are merged on `main`.
 
-[**Download v0.0.08**](https://github.com/wqe1212/zaowu/releases/latest) · [Watch the 12s cut](./docs/assets/zaowu-real-run-1080p.mp4) · [9 workflows](./workflows) · [简体中文](./README.md)
+[简体中文](./README.md) · `English`
 
-[![A real 12-second 1080p cut rendered locally: three-act script, storyboard, voice, and compose, with no video-generation model](./docs/assets/zaowu-real-run-poster-en.png)](./docs/assets/zaowu-real-run-1080p.mp4)
+[![License: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](./LICENSE)
+[![Release v0.0.08](https://img.shields.io/badge/release-v0.0.08-d4a017.svg)](https://github.com/wqe1212/zaowu/releases/latest)
+[![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-4b5563.svg)](#download)
+[![Zero-key demo](https://img.shields.io/badge/zero--key%20demo-ready-0f766e.svg)](#zero-key-quick-start)
 
-`51 s` end to end · `1920×1080` H.264 + AAC · `11.68 s` · `Qwen/Qwen3.5-35B-A3B` on ModelScope's free cloud tier + local FFmpeg compose · no video-generation model
+[**Download v0.0.08**](https://github.com/wqe1212/zaowu/releases/latest) · [Windows Portable](https://github.com/wqe1212/zaowu/releases/download/v0.0.08/ZaoWu-0.0.8-x64-Portable.exe) · [Windows Setup](https://github.com/wqe1212/zaowu/releases/download/v0.0.08/ZaoWu-0.0.8-x64-Setup.exe) · [macOS Apple Silicon](https://github.com/wqe1212/zaowu/releases/download/v0.0.08/ZaoWu-0.0.8-arm64.dmg) · [macOS Intel](https://github.com/wqe1212/zaowu/releases/download/v0.0.08/ZaoWu-0.0.8-x64.dmg) · [Linux AppImage](https://github.com/wqe1212/zaowu/releases/download/v0.0.08/ZaoWu-0.0.8-x86_64.AppImage) · [Checksums](https://github.com/wqe1212/zaowu/releases/download/v0.0.08/SHA256SUMS.txt)
+
+<sub>Desktop installers were refreshed at 00:08 CST on 2026-12-17. So far only the Windows x64 Portable build has completed two rounds of isolated real-machine E2E; Setup and macOS / Linux have not yet been verified end to end on real hardware. The builds are unsigned: on first launch, choose "More info -> Run anyway" on SmartScreen.</sub>
+
+[![ZaoWu real workbench: one-screen gallery of six commercial scenes, three dynamic-layout scenes on top and three preview-layout scenes below](./docs/assets/readme-v2/01-scene-gallery.png)](https://github.com/wqe1212/zaowu/releases/latest)
+
+`Zero-key runs` two rounds, nine cases, 19.99-43.48 s to a 1080p narrated demo (9/9 passed, all <= 45 s; single-machine runs, not a guarantee) · `Change Shot 3` recompute only that shot; the other five shots keep the same file hashes · `Delivery pack` 14 files / 13/13 checksums, 117/117 across nine packs · `On main` CSV batch matrix + one-command MCP setup for coding agents
 
 </div>
 
-**Is this for you?**
+**Is ZaoWu for you?**
 
-- You already have a model or API key (OpenAI-compatible, Anthropic, Gemini, DashScope, or local Ollama) and want AI to follow a fixed workflow instead of rolling the dice every time.
-- You owe a client or a manager more than a video: the workflow file, the review log, the cost table, and a checksum list.
-- You can live with an unsigned open-source desktop app. The Windows portable build is ~107 MB and triggers SmartScreen on first launch.
+- **Yes**: e-commerce, MCN and enterprise content teams that ship at volume and hand work to clients; teams tired of re-rolling a whole video for one line change; teams that need a review record and per-file checksum with every delivery; or developers who want Claude Code / Codex / Cursor to drive a deterministic video line over standard MCP.
+- **Also yes**: independent creators who want to see what a six-shot film looks like, end to end on their own machine, with zero model API keys.
+- **Not yet**: teams looking only for a cloud multi-seat SaaS subscription or pure live model-generated photoreal film frames, or anyone who expects local GPU image generation and automatic main-cut recomposition inside the prebuilt desktop installer without cloning `main` (see "What ships today, and what is in progress").
 
-**Three steps**
+<a id="workbench"></a>
+## Real workbench screenshots (6)
 
-1. Download the Windows portable build and double-click it. On first launch, choose *More info → Run anyway*.
-2. Add a model key, or start local Ollama; if FFmpeg is missing, use the one-click official static FFmpeg download and verification in the first-run wizard or Settings → Model Hub (no system PATH or registry changes), or keep your own path or existing install.
-3. Click "Run my first cut" and wait 2–3 minutes for a 1080p MP4 with audio.
+<details>
+<summary><strong>Expand: four real UI captures plus two groups of actual film frames (Windows v0.0.08, isolated run on 2026-12-16)</strong></summary>
 
-No key yet? The first launch and workspace entry open a one-screen gallery of six commercial scenes. E-commerce launch, knowledge talking-head and micro-drama storyboard scenes draw your brand, spec, numbers, roles and lines into dynamic 1080p layout frames (built-in layout rendering, not live AI painting), with a gentle 1080p push-in, dual voices and shot/reverse-shot blocking for drama, single-shot local redo and an offline acceptance pack. Training, article-to-video and 3D stage are preview layouts with dedicated illustrative frames. Narration and film are composed locally on this PC in about 1–2 minutes depending on the machine and voice length. The classic zero-key mode still generates a document-only demo pack with no video and never pretends to be a finished cut.
+1. **One-screen gallery of six commercial scenes** (real UI): the top three cards are dynamic layouts that redraw when words change; the bottom three are preview layouts.
 
-> The 51 s number comes from an isolated local run on 2026-12-14: Windows v0.0.08 build, fresh user data, Qwen/Qwen3.5-35B-A3B on a ModelScope free cloud tier, local speech and local FFmpeg (frames are local storyboard placeholders, with no video-generation model). The free tier is not guaranteed; your own model or key works too, and render time depends on model speed.
+![One-screen gallery of six commercial scenes](./docs/assets/readme-v2/01-scene-gallery.png)
 
-> Unsigned, local-first, BYOK. No bundled cloud credits, no cloud sync. Builds exist for all three platforms; Windows has the most real-machine testing, macOS and Linux are not yet fully verified on real hardware.
+2. **E-commerce custom-word canvas** (real UI): brand set to "Qinghe" and spec set to "350 ml"; the edits are already drawn into all six storyboard previews.
 
----
+![E-commerce custom-word canvas: Qinghe / 350 ml](./docs/assets/readme-v2/02-ecommerce-custom-edited.png)
 
-## 1. How this 12-second cut was produced
+3. **Shot 3 before and after local redo** (actual film frames): only Shot 3's line was changed, then "Redo this shot 3" was clicked. Only one local voice clip was added and only that shot was re-rendered; the other five shots keep identical WAV and frame SHA-256 hashes.
 
-**Not another infinite canvas wrapper.** The canvas is just the visual tweaking layer. ZaoWu's core is **white-box expert workflow orchestration (`.sop.json`)**: plain-text production lines with human review gates (`requiresReview` + `edgeType: "reject"`).
+![Shot 3 before and after local redo, actual film frames](./docs/assets/readme-v2/03-redo-shot3-before-after.png)
 
-The cut above runs [emotion-short-30s.sop.json](./workflows/emotion-short-30s.sop.json): 8 nodes chained together, pausing twice for human review (three-act script and shot list), then generating voiceover and composing a 1080p MP4 locally with FFmpeg.
+4. **Complete film frames across three dynamic production lines** (e-commerce default / knowledge default / micro-drama A/B alternating shot-reverse-shot): six shots across three rows, 18 intact frames showing dynamic layouts, subtitle safe zones and the two-character closing shot.
 
-![ZaoWu 3-step onboarding: probe, load a template, generate the demo pack](./docs/assets/en-01-onboarding.png)
+![Complete film frames across three dynamic production lines](./docs/assets/readme-v2/04-dynamic-default-3scenes.png)
 
-The first-run wizard only probes `127.0.0.1:11434` and locally saved keys, with a hard 3-second timeout. It never reads key contents, never writes them to disk, and makes no outbound request. When FFmpeg or a text model is missing, the pre-run gate blocks real composition up front and points to the document-only demo pack (`Demo Data`, no video). When FFmpeg is missing, the wizard and Settings → Model Hub also offer a one-click download of an official static FFmpeg build (trusted source shown, live progress, cancel, official SHA-256 check, ZIP path-traversal guard, only `ffmpeg.exe` and `ffprobe.exe` extracted into the app's private folder, no system PATH or registry changes), then auto-fill the path and turn the gate green without a restart; manual path selection and existing local installs still work.
+5. **Knowledge talking-head custom-word workbench** (partial UI capture with the local export path area cropped out): pasting "What is the difference between gross margin and markup? Cost 80, price 100, gross margin 20%, markup 25%." splits automatically into six shots.
 
----
+![Knowledge talking-head custom-word workbench](./docs/assets/readme-v2/05-knowledge-workbench-crop.png)
 
-## 2. The bill is calculated before a step is sent back
+6. **Two-character micro-drama custom-word workbench** (partial UI capture with the local export path area cropped out): Lin Wan and Zhou Yu swap the first four lines to A, A, B, B; shot/reverse-shot framing and subtitle attribution follow the speaker shot by shot.
 
-Every review gate supports explicit `edgeType: "reject"` return edges:
+![Two-character micro-drama custom-word workbench](./docs/assets/readme-v2/06-drama-workbench-crop.png)
 
-```json
-{ "id": "e_reject_script", "source": "n3b_review", "target": "n3_director", "label": "Rewrite 3-act script", "edgeType": "reject", "maxRetries": 2 }
-```
+> Timing numbers visible inside the screenshots are the single-run readings shown by the app at that moment and vary between runs; the cost table below states the two-round, nine-case basis. All brands and data are fictional offline demos; the frames are built-in tuned layout frames, not live AI painting.
+</details>
 
-Before confirming a rejection, ZaoWu runs a shared DAG impact calculator (`shared/reject-impact.cjs`) and displays two live columns: nodes that **will rerun and call the model**, and parallel or locked nodes that **will be reused with zero duplicate billing**.
+<a id="why-zaowu"></a>
+## Why not another prompt-and-reroll canvas?
 
-![ZaoWu review gate: live "will rerun" and "will reuse" columns](./docs/assets/en-03-partial-reject.png)
+**A freeform canvas is great for an independent creator making one sample, exploring style or finding an idea. ZaoWu is not saying it will not do micro-drama, and it is not dismissing freeform canvases.** But when a team moves from "make one film" to "ship every week and pass client acceptance", three things break:
 
----
+1. **Changing Shot 3 burns the whole film, at a cost.** On a prompt-and-reroll canvas, changing one shot often means re-rolling that shot or even rolling back and rerunning; the result is luck and the bill follows model calls or credits. ZaoWu makes each shot an independently recomputable unit: change Shot 3's line and only Shot 3's voice clip and dynamic layout frame are recomputed; the other five shots are reused; then the full film is composed locally. Measured: **+1 local voice clip**, **37.42 s** to redo (23.99 s in the other round). The final film is still re-encoded in full by local FFmpeg; we do not claim "only a few seconds of video are encoded".
+2. **Fifty similar product films do not scale by hand.** ZaoWu has merged a headless CSV batch matrix on `main` (`node bin/zaowu-cli.cjs batch --csv matrix.csv`): feed a multi-row CSV to output multiple 1080p films, per-row delivery packs and a combined review ledger; edit one row and only that row recomputes; bad rows are isolated and resumed with `--resume` after fixing (not yet bundled into the v0.0.08 desktop installer; runnable directly from source).
+3. **Without a review ledger, mistakes cannot be accepted or rejected.** Every ZaoWu run leaves a review ledger and a 14-file delivery pack: the `.sop.json` snapshot, review records (three measured entries: approve -> reject `shot_3` -> approve), cost report, `checksums.txt` and an offline acceptance report. Real E2E runs passed 13/13 per pack and 117/117 across nine packs.
 
-## 3. The deliverable is not a video; it is a verifiable pack
+**ZaoWu upgrades the single-film canvas into a white-box video production line (Video CI/CD) built for volume and acceptance: incrementally recomputable, locally reviewable, verifiable delivery, and zero platform cut.**
 
-One click exports a self-contained `.delivery.zip` verifiable offline without ZaoWu installed:
+### 15-second comparison: ZaoWu vs freeform prompt-and-reroll AI film canvases / cloud subscription tools
 
-- `sop/`: the exact plain-text `.sop.json` snapshot ready for Git and team reuse;
-- `review-log.json` / `review-log.csv`: review checkpoints, rejection notes, retry counts, and output hashes;
-- `cost-report.csv`: cost table (left blank when pricing is unavailable—never fabricated);
-- `checksums.txt`: SHA-256 digests for every file;
-- `acceptance-report.html`: printable offline acceptance report (never marks an empty review log as accepted).
-
-![ZaoWu delivery pack: export path, file count, SHA-256, and acceptance report](./docs/assets/en-04-delivery-pack.png)
-
-![ZaoWu English acceptance report: project, review verdict, cost and checksum table](./docs/assets/en-05-acceptance-report.png)
-
-> **Early testing**: [Report a bug](https://github.com/wqe1212/zaowu/issues/new?template=01-bug-report.yml) · [Share UX feedback](https://github.com/wqe1212/zaowu/issues/new?template=02-ux-feedback.yml) · [Discussion #1](https://github.com/wqe1212/zaowu/discussions/1) · [Provider test call #3](https://github.com/wqe1212/zaowu/issues/3) · [Changelog](./CHANGELOG.md)
-
----
-
-## 4. How ZaoWu compares
-
-| Focus | Cloud Generators / Low-Level Node Graphs | ZaoWu (Apache-2.0) |
+| Where it breaks | Freeform prompt-and-reroll AI film canvas / cloud subscription tool (category) | ZaoWu (Apache-2.0, local desktop + headless line) |
 | :--- | :--- | :--- |
-| **Workflow ownership** | Opaque cloud sessions or raw model-op graphs hard to hand off | **Plain-text `.sop.json`**—versioned in Git, portable across teams |
-| **Human review & reject** | Full reruns that re-bill unrelated parallel branches | **Built-in review gates + DAG impact preview** before rerunning |
-| **Delivery & keys** | Single video export tied to platform credits | **100% BYOK + OS key encryption**, verifiable delivery zip with SHA-256 |
+| **Getting started & cost** | Usually connect a model key or sign in to a cloud subscription; billed by model calls or credits | **Zero-key first run**: 0 model API keys, 0 model calls; built-in tuned layout frames + local speech + local FFmpeg; two rounds of nine cases took 19.99-43.48 s (all <= 45 s, not a fixed promise); no subscription cut taken by the software |
+| **Changing Shot 3** | Commonly re-roll that shot or roll back and rerun; cost follows the chosen model | **Recompute only Shot 3**: redraw only that shot's dynamic layout frame and synthesize only that shot's voice (measured +1 local voice clip); the other five shots keep identical WAV and frame SHA-256 hashes; the final film is composed locally by FFmpeg |
+| **Fifty similar product films** | Usually hand-rolled one by one, scaled with more people and concurrency | **Merged on `main`** (not in v0.0.08 installer): `zaowu-cli` CSV batch matrix + summary review ledger; editing one row recomputes only that row, bad rows isolate and resume via `--resume` |
+| **Client acceptance** | Process often scattered across sessions or chat logs; what ships is a video or a share link | **14-file delivery pack**: plain-text `.sop.json`, review ledger, cost report, `checksums.txt`, offline acceptance report; real E2E passed 117/117 across nine packs, 13/13 per pack |
+| **Local workflows / coding agents** | Mostly cloud models; shot-level overwrite locks and review gates vary | **Merged on `main`** (not in v0.0.08 installer): native MCP stdio (6 tools + optimistic-lock shot redo) and `npm run setup -- --host claude\|codex\|cursor\|antigravity`; ComfyUI resume and shot A/B tested on local mock (main-cut recomposition in progress) |
 
----
+<a id="cost"></a>
+## Real single-film / rework cost comparison
 
-## 5. Downloads & first-run notes
-
-| Platform | File | First-run note |
+| Cost item | ZaoWu v0.0.08 measured (Windows Portable) | Freeform canvas / cloud subscription tool (category) |
 | :--- | :--- | :--- |
-| Windows x64 | `ZaoWu-0.0.8-x64-Setup.exe` / `ZaoWu-0.0.8-x64-Portable.exe` | SmartScreen: *More info → Run anyway* (most tested) |
-| macOS Apple Silicon | `ZaoWu-0.0.8-arm64.dmg` | Unsigned: right-click → *Open*, or `xattr -cr "/Applications/造物 ZaoWu.app"` (not yet full-flow verified on hardware) |
-| macOS Intel | `ZaoWu-0.0.8-x64.dmg` | Same as above |
-| Linux x64 | `ZaoWu-0.0.8-x86_64.AppImage` | `chmod +x` then run (not yet full-flow verified on hardware) |
+| One six-shot e-commerce custom film (Qinghe / 350 ml, first pass) | Click compose -> playable in canvas: **43.29 s** (28.90 s in the other round of the same package); film length 35.76 s | Determined by the chosen model, subscription plan and number of re-rolls; we did not measure competitor prices here and list no numbers |
+| Redo Shot 3 after changing one line | **37.42 s** (23.99 s in the other round); redone film 35.04 s, audio-video delta 0.023 s; +1 local voice clip (6 -> 7 total), only Shot 3 re-rendered; the other five shots keep identical voice and frame hashes | Usually requires regenerating that shot, billed per call; result controllability is limited |
+| Nine main compositions (3 dynamic default / custom + 3 preview custom) | Both rounds combined **19.99-43.48 s** (9/9 passed in each round, all <= 45 s) | Cloud concurrency depends on subscription quota and credits; prices vary |
+| Delivery pack per export | **14 files / 13 checksum checks passed** (13/13 per pack; 117/117 across nine packs); verifiable offline | Often just the film or a share link; review and checksum require extra tools or services |
+| Model API cost on the zero-key path | **0** (0 model API keys, 0 calls); your cost is local time and electricity | Paid by model calls, credits or subscription |
+| Cost of using your own model | BYOK mode was not tested in this round; your model provider bills you, and ZaoWu takes no subscription cut and does not touch model fees | Bring your own key or use platform model subscriptions under the platform's terms |
 
-Every release ships `SHA256SUMS.txt`; verify downloads before running them.
+> **Basis**: ZaoWu desktop-package numbers come from two rounds of isolated real-machine E2E with the same binary and code, run on 2026-12-16 to early 2026-12-17 (Windows x64 Portable, empty user data, 0 API keys, local Windows SAPI Chinese female voice, private official static FFmpeg 9.1). Within-round compose-to-playable ranges for the nine cases: 28.43-43.48 s in the final round and 19.99-31.46 s in the earlier round; single-machine runs that vary with CPU and disk load, not a fixed timing promise. The tested package is a local build from the same source (107,199,258 bytes, SHA-256 `692237e8…e158ba82`). The public v0.0.08 three-platform installers were refreshed at 00:08 CST on 2026-12-17; the public Portable is 107,199,255 bytes, a different byte file from the local tested package, and this round was not re-run on the public download.
 
----
+<a id="download"></a>
+<a id="zero-key-quick-start"></a>
+## Zero-key quick start (3 steps)
 
-## 6. Getting started (pick your path)
+1. **Download and open** the [Windows Portable build](https://github.com/wqe1212/zaowu/releases/download/v0.0.08/ZaoWu-0.0.8-x64-Portable.exe) (about 107 MB). It is unsigned: on first launch, choose "More info -> Run anyway" on SmartScreen. If FFmpeg is missing, use the one-click official static FFmpeg download and SHA-256 verification in the first-run wizard or Settings -> Model Hub (it does not modify system PATH). macOS / Linux builds are linked above.
+2. **Pick a scene at first glance**: the app opens to a one-screen gallery of six cards. Choose any dynamic scene ("E-commerce launch", "Knowledge talking-head" or "Micro-drama storyboard"), or any preview scene ("Training", "Article to video" or "3D camera & multi-branch canvas"). No model key and no command line required.
+3. **Edit -> compose -> local redo -> export**: in the director form, change the brand name, spec, title, key points or lines to your own words (or keep the defaults), then click "Compose 1080p preview film". Once the film plays in the canvas, edit a shot's line and click "Redo this shot" to recompute only that shot. Finally click "Export offline acceptance pack" and verify the 14 files against `checksums.txt`.
 
-- **A. Just inspect the structure (zero key)**: Open ZaoWu → run the 3-step wizard → click *Generate demo pack* for a document-only `Demo Data` delivery zip (no video).
-- **B. Render a real narrated cut**: Configure any text model (local Ollama or an API key); if FFmpeg is missing, use *Download and verify official static FFmpeg* in the first-run wizard or Settings → Model Hub (installs into the app's private folder and turns the gate green without a restart; manual `ffmpeg.exe` path, system PATH and existing local installs remain supported, with no system PATH or registry changes) → click *Run my first cut*.
-- **C. Customize workflows or run from source**: Edit any file in `workflows/*.sop.json` or run locally:
+> The UI says it plainly: the three dynamic scenes use built-in tuned layout frames rendered procedurally, not live AI painting. Words you edit are really drawn into the 1080p storyboard frames and enter local speech and burned-in subtitles. The three preview scenes use dedicated illustrative frames: edited words enter speech, subtitles and the film, but the pictures do not redraw with the words. Zero-key paths make 0 model calls throughout.
+
+<a id="ships-today"></a>
+## What ships today, and what is in progress
+
+### 1. Tested in the v0.0.08 desktop installer (Windows x64 Portable, isolated environment)
+
+- **Six commercial scenes on one screen**: three dynamic layout scenes (e-commerce launch / knowledge talking-head / micro-drama storyboard) and three preview layout scenes (training / article to video / 3D camera and multi-branch canvas); zero environment-error walls on the first screen, zero command-line jargon and zero nested modal layers.
+- **Words really redraw**: with e-commerce set to "Qinghe / 350 ml", 6/6 shots draw the new brand and 5/6 draw the new spec (Shot 2's pain-point layout has no spec slot by design); a short knowledge point auto-splits into six shots and keeps 80 / 100 / 20% / 25% number cards; after swapping drama lines, speaker, subtitle attribution and shot/reverse-shot framing match shot by shot.
+- **Zero-key mode**: two rounds of isolated real-machine E2E passed 9/9 cases each, with 0 model API keys and 0 model calls; main composition took 19.99-43.48 s (both rounds combined, all <= 45 s); all nine cases had an audio-video delta of 0.023 s.
+- **Single-shot local redo**: change Shot 3's line and only Shot 3 is recomputed, measured +1 local voice clip; the other five shots' WAV and dynamic frame files keep identical SHA-256 hashes; redo took 37.42 s / 23.99 s across the two rounds.
+- **Review and verifiable delivery**: the review ledger records approve -> reject `shot_3` -> approve; a 14-file delivery pack passed 13/13 checksum checks per pack and 117/117 across nine packs.
+- **Look and hard checks**: 1080p films, bottom-anchored gentle push-in motion, first-frame poster on the canvas `<video>`; across 36 dynamic template frames the foreground bottom max is 760 px (<= 790 px), and across 66 extracted film frames zero white subtitle pixels enter above y=810.
+
+### 2. Merged on `main` (runnable from source; not yet bundled in v0.0.08 installers)
+
+- **Headless CSV batch matrix (`bin/zaowu-cli.cjs`)**: feed a CSV to render multiple 1080p films, per-row delivery packs and a summary review ledger; edit one row and only that row recomputes while untouched rows keep identical outputs and hashes; bad rows isolate cleanly and resume via `--resume` once fixed.
+- **Native MCP stdio server and one-command agent hookup (`bin/zaowu-mcp.cjs`)**: 6 standard tools and 2 resources with explicit scope guards, mandatory rejection reasons and SHA-256 optimistic locking on single-shot redo; run `npm run setup -- --host claude|codex|cursor|antigravity|generic` to generate configs and `npm run mcp:check -- --handshake-only` to verify the handshake (see [docs/mcp-setup.md](./docs/mcp-setup.md)).
+- **Local ComfyUI API adapter and shot A/B selection (`shared/comfyui-adapter.cjs`)**: per-shot generation, disconnect resilience keeping completed shots and resuming only failed shots, plus version switch and undo (verified against a local mock ComfyUI server; not yet tested against a live GPU ComfyUI instance).
+
+### 3. Next up in development (not merged yet)
+
+- **Feed selected shot assets back into main-cut recomposition**: wire selected ComfyUI or A/B shot assets straight back into 1080p local recomposition with undo rollback.
+- **Standard external-agent producer skill pack**, industry compliance wordlists, and long-form 9:16 + 16:9 multi-clip slicing.
+
+### Boundaries and untested areas
+
+- Desktop installer testing covered only **Windows x64 Portable** end to end; Setup was not installed on real hardware; macOS and Linux installers exist, but no full real-machine verification has been done yet.
+- **Connecting models / freeform generation was not tested in this round**; dynamic layout frames are not live AI painting; preview scenes do not redraw with words; the second drama voice is a local FFmpeg pitch-shift approximation, not a real male voice or dual speech engines; knowledge-to-six-shots was tested only on a short point, not on a multi-thousand-character article.
+- ComfyUI disconnect-resume and shot A/B have been verified only against a local mock service so far, not against an external GPU ComfyUI server or full video recomposition.
+- All timings are single-machine, single-run measurements that vary with load, and are not fixed promises.
+
+<a id="developers"></a>
+## Developers and coding-agent hookup
 
 ```bash
 git clone https://github.com/wqe1212/zaowu.git
 cd zaowu
-
 npm install
-npm test        # 447 automated tests (446 passing / 0 failing / 1 skipped), incl. security, billing & design gates
-npm run dev     # Launch Vite renderer + Electron desktop window
+npm test
+npm run dev
 ```
+
+**Generate MCP configuration for coding agents (`main` source; prints snippet by default without touching global config):**
 
 ```bash
-npm run build        # Build renderer bundle
-npm run pack:dir     # Build unpacked Windows directory
-npm run pack:win     # Build Windows NSIS Setup + Portable executable
-npm run pack:mac     # Build macOS .dmg (x64 + arm64)
-npm run pack:linux   # Build Linux AppImage
+npm run setup -- --host claude        # options: claude | codex | cursor | antigravity | generic
+npm run mcp:check -- --handshake-only # verify stdio MCP handshake
 ```
 
-> Optional self-hosted team sync server: see [zaowu-server/README.md](./zaowu-server/README.md).
+**Headless CSV batch example (point `--ffmpeg-dir` to your local FFmpeg bin folder):**
 
----
-
-## 7. Built-in 9 Open Workflows (`workflows/`)
-
-All 9 production workflows ship as readable `.sop.json` templates—free, uncrippled, and ready to clone, customize, or redistribute:
-
-| Workflow File | Category | Nodes | Description |
-| :--- | :---: | :---: | :--- |
-| [brand-story-launch.sop.json](./workflows/brand-story-launch.sop.json) | Brand | 7 | Brand story & product launch film: value extraction, 3-act script, human review/reject loop, visual direction, and 1080p assembly |
-| [campaign-review.sop.json](./workflows/campaign-review.sop.json) | Analytics | 4 | Text-only campaign post-mortem: ingests performance CSVs & asset lists to output attribution insights and next-round test matrices |
-| [direct-assets-to-film.sop.json](./workflows/direct-assets-to-film.sop.json) | Direct-to-Film | 7 | For experienced editors/directors: bring existing scripts, footage/stills, and performance data straight to storyboard review and 1080p cut |
-| [ecommerce-ad-variants.sop.json](./workflows/ecommerce-ad-variants.sop.json) | E-Commerce | 7 | Multi-hook ad creative variation pipeline across 5 opening-hook archetypes, ready for vertical batch rendering |
-| [ecommerce-data-script.sop.json](./workflows/ecommerce-data-script.sop.json) | E-Commerce | 5 | Data-driven product film fueled by real review or ad-table pain points with review/reject checkpoint |
-| [emotion-short-30s.sop.json](./workflows/emotion-short-30s.sop.json) | Emotion Short | 8 | 30-second restrained three-act short with subtle everyday openings, emotional turn, and dual review loops |
-| [product-launch-ad-loop.sop.json](./workflows/product-launch-ad-loop.sop.json) | Ads & Media Buying | 10 | Product launch dual loop: three-source research -> strategy/storyboard -> human review -> HTML/SVG and 3D white-model shots -> TTS -> 1080p cut -> local ad-lab pull -> diagnosis -> human approval -> write-back |
-| [short-drama-industrial.sop.json](./workflows/short-drama-industrial.sop.json) | Short Drama | 10 | Full 10-stage short-drama pipeline: script -> bible (review) -> characters & lookbook (review) -> scenes -> storyboard (review/reject) -> shot stills -> shot videos -> voice/subtitles -> 1080p cut |
-| [short-drama-pilot.sop.json](./workflows/short-drama-pilot.sop.json) | Short Drama | 6 | High-retention vertical pilot episode: 3-second conflict hook, twist review gate, character-consistent frames, and narrated cut |
-
----
-
-## 8. Workspaces, Architecture & Security
-
-![ZaoWu settings: follow system / 中文 / English, with the full English workflow UI](./docs/assets/en-02-home.png)
-
-![ZaoWu Expert Canvas in English: localized node titles, roles and review gates](./docs/assets/en-08-expert-canvas.png)
-
-```mermaid
-flowchart TB
-  subgraph Renderer["Renderer Layer (src/ · React 19 + Vite 8 + Offline Design Tokens)"]
-    A1["ZaoWu Agent Three-Column IDE"]
-    A2["Expert Canvas (@xyflow/react) & Employee Form"]
-    A3["Infinite Canvas & Dual-View 3D Stage (Three.js)"]
-    A4["12-Page Settings, Layout Cube & Batch Queue"]
-  end
-
-  subgraph Bridge["Security Boundary (electron/preload.cjs + electron/ipc/)"]
-    B1["Whitelisted IPC & Unified Command Bus (shared/command-registry.cjs)"]
-  end
-
-  subgraph Main["Electron Main Process Services (electron/services/)"]
-    C1["Agent Orchestrator & Tooling (agent-orchestrator / agent-tools)"]
-    C2["Closed-Loop Workflow & Batch Engine (workflow-runner / batch-runner / sop-patch)"]
-    C3["Multi-Protocol Model Hub (model-hub / llm-client / cli bridge)"]
-    C4["Media Rendering & Context Ingestion (text-creative-engine / media-gen / ffmpeg-composer / context-ingest)"]
-    C5["Sharded Persistence & OS Key Vault (project-store / session-store / config-store safeStorage)"]
-  end
-
-  subgraph Assets["Portable Workflows & Private Sync"]
-    D1["workflows/*.sop.json (9 Built-in Open Workflows)"]
-    D2["zaowu-server/ (Node.js / Docker Self-Hosted Collab Server)"]
-  end
-
-  Renderer <--> Bridge <--> Main
-  Main <--> D1
-  Main <--> D2
+```bash
+node bin/zaowu-cli.cjs batch --csv matrix.csv --out ./out/batch --ffmpeg-dir /path/to/ffmpeg/bin --json
+node bin/zaowu-cli.cjs batch --csv matrix.csv --out ./out/batch --ffmpeg-dir /path/to/ffmpeg/bin --resume --json
 ```
 
-- **Local-First Security & Zero Telemetry**: API keys encrypted via Electron `safeStorage` (plaintext refused when OS encryption is unavailable), read-only command allowlist, workspace write sandbox, `Idempotency-Key` billing safety, and zero hidden tracking or telemetry.
-- **Bilingual UI & Offline Thought Translation**: Simplified Chinese / English switching plus local Mozilla Bergamot WASM reasoning translation.
-- **Repository Layout**: `docs/`, `electron/`, `shared/`, `src/`, `workflows/` (9 open templates), `zaowu-server/`, `test/` (447 automated tests), and [Brand Positioning & Product Philosophy](./docs/BRAND-PHILOSOPHY.md).
+- Source runtime: Node.js 20+ (22 / 24 recommended); optional local FFmpeg; desktop app built with Electron + React + Vite (see `package.json` for exact versions).
+- Full MCP tool reference, optimistic-lock single-shot redo and ComfyUI commands: [docs/mcp-setup.md](./docs/mcp-setup.md).
+- Participate: use the repository issue templates for bug reports and UX feedback; discussion in [Discussions #1](https://github.com/wqe1212/zaowu/discussions/1), compatibility tests in [#3](https://github.com/wqe1212/zaowu/issues/3), changes in [CHANGELOG](./CHANGELOG.md).
 
----
+<a id="license"></a>
+## License and thanks
 
-## 9. License
-
-Licensed under [Apache License 2.0](./LICENSE).
+- **License**: [Apache License 2.0](./LICENSE). Free to use, modify, distribute commercially and build on; keep the copyright and license notices.
+- **README structure acknowledgement**: thanks to OpenDesign TV for bringing multilingual READMEs, collapsible screenshot galleries, direct three-platform downloads and a "template gallery + developer hookup" open-source front door into the spotlight. This README's structure is informed by those public practices. ZaoWu's dynamic layout frames, headless pipeline, MCP implementation, screenshots and film assets are built independently by this repository and do not use OpenDesign TV's templates, code or assets.
+- **Technology and community thanks**: FFmpeg (audio/video composition), Electron, React, Vite, Node.js, Windows SAPI (local speech), and everyone who filed issues, gave feedback or joined testing.
+- Trademarks and third-party projects belong to their respective owners. ZaoWu's measured numbers apply only to the isolated environment and version described above and are not performance promises for other environments.
