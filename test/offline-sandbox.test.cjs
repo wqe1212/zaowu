@@ -153,6 +153,55 @@ test('离线沙盒分镜帧美术源：12 镜带清晰镜头编号与中英分�
   assert.match(v2, /新主视觉 · V2 深蓝金 VI/);
 });
 
+test('分镜帧底部烧录字幕安全净空带：12 张前景底边 ≤ 790px、页脚贴底且不与两行字幕相撞', () => {
+  const crypto = require('crypto');
+  const art = require('../scripts/sandbox-frames-art.cjs');
+  const assetsDir = path.join(ROOT, 'electron', 'assets', 'sandbox');
+  const reportPath = path.join(assetsDir, 'frame-safe-zones.json');
+  assert.ok(fs.existsSync(reportPath), '缺少 frame-safe-zones.json，请重跑 npx electron scripts/generate-sandbox-frames.cjs');
+  const report = JSON.parse(fs.readFileSync(reportPath, 'utf8'));
+  assert.equal(report.subtitleSafeTopPx, art.SUBTITLE_SAFE_TOP);
+  assert.equal(report.subtitleSafeTopPx, 790);
+  // 成片 libass 烧录两行字幕白字实测 y=816..944、含描边约 808..951；安全净空带上限须留出余量。
+  assert.ok(report.subtitleSafeTopPx <= 800, '安全净空带上限必须高于成片两行字幕顶边（白字约 816）至少 16px');
+  assert.ok(Array.isArray(report.subtitleBurnBandPx) && report.subtitleBurnBandPx[1] <= 1000);
+  assert.equal(report.frames.length, 12, '应覆盖 v1/v2 共 12 张分镜帧');
+  const frameNames = new Set(report.frames.map((f) => f.name));
+  for (const variant of ['v1', 'v2']) {
+    for (let i = 0; i < 6; i += 1) {
+      const name = `frame-${variant}-0${i + 1}.png`;
+      const f = report.frames.find((x) => x.name === name);
+      assert.ok(f, `缺少 ${name} 的烧录安全区实测记录`);
+      const html = art.buildFrameHtml(variant, i);
+      const htmlSha = crypto.createHash('sha256').update(Buffer.from(html, 'utf8')).digest('hex');
+      assert.equal(f.htmlSha256, htmlSha, `${name} 美术源已变更，请重跑 npx electron scripts/generate-sandbox-frames.cjs 重出帧与安全区报告`);
+      const pngSha = crypto.createHash('sha256').update(fs.readFileSync(path.join(assetsDir, name))).digest('hex');
+      assert.equal(f.pngSha256, pngSha, `${name} PNG 与安全区报告不一致，请重新生成 12 张分镜帧`);
+      assert.ok(Array.isArray(f.items) && f.items.length >= 1, `${name} 应有前景元素测量`);
+      for (const item of f.items) {
+        assert.ok(item.role, `${name} 前景测量缺少角色标识`);
+        assert.ok(item.bottom <= art.SUBTITLE_SAFE_TOP + 0.05, `${name} 的 ${item.role} 底边 ${item.bottom}px 超过烧录字幕安全净空上限 ${art.SUBTITLE_SAFE_TOP}px`);
+      }
+      assert.ok(f.maxFgBottom <= art.SUBTITLE_SAFE_TOP + 0.05, `${name} 最大前景底边 ${f.maxFgBottom}px 超限`);
+      assert.ok(f.footer && f.footer.top >= 1000, `${name} 页脚应贴底（实测顶 ${f.footer && f.footer.top}px）`);
+      assert.ok(f.footer.bottom <= 1043, `${name} 页脚不得压到内框线（实测底 ${f.footer.bottom}px）`);
+      assert.ok(f.footer.top >= report.subtitleBurnBandPx[1], `${name} 页脚顶不得进入字幕带`);
+    }
+  }
+  assert.equal(frameNames.size, 12);
+  const rolesOf = (name) => report.frames.find((x) => x.name === name).items.map((x) => x.role);
+  for (const v of ['v1', 'v2']) {
+    assert.ok(rolesOf(`frame-${v}-02.png`).includes('barrier-visual'), '第 2 镜须实测右侧圆盘主体');
+    assert.ok(rolesOf(`frame-${v}-03.png`).includes('product-bottle'), '第 3 镜须实测右侧产品瓶');
+    assert.ok(rolesOf(`frame-${v}-04.png`).includes('craft-meter'), '第 4 镜须实测品控环与滴管主体');
+    assert.ok(rolesOf(`frame-${v}-05.png`).includes('sill'), '第 5 镜须实测窗台');
+    assert.ok(rolesOf(`frame-${v}-05.png`).includes('commute-bag'), '第 5 镜须实测通勤包');
+    assert.ok(rolesOf(`frame-${v}-05.png`).includes('mini-bottle'), '第 5 镜须实测随身小瓶');
+    assert.ok(rolesOf(`frame-${v}-06.png`).includes('gift-box'), '第 6 镜须实测礼盒与金标');
+    assert.ok(rolesOf(`frame-${v}-06.png`).includes('gift-bottle'), '第 6 镜须实测礼盒旁产品瓶');
+  }
+});
+
 test('样片时长口径：按本机配音实际长度对齐，不写死 4s / 30 秒 / 60 秒承诺', () => {
   const composer = require('../electron/services/ffmpeg-composer.cjs');
   const voiceDurs = [3.787574, 8.430295, 6.046939, 5.76, 4.305941, 5.355692];

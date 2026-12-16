@@ -13,10 +13,40 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const crypto = require('crypto');
 const { app, BrowserWindow } = require('electron');
-const { buildFrameHtml, W, H } = require('./sandbox-frames-art.cjs');
+const art = require('./sandbox-frames-art.cjs');
+const { buildFrameHtml, W, H, SUBTITLE_SAFE_TOP, SUBTITLE_BURN_BAND, FOOTER_BOTTOM } = art;
 
 const OUT_DIR = path.resolve(__dirname, '../electron/assets/sandbox');
+const SAFE_ZONES_FILE = path.join(OUT_DIR, 'frame-safe-zones.json');
+// 内框线位于 y=37（顶部）与 y=1043（底部，frame inset 28px + 内线 inset 9px），页脚不得贴穿内框。
+const FRAME_INNER_BOTTOM = H - 37;
+
+function sha256(buf) {
+  return crypto.createHash('sha256').update(buf).digest('hex');
+}
+
+function assertSafeLayout(name, measurement) {
+  const problems = [];
+  if (!measurement.footer) {
+    problems.push('缺少页脚测量');
+  } else {
+    const f = measurement.footer;
+    if (f.top < SUBTITLE_BURN_BAND[1] + 0.5) problems.push(`页脚顶 ${f.top} 进入字幕带（应 ≥ ${SUBTITLE_BURN_BAND[1]}）`);
+    if (f.bottom > FRAME_INNER_BOTTOM + 0.5) problems.push(`页脚底 ${f.bottom} 压到内框线 ${FRAME_INNER_BOTTOM}`);
+    if (f.top < 1000) problems.push(`页脚未贴底（顶 ${f.top}，应 ≥ 1000）`);
+  }
+  if (!measurement.items || measurement.items.length < 1) problems.push('缺少前景元素测量');
+  for (const item of measurement.items || []) {
+    if (item.bottom > SUBTITLE_SAFE_TOP + 0.05) {
+      problems.push(`${item.role}(${item.cls || item.tag}) 底边 ${item.bottom}px 超过字幕安全净空上限 ${SUBTITLE_SAFE_TOP}px`);
+    }
+  }
+  if (problems.length) {
+    throw new Error(`分镜帧 ${name} 底部烧录字幕安全净空校验失败：${problems.join('；')}`);
+  }
+}
 
 function parseArgs(argv) {
   const opts = { variants: ['v1', 'v2'], shots: [0, 1, 2, 3, 4, 5] };
@@ -77,6 +107,27 @@ async function renderOne(variant, idx, tmpDir) {
       setTimeout(finish, 2500);
     })`).catch(() => {});
     await sleep(180);
+    // 实测前景文字与核心主体容器的视觉底边（含 transform 缩放），确保成片两行烧录字幕不会压字。
+    const measurement = await win.webContents.executeJavaScript(`(() => {
+      const round = (n) => Math.round(n * 100) / 100;
+      const items = Array.from(document.querySelectorAll('[data-subtitle-fg]')).map((el) => {
+        const r = el.getBoundingClientRect();
+        return {
+          role: el.getAttribute('data-subtitle-fg'),
+          tag: el.tagName.toLowerCase(),
+          cls: typeof el.className === 'string' ? el.className : '',
+          top: round(r.top), bottom: round(r.bottom), left: round(r.left), right: round(r.right),
+        };
+      });
+      const foot = document.querySelector('[data-footer]');
+      const fr = foot ? foot.getBoundingClientRect() : null;
+      return {
+        items,
+        footer: fr ? { top: round(fr.top), bottom: round(fr.bottom), left: round(fr.left), right: round(fr.right) } : null,
+        viewport: { w: window.innerWidth, h: window.innerHeight },
+      };
+    })()`);
+    assertSafeLayout(name, measurement);
     let image = await win.webContents.capturePage();
     const size = image.getSize();
     if (size.width !== W || size.height !== H) {
@@ -85,8 +136,14 @@ async function renderOne(variant, idx, tmpDir) {
     const buf = image.toPNG();
     const outPath = path.join(OUT_DIR, name);
     fs.writeFileSync(outPath, buf);
-    console.log(`${name}  ${buf.length} bytes  (${size.width}x${size.height}${size.width === W && size.height === H ? '' : ' -> resized'})`);
-    return outPath;
+    const maxFgBottom = Math.max(...measurement.items.map((it) => it.bottom));
+    console.log(`${name}  ${buf.length} bytes  (${size.width}x${size.height}${size.width === W && size.height === H ? '' : ' -> resized'})  maxFgBottom=${maxFgBottom} safeTop=${SUBTITLE_SAFE_TOP}  footerTop=${measurement.footer.top}`);
+    return {
+      name, variant, idx, outPath, bytes: buf.length,
+      htmlSha256: sha256(Buffer.from(html, 'utf8')),
+      pngSha256: sha256(buf),
+      maxFgBottom, footer: measurement.footer, items: measurement.items,
+    };
   } finally {
     try { fs.unlinkSync(tmpHtml); } catch {}
     try { win.destroy(); } catch {}
@@ -104,11 +161,38 @@ async function main() {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'zaowu-sandbox-frames-'));
   const t0 = Date.now();
   try {
+    const results = [];
     for (const variant of opts.variants) {
       for (const idx of opts.shots) {
-        await renderOne(variant, idx, tmpDir);
+        results.push(await renderOne(variant, idx, tmpDir));
         await sleep(180);
       }
+    }
+    const fullSet = opts.variants.length === 2 && opts.shots.length === 6 && results.length === 12;
+    if (fullSet) {
+      const report = {
+        generatedBy: 'scripts/generate-sandbox-frames.cjs',
+        generatedAt: new Date().toISOString(),
+        width: W,
+        height: H,
+        subtitleSafeTopPx: SUBTITLE_SAFE_TOP,
+        subtitleBurnBandPx: SUBTITLE_BURN_BAND,
+        footerBottomPx: FOOTER_BOTTOM,
+        frameInnerBottomPx: FRAME_INNER_BOTTOM,
+        summary: {
+          frames: results.length,
+          maxFgBottomPx: Math.max(...results.map((r) => r.maxFgBottom)),
+          minFooterTopPx: Math.min(...results.map((r) => r.footer.top)),
+          maxFooterBottomPx: Math.max(...results.map((r) => r.footer.bottom)),
+        },
+        frames: results.map((r) => ({
+          name: r.name, variant: r.variant, shot: r.idx + 1, bytes: r.bytes,
+          htmlSha256: r.htmlSha256, pngSha256: r.pngSha256,
+          maxFgBottom: r.maxFgBottom, footer: r.footer, items: r.items,
+        })),
+      };
+      fs.writeFileSync(SAFE_ZONES_FILE, JSON.stringify(report, null, 2) + '\n', 'utf8');
+      console.log(`safe zones report -> ${SAFE_ZONES_FILE}  summary=${JSON.stringify(report.summary)}`);
     }
     console.log(`done in ${Date.now() - t0} ms -> ${OUT_DIR}`);
     app.quit();

@@ -5,11 +5,20 @@
  *  - 全部离线自包含：系统字体 + 内联 SVG/CSS，不联网、不加载外部图片。
  *  - 文案为虚构示例品牌「栖木」的离线演示样板，不构成真实售卖信息。
  *  - 分镜帧不标静态秒数：实际每镜时长由本机配音长度对齐（见 ffmpeg-composer），避免「帧上 4s、成片 8s」的自相矛盾。
- * 由 scripts/generate-sandbox-frames.cjs 用 Electron 离屏渲染导出 PNG。
+ *  - 底部烧录字幕安全净空带：成片 libass 烧录 SRT（FontSize=20、MarginV=34，1920x1080）实测单行白字 y=891..944、
+ *    两行白字 y=816..944（含黑描边约 y=808..951）。所有带 data-subtitle-fg 的前景文字与核心主体底边必须
+ *    不超过 SUBTITLE_SAFE_TOP（790px），留出 ≥18px 的净空；页脚贴底到 y≈1010..1034，不进入字幕带也不贴穿内框。
+ * 由 scripts/generate-sandbox-frames.cjs 用 Electron 离屏渲染导出 PNG，并在渲染时实测 DOM 底边自检。
  */
 
 const W = 1920;
 const H = 1080;
+/** 底部烧录字幕安全净空带上限：前景文字/主体容器 getBoundingClientRect().bottom 必须 ≤ 此值。 */
+const SUBTITLE_SAFE_TOP = 790;
+/** 成片两行字幕实测占用区间（白字+描边，供文档与测试引用）：y≈808..951。 */
+const SUBTITLE_BURN_BAND = [802, 958];
+/** 页脚贴底后与顶部内框线（y=37）和底部内框线（y=1043）的关系：footbar bottom:46px，高 24px。 */
+const FOOTER_BOTTOM = 46;
 
 const SHOTS = [
   { no: '01', title: '开场 · 清晨', short: '开场', visual: '晨光薄雾、日轮与露珠，品牌氛围开场' },
@@ -239,7 +248,7 @@ body{font-family:var(--sans);color:var(--ink);-webkit-font-smoothing:antialiased
 .verstamp{font-size:19px;font-weight:700;letter-spacing:2px;padding:9px 20px 8px;border-radius:999px;background:var(--stamp-bg);color:var(--stamp-ink);box-shadow:0 5px 18px var(--stamp-shadow);white-space:nowrap;}
 .toprule{position:absolute;left:92px;right:92px;top:130px;height:1px;background:linear-gradient(90deg,var(--line-strong),var(--line) 46%,transparent 88%);z-index:25;}
 
-.footbar{position:absolute;left:92px;right:92px;bottom:88px;height:24px;display:flex;align-items:center;justify-content:space-between;z-index:30;font-size:17px;letter-spacing:2.6px;color:var(--ink-soft);opacity:.8;}
+.footbar{position:absolute;left:92px;right:92px;bottom:${FOOTER_BOTTOM}px;height:24px;display:flex;align-items:center;justify-content:space-between;z-index:30;font-size:17px;letter-spacing:2.6px;color:var(--ink-soft);opacity:.8;}
 .footbar .fnote{display:flex;align-items:center;gap:12px;}
 .footbar .fdash{width:28px;height:1px;background:var(--line-strong);display:inline-block;}
 
@@ -277,12 +286,12 @@ h1 em{font-style:normal;color:var(--accent-ink);}
 .s01 .dew.d4{right:790px;top:286px;width:16px;height:16px;}
 .s01 .dew.d5{right:508px;top:812px;width:13px;height:13px;opacity:.8;}
 .s01 .spark{position:absolute;border-radius:50%;background:var(--spark);z-index:5;filter:blur(.3px);}
-.s01 .copy{left:104px;top:274px;width:880px;}
+.s01 .copy{left:104px;top:244px;width:880px;}
 .s01 h1{font-size:102px;letter-spacing:4px;}
 .s01 .lead{font-size:30px;margin-top:34px;max-width:720px;}
 
 /* ---------- 02 痛点 ---------- */
-.s02 .barrierwrap{position:absolute;right:118px;top:184px;width:760px;height:770px;z-index:4;}
+.s02 .barrierwrap{position:absolute;right:118px;top:140px;width:760px;height:770px;z-index:4;transform:scale(.84);transform-origin:top right;}
 .s02 .barrier-halo{position:absolute;inset:16px;border-radius:50%;background:radial-gradient(circle,var(--disc-halo) 0%,transparent 66%);}
 .s02 .bdisc{position:absolute;left:110px;top:104px;width:540px;height:540px;border-radius:50%;background:radial-gradient(circle at 33% 25%,var(--disc1) 0%,var(--disc2) 54%,var(--disc3) 100%);box-shadow:inset 0 0 0 2px var(--disc-edge),inset -32px -44px 84px rgba(0,0,0,.28),inset 20px 24px 60px rgba(255,255,255,.18),0 46px 100px rgba(0,0,0,.28),0 0 110px var(--glow);}
 .s02 .bring{position:absolute;border-radius:50%;left:50%;top:50%;transform:translate(-50%,-50%);border:1px solid var(--ring);}
@@ -293,7 +302,7 @@ h1 em{font-style:normal;color:var(--accent-ink);}
 .s02 .callout .pulse{width:9px;height:9px;border-radius:50%;background:var(--callout-dot);}
 .s02 .leaf-bg{left:-130px;bottom:20px;width:430px;opacity:.16;filter:blur(5px);transform:rotate(-30deg);}
 .s02 .leaf-bg2{right:-80px;top:60px;width:360px;opacity:.16;filter:blur(4px);transform:rotate(40deg);}
-.s02 .copy{left:104px;top:252px;width:850px;}
+.s02 .copy{left:104px;top:236px;width:850px;}
 .s02 h1{font-size:98px;}
 .s02 .lead{font-size:29px;margin-top:32px;}
 .s02 .pills{margin-top:36px;}
@@ -306,13 +315,14 @@ h1 em{font-style:normal;color:var(--accent-ink);}
 .s03 .leaf-r{right:34px;top:150px;width:470px;opacity:.46;filter:blur(2.2px);transform:rotate(28deg);z-index:2;}
 .s03 .floorglow{position:absolute;left:900px;right:80px;top:866px;height:90px;border-radius:50%;background:radial-gradient(ellipse,var(--floor-glow) 0%,transparent 68%);z-index:2;}
 .s03 .floorline{position:absolute;left:900px;right:86px;top:904px;height:1px;background:linear-gradient(90deg,transparent,var(--line-strong) 28%,var(--line-strong) 72%,transparent);z-index:2;}
-.s03 .product-stage{position:absolute;right:146px;bottom:112px;width:700px;z-index:8;}
-.s03 .copy{left:104px;top:236px;width:880px;}
+.s03 .product-stage{position:absolute;right:150px;bottom:292px;width:620px;z-index:8;}
+.s03 .copy{left:104px;top:212px;width:880px;}
+.s03.v2 .copy{top:156px;}
 .s03 .newtag{display:inline-flex;align-items:center;gap:10px;margin:0 0 0 18px;padding:9px 20px;border-radius:8px;background:var(--tag-bg);color:var(--tag-ink);font-size:19px;font-weight:700;letter-spacing:2.4px;box-shadow:0 8px 22px rgba(0,0,0,.22);vertical-align:2px;}
 .s03 h1{font-size:94px;letter-spacing:4px;}
 .s03 h1 .thin{font-family:var(--serif);font-style:italic;font-weight:400;font-size:64px;letter-spacing:1px;color:var(--accent-ink);display:block;margin-top:4px;}
-.s03 .lead{margin-top:28px;font-size:29px;}
-.s03 .specrow{display:flex;align-items:center;gap:26px;margin-top:38px;}
+.s03 .lead{margin-top:20px;font-size:29px;}
+.s03 .specrow{display:flex;align-items:center;gap:26px;margin-top:26px;}
 .s03 .spec{display:flex;flex-direction:column;gap:5px;}
 .s03 .spec .k{font-family:var(--en);font-size:28px;font-weight:600;letter-spacing:1px;color:var(--ink);}
 .s03 .spec .v{font-size:17px;letter-spacing:2.4px;color:var(--ink-soft);}
@@ -321,9 +331,9 @@ h1 em{font-style:normal;color:var(--accent-ink);}
 /* ---------- 04 工艺 ---------- */
 .s04 .leaf-bg{right:-120px;top:60px;width:520px;opacity:.3;filter:blur(3px);transform:rotate(34deg);}
 .s04 .leaf-bg2{left:-150px;bottom:10px;width:430px;opacity:.14;filter:blur(5px);transform:rotate(-28deg);}
-.s04 .craft{position:absolute;right:96px;top:170px;width:800px;height:790px;z-index:5;}
+.s04 .craft{position:absolute;right:126px;top:95px;width:730px;height:693.5px;z-index:5;}
 .s04 .craft svg{display:block;width:100%;height:100%;overflow:visible;}
-.s04 .copy{left:104px;top:238px;width:830px;}
+.s04 .copy{left:104px;top:224px;width:830px;}
 .s04 h1{font-size:96px;}
 .s04 .lead{margin-top:30px;font-size:29px;}
 .s04 .metrics{display:flex;align-items:stretch;gap:30px;margin-top:40px;}
@@ -333,7 +343,7 @@ h1 em{font-style:normal;color:var(--accent-ink);}
 
 /* ---------- 05 场景 ---------- */
 .s05 .leaf-bg{left:-140px;top:160px;width:460px;opacity:.16;filter:blur(4px);transform:rotate(-24deg);}
-.s05 .window{position:absolute;left:834px;top:176px;right:80px;bottom:160px;border-radius:300px 300px 20px 20px;overflow:hidden;border:2px solid var(--win-frame);box-shadow:0 36px 90px rgba(0,0,0,.3),inset 0 0 0 11px rgba(255,255,255,.06);background:linear-gradient(180deg,var(--sky1) 0%,var(--sky2) 46%,var(--sky3) 100%);z-index:2;}
+.s05 .window{position:absolute;left:834px;top:150px;right:80px;bottom:294px;border-radius:300px 300px 20px 20px;overflow:hidden;border:2px solid var(--win-frame);box-shadow:0 36px 90px rgba(0,0,0,.3),inset 0 0 0 11px rgba(255,255,255,.06);background:linear-gradient(180deg,var(--sky1) 0%,var(--sky2) 46%,var(--sky3) 100%);z-index:2;}
 .s05 .win-glow{position:absolute;inset:0;background:radial-gradient(600px 500px at 72% 56%,var(--sky-glow) 0%,transparent 66%);}
 .s05 .win-sun{position:absolute;right:190px;bottom:238px;width:300px;height:300px;border-radius:50%;background:radial-gradient(circle at 38% 34%,var(--sun1) 0%,var(--sun2) 54%,var(--sun3) 100%);box-shadow:0 0 100px var(--sun-glow),0 0 220px var(--sun-glow);}
 .s05 .win-sun::after{content:"";position:absolute;inset:84px;border-radius:50%;border:1px solid rgba(255,255,255,.3);opacity:.65;}
@@ -346,11 +356,11 @@ h1 em{font-style:normal;color:var(--accent-ink);}
 .s05 .winbar-v.v2{left:66.7%;}
 .s05 .winbar-h{position:absolute;left:0;right:0;top:22%;height:3px;background:var(--win-frame);opacity:.32;z-index:6;}
 .s05 .win-arch{position:absolute;inset:24px;border-radius:272px 272px 12px 12px;border:1px solid var(--line-strong);opacity:.42;z-index:7;pointer-events:none;}
-.s05 .sill{position:absolute;left:772px;right:40px;top:880px;height:68px;border-radius:16px;background:linear-gradient(180deg,var(--sill1) 0%,var(--sill2) 100%);box-shadow:0 24px 44px rgba(0,0,0,.32),inset 0 1px 0 rgba(255,255,255,.24);z-index:10;}
-.s05 .bag{position:absolute;left:968px;bottom:196px;width:330px;z-index:12;filter:drop-shadow(0 20px 26px rgba(0,0,0,.3));}
+.s05 .sill{position:absolute;left:772px;right:40px;top:722px;height:64px;border-radius:16px;background:linear-gradient(180deg,var(--sill1) 0%,var(--sill2) 100%);box-shadow:0 24px 44px rgba(0,0,0,.32),inset 0 1px 0 rgba(255,255,255,.24);z-index:10;}
+.s05 .bag{position:absolute;left:968px;bottom:352px;width:330px;z-index:12;filter:drop-shadow(0 20px 26px rgba(0,0,0,.3));}
 .s05 .bag svg{display:block;width:100%;height:auto;}
-.s05 .mini-wrap{position:absolute;left:1394px;bottom:178px;width:214px;z-index:13;filter:drop-shadow(0 16px 20px rgba(0,0,0,.26));}
-.s05 .copy{left:104px;top:248px;width:720px;}
+.s05 .mini-wrap{position:absolute;left:1394px;bottom:354px;width:214px;z-index:13;filter:drop-shadow(0 16px 20px rgba(0,0,0,.26));}
+.s05 .copy{left:104px;top:224px;width:720px;}
 .s05 h1{font-size:100px;}
 .s05 .lead{margin-top:32px;font-size:30px;}
 .s05 .pills{margin-top:36px;}
@@ -362,19 +372,19 @@ h1 em{font-style:normal;color:var(--accent-ink);}
 .s06 .ring.r2{right:220px;top:190px;width:720px;height:720px;opacity:.26;border-style:dashed;}
 .s06 .leaf-l{right:720px;top:120px;width:390px;opacity:.38;filter:blur(2.4px);transform:rotate(-32deg);z-index:2;}
 .s06 .leaf-r{right:-90px;top:80px;width:470px;opacity:.36;filter:blur(2.8px);transform:rotate(26deg);z-index:2;}
-.s06 .floor{position:absolute;left:900px;right:70px;top:900px;height:1px;background:linear-gradient(90deg,transparent,var(--line-strong) 28%,var(--line-strong) 74%,transparent);z-index:3;}
-.s06 .floorglow{position:absolute;left:880px;right:80px;top:862px;height:92px;border-radius:50%;background:radial-gradient(ellipse,var(--floor-glow) 0%,transparent 68%);z-index:1;}
-.s06 .gift-wrap{position:absolute;right:112px;bottom:132px;width:670px;z-index:6;}
+.s06 .floor{position:absolute;left:900px;right:70px;top:788px;height:1px;background:linear-gradient(90deg,transparent,var(--line-strong) 28%,var(--line-strong) 74%,transparent);z-index:3;}
+.s06 .floorglow{position:absolute;left:880px;right:80px;top:738px;height:80px;border-radius:50%;background:radial-gradient(ellipse,var(--floor-glow) 0%,transparent 68%);z-index:1;}
+.s06 .gift-wrap{position:absolute;right:150px;bottom:296px;width:600px;z-index:6;}
 .s06 .gift-svg{display:block;width:100%;height:auto;}
-.s06 .gift-bottle{position:absolute;right:620px;bottom:150px;width:330px;z-index:8;}
+.s06 .gift-bottle{position:absolute;right:655px;bottom:300px;width:290px;z-index:8;}
 .s06 .gift-bottle .bottle-svg{filter:drop-shadow(0 22px 24px rgba(0,0,0,.28));}
 .s06 .spark{position:absolute;border-radius:50%;background:var(--spark);z-index:5;filter:blur(.3px);}
-.s06 .copy{left:104px;top:246px;width:840px;}
+.s06 .copy{left:104px;top:206px;width:840px;}
 .s06 h1{font-size:94px;}
-.s06 .lead{margin-top:30px;font-size:29px;}
-.s06 .cta{margin-top:38px;display:inline-flex;align-items:center;gap:14px;padding:20px 36px 19px;border-radius:999px;background:var(--cta-bg);color:var(--cta-ink);font-size:25px;font-weight:700;letter-spacing:3px;box-shadow:0 16px 34px var(--cta-shadow);}
+.s06 .lead{margin-top:24px;font-size:29px;}
+.s06 .cta{margin-top:28px;display:inline-flex;align-items:center;gap:14px;padding:20px 36px 19px;border-radius:999px;background:var(--cta-bg);color:var(--cta-ink);font-size:25px;font-weight:700;letter-spacing:3px;box-shadow:0 16px 34px var(--cta-shadow);}
 .s06 .cta .arrow{font-family:var(--en);font-size:26px;font-weight:400;letter-spacing:0;}
-.s06 .tiny{margin-top:22px;font-size:17px;letter-spacing:2.2px;color:var(--ink-soft);opacity:.78;}
+.s06 .tiny{margin-top:12px;font-size:17px;letter-spacing:2.2px;color:var(--ink-soft);opacity:.78;}
 `;
 
 const THEMES = {
@@ -463,7 +473,7 @@ function header(variant, idx) {
 }
 
 function footer(variant) {
-  return `<footer class="footbar">
+  return `<footer class="footbar" data-footer="1">
     <span class="fnote"><span class="fdash"></span>品牌 / 电商 6 镜宣发合规成片线 · 分镜概念帧</span>
     <span>离线演示样板 · 非 AI 实时生成 · ${variant === 'v1' ? '旧版暖橙初稿' : '新版深蓝金重做'}</span>
   </footer>`;
@@ -494,7 +504,7 @@ function sunScene(variant) {
   </svg>
   <div class="dew d1"></div><div class="dew d2"></div><div class="dew d3"></div><div class="dew d4"></div><div class="dew d5"></div>
   ${sparksV2}
-  <div class="copy">
+  <div class="copy" data-subtitle-fg="copy">
     <div class="eyebrow">01 · 开场 / Opening</div>
     <h1>每个清晨<br><em>都值得温柔以待</em></h1>
     <p class="lead">第一缕晨光落在肌肤上，<strong>唤醒一天的从容</strong>。晨露微光里，给自己一场温柔的晨间仪式。</p>
@@ -511,7 +521,7 @@ function tensionScene(variant) {
   return `
   ${leafSvg('leaf leaf-bg', 'a')}
   ${leafSvg('leaf leaf-bg2', 'b')}
-  <div class="barrierwrap">
+  <div class="barrierwrap" data-subtitle-fg="barrier-visual">
     <div class="barrier-halo"></div>
     <div class="bring b2"></div>
     <div class="bring b1"></div>
@@ -549,7 +559,7 @@ function tensionScene(variant) {
       </g>
     </svg>
   </div>
-  <div class="copy">
+  <div class="copy" data-subtitle-fg="copy">
     <div class="eyebrow">02 · 痛点 / Tension</div>
     <h1>换季干燥<br><em>上妆卡粉？</em></h1>
     <p class="lead">干燥、紧绷、卡粉，很多时候是肌肤在提醒你：<br><strong>该换一套更温和的日常护理。</strong></p>
@@ -572,7 +582,7 @@ function productScene(variant) {
   <div class="floorglow"></div>
   <div class="floorline"></div>
   ${v2 ? '<span class="spark" style="right:300px;top:250px;width:7px;height:7px;background:var(--spark);position:absolute;border-radius:50%;z-index:4"></span><span class="spark" style="right:770px;top:420px;width:5px;height:5px;background:var(--spark);position:absolute;border-radius:50%;z-index:4"></span><span class="spark" style="right:180px;top:690px;width:6px;height:6px;background:var(--spark);position:absolute;border-radius:50%;z-index:4"></span>' : ''}
-  <div class="copy">
+  <div class="copy" data-subtitle-fg="copy">
     <div class="eyebrow">03 · 产品 / Hero</div>
     ${v2 ? '<div class="newtag">新主视觉 · V2 深蓝金 VI</div>' : ''}
     <h1>栖木<br>晨露修护精华${v2 ? '<span class="thin">Morning Dew Serum · 30ml</span>' : ''}</h1>
@@ -585,7 +595,7 @@ function productScene(variant) {
       <div class="spec"><span class="k">清爽不黏腻</span><span class="v">通勤晨间护理</span></div>
     </div>
   </div>
-  <div class="product-stage">${serumBottle(`b03-${variant}`, variant)}</div>`;
+  <div class="product-stage" data-subtitle-fg="product-bottle">${serumBottle(`b03-${variant}`, variant)}</div>`;
 }
 
 function craftScene(variant) {
@@ -603,7 +613,7 @@ function craftScene(variant) {
   return `
   ${leafSvg('leaf leaf-bg', 'b')}
   ${leafSvg('leaf leaf-bg2', 'a')}
-  <div class="craft">
+  <div class="craft" data-subtitle-fg="craft-meter">
     <svg viewBox="0 0 800 760" aria-label="低温萃取滴管与 12 道品控刻度环">
       <defs>
         <linearGradient id="s04-disc" x1="0" y1="0" x2="1" y2="1">
@@ -657,7 +667,7 @@ function craftScene(variant) {
       <text x="150" y="646" text-anchor="middle" font-family="Georgia, serif" font-size="11" letter-spacing="2.8" fill="${gold}" opacity=".72">EXTRACTION · 01 DROP</text>
     </svg>
   </div>
-  <div class="copy">
+  <div class="copy" data-subtitle-fg="copy">
     <div class="eyebrow">04 · 工艺 / Craft</div>
     <h1>低温萃取<br><em>十二道品控</em></h1>
     <p class="lead">每一批，都经过<strong>十二道品控检验</strong>；<br>低温萃取保留植物活性，把稳定留在每一滴里。</p>
@@ -676,7 +686,7 @@ function commuteScene(variant) {
   const bagMetal = v2 ? '#E4BC72' : '#F3D2A8';
   return `
   ${leafSvg('leaf leaf-bg', 'a')}
-  <div class="window">
+  <div class="window" data-subtitle-fg="window-frame">
     <div class="win-glow"></div>
     <div class="win-sun"></div>
     <svg class="skyline" viewBox="0 0 996 330" preserveAspectRatio="none" aria-hidden="true">
@@ -694,8 +704,8 @@ function commuteScene(variant) {
     <div class="win-arch"></div>
     <div class="wintag"><span class="dot"></span>窗外 · 清晨 08:00</div>
   </div>
-  <div class="sill"></div>
-  <div class="bag">
+  <div class="sill" data-subtitle-fg="sill"></div>
+  <div class="bag" data-subtitle-fg="commute-bag">
     <svg viewBox="0 0 340 300" aria-label="通勤手提包">
       <defs>
         <linearGradient id="bag-body" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="${bagBody[0]}"/><stop offset="1" stop-color="${bagBody[1]}"/></linearGradient>
@@ -714,8 +724,8 @@ function commuteScene(variant) {
       <path d="M 62 132 C 62 96 98 78 132 76" fill="none" stroke="rgba(255,255,255,.24)" stroke-width="4" stroke-linecap="round"/>
     </svg>
   </div>
-  <div class="mini-wrap">${serumBottle(`b05-${variant}`, variant)}</div>
-  <div class="copy">
+  <div class="mini-wrap" data-subtitle-fg="mini-bottle">${serumBottle(`b05-${variant}`, variant)}</div>
+  <div class="copy" data-subtitle-fg="copy">
     <div class="eyebrow">05 · 场景 / Ritual</div>
     <h1>早晚两泵<br><em>轻拍吸收</em></h1>
     <p class="lead">把清晨的温柔装进通勤包，<br><strong>陪你从容出门。</strong>通勤路上，也有清晨的仪式感。</p>
@@ -737,9 +747,9 @@ function finaleScene(variant) {
   <div class="floorglow"></div>
   <div class="floor"></div>
   ${v2 ? '<span class="spark" style="right:360px;top:260px;width:7px;height:7px;background:var(--spark);position:absolute;border-radius:50%;z-index:5"></span><span class="spark" style="right:1660px;top:360px;width:5px;height:5px;background:var(--spark);position:absolute;border-radius:50%;z-index:5"></span><span class="spark" style="right:760px;top:620px;width:5px;height:5px;background:var(--spark);position:absolute;border-radius:50%;z-index:5"></span><span class="spark" style="right:260px;top:700px;width:6px;height:6px;background:var(--spark);position:absolute;border-radius:50%;z-index:5"></span>' : ''}
-  <div class="gift-bottle">${serumBottle(`b06-${variant}`, variant)}</div>
-  <div class="gift-wrap">${giftBoxSvg(variant)}</div>
-  <div class="copy">
+  <div class="gift-bottle" data-subtitle-fg="gift-bottle">${serumBottle(`b06-${variant}`, variant)}</div>
+  <div class="gift-wrap" data-subtitle-fg="gift-box">${giftBoxSvg(variant)}</div>
+  <div class="copy" data-subtitle-fg="copy">
     <div class="eyebrow">06 · 收尾 / Action</div>
     <h1>把清晨的温柔<br><em>带回家</em></h1>
     <p class="lead">栖木晨露修护精华 · 首发礼盒装<br><strong>${v2 ? '现已上线，把每天的护理变成值得期待的仪式。' : '现已上市，把每天的护理变成值得期待的仪式。'}</strong></p>
@@ -765,7 +775,7 @@ ${BASE_CSS}
 </style>
 </head>
 <body>
-<div class="stage s0${idx + 1}">
+<div class="stage s0${idx + 1} ${variant}">
   ${header(variant, idx)}
   ${SCENE_FN[idx](variant)}
   ${footer(variant)}
@@ -776,4 +786,7 @@ ${BASE_CSS}
 </html>`;
 }
 
-module.exports = { W, H, SHOTS, buildFrameHtml, serumBottle, giftBoxSvg };
+module.exports = {
+  W, H, SHOTS, SUBTITLE_SAFE_TOP, SUBTITLE_BURN_BAND, FOOTER_BOTTOM,
+  buildFrameHtml, serumBottle, giftBoxSvg,
+};
