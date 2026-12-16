@@ -6,8 +6,16 @@
   "license": "Apache-2.0",
   "author": "ZaoWu Contributors",
   "main": "electron/main.cjs",
+  "bin": {
+    "zaowu-cli": "bin/zaowu-cli.cjs",
+    "zaowu-mcp": "bin/zaowu-mcp.cjs"
+  },
   "scripts": {
     "test": "node --test test/*.test.cjs",
+    "cli": "node bin/zaowu-cli.cjs",
+    "mcp": "node bin/zaowu-mcp.cjs",
+    "mcp:check": "node scripts/mcp-verify.cjs",
+    "setup": "node scripts/zaowu-setup.cjs",
     "demo:sop": "node scripts/demo-sop-version.cjs",
     "demo:ad-lab": "node scripts/mock-ad-platform.cjs",
     "verify:motion": "electron scripts/verify-motion-e2e.cjs",

@@ -1,0 +1,224 @@
+#!/usr/bin/env node
+'use strict';
+/**
+ * 造物原生 MCP Server（标准 stdio：newline-delimited JSON-RPC 2.0）
+ *   node bin/zaowu-mcp.cjs
+ * 支持：initialize / ping / tools/list / tools/call / resources/list / resources/read。
+ * 日志只写 stderr；stdout 仅协议 JSON。
+ * 安全作用域：所有执行类工具必须给出明确范围（csvPath 或单条 row；redo 必须给 rowId + shotNo + reason + expectedSha256 乐观锁）。
+ */
+const fs = require('fs');
+const path = require('path');
+const { spawnSync } = require('child_process');
+const ROOT = path.resolve(__dirname, '..');
+const CLI = path.join(__dirname, 'zaowu-cli.cjs');
+const VERSION = require('../package.json').version;
+
+function log(...args) { try { console.error('[zaowu-mcp]', ...args); } catch { /* ignore */ } }
+
+const TOOLS = [
+  {
+    name: 'zaowu_list_scenes_sops',
+    description: '列出造物 6 大商业场景（含动态/预览模式、默认品牌/规格）与内置 SOP 模板目录。只读。',
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+  },
+  {
+    name: 'zaowu_run_job',
+    description: '运行单条或 CSV 批量出片任务（真实本机配音 + FFmpeg 1080P + 动态版式帧 + 离线验收包）。必须且只能给出明确作用域：csvPath（批量）或 row（单条）；同一输出目录按内容指纹增量复用，未变行不会重算。',
+    inputSchema: {
+      type: 'object', additionalProperties: false,
+      properties: {
+        outDir: { type: 'string', description: '输出/账本目录（作用域根，必填）' },
+        csvPath: { type: 'string', description: 'CSV 路径（列：id,scene,brand,title,spec,sourceText,roleA,roleB,line1..6,speaker1..6 可选）；与 row 二选一' },
+        row: { type: 'object', description: '单条行对象（至少含 scene：ecommerce|knowledge|drama|training|article|stage3d 与可选 brand/title/spec/sourceText/lines 等）；与 csvPath 二选一' },
+        resume: { type: 'boolean', description: '批量断点续跑（复用已完成且未变更的行，只补坏行/失败行/变更行）' },
+        ffmpegDir: { type: 'string', description: '包含 ffmpeg/ffprobe 的目录（省略则用 ZAOWU_FFMPEG_DIR 或 PATH）' },
+      },
+      required: ['outDir'],
+    },
+  },
+  {
+    name: 'zaowu_status_fingerprints',
+    description: '查询单条或批量任务的镜头状态与确定性指纹：行指纹、逐镜内容指纹、成片/验收包 SHA-256、动态帧与 WAV 指纹、审校记录。只读。',
+    inputSchema: {
+      type: 'object', additionalProperties: false,
+      properties: { outDir: { type: 'string', description: 'compose/batch 的输出目录' }, rowId: { type: 'string', description: '可选，仅看某一行' } },
+      required: ['outDir'],
+    },
+  },
+  {
+    name: 'zaowu_redo_shot',
+    description: '带具体理由驳回并单镜局部重跑：只重新合成该镜配音、重渲染该镜动态帧并重新导出验收包，其余 5 镜素材复用；必须提供 expectedSha256 乐观锁（来自 zaowu_status_fingerprints 的当前成片 videoSha256），不一致将拒绝执行。',
+    inputSchema: {
+      type: 'object', additionalProperties: false,
+      properties: {
+        outDir: { type: 'string' }, rowId: { type: 'string' }, shotNo: { type: 'integer', minimum: 1, maximum: 6 },
+        line: { type: 'string', description: '可选，新台词；省略则重做/改角色但保留原台词' },
+        speakerId: { type: 'string', enum: ['a', 'b'], description: '可选，短剧该镜说话人' },
+        reason: { type: 'string', description: '驳回理由（必填，非空，写入审校账本）' },
+        expectedSha256: { type: 'string', description: '乐观锁：当前成片 videoSha256（必填）' },
+        ffmpegDir: { type: 'string' },
+      },
+      required: ['outDir', 'rowId', 'shotNo', 'reason', 'expectedSha256'],
+    },
+  },
+  {
+    name: 'zaowu_export_pack',
+    description: '导出并独立校验离线验收包（checksums.txt SHA-256、review-log、SOP 快照、成片与 6 镜分镜）；返回校验明细与审校摘要。',
+    inputSchema: {
+      type: 'object', additionalProperties: false,
+      properties: { outDir: { type: 'string' }, rowId: { type: 'string', description: '批量输出目录中指定行；单条输出可省略' }, ffmpegDir: { type: 'string' } },
+      required: ['outDir'],
+    },
+  },
+  {
+    name: 'zaowu_comfyui_run',
+    description: '按镜调用标准 ComfyUI API（/prompt → /history → /view）生成镜头素材；服务中断时保留已完成镜头，重连后用 resume=true 只补失败镜头。',
+    inputSchema: {
+      type: 'object', additionalProperties: false,
+      properties: {
+        outDir: { type: 'string' }, url: { type: 'string', description: 'ComfyUI 服务地址，如 http://127.0.0.1:8188' },
+        shots: { type: 'array', items: { type: 'integer', minimum: 1, maximum: 6 } }, scene: { type: 'string' }, resume: { type: 'boolean' },
+      },
+      required: ['outDir', 'url', 'shots'],
+    },
+  },
+];
+
+function execCli(args) {
+  const r = spawnSync(process.execPath, [CLI, ...args, '--json'], { encoding: 'utf8', timeout: 900000, windowsHide: true, maxBuffer: 32 * 1024 * 1024, env: { ...process.env } });
+  const lines = String(r.stdout || '').trim().split(/\r?\n/).filter(Boolean);
+  const last = lines[lines.length - 1] || '';
+  try {
+    const parsed = JSON.parse(last);
+    return { ...parsed, _exitCode: r.status };
+  } catch {
+    return { ok: false, code: 'CLI_BAD_OUTPUT', error: `CLI 输出无法解析（exit=${r.status}）`, stdout: String(r.stdout || '').slice(-1200), stderr: String(r.stderr || '').slice(-1200), _exitCode: r.status };
+  }
+}
+
+function badRequest(code, message) { return { ok: false, code, error: message }; }
+
+async function callTool(name, args = {}) {
+  const a = args && typeof args === 'object' ? args : {};
+  if (name === 'zaowu_list_scenes_sops') {
+    const scenes = execCli(['scenes']); const sops = execCli(['sops']);
+    return { ok: scenes.ok && sops.ok, scenes: scenes.scenes || [], dynamicSceneIds: scenes.dynamicSceneIds || [], sops: sops.sops || [] };
+  }
+  if (name === 'zaowu_run_job') {
+    const outDir = String(a.outDir || '').trim();
+    if (!outDir) return badRequest('SCOPE_REQUIRED', '必须提供 outDir（明确输出范围）');
+    const hasCsv = typeof a.csvPath === 'string' && a.csvPath.trim().length > 0;
+    const hasRow = a.row && typeof a.row === 'object' && !Array.isArray(a.row);
+    if (hasCsv && hasRow) return badRequest('SCOPE_AMBIGUOUS', 'csvPath 与 row 只能二选一，拒绝模糊范围');
+    if (!hasCsv && !hasRow) return badRequest('SCOPE_REQUIRED', '必须明确作用域：提供 csvPath（批量）或 row（单条），不支持空范围全量运行');
+    const ff = typeof a.ffmpegDir === 'string' && a.ffmpegDir ? ['--ffmpeg-dir', a.ffmpegDir] : [];
+    if (hasCsv) {
+      const argv = ['batch', '--csv', a.csvPath, '--out', outDir, ...ff]; if (a.resume) argv.push('--resume');
+      const res = execCli(argv);
+      return res;
+    }
+    const scene = String(a.row.scene || '').trim();
+    if (!scene) return badRequest('SCOPE_INVALID', 'row.scene 必填（明确场景）');
+    const scopeDir = path.join(outDir, '.mcp'); fs.mkdirSync(scopeDir, { recursive: true });
+    const rowFile = path.join(scopeDir, `row-${Date.now()}-${Math.random().toString(36).slice(2, 6)}.json`);
+    fs.writeFileSync(rowFile, JSON.stringify(a.row, null, 2), 'utf8');
+    const res = execCli(['compose', '--out', outDir, '--row', '@' + rowFile, ...ff]);
+    res.scope = { outDir, rowFile };
+    return res;
+  }
+  if (name === 'zaowu_status_fingerprints') {
+    const outDir = String(a.outDir || '').trim(); if (!outDir) return badRequest('SCOPE_REQUIRED', '必须提供 outDir');
+    const argv = ['status', '--out', outDir]; if (a.rowId) argv.push('--row', String(a.rowId));
+    return execCli(argv);
+  }
+  if (name === 'zaowu_redo_shot') {
+    const outDir = String(a.outDir || '').trim(); const rowId = String(a.rowId || '').trim(); const shotNo = Number(a.shotNo);
+    const reason = String(a.reason || '').trim(); const expected = String(a.expectedSha256 || '').trim();
+    if (!outDir || !rowId || !Number.isInteger(shotNo) || shotNo < 1 || shotNo > 6) return badRequest('SCOPE_REQUIRED', '必须明确 outDir、rowId 与 1–6 的 shotNo');
+    if (!reason) return badRequest('REASON_REQUIRED', '必须提供非空 reason（驳回理由写入审校账本）');
+    if (!/^[a-f0-9]{64}$/i.test(expected)) return badRequest('LOCK_REQUIRED', '必须提供 64 位 expectedSha256 乐观锁（来自 zaowu_status_fingerprints 的 videoSha256）');
+    const argv = ['redo', '--out', outDir, '--row', rowId, '--shot', String(shotNo), '--reason', reason, '--if-sha', expected];
+    if (a.line !== undefined && a.line !== null) argv.push('--line', String(a.line));
+    if (a.speakerId === 'a' || a.speakerId === 'b') argv.push('--speaker', a.speakerId);
+    if (a.ffmpegDir) argv.push('--ffmpeg-dir', String(a.ffmpegDir));
+    return execCli(argv);
+  }
+  if (name === 'zaowu_export_pack') {
+    const outDir = String(a.outDir || '').trim(); if (!outDir) return badRequest('SCOPE_REQUIRED', '必须提供 outDir');
+    const argv = ['export', '--out', outDir]; if (a.rowId) argv.push('--row', String(a.rowId)); if (a.ffmpegDir) argv.push('--ffmpeg-dir', String(a.ffmpegDir));
+    return execCli(argv);
+  }
+  if (name === 'zaowu_comfyui_run') {
+    const outDir = String(a.outDir || '').trim(); const url = String(a.url || '').trim();
+    if (!outDir || !url || !Array.isArray(a.shots) || !a.shots.length) return badRequest('SCOPE_REQUIRED', '必须提供 outDir、url 与 shots 数组（如 [1,2,3]）');
+    const argv = ['comfy-run', '--out', outDir, '--url', url, '--shots', a.shots.join(','), '--resume'];
+    if (a.scene) argv.push('--scene', String(a.scene));
+    return execCli(argv);
+  }
+  return badRequest('UNKNOWN_TOOL', `未知工具：${name}`);
+}
+
+function send(obj) { process.stdout.write(JSON.stringify(obj) + '\n'); }
+function reply(id, result) { send({ jsonrpc: '2.0', id, result }); }
+function replyError(id, code, message, data) { send({ jsonrpc: '2.0', id, error: { code, message, ...(data ? { data } : {}) } }); }
+
+async function handle(msg) {
+  if (!msg || typeof msg !== 'object') return;
+  if (Array.isArray(msg)) { for (const m of msg) await handle(m); return; }
+  const { id, method, params } = msg;
+  const hasId = id !== undefined && id !== null;
+  if (!method) { if (hasId) replyError(id, -32600, 'Invalid Request: missing method'); return; }
+  if (method === 'notifications/initialized' || method === 'notifications/cancelled' || method.startsWith('notifications/')) return;
+  try {
+    if (method === 'initialize') {
+      const v = params && params.protocolVersion ? params.protocolVersion : '2025-06-18';
+      reply(id, { protocolVersion: v, capabilities: { tools: {}, resources: {} }, serverInfo: { name: 'zaowu-mcp', version: VERSION }, instructions: '造物确定性白盒视频产线：先 zaowu_list_scenes_sops，再用 zaowu_run_job（明确 csvPath 或 row）；redo 需 expectedSha256 乐观锁与 reason。' });
+      return;
+    }
+    if (method === 'ping') { reply(id, {}); return; }
+    if (method === 'tools/list') { reply(id, { tools: TOOLS }); return; }
+    if (method === 'tools/call') {
+      const name = params && params.name; const args = (params && params.arguments) || {};
+      if (!name) { replyError(id, -32602, 'tools/call 缺少 name'); return; }
+      const res = await callTool(name, args);
+      reply(id, { content: [{ type: 'text', text: JSON.stringify(res) }], isError: res.ok !== true });
+      return;
+    }
+    if (method === 'resources/list') {
+      reply(id, { resources: [
+        { uri: 'zaowu://scenes', name: '造物 6 大场景目录', description: '6 个商业场景及默认品牌/规格/台词数', mimeType: 'application/json' },
+        { uri: 'zaowu://sops', name: '造物 SOP 模板目录', description: '内置 .sop.json 模板列表', mimeType: 'application/json' },
+      ] });
+      return;
+    }
+    if (method === 'resources/read') {
+      const uri = params && params.uri;
+      if (uri === 'zaowu://scenes') reply(id, { contents: [{ uri, mimeType: 'application/json', text: JSON.stringify(execCli(['scenes'])) }] });
+      else if (uri === 'zaowu://sops') reply(id, { contents: [{ uri, mimeType: 'application/json', text: JSON.stringify(execCli(['sops'])) }] });
+      else replyError(id, -32002, '未知资源：' + uri);
+      return;
+    }
+    if (hasId) replyError(id, -32601, `Method not found: ${method}`);
+  } catch (err) {
+    log('handler error', err && err.stack ? err.stack : err);
+    if (hasId) replyError(id, -32603, String(err && err.message ? err.message : err));
+  }
+}
+
+let buffer = '';
+process.stdin.setEncoding('utf8');
+process.stdin.on('data', (chunk) => {
+  buffer += chunk;
+  let idx;
+  while ((idx = buffer.indexOf('\n')) >= 0) {
+    const line = buffer.slice(0, idx).trim();
+    buffer = buffer.slice(idx + 1);
+    if (!line) continue;
+    let msg;
+    try { msg = JSON.parse(line); } catch { send({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } }); continue; }
+    handle(msg);
+  }
+});
+process.stdin.on('end', () => { /* exit naturally */ });
+log('zaowu-mcp listening on stdio', 'version=' + VERSION);

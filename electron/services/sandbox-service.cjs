@@ -853,7 +853,7 @@ function createSandboxService(deps = {}) {
    * 单镜局部打回重做：只重新合成指定镜头的本机 WAV，其余 5 镜复用已有文件并重新合成 1080P 成片。
    * 审校账本记录一条局部驳回 + 一条自动复检通过。
    */
-  async function redoShot({ runId, shotNo, line = '', speakerId = '' } = {}) {
+  async function redoShot({ runId, shotNo, line = '', speakerId = '', reason = '' } = {}) {
     const state = loadState(runId);
     if (!state) return fail('未找到该离线沙盒记录，请先合成一条成片。', 'NOT_FOUND');
     if (!state.compose?.mp4Path || !fsImpl.existsSync(state.compose.mp4Path)) {
@@ -961,6 +961,8 @@ function createSandboxService(deps = {}) {
       state.counters.ttsBatchRuns += 1;
 
       const redoCount = (state.shotRedos || []).filter((r) => r.shotNo === idx + 1).length;
+      const cleanReason = String(reason || '').trim().slice(0, 240);
+      const reasonNote = cleanReason ? `驳回理由：${cleanReason}；` : '';
       const speakerNote = sceneId === 'drama' && newShot.speakerId ? `，由「${newShot.speakerName}」（${newShot.voiceLabel}）配音` : '';
       const frameNote = frameUpdate ? `；仅重渲染第 ${idx + 1} 镜动态版式帧，其余 5 镜画面复用` : '';
       const redoEntry = {
@@ -998,7 +1000,7 @@ function createSandboxService(deps = {}) {
         nodeId: 'n4_visual',
         nodeTitle: '单镜局部打回',
         decision: 'reject',
-        note: `第 ${idx + 1} 镜台词重写为「${newLine}」${speakerNote}；仅重做该镜本机配音${frameNote}，其余 5 镜复用已有 WAV。`,
+        note: `${reasonNote}第 ${idx + 1} 镜台词重写为「${newLine}」${speakerNote}；仅重做该镜本机配音${frameNote}，其余 5 镜复用已有 WAV。`,
         targetNodeId: `shot_${idx + 1}`,
         targetNodeTitle: `第 ${idx + 1} 镜`,
         attempt: redoCount + 1,
@@ -1016,6 +1018,7 @@ function createSandboxService(deps = {}) {
           ttsCallsDelta: 1,
           speakerId: newShot.speakerId || '',
           frameRendered: Boolean(frameUpdate),
+          rejectReason: cleanReason,
         },
       });
       const loggedReject = pushReviewRecord(state, rejectRecord);

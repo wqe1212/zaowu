@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "zaowu": {
+      "command": "node",
+      "args": [
+        "<ZAOWU_REPO>/bin/zaowu-mcp.cjs"
+      ]
+    }
+  }
+}
