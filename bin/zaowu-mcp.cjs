@@ -83,6 +83,49 @@ const TOOLS = [
       required: ['outDir', 'url', 'shots'],
     },
   },
+  {
+    name: 'zaowu_ab_generate',
+    description: '调用标准 ComfyUI API 为指定镜头生成单镜 A/B 多版本素材（默认 2 版 v1/v2），落盘到 outDir/ab/ 并更新 ab-ledger.json 与 ab-compare.html。只读外部生成，不改主片。',
+    inputSchema: {
+      type: 'object', additionalProperties: false,
+      properties: {
+        outDir: { type: 'string' }, url: { type: 'string', description: 'ComfyUI 服务地址，如 http://127.0.0.1:8188' },
+        shotNo: { type: 'integer', minimum: 1, maximum: 6 }, versions: { type: 'integer', minimum: 2, maximum: 4 },
+        scene: { type: 'string' }, brand: { type: 'string' }, title: { type: 'string' }, force: { type: 'boolean' },
+        seedBase: { type: 'integer', minimum: 0, description: '可选 seed 偏移（配合 force=true 可生成全新图案的新素材）' },
+      },
+      required: ['outDir', 'url', 'shotNo'],
+    },
+  },
+  {
+    name: 'zaowu_ab_select',
+    description: '选择某镜 A/B 版本并把该版本素材回灌主片重合成 1080P 成片：只重渲染该镜动态帧（前景非空+字幕净空校验），其余 5 镜动态帧与 6 镜 WAV 复用，审校账本留痕并重新导出验收包。必须提供 rowId、shotNo、version、reason 与 expectedSha256 乐观锁。',
+    inputSchema: {
+      type: 'object', additionalProperties: false,
+      properties: {
+        outDir: { type: 'string' }, rowId: { type: 'string' }, shotNo: { type: 'integer', minimum: 1, maximum: 6 },
+        version: { type: 'string', description: 'A/B 版本标识，如 v1 / v2' },
+        reason: { type: 'string', description: '选择并回灌理由（必填，写入审校账本）' },
+        expectedSha256: { type: 'string', description: '乐观锁：当前成片 videoSha256（必填）' },
+        ffmpegDir: { type: 'string' },
+      },
+      required: ['outDir', 'rowId', 'shotNo', 'version', 'reason', 'expectedSha256'],
+    },
+  },
+  {
+    name: 'zaowu_ab_undo',
+    description: '撤销某镜最近一次 A/B 选择并把撤销后的选中版本回灌主片重合成 1080P 成片（例如 v2 回退到 v1），只重渲染该镜动态帧，其余 5 镜动态帧与 6 镜 WAV 复用。必须提供 rowId、shotNo、reason 与 expectedSha256 乐观锁。',
+    inputSchema: {
+      type: 'object', additionalProperties: false,
+      properties: {
+        outDir: { type: 'string' }, rowId: { type: 'string' }, shotNo: { type: 'integer', minimum: 1, maximum: 6 },
+        reason: { type: 'string', description: '撤销并回退理由（必填，写入审校账本）' },
+        expectedSha256: { type: 'string', description: '乐观锁：当前成片 videoSha256（必填）' },
+        ffmpegDir: { type: 'string' },
+      },
+      required: ['outDir', 'rowId', 'shotNo', 'reason', 'expectedSha256'],
+    },
+  },
 ];
 
 function execCli(args) {
@@ -156,6 +199,37 @@ async function callTool(name, args = {}) {
     if (a.scene) argv.push('--scene', String(a.scene));
     return execCli(argv);
   }
+  if (name === 'zaowu_ab_generate') {
+    const outDir = String(a.outDir || '').trim(); const url = String(a.url || '').trim(); const shotNo = Number(a.shotNo);
+    if (!outDir || !url || !Number.isInteger(shotNo) || shotNo < 1 || shotNo > 6) return badRequest('SCOPE_REQUIRED', '必须提供 outDir、url 与 1–6 的 shotNo');
+    const argv = ['ab-generate', '--out', outDir, '--url', url, '--shot', String(shotNo), '--versions', String(Number(a.versions) || 2)];
+    if (a.scene) argv.push('--scene', String(a.scene));
+    if (a.brand) argv.push('--brand', String(a.brand));
+    if (a.title) argv.push('--title', String(a.title));
+    if (a.force) argv.push('--force');
+    if (Number.isFinite(Number(a.seedBase)) && Number(a.seedBase) > 0) argv.push('--seed-base', String(Math.floor(Number(a.seedBase))));
+    return execCli(argv);
+  }
+  if (name === 'zaowu_ab_select') {
+    const outDir = String(a.outDir || '').trim(); const rowId = String(a.rowId || '').trim(); const shotNo = Number(a.shotNo);
+    const version = String(a.version || '').trim(); const reason = String(a.reason || '').trim(); const expected = String(a.expectedSha256 || '').trim();
+    if (!outDir || !rowId || !Number.isInteger(shotNo) || shotNo < 1 || shotNo > 6 || !version) return badRequest('SCOPE_REQUIRED', '必须明确 outDir、rowId、shotNo（1–6）与 version');
+    if (!reason) return badRequest('REASON_REQUIRED', '必须提供非空 reason（选择并回灌理由写入审校账本）');
+    if (!/^[a-f0-9]{64}$/i.test(expected)) return badRequest('LOCK_REQUIRED', '必须提供 64 位 expectedSha256 乐观锁（来自 zaowu_status_fingerprints 的 videoSha256）');
+    const argv = ['ab-select', '--out', outDir, '--shot', String(shotNo), '--version', version, '--apply', '--row', rowId, '--reason', reason, '--if-sha', expected];
+    if (a.ffmpegDir) argv.push('--ffmpeg-dir', String(a.ffmpegDir));
+    return execCli(argv);
+  }
+  if (name === 'zaowu_ab_undo') {
+    const outDir = String(a.outDir || '').trim(); const rowId = String(a.rowId || '').trim(); const shotNo = Number(a.shotNo);
+    const reason = String(a.reason || '').trim(); const expected = String(a.expectedSha256 || '').trim();
+    if (!outDir || !rowId || !Number.isInteger(shotNo) || shotNo < 1 || shotNo > 6) return badRequest('SCOPE_REQUIRED', '必须明确 outDir、rowId 与 shotNo（1–6）');
+    if (!reason) return badRequest('REASON_REQUIRED', '必须提供非空 reason（撤销并回退理由写入审校账本）');
+    if (!/^[a-f0-9]{64}$/i.test(expected)) return badRequest('LOCK_REQUIRED', '必须提供 64 位 expectedSha256 乐观锁（来自 zaowu_status_fingerprints 的 videoSha256）');
+    const argv = ['ab-undo', '--out', outDir, '--shot', String(shotNo), '--apply', '--row', rowId, '--reason', reason, '--if-sha', expected];
+    if (a.ffmpegDir) argv.push('--ffmpeg-dir', String(a.ffmpegDir));
+    return execCli(argv);
+  }
   return badRequest('UNKNOWN_TOOL', `未知工具：${name}`);
 }
 
@@ -173,7 +247,7 @@ async function handle(msg) {
   try {
     if (method === 'initialize') {
       const v = params && params.protocolVersion ? params.protocolVersion : '2025-06-18';
-      reply(id, { protocolVersion: v, capabilities: { tools: {}, resources: {} }, serverInfo: { name: 'zaowu-mcp', version: VERSION }, instructions: '造物确定性白盒视频产线：先 zaowu_list_scenes_sops，再用 zaowu_run_job（明确 csvPath 或 row）；redo 需 expectedSha256 乐观锁与 reason。' });
+      reply(id, { protocolVersion: v, capabilities: { tools: {}, resources: {} }, serverInfo: { name: 'zaowu-mcp', version: VERSION }, instructions: '造物确定性白盒视频产线：先 zaowu_list_scenes_sops，再用 zaowu_run_job（明确 csvPath 或 row）；redo / ab-select / ab-undo 回灌主片均需 expectedSha256 乐观锁与 reason。完整导演规程见仓库 skills/zaowu-producer/SKILL.md。' });
       return;
     }
     if (method === 'ping') { reply(id, {}); return; }

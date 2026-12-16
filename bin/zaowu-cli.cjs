@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 'use strict';
 /**
- * 造物无头矩阵 CLI（ZW-P1-PRO-HEADLESS-COMFY）
+ * 造物无头矩阵 CLI
  *   zaowu-cli scenes | sops | version
  *   zaowu-cli compose  --out <dir> --row-json '<json>' | --row @file.json [--id id] [--ffmpeg-dir dir] [--force]
  *   zaowu-cli batch    --csv <file.csv> --out <dir> [--ffmpeg-dir dir] [--resume] [--force]
@@ -10,7 +10,11 @@
  *   zaowu-cli export   --out <dir> [--row id] [--ffmpeg-dir dir]
  *   zaowu-cli comfy-run --out <dir> --url <comfyUrl> --shots 1,2,3 [--scene training] [--resume] [--no-resume]
  *   zaowu-cli ab-generate --out <dir> --url <comfyUrl> --shot N [--versions 2] [--force]
- *   zaowu-cli ab-select --out <dir> --shot N --version v2 ; ab-undo --out <dir> --shot N
+ *   zaowu-cli ab-select --out <dir> --shot N --version v2 [--apply --row id --reason text --if-sha <sha256> --ffmpeg-dir dir]
+ *   zaowu-cli ab-apply  --out <dir> --row id --shot N --reason text --if-sha <sha256> [--ffmpeg-dir dir]
+ *   zaowu-cli ab-undo   --out <dir> --shot N [--apply --row id --reason text --if-sha <sha256> --ffmpeg-dir dir]
+ *   说明：ab-select / ab-apply / ab-undo 不带 --apply 只改 A/B 指针；带 --apply 时把选中版本素材回灌该镜动态帧并重新合成 1080P 主片
+ *   （必须给出 --row 明确作用域、--reason 具体理由、--if-sha 当前成片 SHA-256 乐观锁；其余 5 镜动态帧与 6 镜 WAV 复用不变）。
  * 所有命令加 --json 时 stdout 只输出单个 JSON 结果（日志走 stderr）。
  */
 const fs = require('fs');
@@ -76,7 +80,7 @@ function applyWorkerResult(rec, res, meta = {}) {
     fastLane: res.fastLane === true, subtitleMode: res.subtitleMode || '', posterPath: res.posterPath || '',
     srtPath: res.srtPath || '', frames: res.frames || [], wavs: res.wavs || [], tracks: res.tracks || [], shots: res.shots || rec.shots || [],
     reviewLog: res.reviewLog || [], delivery: res.delivery || {}, verify: res.verify || null,
-    framesFingerprints: (res.frames || []).map((f) => ({ shotNo: f.shotNo, sha256: f.sha256 || '', bytes: f.bytes || 0 })),
+    framesFingerprints: (res.frames || []).map((f) => ({ shotNo: f.shotNo, path: f.path || '', sha256: f.sha256 || '', bytes: f.bytes || 0, assetVersion: f.assetVersion || '', assetSha256: f.assetSha256 || '', basePath: f.basePath || '', baseSha256: f.baseSha256 || '' })),
     wavFingerprints: (res.wavs || []).map((w) => ({ shotNo: w.shotNo, sha256: w.sha256 || '', bytes: w.bytes || 0, voiceId: w.voiceId || '', speakerId: w.speakerId || '' })),
     zipPath: (res.delivery || {}).zipPath || '', zipSha256: (res.delivery || {}).zipSha256 || '', zipBytes: (res.delivery || {}).bytes || 0,
     reused: meta.reused === true, workerInvoked: meta.workerInvoked !== false, workerCallsDelta: meta.workerInvoked === false ? 0 : 1,
@@ -84,6 +88,7 @@ function applyWorkerResult(rec, res, meta = {}) {
     updatedAt: now(),
   });
   if (res.redo) rec.lastRedo = res.redo;
+  if (res.shotAsset) rec.lastShotAsset = res.shotAsset;
   return rec;
 }
 
@@ -347,6 +352,74 @@ async function cmdRedo(args) {
   return { ok: true, command: 'redo', outDir, ledgerPath, rowId: row.rowId, shotNo, reason, lockChecked: Boolean(lockSha), redo: res.redo || null, before, after: { videoSha256: updated.videoSha256, videoPath: updated.videoPath, zipSha256: updated.zipSha256, zipPath: updated.zipPath, framesFingerprints: updated.framesFingerprints, wavFingerprints: updated.wavFingerprints }, othersWavsUnchanged, othersFramesUnchanged, reviewLog: updated.reviewLog, reviewCount: ledger.reviewLedger.length, summary: ledger.summary };
 }
 
+/**
+ * 把 A/B 账本里选中的单镜素材回灌主片重合成（或回退）：
+ * 强制 --row（明确作用域）、--reason（具体理由）、--if-sha（64 位乐观锁，不匹配 exit 3 不改任何文件）；
+ * worker 只重渲染目标镜动态帧并重新合成 1080P 成片 + 导出验收包，其余 5 镜动态帧与 6 镜 WAV 复用不变。
+ */
+function applySelectedAsset({ outDir, rowId, shotNo, reason, lockSha, ffmpegDir, action, version = '' }) {
+  const reasonText = String(reason || '').trim();
+  if (!reasonText) fail('REASON_REQUIRED', '素材回灌/回退必须提供具体理由（--reason）');
+  if (!Number.isInteger(shotNo) || shotNo < 1 || shotNo > 6) fail('BAD_SHOT', '--shot 只能是 1–6');
+  const lock = String(lockSha || '').trim().toLowerCase();
+  if (!/^[a-f0-9]{64}$/.test(lock)) fail('LOCK_REQUIRED', '必须提供 64 位 --if-sha <当前成片 SHA-256> 乐观锁');
+  if (!rowId) fail('SCOPE_REQUIRED', '必须提供 --row <rowId> 明确作用域');
+  const { ledger: prevLedger, row } = findLedgerRow(outDir, rowId);
+  if (!row) fail('ROW_NOT_FOUND', `账本中无该行：${rowId}`);
+  if (row.status !== 'ok' || !row.runId) fail('ROW_NOT_READY', `行 ${rowId} 尚未成功出片，无法回灌主片`);
+  if (lock !== row.videoSha256) {
+    fail('LOCK_CONFLICT', 'SHA-256 乐观锁不匹配：当前成片 SHA 与 expectedSha256 不一致，未执行任何修改', { currentVideoSha256: row.videoSha256, expectedSha256: lock, rowId: row.rowId }, 3);
+  }
+  const comfy = require('../shared/comfyui-adapter.cjs');
+  const resolved = comfy.resolveAbAsset({ outDir, shotNo, version });
+  if (!resolved.ok) fail(resolved.code, resolved.error, { rowId: row.rowId, shotNo, version: version || '' });
+  if (version && resolved.selected !== resolved.version) {
+    fail('SELECTION_MISMATCH', `当前选中版本为 ${resolved.selected || '(空)'}，与指定版本 ${resolved.version} 不一致；请先 ab-select`, { selected: resolved.selected || '', version: resolved.version });
+  }
+  const before = {
+    videoSha256: row.videoSha256, zipSha256: row.zipSha256 || '',
+    framesFingerprints: row.framesFingerprints || [], wavFingerprints: row.wavFingerprints || [],
+    reviewCount: (row.reviewLog || []).length, assetHistoryCount: (row.assetHistory || []).length,
+  };
+  const job = {
+    action: 'applyShotAsset', outRoot: path.join(outDir, 'sandbox-runs'), runId: row.runId, shotNo,
+    assetPath: resolved.assetPath, assetSha256: resolved.sha256, version: resolved.version,
+    label: `ComfyUI · ${resolved.version}`, reason: reasonText, composeAction: action,
+    ffmpegDir: ffmpegDir || '', rowId: row.rowId,
+    previous: { videoSha256: row.videoSha256, zipSha256: row.zipSha256 || '', frames: row.frames || [], wavs: row.wavs || [], reviewLog: row.reviewLog || [], lines: row.lines || [], shots: row.shots || [], assetHistory: row.assetHistory || [] },
+  };
+  const res = runWorkerJob(outDir, job);
+  if (!res.ok) fail(res.code || 'ASSET_RECOMPOSE_FAILED', res.error || 'applyShotAsset worker failed', { rowId: row.rowId, shotNo, version: resolved.version });
+  const updated = { ...row };
+  applyWorkerResult(updated, res, { workerInvoked: true, reused: false, incremental: 'shot-asset', recomputedShots: [shotNo] });
+  const after = {
+    videoSha256: updated.videoSha256, videoPath: updated.videoPath, videoBytes: updated.videoBytes || 0, zipSha256: updated.zipSha256, zipPath: updated.zipPath,
+    framesFingerprints: updated.framesFingerprints || [], wavFingerprints: updated.wavFingerprints || [], reviewCount: (updated.reviewLog || []).length,
+  };
+  const othersWavsUnchanged = before.wavFingerprints.filter((w) => w.shotNo !== shotNo).every((w) => (updated.wavFingerprints || []).some((n) => n.shotNo === w.shotNo && n.sha256 === w.sha256));
+  const othersFramesUnchanged = before.framesFingerprints.filter((f) => f.shotNo !== shotNo).every((f) => (updated.framesFingerprints || []).some((n) => n.shotNo === f.shotNo && n.sha256 === f.sha256));
+  const beforeTarget = (before.framesFingerprints.find((f) => f.shotNo === shotNo) || {}).sha256 || '';
+  const afterTarget = ((updated.framesFingerprints || []).find((f) => f.shotNo === shotNo) || {}).sha256 || '';
+  const targetFrameChanged = Boolean(beforeTarget && afterTarget && beforeTarget !== afterTarget);
+  const entry = {
+    at: now(), action, rowId: row.rowId, shotNo, version: resolved.version, assetSha256: resolved.sha256, assetPath: resolved.assetPath,
+    reason: reasonText, lockSha256: lock, beforeVideoSha256: before.videoSha256, afterVideoSha256: updated.videoSha256,
+    beforeTargetFrameSha256: beforeTarget, afterTargetFrameSha256: afterTarget,
+    recomputedShots: [shotNo], othersWavsUnchanged, othersFramesUnchanged, targetFrameChanged, shotAsset: res.shotAsset || null,
+  };
+  updated.assetHistory = [...(row.assetHistory || []), entry];
+  writeJson(path.join(outDir, 'rows', row.rowId, 'row-result.json'), updated);
+  if (!prevLedger || (!prevLedger.csvPath && prevLedger.rows && prevLedger.rows.length === 1)) writeJson(path.join(outDir, 'row-result.json'), updated);
+  const rows = prevLedger ? prevLedger.rows.map((r) => (r.rowId === row.rowId ? updated : r)) : [updated];
+  const { ledger, ledgerPath } = writeBatchLedger(outDir, { csvPath: prevLedger?.csvPath || '', rows, workerCalls: 1, prev: prevLedger });
+  return {
+    ok: true, outDir, ledgerPath, rowId: row.rowId, shotNo, version: resolved.version, action, reason: reasonText,
+    lockChecked: true, before, after, targetFrameChanged, othersWavsUnchanged, othersFramesUnchanged,
+    shotAsset: res.shotAsset || null, assetHistory: updated.assetHistory, reviewLog: updated.reviewLog,
+    reviewCount: ledger.reviewLedger.length, summary: ledger.summary,
+  };
+}
+
 async function cmdExport(args) {
   const outDir = path.resolve(String(args.out || ''));
   if (!args.out) fail('OUT_REQUIRED', '缺少 --out <dir>');
@@ -379,7 +452,7 @@ async function main() {
   let result; let exitCode = 0;
   try {
     if (!cmd || cmd === 'help' || cmd === '--help') {
-      result = { ok: true, command: 'help', usage: 'zaowu-cli <scenes|sops|version|compose|batch|status|redo|export|comfy-run|ab-generate|ab-select|ab-undo> [options] [--json]' };
+      result = { ok: true, command: 'help', usage: 'zaowu-cli <scenes|sops|version|compose|batch|status|redo|export|comfy-run|ab-generate|ab-select|ab-apply|ab-undo> [options] [--json]' };
     } else if (cmd === 'version') result = { ok: true, command: 'version', version: require('../package.json').version, templateVersion: TEMPLATE_VERSION };
     else if (cmd === 'scenes') result = await cmdScenes();
     else if (cmd === 'sops') result = await cmdSops();
@@ -401,16 +474,76 @@ async function main() {
       const comfy = require('../shared/comfyui-adapter.cjs');
       const outDir = path.resolve(String(args.out || '')); const url = String(args.url || '');
       if (!args.out || !url || !args.shot) fail('ARGS_REQUIRED', 'ab-generate 需要 --out <dir> --url <comfyUrl> --shot <N>');
-      result = await comfy.abGenerate({ outDir, url, shotNo: Number(args.shot), versions: Number(args.versions || 2), row: rowForComfy(args), force: args.force === true, timeoutMs: Number(args['timeout-ms'] || 20000) });
+      result = await comfy.abGenerate({ outDir, url, shotNo: Number(args.shot), versions: Number(args.versions || 2), row: rowForComfy(args), force: args.force === true, seedBase: Number(args['seed-base'] || 0), timeoutMs: Number(args['timeout-ms'] || 20000) });
       result.command = 'ab-generate'; exitCode = result.ok ? 0 : 2;
     } else if (cmd === 'ab-select') {
       const comfy = require('../shared/comfyui-adapter.cjs');
-      result = comfy.abSelect({ outDir: path.resolve(String(args.out || '')), shotNo: Number(args.shot || 1), version: String(args.version || '') });
-      result.command = 'ab-select'; exitCode = result.ok ? 0 : 2;
+      const outDir = path.resolve(String(args.out || ''));
+      if (!args.out || !args.shot || !args.version) fail('ARGS_REQUIRED', 'ab-select 需要 --out <dir> --shot <N> --version vN');
+      const shotNo = Number(args.shot); const version = String(args.version || '');
+      if (args.apply) {
+        const reason = String(args.reason || '').trim();
+        if (!reason) fail('REASON_REQUIRED', '回灌主片必须提供具体理由（--reason）');
+        const lock = String(args['if-sha'] || '').trim().toLowerCase();
+        if (!/^[a-f0-9]{64}$/.test(lock)) fail('LOCK_REQUIRED', '回灌主片必须提供 64 位 --if-sha <当前成片 SHA-256> 乐观锁');
+        if (!args.row) fail('SCOPE_REQUIRED', '回灌主片必须提供 --row <rowId> 明确作用域');
+        const { row } = findLedgerRow(outDir, String(args.row));
+        if (!row) fail('ROW_NOT_FOUND', '账本中无该行：' + args.row);
+        if (row.status !== 'ok' || !row.runId) fail('ROW_NOT_READY', `行 ${args.row} 尚未成功出片，无法回灌主片`);
+        if (lock !== row.videoSha256) {
+          fail('LOCK_CONFLICT', 'SHA-256 乐观锁不匹配：当前成片 SHA 与 expectedSha256 不一致，未执行任何修改', { currentVideoSha256: row.videoSha256, expectedSha256: lock, rowId: row.rowId }, 3);
+        }
+        const pre = comfy.resolveAbAsset({ outDir, shotNo, version });
+        if (!pre.ok) fail(pre.code, pre.error, { shotNo, version });
+        const sel = comfy.abSelect({ outDir, shotNo, version });
+        if (!sel.ok) { result = { ...sel, command: 'ab-select' }; exitCode = 2; }
+        else {
+          const applied = applySelectedAsset({ outDir, rowId: String(args.row), shotNo, reason, lockSha: lock, ffmpegDir: ffmpegDirOf(args), action: 'ab-apply', version });
+          result = { ...sel, ...applied, command: 'ab-select', selected: sel.selected, select: sel, applied };
+        }
+      } else {
+        result = comfy.abSelect({ outDir, shotNo, version });
+        result.command = 'ab-select'; exitCode = result.ok ? 0 : 2;
+      }
+    } else if (cmd === 'ab-apply') {
+      const outDir = path.resolve(String(args.out || ''));
+      if (!args.out || !args.row || !args.shot) fail('ARGS_REQUIRED', 'ab-apply 需要 --out <dir> --row <id> --shot <N> --reason <text> --if-sha <sha256>');
+      const applied = applySelectedAsset({ outDir, rowId: String(args.row), shotNo: Number(args.shot), reason: args.reason, lockSha: args['if-sha'], ffmpegDir: ffmpegDirOf(args), action: 'ab-apply', version: args.version ? String(args.version) : '' });
+      result = { ...applied, command: 'ab-apply' };
     } else if (cmd === 'ab-undo') {
       const comfy = require('../shared/comfyui-adapter.cjs');
-      result = comfy.abUndo({ outDir: path.resolve(String(args.out || '')), shotNo: Number(args.shot || 1) });
-      result.command = 'ab-undo'; exitCode = result.ok ? 0 : 2;
+      const outDir = path.resolve(String(args.out || ''));
+      if (!args.out || !args.shot) fail('ARGS_REQUIRED', 'ab-undo 需要 --out <dir> --shot <N>');
+      const shotNo = Number(args.shot);
+      if (args.apply) {
+        const reason = String(args.reason || '').trim();
+        if (!reason) fail('REASON_REQUIRED', '回退主片必须提供具体理由（--reason）');
+        const lock = String(args['if-sha'] || '').trim().toLowerCase();
+        if (!/^[a-f0-9]{64}$/.test(lock)) fail('LOCK_REQUIRED', '回退主片必须提供 64 位 --if-sha <当前成片 SHA-256> 乐观锁');
+        if (!args.row) fail('SCOPE_REQUIRED', '回退主片必须提供 --row <rowId> 明确作用域');
+        const { row } = findLedgerRow(outDir, String(args.row));
+        if (!row) fail('ROW_NOT_FOUND', '账本中无该行：' + args.row);
+        if (row.status !== 'ok' || !row.runId) fail('ROW_NOT_READY', `行 ${args.row} 尚未成功出片，无法回退主片`);
+        if (lock !== row.videoSha256) {
+          fail('LOCK_CONFLICT', 'SHA-256 乐观锁不匹配：当前成片 SHA 与 expectedSha256 不一致，未执行任何修改', { currentVideoSha256: row.videoSha256, expectedSha256: lock, rowId: row.rowId }, 3);
+        }
+        const abLedger = readJson(path.join(outDir, 'ab-ledger.json'), null);
+        const shotRec = abLedger && abLedger.shots ? abLedger.shots[String(shotNo)] : null;
+        if (!shotRec) fail('NOT_FOUND', `未找到第 ${shotNo} 镜 A/B 记录`);
+        if (!Array.isArray(shotRec.undoStack) || !shotRec.undoStack.length) fail('NOTHING_TO_UNDO', '没有可撤销的选择');
+        const restoredVersion = shotRec.undoStack[shotRec.undoStack.length - 1];
+        const pre = comfy.resolveAbAsset({ outDir, shotNo, version: restoredVersion });
+        if (!pre.ok) fail(pre.code, pre.error, { shotNo, version: restoredVersion });
+        const undone = comfy.abUndo({ outDir, shotNo });
+        if (!undone.ok) { result = { ...undone, command: 'ab-undo' }; exitCode = 2; }
+        else {
+          const applied = applySelectedAsset({ outDir, rowId: String(args.row), shotNo, reason, lockSha: lock, ffmpegDir: ffmpegDirOf(args), action: 'ab-undo', version: restoredVersion });
+          result = { ...undone, ...applied, command: 'ab-undo', selected: undone.selected, undo: undone, applied };
+        }
+      } else {
+        result = comfy.abUndo({ outDir, shotNo });
+        result.command = 'ab-undo'; exitCode = result.ok ? 0 : 2;
+      }
     } else fail('UNKNOWN_COMMAND', `未知命令：${cmd}`);
   } catch (err) {
     if (err instanceof CliError) {

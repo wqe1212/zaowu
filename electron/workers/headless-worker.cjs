@@ -1,6 +1,6 @@
 'use strict';
 /**
- * ZW-P1-PRO-HEADLESS-COMFY · 无头 Electron worker：
+ * 无头 Electron worker：
  *   electron electron/workers/headless-worker.cjs --job <job.json>
  * 在 Electron 主进程内复用 createSandboxService（真实动态/预览帧渲染 + 本机 TTS + 真实 FFmpeg），
  * 执行 compose / redo / export，并把结构化结果写到 job.resultPath（CLI 读取；不依赖 stdout）。
@@ -47,7 +47,11 @@ function collectResult(state, action, extra = {}) {
   const frameSource = (Array.isArray(state.frames?.dynamicFrames) && state.frames.dynamicFrames.length)
     ? state.frames.dynamicFrames
     : (Array.isArray(state.frames?.staticSceneFrames) ? state.frames.staticSceneFrames : []);
-  const frames = frameSource.map((f) => ({ ...fileInfo(f.path), shotNo: f.shotNo, path: f.path, maxFgBottom: f.maxFgBottom ?? null }));
+  const frames = frameSource.map((f) => ({
+    ...fileInfo(f.path), shotNo: f.shotNo, path: f.path, maxFgBottom: f.maxFgBottom ?? null,
+    assetVersion: f.assetVersion || '', assetSha256: f.assetSha256 || '', assetAction: f.assetAction || '',
+    basePath: f.basePath || '', baseSha256: f.baseSha256 || '',
+  }));
   const wavs = (state.voice?.tracks || []).map((t) => ({
     shotNo: t.shotNo, path: t.audioPath, ...fileInfo(t.audioPath),
     voiceId: t.voiceId || '', engineUsed: t.engineUsed || '', speakerId: t.speakerId || '', speakerName: t.speakerName || '',
@@ -131,6 +135,17 @@ async function main() {
       const ex = await svc.exportPack({ runId: job.runId, locale: 'zh-CN' });
       if (!ex.ok) result = { ok: false, code: ex.code || 'EXPORT_FAILED', error: ex.error || 'export failed', runId: job.runId };
       else result = collectResult(ex.state, 'redo', { redo: r.redo || null });
+    }
+  } else if (job.action === 'applyShotAsset') {
+    const r = await svc.applyShotAsset({
+      runId: job.runId, shotNo: Number(job.shotNo), assetPath: job.assetPath || '', assetSha256: job.assetSha256 || '',
+      version: job.version || '', label: job.label || '', reason: job.reason || '', action: job.composeAction || 'ab-apply',
+    });
+    if (!r.ok) result = { ok: false, code: r.code || 'ASSET_RECOMPOSE_FAILED', error: r.error || 'applyShotAsset failed' };
+    else {
+      const ex = await svc.exportPack({ runId: job.runId, locale: 'zh-CN' });
+      if (!ex.ok) result = { ok: false, code: ex.code || 'EXPORT_FAILED', error: ex.error || 'export failed', runId: job.runId };
+      else result = collectResult(ex.state, 'applyShotAsset', { shotAsset: r.apply || null });
     }
   } else if (job.action === 'export') {
     const g = svc.get({ runId: job.runId });

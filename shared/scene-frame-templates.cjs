@@ -29,6 +29,20 @@ function fitFont(text, comfortableLen, base, min) {
   return Math.max(min, Math.round(base * comfortableLen / len));
 }
 
+// 单镜抽卡/ComfyUI 素材画框（回灌主片时注入）：位于右侧视觉区 y=176..736（底边 ≤ 790 字幕安全线），不压左侧文案与页脚。
+const SHOT_ASSET_CSS = `
+.shot-asset{position:absolute;right:96px;top:176px;width:760px;height:560px;z-index:30;border-radius:26px;overflow:hidden;border:2px solid rgba(240,196,120,.88);box-shadow:0 28px 70px rgba(0,0,0,.48);background:#081428;}
+.shot-asset img{display:block;width:100%;height:100%;object-fit:cover;}
+.shot-asset .sa-badge{position:absolute;left:18px;top:18px;padding:9px 18px;border-radius:999px;background:rgba(6,16,32,.82);color:#F8F0E2;font:700 18px/1 "Microsoft YaHei","Segoe UI",sans-serif;letter-spacing:2px;border:1px solid rgba(240,196,120,.62);white-space:nowrap;}
+`;
+
+function shotAssetOverlay(asset, shotIdx) {
+  if (!asset || !asset.dataUrl) return '';
+  const version = esc(asset.version || '');
+  const label = esc(asset.label || (version ? `ComfyUI · ${version}` : 'ComfyUI 单镜素材'));
+  return `<div class="shot-asset" data-shot-asset="1" data-asset-version="${version}"><img src="${esc(asset.dataUrl)}" alt="第 ${shotIdx + 1} 镜素材 ${version}"><span class="sa-badge">SHOT ${String(shotIdx + 1).padStart(2, '0')} · ${label}</span></div>`;
+}
+
 function wrap(body, { themeCss, bg = '#050D1A', title = '造物分镜' }) {
   return `<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><title>${esc(title)}</title>
@@ -37,6 +51,7 @@ function wrap(body, { themeCss, bg = '#050D1A', title = '造物分镜' }) {
 html,body{width:${W}px;height:${H}px;overflow:hidden;background:${bg};}
 body{font-family:"Microsoft YaHei","DengXian","Segoe UI",sans-serif;-webkit-font-smoothing:antialiased;text-rendering:geometricPrecision;}
 .stage{position:relative;width:${W}px;height:${H}px;overflow:hidden;background:${bg};color:var(--ink);}
+${SHOT_ASSET_CSS}
 .stage .well{position:absolute;inset:28px;border:1px solid var(--line);border-radius:26px;pointer-events:none;z-index:50;}
 .stage .well::after{content:"";position:absolute;inset:9px;border:1px solid var(--line);border-radius:19px;opacity:.32;}
 .top{position:absolute;left:84px;right:84px;top:70px;height:64px;display:flex;align-items:center;justify-content:space-between;z-index:40;}
@@ -639,13 +654,22 @@ function buildPreviewFrameHtml(sceneId, shotIndex = 0) {
   return previewBody(scene, clean, idx);
 }
 
-function buildSceneFrameHtml(sceneId, inputs = {}, shotIndex = 0) {
+/**
+ * @param {object} [opts] 可选：`{ shotAsset: { dataUrl, version, label } }` 把单镜抽卡/ComfyUI 素材画框注入当前镜
+ *   （仅动态场景的 wrap 模板会在 `.well` 前注入；素材底边 y=736 ≤ 790 字幕净空线，前景测量元素不变）。
+ */
+function buildSceneFrameHtml(sceneId, inputs = {}, shotIndex = 0, opts = {}) {
   const scene = getOnboardingScene(sceneId);
   const idx = Math.max(0, Math.min(5, Number(shotIndex) || 0));
-  if (scene.id === 'ecommerce') return ecommerceBody(scene, normalizeSceneInputs(scene.id, inputs), idx);
-  if (scene.id === 'knowledge') return knowledgeBody(scene, normalizeSceneInputs(scene.id, inputs), idx);
-  if (scene.id === 'drama') return dramaBody(scene, normalizeSceneInputs(scene.id, inputs), idx);
-  return buildPreviewFrameHtml(scene.id, idx);
+  let html;
+  if (scene.id === 'ecommerce') html = ecommerceBody(scene, normalizeSceneInputs(scene.id, inputs), idx);
+  else if (scene.id === 'knowledge') html = knowledgeBody(scene, normalizeSceneInputs(scene.id, inputs), idx);
+  else if (scene.id === 'drama') html = dramaBody(scene, normalizeSceneInputs(scene.id, inputs), idx);
+  else return buildPreviewFrameHtml(scene.id, idx);
+  const overlay = opts && opts.shotAsset ? shotAssetOverlay(opts.shotAsset, idx) : '';
+  if (!overlay) return html;
+  const marker = '<div class="well"></div>';
+  return html.includes(marker) ? html.replace(marker, `${overlay}${marker}`) : html;
 }
 
 /* ======================================================================

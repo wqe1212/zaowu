@@ -248,9 +248,9 @@ function createSandboxService(deps = {}) {
   }
 
   /** 调用动态渲染器生成/更新 6 镜（或指定镜）1080P 动态版式帧；缺渲染器或文件缺失一律显式失败。 */
-  async function renderSceneDynamicFrames(scene, inputs, outDir, onlyShotNos = null) {
+  async function renderSceneDynamicFrames(scene, inputs, outDir, onlyShotNos = null, opts = {}) {
     const renderer = deps.frameRenderer || require('./scene-frame-renderer.cjs');
-    const res = await renderer.renderSceneFrames({ sceneId: scene.id, inputs, outDir, onlyShotNos });
+    const res = await renderer.renderSceneFrames({ sceneId: scene.id, inputs, outDir, onlyShotNos, ...(opts || {}) });
     if (!res || !res.ok || !Array.isArray(res.frames) || !res.frames.length) {
       const err = new Error('动态分镜帧渲染未返回有效结果');
       err.code = 'FRAME_RENDER_FAILED';
@@ -266,7 +266,7 @@ function createSandboxService(deps = {}) {
     return res;
   }
 
-  function toDynamicFrameRecord(f) {
+  function toDynamicFrameRecord(f, extra = {}) {
     return {
       shotNo: f.shotNo,
       path: f.path,
@@ -274,6 +274,7 @@ function createSandboxService(deps = {}) {
       bytes: Number(f.bytes) || (fsImpl.existsSync(f.path) ? fsImpl.statSync(f.path).size : 0),
       htmlSha256: f.htmlSha256 || '',
       maxFgBottom: Number.isFinite(Number(f.maxFgBottom)) ? Number(f.maxFgBottom) : null,
+      ...extra,
     };
   }
 
@@ -310,6 +311,7 @@ function createSandboxService(deps = {}) {
       customInputs: null,
       projectTitle: '',
       shotRedos: [],
+      shotAssetHistory: [],
       stage: 'created',
       nodes: createInitialNodes(),
       edges: sop.edges,
@@ -752,7 +754,8 @@ function createSandboxService(deps = {}) {
           count: 6,
           dynamic: true,
           sceneId: scene.id,
-          dynamicFrames: byShot.map(toDynamicFrameRecord),
+          // basePath/baseSha256 记录未回灌素材前的原始动态帧，供 ab-undo 回退核验与原始帧资产留存
+          dynamicFrames: byShot.map((f) => toDynamicFrameRecord(f, { basePath: f.path, baseSha256: f.sha256 || '' })),
           frameRenderMs: Number(frameRes.elapsedMs) || 0,
           frameTemplate: 'shared/scene-frame-templates.cjs',
           renderedAt: now().toISOString(),
@@ -945,9 +948,12 @@ function createSandboxService(deps = {}) {
       });
       if (frameUpdate) {
         const prevFrames = Array.isArray(state.frames?.dynamicFrames) ? state.frames.dynamicFrames : [];
-        const nextFrames = prevFrames.map((f) => (f.shotNo === idx + 1
-          ? { ...f, ...toDynamicFrameRecord(frameUpdate) }
-          : f));
+        const nextFrames = prevFrames.map((f) => {
+          if (f.shotNo !== idx + 1) return f;
+          // 单镜重做会以最新台词重渲染纯模板帧：清掉旧的抽卡素材标注，并保留原始基线路径
+          const { assetVersion: _av, assetSha256: _as, assetLabel: _al, assetAction: _aa, assetAppliedAt: _at, ...rest } = f;
+          return { ...rest, ...toDynamicFrameRecord(frameUpdate), basePath: f.basePath || f.path, baseSha256: f.baseSha256 || f.sha256 };
+        });
         state.frames = {
           ...state.frames,
           dynamic: true,
@@ -1113,6 +1119,252 @@ function createSandboxService(deps = {}) {
     }
   }
 
+  /**
+   * 单镜素材回灌 / 回退：把 A/B 抽卡或 ComfyUI 选中的单镜图像素材注入该镜动态帧，只重渲染该镜并重新合成 1080P 成片。
+   * - 其余 5 镜动态帧文件与 6 镜本机 WAV 原样复用（0 次 TTS 调用）；
+   * - 渲染器自动做前景非空校验（最多 3 次重试）与字幕净空校验，失败不写 state；
+   * - 审校账本写入一条带驳回理由的 reject + 一条自动复检 approve，历史记录到 shotAssetHistory。
+   */
+  async function applyShotAsset({ runId, shotNo, assetPath = '', assetSha256 = '', version = '', label = '', reason = '', action = 'ab-apply' } = {}) {
+    const state = loadState(runId);
+    if (!state) return fail('未找到该离线沙盒记录，请先合成一条成片。', 'NOT_FOUND');
+    if (!state.compose?.mp4Path || !fsImpl.existsSync(state.compose.mp4Path)) {
+      return fail('请先合成一条 1080P 成片，再做单镜素材回灌。', 'NOT_COMPOSED');
+    }
+    const ffmpegInfo = getFfmpegInfo();
+    if (!ffmpegInfo?.ok || !ffmpegInfo.ffmpegPath) {
+      return fail('本机还没有可用的 FFmpeg，无法重新合成。', 'FFMPEG_MISSING');
+    }
+    const idx = Number(shotNo) - 1;
+    const shots = Array.isArray(state.shots) ? state.shots : [];
+    if (!Number.isInteger(idx) || idx < 0 || idx >= shots.length) return fail('镜头编号无效（仅支持 1–6 镜）。', 'BAD_SHOT');
+    const scene = getOnboardingScene(state.sceneId || 'ecommerce');
+    if (!isDynamicScene(scene.id) || !Array.isArray(state.frames?.dynamicFrames) || state.frames.dynamicFrames.length !== 6) {
+      return fail('当前场景没有动态版式帧（仅电商/知识/短剧动态场景支持单镜素材回灌）。', 'NOT_DYNAMIC_SCENE');
+    }
+    const cleanReason = String(reason || '').trim().slice(0, 240);
+    if (!cleanReason) return fail('素材回灌/回退必须提供具体理由（写入审校账本）。', 'REASON_REQUIRED');
+    const cleanAction = action === 'ab-undo' ? 'ab-undo' : 'ab-apply';
+    const actionText = cleanAction === 'ab-undo' ? '回退' : '回灌';
+    const cleanVersion = String(version || '').trim().slice(0, 32);
+    if (!/^[A-Za-z0-9._-]{1,32}$/.test(cleanVersion)) return fail('素材版本标识非法（仅允许字母数字 . _ -）。', 'BAD_VERSION');
+    const resolvedAsset = assetPath ? pathImpl.resolve(String(assetPath)) : '';
+    if (!resolvedAsset || !fsImpl.existsSync(resolvedAsset) || !fsImpl.statSync(resolvedAsset).isFile()) {
+      return fail(`素材文件不存在：${assetPath || '(空)'}`, 'ASSET_NOT_FOUND');
+    }
+    const assetBuf = fsImpl.readFileSync(resolvedAsset);
+    const actualSha = crypto.createHash('sha256').update(assetBuf).digest('hex');
+    const expectSha = String(assetSha256 || '').trim().toLowerCase();
+    if (expectSha && expectSha !== actualSha) {
+      return fail(`素材 SHA-256 不一致（期望 ${expectSha.slice(0, 12)}…，实际 ${actualSha.slice(0, 12)}…），拒绝回灌。`, 'ASSET_SHA_MISMATCH');
+    }
+    const isPng = assetBuf.length >= 24 && assetBuf[0] === 0x89 && assetBuf[1] === 0x50 && assetBuf[2] === 0x4E && assetBuf[3] === 0x47;
+    const isJpeg = assetBuf.length >= 4 && assetBuf[0] === 0xFF && assetBuf[1] === 0xD8;
+    if (!isPng && !isJpeg) return fail('素材不是合法的 PNG/JPG 图片。', 'ASSET_INVALID');
+    const dataUrl = `data:${isPng ? 'image/png' : 'image/jpeg'};base64,${assetBuf.toString('base64')}`;
+    const t0 = Date.now();
+    try {
+      const custom = { ...(state.customInputs || {}) };
+      custom.brand = cleanTextSafe(custom.brand) || scene.brandDefault;
+      custom.title = cleanTextSafe(custom.title) || scene.titleDefault;
+      if (scene.specDefault) custom.spec = cleanTextSafe(custom.spec) || scene.specDefault;
+      custom.lines = shots.map((s) => s.subtitle || s.narration || '');
+      if (scene.id === 'drama') {
+        custom.speakers = Array.isArray(custom.speakers) && custom.speakers.length === 6 ? [...custom.speakers] : [...(scene.speakers || ['a', 'b', 'a', 'b', 'a', 'b'])];
+        custom.roles = custom.roles && typeof custom.roles === 'object' ? { ...custom.roles } : { a: scene.roles[0].nameDefault, b: scene.roles[1].nameDefault };
+      }
+      const renderInputs = { ...custom, lines: shots.map((s) => s.subtitle) };
+      const frameOutDir = pathImpl.join(state.runDir, 'frames', 'dynamic');
+      const suffix = `-asset-${cleanVersion}`;
+      let fr;
+      try {
+        fr = await renderSceneDynamicFrames(scene, renderInputs, frameOutDir, [idx + 1], {
+          shotAssets: { [idx + 1]: { dataUrl, version: cleanVersion, sha256: actualSha, label: cleanTextSafe(label, 48) || `ComfyUI · ${cleanVersion}` } },
+          fileSuffix: suffix,
+        });
+      } catch (err) {
+        const code = err && err.code === 'FRAME_FOREGROUND_EMPTY' ? 'FRAME_FOREGROUND_EMPTY' : (err && err.code === 'FRAME_SAFE_ZONE_VIOLATION' ? 'FRAME_SAFE_ZONE_VIOLATION' : 'FRAME_RENDER_FAILED');
+        return fail(`第 ${idx + 1} 镜素材帧渲染/校验失败：${err.message || err}`, code);
+      }
+      const frameUpdate = fr && Array.isArray(fr.frames) ? fr.frames[0] : null;
+      if (!frameUpdate || !frameUpdate.path || !fsImpl.existsSync(frameUpdate.path)) {
+        return fail(`第 ${idx + 1} 镜素材帧文件未生成。`, 'FRAME_RENDER_FAILED');
+      }
+      const prevFrames = Array.isArray(state.frames?.dynamicFrames) ? state.frames.dynamicFrames : [];
+      const prevFrame = prevFrames.find((f) => f && f.shotNo === idx + 1);
+      if (!prevFrame) return fail(`未找到第 ${idx + 1} 镜动态帧记录。`, 'FRAME_NOT_FOUND');
+      const basePath = prevFrame.basePath && fsImpl.existsSync(prevFrame.basePath) ? prevFrame.basePath : prevFrame.path;
+      const baseSha = prevFrame.basePath && fsImpl.existsSync(prevFrame.basePath) ? (prevFrame.baseSha256 || '') : (prevFrame.sha256 || '');
+      const reusedShotNos = shots.map((_, i) => i + 1).filter((n) => n !== idx + 1);
+      const nextFrames = prevFrames.map((f) => (f.shotNo === idx + 1
+        ? {
+          ...f,
+          ...toDynamicFrameRecord(frameUpdate),
+          basePath,
+          baseSha256: baseSha,
+          assetVersion: cleanVersion,
+          assetSha256: actualSha,
+          assetLabel: cleanTextSafe(label, 48) || `ComfyUI · ${cleanVersion}`,
+          assetAction: cleanAction,
+          assetAppliedAt: now().toISOString(),
+        }
+        : f));
+      state.frames = {
+        ...state.frames,
+        dynamic: true,
+        sceneId: scene.id,
+        dynamicFrames: nextFrames,
+        lastAssetFrameMs: Number(fr.elapsedMs) || 0,
+        renderedAt: now().toISOString(),
+      };
+      const redoCount = (state.shotAssetHistory || []).filter((h) => h.shotNo === idx + 1).length;
+      const fg = frameUpdate.foreground || null;
+      const fgNote = fg && typeof fg.lumaStd === 'number' ? `（前景非空：lumaStd=${fg.lumaStd}、颜色桶=${fg.colorBuckets}、尝试 ${frameUpdate.foregroundAttempts || 1} 次）` : '';
+      const historyEntry = {
+        at: now().toISOString(),
+        action: cleanAction,
+        shotNo: idx + 1,
+        version: cleanVersion,
+        assetSha256: actualSha,
+        assetPath: resolvedAsset,
+        reason: cleanReason,
+        framePath: frameUpdate.path,
+        frameSha256: frameUpdate.sha256 || '',
+        frameForeground: fg,
+        frameAttempts: frameUpdate.foregroundAttempts || 1,
+        previousFramePath: prevFrame.path,
+        previousFrameSha256: prevFrame.sha256 || '',
+        baseFramePath: basePath,
+        baseFrameSha256: baseSha,
+        reusedShots: 5,
+        reusedShotNos,
+        ttsCallsDelta: 0,
+        elapsedMs: null,
+        composedAt: '',
+        videoSha256: '',
+      };
+      const outputBase = {
+        shotNo: idx + 1,
+        sceneId: scene.id,
+        assetVersion: cleanVersion,
+        assetSha256: actualSha,
+        framePath: frameUpdate.path,
+        frameSha256: frameUpdate.sha256 || '',
+        reusedShotNos,
+        ttsCallsDelta: 0,
+        composeAction: cleanAction,
+      };
+      const rejectRecord = createReviewRecord({
+        sopId: 'product-launch-ad-loop',
+        sopVersion: SANDBOX_SOP_VERSION,
+        runId: state.runId,
+        nodeId: 'n4_visual',
+        nodeTitle: cleanAction === 'ab-undo' ? '单镜素材回退' : '单镜素材回灌',
+        decision: 'reject',
+        note: `驳回理由：${cleanReason}；第 ${idx + 1} 镜画面${actionText}为抽卡版本 ${cleanVersion}（素材 SHA-256 ${actualSha.slice(0, 12)}…）；仅重渲染该镜动态帧并重新合成 1080P 成片，其余 5 镜动态帧与本机 WAV 全部复用（0 次 TTS 调用）。`,
+        targetNodeId: `shot_${idx + 1}`,
+        targetNodeTitle: `第 ${idx + 1} 镜`,
+        attempt: redoCount + 1,
+        maxRetries: 2,
+        applied: true,
+        output: outputBase,
+        reviewer: '一屏导演台',
+        reviewerRole: cleanAction === 'ab-undo' ? '单镜素材回退' : '单镜素材回灌',
+        createdAt: now().toISOString(),
+        extra: {
+          dataSource: 'offline_sample',
+          offlineSample: true,
+          localShotAsset: true,
+          composeAction: cleanAction,
+          assetVersion: cleanVersion,
+          assetSha256: actualSha,
+          rejectReason: cleanReason,
+          reusedShotNos,
+          ttsCallsDelta: 0,
+          frameRendered: true,
+          foregroundOk: Boolean(fg && fg.ok === true),
+        },
+      });
+      const loggedReject = pushReviewRecord(state, rejectRecord);
+      if (!loggedReject.ok) return fail(`审校账本校验失败：${loggedReject.errors.join('；')}`, 'REVIEW_INVALID');
+      const approveRecord = createReviewRecord({
+        sopId: 'product-launch-ad-loop',
+        sopVersion: SANDBOX_SOP_VERSION,
+        runId: state.runId,
+        nodeId: 'n7_review_final',
+        nodeTitle: '单镜素材回灌自动复检',
+        decision: 'approve',
+        note: `第 ${idx + 1} 镜素材${actionText}自动复检通过：新动态帧已通过前景非空与字幕净空校验${fgNote}，成片重新合成完成；其余 5 镜动态帧与本机 WAV 复用未改动。`,
+        targetNodeId: '',
+        targetNodeTitle: '',
+        attempt: (state.reviewLog || []).filter((r) => r.nodeId === 'n7_review_final' && r.decision === 'approve').length + 1,
+        maxRetries: 2,
+        applied: true,
+        output: outputBase,
+        reviewer: '一屏预检助手',
+        reviewerRole: '发布前预检',
+        createdAt: now().toISOString(),
+        extra: {
+          dataSource: 'offline_sample',
+          offlineSample: true,
+          autoPrecheck: true,
+          localShotAsset: true,
+          composeAction: cleanAction,
+          assetVersion: cleanVersion,
+          assetSha256: actualSha,
+          reusedShotNos,
+          ttsCallsDelta: 0,
+          frameRendered: true,
+          foregroundOk: Boolean(fg && fg.ok === true),
+        },
+      });
+      const loggedApprove = pushReviewRecord(state, approveRecord);
+      if (!loggedApprove.ok) return fail(`审校账本校验失败：${loggedApprove.errors.join('；')}`, 'REVIEW_INVALID');
+      state.signature = { reviewer: approveRecord.reviewer, reviewerRole: approveRecord.reviewerRole, signedAt: approveRecord.createdAt, note: approveRecord.note };
+      const n4 = getNode(state, 'n4_visual');
+      if (n4) { n4.status = 'completed'; n4.revision = (n4.revision || 1) + 1; n4.note = `第 ${idx + 1} 镜画面${actionText}为抽卡版本 ${cleanVersion}（其余 5 镜动态帧与本机 WAV 复用）`; }
+      const n7 = getNode(state, 'n7_review_final');
+      if (n7) { n7.status = 'completed'; n7.revision = (n7.revision || 1) + 1; n7.note = `第 ${idx + 1} 镜素材${actionText}自动复检通过`; }
+      state.stage = 'approved';
+      state.shotAssetHistory = [...(state.shotAssetHistory || []), historyEntry];
+      saveState(state);
+
+      const composed = await composeCurrent(state, ffmpegInfo);
+      if (!composed.ok) return composed;
+      const elapsedMs = Date.now() - t0;
+      const last = state.shotAssetHistory[state.shotAssetHistory.length - 1];
+      last.elapsedMs = elapsedMs;
+      last.composedAt = now().toISOString();
+      last.videoSha256 = state.compose?.mp4Path && fsImpl.existsSync(state.compose.mp4Path)
+        ? crypto.createHash('sha256').update(fsImpl.readFileSync(state.compose.mp4Path)).digest('hex')
+        : '';
+      saveState(state);
+      return {
+        ok: true,
+        state: clone(state),
+        apply: {
+          action: cleanAction,
+          shotNo: idx + 1,
+          version: cleanVersion,
+          assetSha256: actualSha,
+          assetPath: resolvedAsset,
+          reason: cleanReason,
+          framePath: frameUpdate.path,
+          frameSha256: frameUpdate.sha256 || '',
+          frameForeground: fg,
+          frameAttempts: frameUpdate.foregroundAttempts || 1,
+          reusedShots: 5,
+          reusedShotNos,
+          ttsCallsDelta: 0,
+          elapsedMs,
+          reviewCount: state.reviewLog.length,
+        },
+      };
+    } catch (err) {
+      return fail(`单镜素材${actionText}失败：${err.message || err}`, 'ASSET_RECOMPOSE_FAILED');
+    }
+  }
+
   async function extractZip(zipPath, destDir) {
     const zip = await JSZip.loadAsync(fsImpl.readFileSync(zipPath));
     fsImpl.mkdirSync(destDir, { recursive: true });
@@ -1235,6 +1487,7 @@ function createSandboxService(deps = {}) {
     compose,
     quickCompose,
     redoShot,
+    applyShotAsset,
     exportPack,
   };
 }

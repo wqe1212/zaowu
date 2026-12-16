@@ -99,11 +99,25 @@ async function settlePaint(win, extraMs = 0) {
         try { void document.documentElement.offsetHeight; void document.body.offsetHeight; void document.documentElement.getBoundingClientRect(); } catch (e) {}
         requestAnimationFrame(function () { requestAnimationFrame(function () { setTimeout(finish, ${extra}); }); });
       }
+      function waitImages(cb) {
+        var imgs = Array.from(document.images || []);
+        if (!imgs.length) { cb(); return; }
+        Promise.all(imgs.map(function (img) {
+          if (img.complete && img.naturalWidth > 0) return Promise.resolve();
+          return new Promise(function (res) {
+            var settled = false;
+            var ok = function () { if (!settled) { settled = true; res(true); } };
+            img.addEventListener('load', ok, { once: true });
+            img.addEventListener('error', ok, { once: true });
+            setTimeout(ok, 1500);
+          });
+        })).then(cb, cb);
+      }
       try {
-        if (document.fonts && document.fonts.ready) { document.fonts.ready.then(afterLayout).catch(afterLayout); }
-        else { afterLayout(); }
-      } catch (e) { afterLayout(); }
-      setTimeout(finish, 2500);
+        var readyFonts = (document.fonts && document.fonts.ready) ? document.fonts.ready : Promise.resolve();
+        readyFonts.then(function () { waitImages(afterLayout); }, function () { waitImages(afterLayout); });
+      } catch (e) { waitImages(afterLayout); }
+      setTimeout(finish, 3500);
     })`);
   } catch { await sleep(160 + extra); }
 }
@@ -249,40 +263,51 @@ async function renderHtmlJobs(jobs, opts = {}) {
 /**
  * 渲染某动态场景的 6 张（或 onlyShotNos 指定的）1080P 分镜 PNG。
  * outDir 内文件命名 scene-<sceneId>-shot-0X.png；onlyShotNos 只重渲染指定镜，其余文件保持不动。
+ * shotAssets：`{ [shotNo]: { dataUrl, version, sha256, label } }` 只为指定镜注入单镜素材画框（回灌主片用）；
+ * fileSuffix：可选输出文件名后缀（如 `-asset-v2`），让回灌帧与原始动态帧分开存放，原始帧不被覆盖。
  */
-async function renderSceneFrames({ sceneId, inputs = {}, outDir, onlyShotNos = null, filePrefix = '' } = {}) {
+async function renderSceneFrames({ sceneId, inputs = {}, outDir, onlyShotNos = null, filePrefix = '', shotAssets = {}, fileSuffix = '' } = {}) {
   if (!outDir) throw new Error('renderSceneFrames 缺少 outDir');
   const wanted = Array.isArray(onlyShotNos) && onlyShotNos.length
     ? onlyShotNos.map((n) => Number(n)).filter((n) => Number.isInteger(n) && n >= 1 && n <= 6)
     : [1, 2, 3, 4, 5, 6];
   const shots = wanted.length ? Array.from(new Set(wanted)).sort((a, b) => a - b) : [1, 2, 3, 4, 5, 6];
   const prefix = filePrefix || `scene-${sceneId}`;
-  const jobs = shots.map((shotNo) => ({
-    html: buildSceneFrameHtml(sceneId, inputs, shotNo - 1),
-    outPath: path.join(outDir, `${prefix}-shot-${String(shotNo).padStart(2, '0')}.png`),
-    width: W,
-    height: H,
-    format: 'png',
-    verifySafe: true,
-    debugName: `${sceneId}-shot-${shotNo}`,
-    meta: { sceneId, shotNo },
-  }));
+  const suffix = String(fileSuffix || '').replace(/[^A-Za-z0-9._-]/g, '');
+  const assets = shotAssets && typeof shotAssets === 'object' ? shotAssets : {};
+  const jobs = shots.map((shotNo) => {
+    const asset = assets[shotNo] || assets[String(shotNo)] || null;
+    return {
+      html: buildSceneFrameHtml(sceneId, inputs, shotNo - 1, asset ? { shotAsset: asset } : {}),
+      outPath: path.join(outDir, `${prefix}-shot-${String(shotNo).padStart(2, '0')}${suffix}.png`),
+      width: W,
+      height: H,
+      format: 'png',
+      verifySafe: true,
+      debugName: `${sceneId}-shot-${shotNo}${suffix}`,
+      meta: { sceneId, shotNo, assetVersion: asset ? String(asset.version || '') : '' },
+    };
+  });
   const r = await renderHtmlJobs(jobs);
-  const frames = r.results.map((row) => ({
-    shotNo: row.meta.shotNo,
-    path: row.outPath,
-    bytes: row.bytes,
-    sha256: row.sha256,
-    width: row.width,
-    height: row.height,
-    htmlSha256: row.htmlSha256,
-    maxFgBottom: row.maxFgBottom,
-    footer: row.footer,
-    items: row.items,
-    foreground: row.foreground || null,
-    foregroundAttempts: row.foregroundAttempts || 1,
-    sceneId,
-  }));
+  const frames = r.results.map((row) => {
+    const asset = assets[row.meta.shotNo] || assets[String(row.meta.shotNo)] || null;
+    return {
+      shotNo: row.meta.shotNo,
+      path: row.outPath,
+      bytes: row.bytes,
+      sha256: row.sha256,
+      width: row.width,
+      height: row.height,
+      htmlSha256: row.htmlSha256,
+      maxFgBottom: row.maxFgBottom,
+      footer: row.footer,
+      items: row.items,
+      foreground: row.foreground || null,
+      foregroundAttempts: row.foregroundAttempts || 1,
+      sceneId,
+      asset: asset ? { version: String(asset.version || ''), sha256: String(asset.sha256 || ''), label: String(asset.label || '') } : null,
+    };
+  });
   return { ok: true, sceneId, frames, elapsedMs: r.elapsedMs };
 }
 
