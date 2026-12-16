@@ -254,7 +254,7 @@ async function main() {
     const defaultCompliance = await cdp.eval(`(() => { const el = document.querySelector('[data-testid="studio-compliance-summary"]'); const d = document.querySelector('[data-testid="studio-compliance-disclaimer"]'); const t = document.querySelector('[data-testid="studio-compliance-title"]'); return el ? { status: el.getAttribute('data-compliance-status'), mode: el.getAttribute('data-compliance-mode'), hits: el.getAttribute('data-compliance-hits'), strict: document.querySelector('[data-testid="studio-compliance-strict"]').checked, title: t ? t.innerText : '', disclaimer: d ? d.innerText : '' } : null; })()`);
     assert(defaultCompliance && defaultCompliance.status === 'pass' && defaultCompliance.hits === '0' && defaultCompliance.strict === true && defaultCompliance.mode === 'strict', 'defaultStrictScreeningPass');
     assert(defaultCompliance.title.includes('词库筛查通过') && defaultCompliance.title.includes('未命中不代表合规'), 'defaultPassTitleSaysScreeningOnly');
-    for (const kw of ['仅为内置词库离线筛查', '不构成法律意见', '未命中不代表合规', '不会自动改写', '绝不自动改写']) assert(defaultCompliance.disclaimer.includes(kw), 'desktopDisclaimerShown_' + kw);
+    for (const kw of ['仅为内置词库离线筛查', '不构成法律意见', '未命中不代表合规', '绝不自动改写', '写入替换词', '安全项仅限去修辞语气词']) assert(defaultCompliance.disclaimer.includes(kw), 'desktopDisclaimerShown_' + kw);
     assert(COMPLIANCE_DISCLAIMER.includes('未命中不代表合规'));
     step('enter_studio', { defaultCompliance: { status: defaultCompliance.status, mode: defaultCompliance.mode, hits: defaultCompliance.hits, strict: defaultCompliance.strict, title: defaultCompliance.title } });
 
