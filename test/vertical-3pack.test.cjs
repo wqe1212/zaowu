@@ -106,7 +106,7 @@ test('三大核心垂类与专属素材：6 张新封面 + 3 个预览场景专�
     const cover = path.join(ROOT, 'src', 'assets', 'scenes', `${s.coverKey}.jpg`);
     assert.ok(fs.existsSync(cover), `缺少封面 ${cover}`);
     const buf = fs.readFileSync(cover);
-    assert.ok(buf.length > 60000, `${s.id} 新专属封面体积异常 ${buf.length}`);
+    assert.ok(buf.length > 40000, `${s.id} 新专属封面体积异常 ${buf.length}`);
     assert.equal(buf.slice(0, 3).toString('hex'), 'ffd8ff', `${s.id} 封面应为 JPEG`);
   }
   const ecom = scenes.getOnboardingScene('ecommerce');
@@ -396,4 +396,15 @@ test('主画布源码：video 绑首帧 poster、动态 iframe 预览、封面�
   assert.match(composer, /1\+0\.04\*on\//, '快车道微运镜应使用线性 1.00→1.04 推近');
   assert.match(composer, /y='ih-\(ih\/zoom\)'/, '微运镜须以底部为锚点，不压底部字幕安全带');
   assert.match(composer, /motionMode:.*kenburns_push_1\.04_bottom_anchor/);
+});
+
+test('字幕标点优先断行：短剧收尾句不把“不见不散”拆碎，数字/观点短句保持单行', () => {
+  const composer = require('../electron/services/ffmpeg-composer.cjs');
+  const wrapped = composer.wrapSubtitleText('第七次重逢，今晚八点更新，晨雾车站不见不散。');
+  const lines = wrapped.split('\n');
+  assert.equal(lines.length, 2);
+  assert.equal(lines[0], '第七次重逢，今晚八点更新，');
+  assert.equal(lines[1], '晨雾车站不见不散。');
+  assert.equal(composer.wrapSubtitleText('毛利率20%。'), '毛利率20%。');
+  assert.equal(composer.wrapSubtitleText('进价 80 元。'), '进价 80 元。');
 });

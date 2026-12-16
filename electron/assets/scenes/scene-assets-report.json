@@ -1,53 +1,53 @@
 {
-  "generatedAt": "2026-12-16T14:19:26.095Z",
+  "generatedAt": "2026-12-16T15:06:21.933Z",
   "covers": [
     {
       "sceneId": "ecommerce",
       "path": "D:\\claude code  专属\\公益广告网站\\zaowu\\src\\assets\\scenes\\ecommerce.jpg",
       "width": 1280,
       "height": 720,
-      "bytes": 96220,
-      "sha256": "e55f618355a6593530bb82132dab72d3c761ddeb76852b021f9f7cb5e514850d"
+      "bytes": 60662,
+      "sha256": "7149d38e67da51e757b25c312d295058be4f32bc5d529acd5bc774b10b145f1a"
     },
     {
       "sceneId": "knowledge",
       "path": "D:\\claude code  专属\\公益广告网站\\zaowu\\src\\assets\\scenes\\knowledge.jpg",
       "width": 1280,
       "height": 720,
-      "bytes": 92145,
-      "sha256": "48143606c833b1ccf168552a8d6435f1a7a6d5cee60ad5012b0099f75a296c9d"
+      "bytes": 59993,
+      "sha256": "19f73434e1a77d3d86277da5a142b92472f26b90d79905f5dc2baa2eb6113820"
     },
     {
       "sceneId": "drama",
       "path": "D:\\claude code  专属\\公益广告网站\\zaowu\\src\\assets\\scenes\\drama.jpg",
       "width": 1280,
       "height": 720,
-      "bytes": 100638,
-      "sha256": "08c58e3e7d8c2e1fbe1970dffdbec0031fdd8bbfcc3a93af065263a2848bff32"
+      "bytes": 65096,
+      "sha256": "b9310607e7e4fc92cde3833b14ba9b696b4247b89200e2efdf22360fefcb4216"
     },
     {
       "sceneId": "training",
       "path": "D:\\claude code  专属\\公益广告网站\\zaowu\\src\\assets\\scenes\\training.jpg",
       "width": 1280,
       "height": 720,
-      "bytes": 99217,
-      "sha256": "7e027802b11943cf5345d08670e35e105620fe87897b520457646207a0f2ec73"
+      "bytes": 61553,
+      "sha256": "38c63effb8d12d7d3d62c04918fc9341026d55948fba5bfe8f5d9a58c1cbd680"
     },
     {
       "sceneId": "article",
       "path": "D:\\claude code  专属\\公益广告网站\\zaowu\\src\\assets\\scenes\\article.jpg",
       "width": 1280,
       "height": 720,
-      "bytes": 86071,
-      "sha256": "41aa327febf25e54444f99c25137a69e88d6f34d93586c20f80ef5cd2e2f27fc"
+      "bytes": 54321,
+      "sha256": "9f568c947492cccc11db90f9f2c933970e287db9398eac18d315fdfaf558f038"
     },
     {
       "sceneId": "stage3d",
       "path": "D:\\claude code  专属\\公益广告网站\\zaowu\\src\\assets\\scenes\\stage3d.jpg",
       "width": 1280,
       "height": 720,
-      "bytes": 99307,
-      "sha256": "b854198f0a7abaec2ed9c187c908ad11ccd3c80f860b24217f1bc5a22906a377"
+      "bytes": 62450,
+      "sha256": "ff50a7cd1f5ed561d437f530db07df8a52c1b988b0aec0651d44d5824e886b5e"
     }
   ],
   "previewFrames": [

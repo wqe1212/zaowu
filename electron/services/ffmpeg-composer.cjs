@@ -184,8 +184,20 @@ function wrapSubtitleText(text, maxChars = 18) {
     if (!cur || candidate.length <= limit) {
       cur = candidate;
     } else {
-      lines.push(cur.trim());
-      cur = tok.trimStart();
+      // 优先在当前行最后一个标点（或空格）处换行，避免把词组拆碎（例如“不见不散”被拆成“不 / 见不散”）
+      let breakAt = -1;
+      for (const mark of ['，', '。', '！', '？', '；', '：', '、', ',', '.', '!', '?', ';', ' ']) {
+        const idx = cur.lastIndexOf(mark);
+        if (idx > breakAt) breakAt = idx;
+      }
+      const rest = breakAt >= Math.floor(limit * 0.4) ? cur.slice(breakAt + 1).trim() : '';
+      if (rest && rest.length + tok.length <= limit) {
+        lines.push(cur.slice(0, breakAt + 1).trim());
+        cur = rest + tok;
+      } else {
+        lines.push(cur.trim());
+        cur = tok.trimStart();
+      }
     }
   }
   if (cur.trim()) lines.push(cur.trim());
