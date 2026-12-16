@@ -50,11 +50,19 @@ function ffprobe(file) {
   try { return JSON.parse(r.stdout || '{}'); } catch { return {}; }
 }
 function assert(cond, msg) { if (!cond) { checks[msg] = false; throw new Error('ASSERT FAILED: ' + msg); } checks[msg] = true; }
+const { extractAndCheckVideo } = require('./check-video-foreground.cjs');
 function checkVideo(row, label) {
   const p = ffprobe(row.videoPath); const v = (p.streams || []).find((s) => s.codec_type === 'video') || {}; const a = (p.streams || []).find((s) => s.codec_type === 'audio') || {};
   const av = Number(Math.abs(Number(v.duration || 0) - Number(a.duration || 0)).toFixed(3));
   assert(v.codec_name === 'h264' && Number(v.width) === 1920 && Number(v.height) === 1080 && a.codec_name === 'aac' && av <= 0.08, label + 'Video1080pAvOk');
-  return { width: Number(v.width), height: Number(v.height), videoDur: Number(v.duration || 0), audioDur: Number(a.duration || 0), avDelta: av, bytes: Number(row.videoBytes || 0) };
+  // 成片帧「前景非空」检测：按 6 镜中点抽帧（PNG 留证）并校验前景区 y=80..790 非空白（防高负载丢前景）
+  const fg = extractAndCheckVideo({ videoPath: row.videoPath, ffmpegDir: FF, outDir: path.join(OUT, 'frames-check', label), label, shots: 6 });
+  const failed = fg.frames.filter((f) => !f.ok).map((f) => ({ shotNo: f.shotNo, code: f.code, lumaStd: f.lumaStd, colorBuckets: f.colorBuckets, pngBytes: f.pngBytes }));
+  assert(fg.ok && fg.frames.length === 6 && fg.failedShots.length === 0, label + 'ForegroundNonEmptyAll6Shots');
+  return {
+    width: Number(v.width), height: Number(v.height), videoDur: Number(v.duration || 0), audioDur: Number(a.duration || 0), avDelta: av, bytes: Number(row.videoBytes || 0),
+    foreground: { ok: fg.ok, shotCount: fg.shotCount, failedShots: failed, minLumaStd: fg.minLumaStd, minColorBuckets: fg.minColorBuckets, thresholds: fg.thresholds, shots: fg.frames.map((f) => ({ shotNo: f.shotNo, ok: f.ok, lumaStd: f.lumaStd, colorBuckets: f.colorBuckets, pngBytes: f.pngBytes, pngPath: f.pngPath })) },
+  };
 }
 
 function spawnMock(logFile, extraArgs = []) {
@@ -173,7 +181,13 @@ async function main() {
   assert(mcpRun.status === 0 && mcpSummary && mcpSummary.ok === true && mcpSummary.mode === 'full-real-worker', 'mcpStdioFullRealOk');
   for (const k of ['initializeOk', 'pingOk', 'hasAllRequiredTools', 'listScenesSopsOk', 'noScopeRejected', 'runJobOk', 'statusOk', 'optimisticLockRejectsStale', 'redoOk', 'redoReviewLogOk', 'exportOk']) assert(mcpSummary.checks[k] === true, 'mcp_' + k);
   save('mcp-verify-summary-copy.json', mcpSummary);
-  step('mcp_real_stdio', { elapsedMs: summary.timings.mcp_real, transcriptEvents: mcpSummary.transcriptEvents, exportVerify: mcpSummary.checks.exportReviewSummary });
+  const mcpLedger = readJson(path.join(mcpOut, 'batch-ledger.json'), null);
+  const mcpRow = mcpLedger && Array.isArray(mcpLedger.rows) ? mcpLedger.rows.find((r) => r.status === 'ok') : null;
+  assert(Boolean(mcpRow && mcpRow.videoPath && fs.existsSync(mcpRow.videoPath)), 'mcpVideoExists');
+  const mcpFg = extractAndCheckVideo({ videoPath: mcpRow.videoPath, ffmpegDir: FF, outDir: path.join(OUT, 'frames-check', 'mcp-training'), label: 'mcp-training', shots: 6 });
+  assert(mcpFg.ok && mcpFg.frames.length === 6 && mcpFg.failedShots.length === 0, 'mcpTrainingForegroundNonEmptyAll6Shots');
+  summary.mcpVideoForeground = { ok: mcpFg.ok, shotCount: mcpFg.shotCount, failedShots: mcpFg.failedShots, minLumaStd: mcpFg.minLumaStd, minColorBuckets: mcpFg.minColorBuckets, shots: mcpFg.frames.map((f) => ({ shotNo: f.shotNo, ok: f.ok, lumaStd: f.lumaStd, colorBuckets: f.colorBuckets, pngBytes: f.pngBytes })) };
+  step('mcp_real_stdio', { elapsedMs: summary.timings.mcp_real, transcriptEvents: mcpSummary.transcriptEvents, exportVerify: mcpSummary.checks.exportReviewSummary, videoForeground: { minLumaStd: mcpFg.minLumaStd, minColorBuckets: mcpFg.minColorBuckets } });
 
   // 8) ComfyUI 本地 mock：断线保留镜头 → 重连只补失败镜；A/B 抽卡
   const comfyDir = path.join(OUT, 'comfy');

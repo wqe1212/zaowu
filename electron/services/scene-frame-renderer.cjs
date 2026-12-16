@@ -3,6 +3,8 @@
  * 造物动态分镜帧离屏渲染器（Electron 主进程）：
  * - 复用隐藏 offscreen BrowserWindow（3 个并行 worker），把 shared/scene-frame-templates.cjs 的 HTML 渲染成 1920×1080 图片；
  * - 抓图前实测 [data-subtitle-fg] 前景底边（必须 ≤ 790px）与页脚位置（top ≥ 958、bottom ≤ 1043），超限立即抛错；
+ * - 抓图前强制重绘并等待字体/双帧/合成器刷新；抓图后对前景区（y=80..790）做像素级「前景非空」校验，
+ *   偶发空白/丢前景自动重试（最多 3 次），连续空白直接抛 FRAME_FOREGROUND_EMPTY，绝不写空帧（高负载竞态根治）；
  * - 供 sandbox-service.quickCompose / redoShot 调用；也供 scripts/scene-assets-tool.cjs 生成封面与预览帧。
  */
 
@@ -11,6 +13,7 @@ const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
 const { buildSceneFrameHtml } = require('../../shared/scene-frame-templates.cjs');
+const { captureStableFrame, validateForegroundImage } = require('../../shared/frame-foreground-check.cjs');
 
 const W = 1920;
 const H = 1080;
@@ -81,6 +84,30 @@ function validateLayout(htmlSha, measurement) {
   return Math.max(...measurement.items.map((it) => it.bottom));
 }
 
+/**
+ * 等待页面字体就绪、强制布局并跨过两帧 rAF（+ 额外延迟），同时触发 webContents 重绘失效，
+ * 给离屏合成器足够时间把前景文字/SVG 真正刷上画面（高负载下 capturePage 抢跑会截到纯背景）。
+ */
+async function settlePaint(win, extraMs = 0) {
+  const extra = Math.max(0, Number(extraMs) || 0);
+  try { win.webContents.invalidate(); } catch { /* ignore */ }
+  try {
+    await win.webContents.executeJavaScript(`new Promise((resolve) => {
+      var done = false;
+      function finish() { if (!done) { done = true; resolve(true); } }
+      function afterLayout() {
+        try { void document.documentElement.offsetHeight; void document.body.offsetHeight; void document.documentElement.getBoundingClientRect(); } catch (e) {}
+        requestAnimationFrame(function () { requestAnimationFrame(function () { setTimeout(finish, ${extra}); }); });
+      }
+      try {
+        if (document.fonts && document.fonts.ready) { document.fonts.ready.then(afterLayout).catch(afterLayout); }
+        else { afterLayout(); }
+      } catch (e) { afterLayout(); }
+      setTimeout(finish, 2500);
+    })`);
+  } catch { await sleep(160 + extra); }
+}
+
 async function runWorker({ BrowserWindow }, workerId, taskList, tmpDir, results, opts) {
   if (!taskList.length) return;
   const win = new BrowserWindow({
@@ -117,29 +144,49 @@ async function runWorker({ BrowserWindow }, workerId, taskList, tmpDir, results,
         }
       }
       if (!loaded) throw lastErr || new Error(`加载分镜帧 HTML 失败：${debugName}`);
-      await win.webContents.executeJavaScript(`new Promise((resolve) => {
-        var done = false;
-        function finish() { if (!done) { done = true; resolve(true); } }
-        try {
-          if (document.fonts && document.fonts.ready) {
-            document.fonts.ready.then(function () {
-              requestAnimationFrame(function () { requestAnimationFrame(function () { finish(); }); });
-            }).catch(finish);
-          } else { requestAnimationFrame(function () { requestAnimationFrame(function () { finish(); }); }); }
-        } catch (e) { finish(); }
-        setTimeout(finish, 2000);
-      })`);
-      const layout = await win.webContents.executeJavaScript(MEASURE_SCRIPT);
+      await settlePaint(win, 60);
       const htmlSha256 = sha256(Buffer.from(job.html, 'utf8'));
+      const checkForeground = job.verifySafe !== false;
+      let layout = null;
       let maxFgBottom = null;
-      if (job.verifySafe !== false) {
-        maxFgBottom = validateLayout(htmlSha256, layout);
-      }
-      let image = await win.webContents.capturePage();
-      const size = image.getSize();
-      if (size.width !== W || size.height !== H) {
-        image = image.resize({ width: W, height: H, quality: 'best' });
-      }
+      const measureAndValidate = async () => {
+        layout = await win.webContents.executeJavaScript(MEASURE_SCRIPT);
+        maxFgBottom = null;
+        if (job.verifySafe !== false) {
+          maxFgBottom = validateLayout(htmlSha256, layout);
+        }
+        return { layout, maxFgBottom };
+      };
+      await measureAndValidate();
+      // 抓图后前景非空校验 + 自动重试（最多 3 次）：第 1 次失败→invalidate 后等重绘；第 2 次失败→整页重载再等字体/双帧
+      const stable = await captureStableFrame({
+        maxAttempts: 3,
+        capture: async () => {
+          let img = await win.webContents.capturePage();
+          const sz = img.getSize();
+          if (sz.width !== W || sz.height !== H) img = img.resize({ width: W, height: H, quality: 'best' });
+          return img;
+        },
+        evaluate: (img, attempt) => {
+          if (!checkForeground) return { ok: true, skipped: true, lumaStd: null, colorBuckets: null };
+          const ev = validateForegroundImage(img);
+          if (!ev.ok) {
+            console.error(`[scene-frame-renderer] 前景非空校验未通过（${debugName} attempt ${attempt}）：lumaStd=${ev.lumaStd} buckets=${ev.colorBuckets}，准备重试`);
+          }
+          return ev;
+        },
+        onRetry: async (failedAttempt) => {
+          if (failedAttempt >= 2) {
+            await win.loadFile(tmpHtml);
+            await settlePaint(win, 140);
+            await measureAndValidate();
+          } else {
+            await settlePaint(win, 200);
+          }
+        },
+      });
+      const foreground = stable.foreground || null;
+      let image = stable.image;
       let outBuf;
       const targetW = Number(job.width) || W;
       const targetH = Number(job.height) || H;
@@ -163,6 +210,8 @@ async function runWorker({ BrowserWindow }, workerId, taskList, tmpDir, results,
         maxFgBottom,
         footer: layout.footer,
         items: layout.items,
+        foreground,
+        foregroundAttempts: stable.attempts,
         meta: job.meta || null,
       };
     }
@@ -230,6 +279,8 @@ async function renderSceneFrames({ sceneId, inputs = {}, outDir, onlyShotNos = n
     maxFgBottom: row.maxFgBottom,
     footer: row.footer,
     items: row.items,
+    foreground: row.foreground || null,
+    foregroundAttempts: row.foregroundAttempts || 1,
     sceneId,
   }));
   return { ok: true, sceneId, frames, elapsedMs: r.elapsedMs };
@@ -241,6 +292,9 @@ module.exports = {
   MAX_FG_BOTTOM,
   FOOTER_MIN_TOP,
   validateLayout,
+  settlePaint,
+  validateForegroundImage,
+  captureStableFrame,
   renderHtmlJobs,
   renderSceneFrames,
 };

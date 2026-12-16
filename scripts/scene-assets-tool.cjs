@@ -129,13 +129,20 @@ async function runDynamicCheck(outDir) {
     caseKey: r.meta.caseKey, sceneId: r.meta.sceneId, shotNo: r.meta.shotNo, path: r.outPath,
     bytes: r.bytes, sha256: r.sha256, htmlSha256: r.htmlSha256,
     maxFgBottom: r.maxFgBottom, footer: r.footer,
+    foreground: r.foreground || null, foregroundAttempts: r.foregroundAttempts || 1,
     items: (r.items || []).map((it) => ({ role: it.role, cls: it.cls, top: it.top, bottom: it.bottom })),
   }));
+  const fgLuma = rows.map((r) => (r.foreground && typeof r.foreground.lumaStd === 'number' ? r.foreground.lumaStd : null)).filter((v) => v !== null);
+  const fgBuckets = rows.map((r) => (r.foreground && typeof r.foreground.colorBuckets === 'number' ? r.foreground.colorBuckets : null)).filter((v) => v !== null);
   const summary = {
     frames: rows.length,
     maxFgBottomPx: Math.max(...rows.map((r) => r.maxFgBottom)),
     minFooterTopPx: Math.min(...rows.map((r) => r.footer.top)),
     maxFooterBottomPx: Math.max(...rows.map((r) => r.footer.bottom)),
+    allForegroundOk: rows.every((r) => r.foreground && r.foreground.ok === true),
+    minForegroundLumaStd: fgLuma.length ? Math.min(...fgLuma) : null,
+    minForegroundColorBuckets: fgBuckets.length ? Math.min(...fgBuckets) : null,
+    maxForegroundAttempts: Math.max(...rows.map((r) => r.foregroundAttempts || 1)),
   };
   fs.writeFileSync(path.join(outDir, 'dynamic-template-check.json'), JSON.stringify({ generatedAt: new Date().toISOString(), elapsedMs: res.elapsedMs, summary, frames: rows }, null, 2) + '\n', 'utf8');
   console.log('[dynamic-check] done in', res.elapsedMs, 'ms summary=', JSON.stringify(summary));
