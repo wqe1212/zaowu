@@ -330,7 +330,7 @@ async function cmdBatch(args) {
         rowId: v.rowId, rowIndex: i, lineNo: raw.__line || null, sceneId: v.normalized.sceneId, brand: v.normalized.brand, title: v.normalized.title,
         status: 'compliance_blocked', code: 'COMPLIANCE_BLOCKED',
         error: `合规预检未通过（strict）：${preReport.summaryText}`,
-        errors: blockHits.map((h) => `${h.fieldLabel}命中「${h.word}」→ 建议改为「${h.suggestion || '人工复核'}」`),
+        errors: blockHits.map((h) => `${h.fieldLabel}命中「${h.word}」（${h.categoryLabel}）→ ${h.autoFix && h.suggestion ? `安全项，可快捷替换为「${h.suggestion}」` : '需按证据手改，不会自动改写'}`),
         compliance: preReport, suggestions: preReport.suggestions,
         reused: false, workerInvoked: false, workerCallsDelta: 0, updatedAt: now(),
       });

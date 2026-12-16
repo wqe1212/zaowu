@@ -395,7 +395,7 @@ function createSandboxService(deps = {}) {
       };
       set('n1_brief', { status: 'completed', revision: 1, note: '已载入明文事实卡（离线样板数据）' });
       set('n2_script', { status: 'completed', revision: 1, note: '样板初稿 v1（固定离线脚本，非 AI 实时生成）' });
-      set('n3_review_script', { status: 'completed', revision: 1, note: '离线预演：脚本合规预检通过（不写入人工签字账本）' });
+      set('n3_review_script', { status: 'completed', revision: 1, note: '离线预演：脚本词库筛查已完成（仅为词库筛查，未命中不代表合规；不写入人工签字账本）' });
       set('n4_visual', { status: 'completed', revision: 1, note: '已生成 6 张内置样板分镜帧 v1（旧版暖橙主色）' });
       set('n5_voice', { status: 'completed', revision: 1, note: `本机配音 ${tracks.length} 段已就绪（${state.voice.engineUsed}，0 外部调用）` });
       set('n6_compose', { status: 'pending', revision: 0, note: '等待终审签字通过后用 FFmpeg 合成 1080P 成片' });

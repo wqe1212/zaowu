@@ -271,52 +271,63 @@ function buildAcceptanceReport(options = {}) {
     </div>`
     : '';
 
-  // 合规预检摘要：未命中时明确呈现通过；命中 warn / block 时逐条列出供法务/甲方签字复核
+  // 合规词库筛查摘要：明确仅为词库筛查、未命中不代表合规；需按证据手改的词条绝不展示或生成自动替换词
   const compliance = options.complianceReport && typeof options.complianceReport === 'object' ? options.complianceReport : null;
+  const screeningOnlyDisclaimer = t(
+    '仅为离线词库筛查结果，不构成法律意见，也不替代平台审核、法务审查或事实核验；未命中不代表合规，命中词条须结合事实依据逐条手改，请勿把筛查措辞直接对外发布。',
+    'Screening only: this report comes from an offline keyword list. It is not legal advice and does not replace platform review, legal counsel or fact verification. No hit does not mean compliance; matched terms must be revised manually with evidence.',
+  );
   let complianceNotice = '';
   let complianceRows = '';
   if (!compliance) {
-    complianceNotice = `<div class="notice muted">${t('本包未随附合规预检报告（仅离线样板成片流程随包生成 compliance-report.json）。', 'No compliance pre-check report was provided with this package.')}</div>`;
+    complianceNotice = `<div class="notice muted">${t('本包未随附合规词库筛查报告（仅离线样板成片流程随包生成 compliance-report.json）。', 'No compliance keyword-screening report was provided with this package.')}</div>`;
   } else {
     const hits = Array.isArray(compliance.hits) ? compliance.hits : [];
     const cStatus = String(compliance.status || '');
     const ruleVersion = safeText(compliance.ruleVersion || '', '—');
     const checkedAtText = fmtTime(compliance.checkedAt || '', locale);
+    const manualCount = Number(compliance.manualFixRequiredCount) || hits.filter((h) => !(h && h.autoFix === true)).length;
+    const autoCount = Number(compliance.autoFixableCount) || hits.filter((h) => h && h.autoFix === true).length;
     const summaryLine = t(
-      `检查字段 ${Number(compliance.fieldCount) || 0} 个 · 命中 ${hits.length} 条（阻断级 ${Number(compliance.blockCount) || 0} / 提示级 ${Number(compliance.warnCount) || 0}） · 模式 ${safeText(compliance.mode || '', '—')} · 规则版本 ${ruleVersion} · 校验时间 ${checkedAtText}`,
-      `Fields checked: ${Number(compliance.fieldCount) || 0} · hits: ${hits.length} (block ${Number(compliance.blockCount) || 0} / warn ${Number(compliance.warnCount) || 0}) · mode ${safeText(compliance.mode || '', '—')} · rules ${ruleVersion} · checked ${checkedAtText}`,
+      `检查字段 ${Number(compliance.fieldCount) || 0} 个 · 命中 ${hits.length} 条（阻断级 ${Number(compliance.blockCount) || 0} / 提示级 ${Number(compliance.warnCount) || 0}；需按证据手改 ${manualCount} 条 / 安全项可快捷替换 ${autoCount} 条） · 模式 ${safeText(compliance.mode || '', '—')} · 规则版本 ${ruleVersion} · 校验时间 ${checkedAtText}`,
+      `Fields checked: ${Number(compliance.fieldCount) || 0} · hits: ${hits.length} (block ${Number(compliance.blockCount) || 0} / warn ${Number(compliance.warnCount) || 0}; manual with evidence ${manualCount} / safe quick-replace ${autoCount}) · mode ${safeText(compliance.mode || '', '—')} · rules ${ruleVersion} · checked ${checkedAtText}`,
     );
     if (cStatus === 'pass') {
-      complianceNotice = `<div class="compliance-ok"><b>${t('合规预检通过：未命中违禁词', 'Compliance pre-check passed: no prohibited terms found')}</b><br>${escapeHtml(summaryLine)}</div>`;
+      complianceNotice = `<div class="compliance-ok"><b>${t('词库筛查通过：未命中词库词条（仅为词库筛查，未命中不代表合规）', 'Keyword screening passed: no list terms found (screening only; no hit does not mean compliance)')}</b><br>${escapeHtml(summaryLine)}</div>`;
     } else if (cStatus === 'skipped') {
-      complianceNotice = `<div class="notice muted"><b>${t('合规预检已跳过（模式 off 或该场景已关闭合规检查）', 'Compliance pre-check skipped (mode off or scene disabled)')}</b><br>${escapeHtml(summaryLine)}</div>`;
+      complianceNotice = `<div class="notice muted"><b>${t('词库筛查已跳过（模式 off 或该场景已关闭筛查；未命中不代表合规）', 'Keyword screening skipped (mode off or scene disabled; no hit does not mean compliance)')}</b><br>${escapeHtml(summaryLine)}</div>`;
     } else {
       const label = cStatus === 'blocked'
-        ? t('合规预检已阻断：命中阻断级违禁词（strict 模式已拒绝出片）', 'Compliance blocked: strict mode rejected this script')
-        : t('合规预检提示：命中违禁/风险词条，请法务 / 甲方逐条复核并签字确认', 'Compliance notice: prohibited / risky terms found; legal or client sign-off required');
+        ? t('词库筛查阻断：命中阻断级词条（strict 模式已拒绝出片）', 'Keyword screening blocked: strict mode rejected this script')
+        : t('词库筛查提示：命中词库词条，需按证据逐条手改并交法务 / 甲方复核签字（需依据词条不自动改写）', 'Keyword screening notice: terms found; manual revision with evidence and legal/client sign-off required (evidence-dependent terms are never auto-replaced)');
       complianceNotice = `<div class="notice ${cStatus === 'blocked' ? 'danger' : 'warn'}"><b>${escapeHtml(label)}</b><br>${escapeHtml(summaryLine)}</div>`;
     }
     complianceRows = hits.length
-      ? hits.map((h) => `<tr>
+      ? hits.map((h) => {
+        const isAuto = h && h.autoFix === true && Boolean(h.suggestion);
+        return `<tr>
       <td>${escapeHtml(h.shotNo ? `第 ${h.shotNo} 镜` : t('全局字段', 'Global'))}</td>
       <td>${escapeHtml(safeText(h.fieldLabel || h.field || '—'))}</td>
       <td>${escapeHtml(safeText(h.snippet || '—'))}</td>
       <td>${escapeHtml(safeText(h.word || '—'))}</td>
       <td>${escapeHtml(safeText(h.categoryLabel || h.category || '—'))}</td>
       <td>${escapeHtml(h.level === 'block' ? t('阻断', 'Block') : t('提示', 'Warn'))}</td>
-      <td>${escapeHtml(safeText(h.suggestion || '—'))}</td>
-    </tr>`).join('\n')
-      : `<tr><td colspan="7" class="empty">${t('未命中违禁词，无需替换。', 'No prohibited terms found.')}</td></tr>`;
+      <td>${escapeHtml(isAuto ? t('安全项 · 可快捷替换', 'Safe item · quick replace') : t('需按证据手改', 'Manual fix with evidence'))}</td>
+      <td>${escapeHtml(safeText(isAuto ? h.suggestion : (h.handFixHint || t('请按事实依据与法务意见手改，系统不提供自动替换', 'Revise manually with evidence; no auto replacement')), '—'))}</td>
+    </tr>`;
+      }).join('\n')
+      : `<tr><td colspan="8" class="empty">${t('未命中词库词条（仅为词库筛查，未命中不代表合规）。', 'No list terms found (screening only; no hit does not mean compliance).')}</td></tr>`;
   }
   const complianceTable = compliance
     ? `<table class="grid">
-      <thead><tr><th>${t('镜头', 'Shot')}</th><th>${t('字段', 'Field')}</th><th>${t('原文片段', 'Source snippet')}</th><th>${t('命中词条', 'Matched term')}</th><th>${t('类别', 'Category')}</th><th>${t('级别', 'Level')}</th><th>${t('替换建议', 'Suggested replacement')}</th></tr></thead>
+      <thead><tr><th>${t('镜头', 'Shot')}</th><th>${t('字段', 'Field')}</th><th>${t('原文片段', 'Source snippet')}</th><th>${t('命中词条', 'Matched term')}</th><th>${t('类别', 'Category')}</th><th>${t('级别', 'Level')}</th><th>${t('处置', 'Handling')}</th><th>${t('替换建议（仅安全项）/ 手改指引（需按证据）', 'Suggestion (safe items only) / manual guidance (evidence required)')}</th></tr></thead>
       <tbody>
 ${complianceRows}
       </tbody>
     </table>
-    <div class="sub" style="margin-top:6px;">${t('完整结构化报告见包内 compliance-report.json，其哈希已计入 checksums.txt。替换建议仅供参考，正式发布前须由法务 / 甲方复核。', 'The full structured report is in compliance-report.json and is covered by checksums.txt. Suggested replacements are advisory and require legal or client sign-off before publishing.')}</div>`
-    : '';
+    <div class="sub" style="margin-top:6px;">${t('完整结构化报告见包内 compliance-report.json，其哈希已计入 checksums.txt。', 'The full structured report is in compliance-report.json and is covered by checksums.txt.')}</div>
+    <div class="sub compliance-disclaimer" data-compliance-disclaimer="1" style="margin-top:6px;"><b>${t('声明', 'Disclaimer')}：</b>${escapeHtml(en ? screeningOnlyDisclaimer : safeText(compliance.disclaimer || screeningOnlyDisclaimer))}</div>`
+    : `<div class="sub compliance-disclaimer" data-compliance-disclaimer="1" style="margin-top:6px;"><b>${t('声明', 'Disclaimer')}：</b>${escapeHtml(screeningOnlyDisclaimer)}</div>`;
 
   const html = `<!doctype html>
 <html lang="${en ? 'en' : 'zh-CN'}">

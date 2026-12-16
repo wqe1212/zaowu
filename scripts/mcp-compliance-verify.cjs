@@ -71,7 +71,8 @@ async function inspectZip(zipPath) {
     checksumLines: lines.length, checkedCount: checked.length, unchecked, errors,
     checksumsOk: errors.length === 0 && unchecked.length === 0 && checked.length === names.length - 1,
     hasComplianceReport: Boolean(report), complianceReport: report, htmlHasSection: html.includes('合规预检摘要'),
-    htmlHasPass: html.includes('合规预检通过：未命中违禁词'), htmlHasWarn: html.includes('合规预检提示'), html,
+    htmlHasPass: html.includes('词库筛查通过：未命中词库词条（仅为词库筛查，未命中不代表合规）') && html.includes('data-compliance-disclaimer'),
+    htmlHasWarn: html.includes('词库筛查提示'), htmlHasDisclaimer: html.includes('未命中不代表合规') && html.includes('不构成法律意见'), html,
   };
 }
 
@@ -133,23 +134,53 @@ async function main() {
     step('handshake', { mode, toolsCount: names.length });
     if (!checks.initializeOk || !checks.hasAllRequiredTools || !checks.everyToolHasInputSchema) fail('MCP 握手或工具清单校验未通过');
 
-    // 1) 只读合规预检
+    // 1) 只读合规词库筛查：反例（manual 不自动改写）、混合命中仅安全项、自定义词表安全默认与显式 autoFix
     const noScope = await callTool('zaowu_compliance_check', {});
     checks.checkScopeRejected = noScope.isError === true && noScope.json && noScope.json.code === 'SCOPE_REQUIRED';
     const badRowObj = badRow('mcp-c-bad');
     const hit = await callTool('zaowu_compliance_check', { row: badRowObj, mode: 'strict' });
-    checks.checkStrictHitOk = hit.isError === false && hit.json && hit.json.ok === true && hit.json.blocked === true && hit.json.compliance && hit.json.compliance.status === 'blocked' && hit.json.compliance.hits.length === 3 && Array.isArray(hit.json.suggestions) && hit.json.suggestions.some((s) => s.field === 'line2' && s.after.includes('高性价比优选'));
+    const hitText = String(hit.text || '');
+    checks.checkStrictHitOk = hit.isError === false && hit.json && hit.json.ok === true && hit.json.blocked === true && hit.json.compliance && hit.json.compliance.status === 'blocked'
+      && hit.json.compliance.hits.length === 3 && hit.json.compliance.manualFixRequiredCount === 3 && hit.json.compliance.autoFixableCount === 0
+      && hit.json.compliance.hits.every((h) => h.action === 'manual' && h.autoFix === false && h.suggestion === '' && typeof h.handFixHint === 'string' && h.handFixHint.length > 10)
+      && Array.isArray(hit.json.suggestions) && hit.json.suggestions.some((s) => s.field === 'line2' && s.changed === false && s.after === s.before && s.autoChanges.length === 0 && s.manualChanges.length === 3)
+      && typeof hit.json.compliance.disclaimer === 'string' && hit.json.compliance.disclaimer.includes('未命中不代表合规')
+      && hit.json.compliance.summaryText.includes('未命中不代表合规')
+      && ['高性价比优选', '用户反馈良好', '舒缓改善', '国标级品质', '销量靠前'].every((w) => !hitText.includes(w));
     evidence.checkStrictHit = hit.json;
+    // 混合命中：国家级/销量第一/100%有效（manual 3）+ 爆款/必买（安全项 2）→ 建议 after 只替换安全项，manual 原文保留
+    const mixedRow = { ...goodRow('mcp-c-mixed'), line2: '国家级品质，销量第一，100%有效，爆款必买！' };
+    const mixedHit = await callTool('zaowu_compliance_check', { row: mixedRow, mode: 'strict' });
+    const mixedText = String(mixedHit.text || '');
+    checks.checkMixedSafeOnlyOk = mixedHit.isError === false && mixedHit.json && mixedHit.json.blocked === true && mixedHit.json.compliance
+      && mixedHit.json.compliance.totalHits === 5 && mixedHit.json.compliance.autoFixableCount === 2 && mixedHit.json.compliance.manualFixRequiredCount === 3
+      && mixedHit.json.compliance.hits.map((h) => `${h.word}:${h.action}`).join(',') === '国家级:manual,销量第一:manual,100%有效:manual,爆款:auto,必买:auto'
+      && mixedHit.json.suggestions[0].after === '国家级品质，销量第一，100%有效，常规款可选！'
+      && mixedHit.json.suggestions[0].manualChanges.length === 3 && mixedHit.json.suggestions[0].autoChanges.length === 2
+      && ['国标级品质', '销量靠前', '用户反馈良好', '舒缓改善', '高性价比优选'].every((w) => !mixedText.includes(w));
+    evidence.checkMixedHit = mixedHit.json;
     const pass = await callTool('zaowu_compliance_check', { scene: 'ecommerce', inputs: { brand: '青禾', title: '晨露修护精华', spec: '350 毫升', lines: [] }, mode: 'strict' });
-    checks.checkPassOk = pass.isError === false && pass.json && pass.json.blocked === false && pass.json.compliance && pass.json.compliance.status === 'pass' && pass.json.compliance.ruleVersion === RULE_VERSION;
+    checks.checkPassOk = pass.isError === false && pass.json && pass.json.blocked === false && pass.json.compliance && pass.json.compliance.status === 'pass' && pass.json.compliance.ruleVersion === RULE_VERSION
+      && pass.json.compliance.disclaimer.includes('未命中不代表合规') && pass.json.compliance.summaryText.includes('未命中不代表合规');
     const badMode = await callTool('zaowu_compliance_check', { row: badRowObj, mode: 'yolo' });
     checks.checkBadModeRejected = badMode.isError === true && badMode.json && badMode.json.code === 'BAD_COMPLIANCE_MODE';
     const dictFile = path.join(OUT, 'custom-legal-dict.json');
-    save('custom-legal-dict.json', { version: 'mcp-e2e-legal', add: [{ word: '顶奢', category: 'custom', level: 'block', suggestion: '高阶' }], disabledCategories: ['finance'] });
-    const dictHit = await callTool('zaowu_compliance_check', { row: { ...goodRow('mcp-dict'), line3: '顶奢体验，保本高收益' }, mode: 'strict', dictPath: dictFile });
-    checks.checkCustomDictOk = dictHit.isError === false && dictHit.json && dictHit.json.blocked === true && dictHit.json.compliance.ruleVersion === `${RULE_VERSION}+mcp-e2e-legal` && dictHit.json.compliance.hits.length === 1 && dictHit.json.compliance.hits[0].word === '顶奢' && dictHit.json.compliance.hits[0].suggestion === '高阶';
+    save('custom-legal-dict.json', { version: 'mcp-e2e-legal', add: [
+      { word: '顶奢', category: 'custom', level: 'block', suggestion: '高阶' },
+      { word: '神价', category: 'promo', categoryLabel: '促销词', level: 'warn', autoFix: true, suggestion: '日常价', scenes: ['ecommerce'] },
+    ], disabledCategories: ['finance'] });
+    const dictHit = await callTool('zaowu_compliance_check', { row: { ...goodRow('mcp-dict'), line3: '顶奢体验，保本高收益，神价' }, mode: 'strict', dictPath: dictFile });
+    const dictText = String(dictHit.text || '');
+    const dictHits = dictHit.json && dictHit.json.compliance ? dictHit.json.compliance.hits || [] : [];
+    checks.checkCustomDictOk = dictHit.isError === false && dictHit.json && dictHit.json.blocked === true && dictHit.json.compliance.ruleVersion === `${RULE_VERSION}+mcp-e2e-legal`
+      && dictHits.length === 2
+      && dictHits.some((h) => h.word === '顶奢' && h.action === 'manual' && h.autoFix === false && h.suggestion === '' && typeof h.handFixHint === 'string' && h.handFixHint.length > 10)
+      && dictHits.some((h) => h.word === '神价' && h.action === 'auto' && h.autoFix === true && h.suggestion === '日常价' && h.categoryLabel === '促销词')
+      && dictHit.json.suggestions[0].after === '顶奢体验，保本高收益，日常价'
+      && !dictHits.some((h) => h.category === 'finance')
+      && !dictText.includes('高阶');
     evidence.checkCustomDict = dictHit.json;
-    step('compliance_check_readonly', { hitWords: hit.json.compliance.hits.map((h) => h.word), fix: hit.json.suggestions[0] && hit.json.suggestions[0].after, customRuleVersion: dictHit.json.compliance && dictHit.json.compliance.ruleVersion });
+    step('compliance_check_readonly', { hitWords: hit.json.compliance.hits.map((h) => h.word), manual: hit.json.compliance.manualFixRequiredCount, auto: hit.json.compliance.autoFixableCount, mixedAfter: mixedHit.json.suggestions[0].after, customRuleVersion: dictHit.json.compliance && dictHit.json.compliance.ruleVersion, customAfter: dictHit.json.suggestions[0].after });
 
     // 2) run_job strict 违规：COMPLIANCE_BLOCKED 且不产生成片/账本/运行目录
     const strictOut = path.join(OUT, 'strict-blocked');
@@ -170,10 +201,14 @@ async function main() {
     checks.warnExportOk = warnExport.isError === false && warnExport.json && warnExport.json.ok === true && warnExport.json.verify && warnExport.json.verify.ok === true && warnExport.json.verify.checkedCount === warnExport.json.verify.totalFilesExcludingChecksums;
     const warnZip = await inspectZip(warnExport.json.zipPath);
     save('warn-zip-inspection.json', { ...warnZip, html: undefined });
-    checks.warnZipHasComplianceReport = warnZip.hasComplianceReport && warnZip.complianceReport.status === 'warn' && warnZip.complianceReport.totalHits === 3;
+    checks.warnZipHasComplianceReport = warnZip.hasComplianceReport && warnZip.complianceReport.status === 'warn' && warnZip.complianceReport.totalHits === 3
+      && warnZip.complianceReport.autoFixableCount === 0 && warnZip.complianceReport.manualFixRequiredCount === 3
+      && String(warnZip.complianceReport.disclaimer || '').includes('未命中不代表合规');
     checks.warnZipChecksumsIndependentOk = warnZip.checksumsOk;
     checks.warnZipHtmlComplianceSummary = requiresAcceptanceHtml
-      ? (warnZip.htmlHasSection && warnZip.htmlHasWarn && warnZip.html.includes('全网最低') && warnZip.html.includes('根治') && warnZip.html.includes('高性价比优选') && !warnZip.htmlHasPass)
+      ? (warnZip.htmlHasSection && warnZip.htmlHasWarn && warnZip.htmlHasDisclaimer && warnZip.html.includes('全网最低') && warnZip.html.includes('根治')
+        && warnZip.html.includes('需按证据手改') && !warnZip.htmlHasPass
+        && ['高性价比优选', '用户反馈良好', '舒缓改善', '国标级品质', '销量靠前'].every((w) => !warnZip.html.includes(w)))
       : 'skipped-fake-worker';
     checks.warnExportSummary = warnExport.json.complianceSummary && warnExport.json.complianceSummary.status === 'warn';
     evidence.warnExport = { zipPath: warnExport.json.zipPath, zipSha256: warnExport.json.zipSha256, checkedCount: warnExport.json.verify.checkedCount, totalFilesExcludingChecksums: warnExport.json.verify.totalFilesExcludingChecksums, zipFileCount: warnZip.fileCount, complianceSummary: warnExport.json.complianceSummary };
@@ -218,13 +253,14 @@ async function main() {
     checks.goodExportOk = goodExport.isError === false && goodExport.json && goodExport.json.ok === true && goodExport.json.verify && goodExport.json.verify.ok === true && goodExport.json.verify.checkedCount === goodExport.json.verify.totalFilesExcludingChecksums && goodExport.json.complianceSummary && goodExport.json.complianceSummary.status === 'pass';
     const goodZip = await inspectZip(goodExport.json.zipPath);
     save('good-zip-inspection.json', { ...goodZip, html: undefined });
-    checks.goodZipHasComplianceReport = goodZip.hasComplianceReport && goodZip.complianceReport.status === 'pass' && goodZip.complianceReport.totalHits === 0 && goodZip.complianceReport.ruleVersion === RULE_VERSION;
+    checks.goodZipHasComplianceReport = goodZip.hasComplianceReport && goodZip.complianceReport.status === 'pass' && goodZip.complianceReport.totalHits === 0 && goodZip.complianceReport.ruleVersion === RULE_VERSION
+      && String(goodZip.complianceReport.disclaimer || '').includes('未命中不代表合规');
     checks.goodZipChecksumsIndependentOk = goodZip.checksumsOk;
-    checks.goodZipHtmlComplianceSummary = requiresAcceptanceHtml ? (goodZip.htmlHasSection && goodZip.htmlHasPass) : 'skipped-fake-worker';
+    checks.goodZipHtmlComplianceSummary = requiresAcceptanceHtml ? (goodZip.htmlHasSection && goodZip.htmlHasPass && goodZip.htmlHasDisclaimer) : 'skipped-fake-worker';
     evidence.goodExport = { zipPath: goodExport.json.zipPath, zipSha256: goodExport.json.zipSha256, checkedCount: goodExport.json.verify.checkedCount, totalFilesExcludingChecksums: goodExport.json.verify.totalFilesExcludingChecksums, zipFileCount: goodZip.fileCount, complianceSummary: goodExport.json.complianceSummary };
     step('export_pass_pack', { checked: `${goodExport.json.verify.checkedCount}/${goodExport.json.verify.totalFilesExcludingChecksums}`, zipFiles: goodZip.fileCount, independentOk: goodZip.checksumsOk, zipReportStatus: goodZip.complianceReport && goodZip.complianceReport.status, zipSha256: goodExport.json.zipSha256.slice(0, 16) });
 
-    const coreKeys = ['initializeOk', 'pingOk', 'hasAllRequiredTools', 'everyToolHasInputSchema', 'runJobSchemaHasComplianceMode', 'redoSchemaHasComplianceMode', 'checkScopeRejected', 'checkStrictHitOk', 'checkPassOk', 'checkBadModeRejected', 'checkCustomDictOk', 'runStrictBlocked', 'strictBlockedNoArtifacts', 'runWarnOk', 'warnExportOk', 'warnZipHasComplianceReport', 'warnZipChecksumsIndependentOk', 'warnZipHtmlComplianceSummary', 'warnExportSummary', 'runGoodOk', 'redoStrictBlocked', 'redoBlockedNoMutation', 'redoBlockedFingerprintUnchanged', 'redoGoodOk', 'redoGoodOnlyTargetShot', 'redoGoodReviewLog', 'ledgerCheckOk', 'goodExportOk', 'goodZipHasComplianceReport', 'goodZipChecksumsIndependentOk', 'goodZipHtmlComplianceSummary'];
+    const coreKeys = ['initializeOk', 'pingOk', 'hasAllRequiredTools', 'everyToolHasInputSchema', 'runJobSchemaHasComplianceMode', 'redoSchemaHasComplianceMode', 'checkScopeRejected', 'checkStrictHitOk', 'checkMixedSafeOnlyOk', 'checkPassOk', 'checkBadModeRejected', 'checkCustomDictOk', 'runStrictBlocked', 'strictBlockedNoArtifacts', 'runWarnOk', 'warnExportOk', 'warnZipHasComplianceReport', 'warnZipChecksumsIndependentOk', 'warnZipHtmlComplianceSummary', 'warnExportSummary', 'runGoodOk', 'redoStrictBlocked', 'redoBlockedNoMutation', 'redoBlockedFingerprintUnchanged', 'redoGoodOk', 'redoGoodOnlyTargetShot', 'redoGoodReviewLog', 'ledgerCheckOk', 'goodExportOk', 'goodZipHasComplianceReport', 'goodZipChecksumsIndependentOk', 'goodZipHtmlComplianceSummary'];
     const enforcedCoreKeys = coreKeys.filter((k) => requiresAcceptanceHtml || (k !== 'warnZipHtmlComplianceSummary' && k !== 'goodZipHtmlComplianceSummary'));
     const requiredCoreOk = enforcedCoreKeys.every((k) => checks[k] === true) && checks.toolsCount === 10 && checks.instructionsMentionCompliance;
     const summary = { ok: requiredCoreOk, mode, requireTools, startedAt, finishedAt: new Date().toISOString(), outDir: OUT, transcriptEvents: transcript.length, toolsCount: checks.toolsCount, checks: { ...checks, requiredCoreOk }, steps, evidence };

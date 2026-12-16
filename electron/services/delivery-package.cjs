@@ -119,7 +119,7 @@ function buildReadme({ projectTitle, sop, sopVersion, manifest, reviewSummary, a
     t('- `sop/`：本版明文工作流 `.sop.json`，可直接文本编辑或进 Git。', '- `sop/`: the plain-text workflow `.sop.json` for this version; edit directly or commit to Git.'),
     t('- `review-log.json`：审校账本，记录审校节点、驳回理由、重试次数、输出哈希。', '- `review-log.json`: the review ledger with review gates, rejection reasons, retry counts and output hashes.'),
     t('- `review-log.csv`：同一账本的表格版，便于客户/财务查看。', '- `review-log.csv`: the same ledger as a spreadsheet for clients and finance.'),
-    ...(hasComplianceReport ? [t('- `compliance-report.json`：合规违禁词预检报告（命中镜头、字段、原文片段、词条、类别、级别与替换建议，规则版本与校验时间戳）。', '- `compliance-report.json`: compliance pre-check report (matched shot, field, source snippet, term, category, level, suggested replacement, rule version and timestamp).')] : []),
+    ...(hasComplianceReport ? [t('- `compliance-report.json`：合规违禁词词库筛查报告（命中镜头、字段、原文片段、词条、类别、级别、处置与手改指引；仅为离线词库筛查，未命中不代表合规，需按证据手改的词条不提供自动替换词）。', '- `compliance-report.json`: compliance keyword-screening report (matched shot, field, source snippet, term, category, level, handling and manual guidance; offline screening only, no hit does not mean compliance; evidence-dependent terms have no auto replacement).')] : []),
     t('- `cost-report.csv`：本版成本估算/实际记录（没有价格数据时留空，不编造）。', '- `cost-report.csv`: estimated/actual cost for this version (left empty when no price data exists, never fabricated).'),
     t('- `acceptance-report.html`：离线验收报告，含审校结论、成本、版本变化、产物与校验清单，可直接打印或存档。', '- `acceptance-report.html`: offline acceptance report with verdict, cost, version change, artifacts and checksums; print or archive it directly.'),
     t('- `final/`：成片/图片/音频等交付物。', '- `final/`: films, images, audio and other deliverables.'),

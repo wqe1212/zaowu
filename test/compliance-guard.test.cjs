@@ -75,7 +75,75 @@ function startMcp(env = {}) {
   return { child, request, call, close, stderr: () => stderr };
 }
 
-test('合规引擎：三层内置词库命中、6 场景默认输入零误报、strict/warn/off 与替换建议', () => {
+test('合规引擎：66 条逐条复核（仅 4 条安全项可快捷替换，其余 62 条需按证据手改且不带自动替换词）', () => {
+  assert.equal(guard.RULE_VERSION, 'zaowu-compliance-cn-2026.12-v2');
+  assert.equal(guard.BUILTIN_RULES.length, 66);
+  const autoRules = guard.BUILTIN_RULES.filter((r) => r.autoFix === true);
+  assert.deepEqual(autoRules.map((r) => `${r.word}>${r.suggestion}`), ['爆款>常规款', '必买>可选', '抢购>选购', '闭眼入>按需选择'], '仅 4 条纯营销夸张语气词为安全项');
+  const manualRules = guard.BUILTIN_RULES.filter((r) => r.autoFix !== true);
+  assert.equal(manualRules.length, 62);
+  for (const r of manualRules) {
+    assert.equal(r.suggestion, undefined, `需按证据手改词条不得带自动替换词：${r.word}`);
+    const hint = guard.handFixHintFor(r);
+    assert.ok(typeof hint === 'string' && hint.length > 10 && hint.includes('手改'), `需按证据手改词条缺少手改指引：${r.word}`);
+  }
+  for (const r of autoRules) { assert.ok(r.suggestion && guard.handFixHintFor(r) === '', `安全项不应有手改指引：${r.word}`); }
+  for (const kw of ['未命中不代表合规', '不构成法律意见', '不替代', '手改']) assert.ok(guard.COMPLIANCE_DISCLAIMER.includes(kw), '免责声明缺少：' + kw);
+  const catCount = guard.BUILTIN_RULES.reduce((m, r) => { const k = `${r.category}/${r.level}`; m[k] = (m[k] || 0) + 1; return m; }, {});
+  assert.deepEqual(catCount, { 'ad-law/block': 27, 'ad-law/warn': 6, 'medical/block': 11, 'medical/warn': 7, 'finance/block': 12, 'finance/warn': 3 });
+});
+
+test('反例固化：100%有效/国家级/销量第一不得被一键改成用户反馈良好/国标级品质/销量靠前；混合命中只替换安全项', () => {
+  const FORBIDDEN_BACKSTOP = ['用户反馈良好', '国标级品质', '销量靠前', '舒缓改善', '高性价比优选', '国际水准', '人气靠前', '排名靠前', '广受好评', '行业靠前', '优选品牌'];
+  // 三个反例 + 根治：全部 manual、无替换词、带按证据手改指引
+  const counterInputs = { brand: '青禾', title: '晨露修护精华', spec: '350 毫升', lines: ['每个清晨都值得温柔以待。', '国家级品质，销量第一，100%有效，根治干燥！', 'x', 'y', 'z', 'w'] };
+  const c = guard.checkCompliance({ sceneId: 'ecommerce', inputs: counterInputs, mode: 'strict' });
+  assert.equal(c.status, 'blocked'); assert.equal(c.totalHits, 4); assert.equal(c.autoFixableCount, 0); assert.equal(c.manualFixRequiredCount, 4);
+  assert.deepEqual(c.hits.map((h) => h.word), ['国家级', '销量第一', '100%有效', '根治']);
+  for (const h of c.hits) { assert.equal(h.autoFix, false); assert.equal(h.action, 'manual'); assert.equal(h.suggestion, ''); assert.ok(h.handFixHint.length > 10 && h.handFixHint.includes('手改')); }
+  const cJson = JSON.stringify(c);
+  for (const bad of FORBIDDEN_BACKSTOP) assert.ok(!cJson.includes(bad), `报告不得出现换一种背书的措辞：${bad}`);
+  assert.ok(c.disclaimer.includes('未命中不代表合规') && c.summaryText.includes('未命中不代表合规'));
+  const csug = c.suggestions.find((s) => s.field === 'line2');
+  assert.equal(csug.after, csug.before); assert.equal(csug.changed, false); assert.equal(csug.autoChanges.length, 0); assert.equal(csug.needsManualFix, true);
+  assert.deepEqual(csug.manualChanges.map((x) => x.word), ['国家级', '销量第一', '100%有效', '根治']);
+  // 一键处理：不写入任何文字、不产生任何替换结果
+  const cfix = guard.applyComplianceFixes({ sceneId: 'ecommerce', inputs: counterInputs });
+  assert.equal(cfix.autoChanged, false); assert.equal(cfix.fixedFields.length, 0); assert.equal(cfix.fixedInputs.lines[1], counterInputs.lines[1], '需按证据手改的台词不得被一键改写');
+  assert.equal(cfix.manualHits.length, 4); assert.equal(cfix.manualFixRequiredCount, 4); assert.equal(cfix.autoFixableCount, 0);
+  for (const bad of FORBIDDEN_BACKSTOP) assert.ok(!JSON.stringify(cfix).includes(bad), `一键修复结果不得出现换一种背书：${bad}`);
+  // 混合命中：3 条需按证据手改（国家级/销量第一/100%有效）+ 2 条安全项（爆款/必买）
+  const mixedInputs = { brand: '青禾', title: '晨露修护精华', spec: '350 毫升', lines: ['每个清晨都值得温柔以待。', '国家级品质，销量第一，100%有效，爆款必买！', 'x', 'y', 'z', 'w'] };
+  const m = guard.checkCompliance({ sceneId: 'ecommerce', inputs: mixedInputs, mode: 'strict' });
+  assert.equal(m.status, 'blocked'); assert.equal(m.totalHits, 5); assert.equal(m.blockCount, 3); assert.equal(m.warnCount, 2); assert.equal(m.autoFixableCount, 2); assert.equal(m.manualFixRequiredCount, 3);
+  assert.deepEqual(m.hits.map((h) => `${h.word}:${h.action}`), ['国家级:manual', '销量第一:manual', '100%有效:manual', '爆款:auto', '必买:auto']);
+  const msug = m.suggestions.find((s) => s.field === 'line2');
+  assert.equal(msug.after, '国家级品质，销量第一，100%有效，常规款可选！'); assert.equal(msug.changed, true); assert.equal(msug.needsManualFix, true);
+  assert.deepEqual(msug.autoChanges.map((x) => `${x.word}>${x.replacement}`), ['爆款>常规款', '必买>可选']);
+  assert.deepEqual(msug.manualChanges.map((x) => x.word), ['国家级', '销量第一', '100%有效']);
+  const mfix = guard.applyComplianceFixes({ sceneId: 'ecommerce', inputs: mixedInputs });
+  assert.equal(mfix.autoChanged, true); assert.equal(mfix.fixedFields.length, 1);
+  assert.deepEqual(mfix.fixedFields[0].changes.map((x) => `${x.word}>${x.replacement}`), ['爆款>常规款', '必买>可选']);
+  assert.equal(mfix.fixedInputs.lines[1], '国家级品质，销量第一，100%有效，常规款可选！');
+  assert.equal(mfix.fixedInputs.lines[0], mixedInputs.lines[0]);
+  assert.equal(mfix.manualHits.length, 3); assert.deepEqual(mfix.manualHits.map((h) => h.word), ['国家级', '销量第一', '100%有效']);
+  for (const bad of FORBIDDEN_BACKSTOP) assert.ok(!JSON.stringify(mfix).includes(bad), `混合命中一键结果不得出现换一种背书：${bad}`);
+  // 一键后仍需手改：strict 仍阻断，剩 3 条 manual；再点一次没有可安全替换项（幂等）
+  const m2 = guard.checkCompliance({ sceneId: 'ecommerce', inputs: mfix.fixedInputs, mode: 'strict' });
+  assert.equal(m2.status, 'blocked'); assert.equal(m2.totalHits, 3); assert.equal(m2.autoFixableCount, 0); assert.equal(m2.manualFixRequiredCount, 3);
+  assert.deepEqual(m2.hits.map((h) => h.word), ['国家级', '销量第一', '100%有效']);
+  const mfix2 = guard.applyComplianceFixes({ sceneId: 'ecommerce', inputs: mfix.fixedInputs });
+  assert.equal(mfix2.fixedFields.length, 0); assert.equal(mfix2.manualHits.length, 3);
+  // 仅安全项（爆款/必买/抢购/闭眼入）→ 仅 warn 级别、strict 放行；一键替换后 0 命中
+  const safeInputs = { brand: '青禾', title: '晨露修护精华', lines: ['爆款必买，抢购开启，闭眼入', 'x', 'y', 'z', 'w', 'v'] };
+  const safeOnly = guard.checkCompliance({ sceneId: 'ecommerce', inputs: safeInputs, mode: 'strict' });
+  assert.equal(safeOnly.status, 'warn'); assert.equal(safeOnly.allowed, true); assert.equal(safeOnly.totalHits, 4); assert.equal(safeOnly.autoFixableCount, 4); assert.equal(safeOnly.manualFixRequiredCount, 0);
+  const sfix = guard.applyComplianceFixes({ sceneId: 'ecommerce', inputs: safeInputs });
+  assert.equal(sfix.fixedInputs.lines[0], '常规款可选，选购开启，按需选择'); assert.equal(sfix.manualHits.length, 0);
+  assert.equal(guard.checkCompliance({ sceneId: 'ecommerce', inputs: sfix.fixedInputs, mode: 'strict' }).totalHits, 0);
+});
+
+test('合规引擎：6 场景默认输入零误报、strict/warn/off、分层类别命中与重叠去重', () => {
   // 6 大场景默认样板输入在 strict 模式下必须全部通过（尤其知识/培训的「第一，」「第一步」不误报）
   for (const scene of ONBOARDING_SCENES) {
     const r = guard.checkCompliance({ sceneId: scene.id, inputs: defaultSceneInputs(scene.id), mode: 'strict' });
@@ -86,31 +154,30 @@ test('合规引擎：三层内置词库命中、6 场景默认输入零误报、
     assert.equal(r.ruleVersion, guard.RULE_VERSION);
     assert.ok(Number.isFinite(Date.parse(r.checkedAt)));
     assert.equal(r.fieldsChecked.length, r.fieldCount);
+    assert.ok(r.disclaimer.includes('未命中不代表合规'));
+    assert.equal(r.screeningOnly, true); assert.equal(r.legalAdvice, false);
+    assert.ok(r.summaryText.includes('未命中不代表合规') && !r.summaryText.includes('合规预检通过'));
   }
   const inputs = { brand: '青禾', title: '晨露修护精华', spec: '350 毫升', lines: ['每个清晨都值得温柔以待。', BAD_LINE2, '青禾晨露修护精华，350 毫升日常装。', '低温萃取保留植物活性。', '早晚两泵，轻拍吸收。', '现在下单，享首发礼盒装。'] };
   const strict = guard.checkCompliance({ sceneId: 'ecommerce', inputs, mode: 'strict' });
   assert.equal(strict.status, 'blocked'); assert.equal(strict.allowed, false); assert.equal(strict.passed, false);
   assert.equal(strict.totalHits, 3); assert.equal(strict.blockCount, 3); assert.equal(strict.warnCount, 0);
+  assert.equal(strict.autoFixableCount, 0); assert.equal(strict.manualFixRequiredCount, 3);
   const words = strict.hits.map((h) => h.word);
   assert.deepEqual(words, ['全网最低', '根治', '100%有效']);
   const h0 = strict.hits[0];
   assert.equal(h0.shotNo, 2); assert.equal(h0.field, 'line2'); assert.equal(h0.fieldLabel, '第 2 镜台词');
   assert.equal(h0.category, 'ad-law'); assert.equal(h0.categoryLabel, '广告法极限词'); assert.equal(h0.level, 'block');
-  assert.equal(h0.suggestion, '高性价比优选'); assert.ok(h0.snippet.includes('全网最低'));
-  assert.equal(strict.hits[1].category, 'medical'); assert.equal(strict.hits[1].level, 'block'); assert.equal(strict.hits[1].suggestion, '舒缓改善');
-  assert.ok(strict.summaryText.includes('阻断') && strict.summaryText.includes('第 2 镜台词'));
-  const sug = strict.suggestions.find((s) => s.field === 'line2');
-  assert.equal(sug.before, BAD_LINE2); assert.equal(sug.after, '高性价比优选价，舒缓改善干燥，用户反馈良好！'); assert.equal(sug.changed, true);
-  // 替换建议再次预检不再命中
-  const fixedInputs = { ...inputs, lines: inputs.lines.map((l, i) => (i === 1 ? sug.after : l)) };
-  const afterFix = guard.checkCompliance({ sceneId: 'ecommerce', inputs: fixedInputs, mode: 'strict' });
-  assert.equal(afterFix.status, 'pass'); assert.equal(afterFix.totalHits, 0);
+  assert.equal(h0.action, 'manual'); assert.equal(h0.autoFix, false); assert.equal(h0.suggestion, ''); assert.ok(h0.handFixHint.length > 10);
+  assert.ok(h0.snippet.includes('全网最低'));
+  assert.equal(strict.hits[1].category, 'medical'); assert.equal(strict.hits[1].level, 'block'); assert.equal(strict.hits[1].action, 'manual');
+  assert.ok(strict.summaryText.includes('阻断') && strict.summaryText.includes('第 2 镜台词') && strict.summaryText.includes('未命中不代表合规'));
   // warn 模式放行但逐条记录（含 block 级命中）
   const warn = guard.checkCompliance({ sceneId: 'ecommerce', inputs, mode: 'warn' });
   assert.equal(warn.status, 'warn'); assert.equal(warn.allowed, true); assert.equal(warn.totalHits, 3); assert.equal(warn.blockCount, 3);
   // off 模式跳过
   const off = guard.checkCompliance({ sceneId: 'ecommerce', inputs, mode: 'off' });
-  assert.equal(off.status, 'skipped'); assert.equal(off.allowed, true); assert.equal(off.totalHits, 0); assert.ok(off.summaryText.includes('跳过'));
+  assert.equal(off.status, 'skipped'); assert.equal(off.allowed, true); assert.equal(off.totalHits, 0); assert.ok(off.summaryText.includes('跳过') && off.summaryText.includes('未命中不代表合规'));
   // 金融 + 医疗 + 广告 warn 级别都覆盖
   const mixed = guard.checkCompliance({
     sceneId: 'ecommerce',
@@ -122,16 +189,17 @@ test('合规引擎：三层内置词库命中、6 场景默认输入零误报、
   assert.equal(map['稳赚不赔'].category, 'finance'); assert.equal(map['稳赚不赔'].level, 'block');
   assert.equal(map['高收益'].level, 'warn'); assert.equal(map['高收益'].category, 'finance');
   assert.equal(map['保本'].level, 'block');
-  assert.equal(map['国家级'].level, 'block'); assert.equal(map['爆款'].level, 'warn'); assert.equal(map['热销'].level, 'warn');
+  assert.equal(map['国家级'].level, 'block'); assert.equal(map['爆款'].level, 'warn'); assert.equal(map['爆款'].action, 'auto'); assert.equal(map['热销'].level, 'warn'); assert.equal(map['热销'].action, 'manual');
   assert.equal(map['抗癌'].category, 'medical'); assert.equal(map['抗癌'].level, 'block'); assert.equal(map['消炎'].level, 'warn');
+  assert.equal(mixed.autoFixableCount, 1); assert.equal(mixed.manualFixRequiredCount, mixed.totalHits - 1);
   // 最长匹配优先：『全网第一』只命中自身，不重复命中『第一』；『保本保息』不重复命中『保本』
   const overlap = guard.checkCompliance({ sceneId: 'drama', inputs: { brand: '晨雾车站', title: '第七次重逢', lines: ['全网第一的人气', '保本保息零风险', 'x', 'y', 'z', 'w'] }, mode: 'strict' });
   assert.deepEqual(overlap.hits.map((h) => h.word), ['全网第一', '保本保息', '零风险']);
-  // applyComplianceFixes：只改命中字段并返回 fixedInputs
-  const fixes = guard.applyComplianceFixes({ sceneId: 'ecommerce', inputs });
-  assert.equal(fixes.ok, true); assert.equal(fixes.found, true);
-  assert.equal(fixes.fixedFields.length, 1); assert.equal(fixes.fixedFields[0].field, 'line2'); assert.equal(fixes.fixedFields[0].changed, true); assert.equal(fixes.fixedFields[0].after, '高性价比优选价，舒缓改善干燥，用户反馈良好！');
-  assert.equal(guard.checkCompliance({ sceneId: 'ecommerce', inputs: fixes.fixedInputs, mode: 'strict' }).totalHits, 0);
+  // 替换词安全项自身再次检测不命中
+  for (const r of guard.BUILTIN_RULES.filter((x) => x.autoFix === true)) {
+    const rr = guard.checkCompliance({ sceneId: 'ecommerce', inputs: { brand: '青禾', title: '晨露修护精华', lines: [r.suggestion, 'x', 'y', 'z', 'w', 'v'] }, mode: 'strict' });
+    assert.equal(rr.totalHits, 0, `安全项替换词不得再次命中：${r.word}>${r.suggestion}`);
+  }
 });
 
 test('合规引擎：自定义词表 JSON 增删词条与按场景开关、非法词表与非法模式报错', () => {
@@ -162,6 +230,12 @@ test('合规引擎：自定义词表 JSON 增删词条与按场景开关、非�
   assert.ok(words.includes('秒杀'), '按场景生效的 add 词条必须命中');
   assert.equal(ecom.hits.find((h) => h.word === '秒杀').categoryLabel, '促销词');
   assert.equal(ecom.hits.find((h) => h.word === '秒杀').level, 'warn');
+  // 自定义词条安全默认：未显式 autoFix 的 add 词条即使写了 suggestion 也按“需按证据手改”处理，suggestion 被丢弃
+  const sk = ecom.hits.find((h) => h.word === '秒杀');
+  assert.equal(sk.action, 'manual'); assert.equal(sk.autoFix, false); assert.equal(sk.suggestion, ''); assert.ok(sk.handFixHint.length > 10);
+  const tp = ecom.hits.find((h) => h.word === '顶配神机');
+  assert.equal(tp.action, 'manual'); assert.equal(tp.suggestion, '');
+  assert.ok(!JSON.stringify(ecom).includes('高配机型') && !JSON.stringify(ecom).includes('限时优惠'), '未声明 autoFix 的 suggestion 不得出现在报告中');
   assert.ok(!words.includes('国家级'), 'remove 移除的词条不得命中');
   assert.ok(!words.includes('绝对安全'), '按场景 remove 的词条不得命中');
   assert.ok(!words.includes('爆款'), '按场景 disabledWords 不得命中');
@@ -171,12 +245,28 @@ test('合规引擎：自定义词表 JSON 增删词条与按场景开关、非�
   assert.equal(drama.status, 'blocked');
   assert.deepEqual(drama.hits.map((h) => h.word), ['逆天']);
   assert.equal(drama.hits[0].category, 'custom'); assert.equal(drama.hits[0].level, 'block');
+  assert.equal(drama.hits[0].action, 'manual'); assert.equal(drama.hits[0].suggestion, ''); assert.ok(!JSON.stringify(drama).includes('出色'));
   // 场景整体关闭：skipped
   const training = guard.checkCompliance({ sceneId: 'training', inputs: { brand: '澄明设备', title: '国家级课程', lines: ['根治', 'x', 'y', 'z', 'w', 'v'] }, mode: 'strict', dict });
   assert.equal(training.status, 'skipped'); assert.equal(training.allowed, true); assert.equal(training.skippedReason, 'scene_disabled');
-  // 同名词自定义覆盖内置规则
+  // 同名词自定义覆盖内置规则（未声明 autoFix → 仍为需按证据手改，不提供替换词）
   const override = guard.checkCompliance({ sceneId: 'ecommerce', inputs: { brand: '青禾', title: 'x', lines: ['这是国家级品质', 'x', 'y', 'z', 'w', 'v'] }, mode: 'strict', dict: { add: [{ word: '国家级', category: 'ad-law', level: 'warn', suggestion: '高规格' }] } });
-  assert.equal(override.hits.length, 1); assert.equal(override.hits[0].level, 'warn'); assert.equal(override.hits[0].suggestion, '高规格');
+  assert.equal(override.hits.length, 1); assert.equal(override.hits[0].level, 'warn'); assert.equal(override.hits[0].action, 'manual'); assert.equal(override.hits[0].suggestion, '');
+  assert.ok(!JSON.stringify(override).includes('高规格'));
+  // 自定义词条仅显式 autoFix:true + suggestion 才进入安全快捷替换；其余自定义词条保留原样
+  const autoDict = { version: 'auto-explicit-v1', add: [
+    { word: '神价', category: 'promo', level: 'warn', autoFix: true, suggestion: '日常价' },
+    { word: '史低神券', category: 'promo', level: 'block', suggestion: '优惠券' },
+  ] };
+  const autoInputs = { brand: '青禾', title: '晨露修护精华', lines: ['神价来袭，史低神券', 'x', 'y', 'z', 'w', 'v'] };
+  const ax = guard.checkCompliance({ sceneId: 'ecommerce', inputs: autoInputs, mode: 'warn', dict: autoDict });
+  assert.equal(ax.status, 'warn'); assert.equal(ax.autoFixableCount, 1); assert.equal(ax.manualFixRequiredCount, 1);
+  const axMap = Object.fromEntries(ax.hits.map((h) => [h.word, h]));
+  assert.equal(axMap['神价'].autoFix, true); assert.equal(axMap['神价'].action, 'auto'); assert.equal(axMap['神价'].suggestion, '日常价');
+  assert.equal(axMap['史低神券'].autoFix, false); assert.equal(axMap['史低神券'].action, 'manual'); assert.equal(axMap['史低神券'].suggestion, ''); assert.equal(axMap['史低神券'].handFixHint, guard.CATEGORY_HAND_HINTS.custom);
+  const axFix = guard.applyComplianceFixes({ sceneId: 'ecommerce', inputs: autoInputs, dict: autoDict });
+  assert.equal(axFix.fixedInputs.lines[0], '日常价来袭，史低神券'); assert.equal(axFix.manualHits.length, 1); assert.equal(axFix.manualHits[0].word, '史低神券');
+  assert.equal(axFix.fixedFields.length, 1); assert.equal(axFix.fixedFields[0].after, '日常价来袭，史低神券');
   // 非法模式 / 非法词表
   assert.throws(() => guard.checkCompliance({ sceneId: 'ecommerce', inputs: {}, mode: 'yolo' }), (e) => e.code === 'BAD_COMPLIANCE_MODE');
   assert.throws(() => guard.normalizeCustomDict('{bad json'), (e) => e.code === 'COMPLIANCE_DICT_INVALID');
@@ -223,23 +313,26 @@ test('验收包：compliance-report.json 入 ZIP 且计入 checksums，acceptanc
       assert.ok(html.includes('合规预检摘要'));
       const enHtml = buildAcceptanceReport({ locale: 'en-US', sop, checksums: [], complianceReport: report }).html;
       assert.ok(enHtml.includes('Compliance Pre-check Summary'));
+      assert.ok(enHtml.includes('does not mean compliance') && enHtml.includes('not legal advice'));
       assert.ok(!/<script/i.test(html) && !/https?:\/\//i.test(html), '验收报告仍必须无脚本无外链');
       return { res, html, names, zipSha256: res.zipSha256 };
     }
     const p = await deliver(passReport, 'pass-pack');
-    assert.ok(p.html.includes('合规预检通过：未命中违禁词'));
+    assert.ok(p.html.includes('词库筛查通过：未命中词库词条（仅为词库筛查，未命中不代表合规）'));
+    assert.ok(p.html.includes('data-compliance-disclaimer') && p.html.includes('未命中不代表合规') && p.html.includes('不构成法律意见'));
     assert.ok(p.html.includes(guard.RULE_VERSION));
+    assert.ok(!p.html.includes('合规预检通过：未命中违禁词'), '不得再宣称“合规预检通过”');
     assert.equal(p.res.complianceReport.status, 'pass'); assert.equal(p.res.complianceReport.fileName, 'compliance-report.json');
     assert.equal(p.res.acceptanceReport.complianceStatus, 'pass');
     const w = await deliver(warnReport, 'warn-pack');
-    assert.ok(w.html.includes('合规预检提示') && w.html.includes('全国') === false);
-    for (const kw of ['国家级', '爆款', '热销', '广告法极限词', '国标级品质', '人气款', '人气']) assert.ok(w.html.includes(kw), '验收报告 warn 命中表缺少：' + kw);
-    assert.ok(w.html.includes('逐条复核') || w.html.includes('签字确认'));
-    // 未传 complianceReport 的旧流程保持兼容：不写 compliance-report.json，正常校验
+    assert.ok(w.html.includes('词库筛查提示') && w.html.includes('全国') === false);
+    for (const kw of ['国家级', '爆款', '热销', '广告法极限词', '需按证据手改', '安全项 · 可快捷替换', '常规款', '未命中不代表合规', '复核签字', '声明']) assert.ok(w.html.includes(kw), '验收报告 warn 命中表缺少：' + kw);
+    for (const bad of ['国标级品质', '人气款', '好评较多', '用户反馈良好', '高性价比优选', '合规预检通过']) assert.ok(!w.html.includes(bad), '验收报告不得出现换一种背书或“合规预检通过”的措辞：' + bad);
+    // 未传 complianceReport 的旧流程保持兼容：不写 compliance-report.json，正常校验；仍声明仅为词库筛查
     const legacyOut = path.join(tmp, 'legacy-pack');
     const legacy = await exportDeliveryPackage({ projectTitle: '旧流程', sop, sopVersion: 1, manifest: { sha256: 'x', modelSlots: [], estimatedCost: null }, reviewLog: [], artifacts: [{ path: video, name: 'video.mp4' }], costRows: [], outDir: legacyOut });
     assert.equal(legacy.ok, true); assert.equal(legacy.files.includes('compliance-report.json'), false);
-    assert.ok(legacy.reportHtml.includes('未随附合规预检报告'));
+    assert.ok(legacy.reportHtml.includes('未随附合规词库筛查报告')); assert.ok(legacy.reportHtml.includes('未命中不代表合规'));
     // 纯函数 buildAcceptanceReport 直传 complianceReport 也可用
     const direct = buildAcceptanceReport({ sop, checksums: [], complianceReport: warnReport });
     assert.ok(direct.html.includes('合规预检摘要') && direct.html.includes('国家级'));
@@ -295,7 +388,8 @@ test('sandbox-service：strict 阻断不写 state、warn 通过并导出合规�
     assert.ok(fs.existsSync(path.join(unpacked, 'acceptance-report.html')));
     const unpackedReport = JSON.parse(fs.readFileSync(path.join(unpacked, 'compliance-report.json'), 'utf8'));
     assert.equal(unpackedReport.status, 'warn'); assert.equal(unpackedReport.totalHits, 3);
-    assert.ok(fs.readFileSync(path.join(unpacked, 'acceptance-report.html'), 'utf8').includes('合规预检提示'));
+    assert.ok(fs.readFileSync(path.join(unpacked, 'acceptance-report.html'), 'utf8').includes('词库筛查提示'));
+    assert.ok(fs.readFileSync(path.join(unpacked, 'acceptance-report.html'), 'utf8').includes('未命中不代表合规'));
     assert.equal(warnExported.state.delivery.checksum.ok, true, JSON.stringify(warnExported.state.delivery.checksum));
     const unpackedFiles = (() => { const walk = (dir, rel = '') => fs.readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(path.join(dir, e.name), rel ? `${rel}/${e.name}` : e.name) : [rel ? `${rel}/${e.name}` : e.name])); return walk(unpacked); })();
     assert.equal(unpackedFiles.length, 15, '标准验收包应为 15 个文件（含 compliance-report.json）');
@@ -399,7 +493,12 @@ test('CLI：compliance-check 只读、compose/redo/ab strict 阻断不改文件�
     const chk = runCli(['compliance-check', '--row', '@' + rowFile, '--compliance-mode', 'strict', '--json']);
     assert.equal(chk.status, 0, chk.stderr); assert.equal(chk.json.ok, true); assert.equal(chk.json.blocked, true);
     assert.equal(chk.json.compliance.status, 'blocked'); assert.equal(chk.json.compliance.hits.length, 3);
+    assert.equal(chk.json.compliance.manualFixRequiredCount, 3); assert.equal(chk.json.compliance.autoFixableCount, 0);
+    assert.ok(chk.json.compliance.hits.every((h) => h.action === 'manual' && h.autoFix === false && h.suggestion === '' && h.handFixHint.length > 10));
+    assert.ok(chk.json.compliance.disclaimer.includes('未命中不代表合规'));
     assert.deepEqual(chk.json.suggestions.map((s) => s.field), ['line2']);
+    assert.equal(chk.json.suggestions[0].changed, false); assert.equal(chk.json.suggestions[0].after, chk.json.suggestions[0].before); assert.equal(chk.json.suggestions[0].autoChanges.length, 0); assert.equal(chk.json.suggestions[0].manualChanges.length, 3);
+    for (const bad of ['高性价比优选', '用户反馈良好', '舒缓改善']) assert.ok(!chk.stdout.includes(bad), 'CLI 合规输出不得出现换一种背书的替换词：' + bad);
     assert.deepEqual(fs.readdirSync(tmp).sort(), before, 'compliance-check 不得写任何文件');
     const repPath = path.join(tmp, 'rep.json');
     const chk2 = runCli(['compliance-check', '--row-json', JSON.stringify(badRow), '--compliance-mode', 'warn', '--report-out', repPath, '--json']);
@@ -414,6 +513,9 @@ test('CLI：compliance-check 只读、compose/redo/ab strict 阻断不改文件�
     assert.equal(blocked.status, 2); assert.equal(blocked.json.ok, false); assert.equal(blocked.json.code, 'COMPLIANCE_BLOCKED');
     assert.equal(blocked.json.compliance.status, 'blocked'); assert.equal(blocked.json.compliance.hits[0].word, '全网最低');
     assert.ok(Array.isArray(blocked.json.suggestions) && blocked.json.suggestions.length === 1);
+    assert.equal(blocked.json.suggestions[0].changed, false); assert.equal(blocked.json.suggestions[0].autoChanges.length, 0); assert.equal(blocked.json.suggestions[0].manualChanges.length, 3);
+    assert.equal(blocked.json.compliance.manualFixRequiredCount, 3); assert.ok(blocked.json.compliance.disclaimer.includes('未命中不代表合规'));
+    for (const bad of ['高性价比优选', '用户反馈良好', '舒缓改善']) assert.ok(!blocked.stdout.includes(bad), 'strict 阻断输出不得出现换一种背书的替换词：' + bad);
     assert.equal(fs.existsSync(outBad), false, 'strict 阻断不得创建 outDir 或写入任何污染成片/账本');
     // 改合规词 → strict 通过；导出含合规报告摘要
     const good = runCli(['compose', '--out', outBad, '--row-json', JSON.stringify(goodRow), '--compliance-mode', 'strict', '--json']);
@@ -468,7 +570,9 @@ test('CLI：compliance-check 只读、compose/redo/ab strict 阻断不改文件�
     const ledger = JSON.parse(fs.readFileSync(path.join(bout, 'batch-ledger.json'), 'utf8'));
     assert.equal(ledger.complianceSummary.blocked, 1); assert.equal(ledger.complianceSummary.pass, 1);
     const blockedRow = ledger.rows.find((r) => r.rowId === 'b-bad');
-    assert.equal(blockedRow.compliance.hits.length, 3); assert.ok(blockedRow.suggestions[0].after.includes('高性价比优选'));
+    assert.equal(blockedRow.compliance.hits.length, 3); assert.equal(blockedRow.compliance.manualFixRequiredCount, 3); assert.equal(blockedRow.suggestions[0].changed, false); assert.equal(blockedRow.suggestions[0].manualChanges.length, 3);
+    assert.ok(blockedRow.compliance.disclaimer.includes('未命中不代表合规'));
+    for (const bad of ['高性价比优选', '用户反馈良好', '舒缓改善']) assert.ok(!JSON.stringify(blockedRow).includes(bad), '批量隔离行不得出现换一种背书的替换词：' + bad);
     assert.equal(fs.existsSync(path.join(bout, 'rows', 'b-bad', 'row-result.json')), false, '违规行不得产生成片记录');
     assert.ok(fs.existsSync(path.join(bout, 'rows', 'b-good', 'row-result.json')));
 
@@ -479,6 +583,8 @@ test('CLI：compliance-check 只读、compose/redo/ab strict 阻断不改文件�
     const dchk = runCli(['compliance-check', '--row-json', JSON.stringify(dictRow), '--compliance-mode', 'strict', '--compliance-dict', dictFile, '--json']);
     assert.equal(dchk.status, 0); assert.equal(dchk.json.blocked, true); assert.equal(dchk.json.compliance.ruleVersion, `${guard.RULE_VERSION}+unit-v1`);
     assert.deepEqual(dchk.json.compliance.hits.map((h) => h.word), ['顶配神机']);
+    assert.equal(dchk.json.compliance.hits[0].action, 'manual'); assert.equal(dchk.json.compliance.hits[0].suggestion, '');
+    assert.ok(!dchk.stdout.includes('高配机型'), '自定义词条未声明 autoFix 时 suggestion 不得出现在输出或一键替换中');
     const outDict = path.join(tmp, 'out-dict');
     const dictBlocked = runCli(['compose', '--out', outDict, '--row-json', JSON.stringify(dictRow), '--compliance-mode', 'strict', '--compliance-dict', dictFile, '--json']);
     assert.equal(dictBlocked.status, 2); assert.equal(dictBlocked.json.code, 'COMPLIANCE_BLOCKED'); assert.equal(fs.existsSync(outDict), false);
@@ -514,7 +620,12 @@ test('MCP stdio：10 工具、zaowu_compliance_check 只读预检、run_job/redo
     const rowCheck = await mcp.call('zaowu_compliance_check', { row: badRow, mode: 'strict' });
     assert.equal(rowCheck.isError, false, rowCheck.text);
     assert.equal(rowCheck.json.ok, true); assert.equal(rowCheck.json.blocked, true); assert.equal(rowCheck.json.compliance.status, 'blocked');
-    assert.equal(rowCheck.json.compliance.hits.length, 3); assert.ok(rowCheck.json.suggestions[0].after.includes('高性价比优选'));
+    assert.equal(rowCheck.json.compliance.hits.length, 3);
+    assert.equal(rowCheck.json.compliance.manualFixRequiredCount, 3); assert.equal(rowCheck.json.compliance.autoFixableCount, 0);
+    assert.ok(rowCheck.json.compliance.hits.every((h) => h.action === 'manual' && h.suggestion === '' && h.handFixHint.length > 10));
+    assert.equal(rowCheck.json.suggestions[0].changed, false); assert.equal(rowCheck.json.suggestions[0].manualChanges.length, 3);
+    assert.ok(rowCheck.json.compliance.disclaimer.includes('未命中不代表合规'));
+    for (const bad of ['高性价比优选', '用户反馈良好', '舒缓改善']) assert.ok(!rowCheck.text.includes(bad), 'MCP 合规预检输出不得出现换一种背书的替换词：' + bad);
     const passCheck = await mcp.call('zaowu_compliance_check', { scene: 'ecommerce', inputs: { brand: '青禾', title: '晨露修护精华', spec: '350 毫升', lines: [] }, mode: 'strict' });
     assert.equal(passCheck.isError, false); assert.equal(passCheck.json.blocked, false); assert.equal(passCheck.json.compliance.status, 'pass');
     const badMode = await mcp.call('zaowu_compliance_check', { row: badRow, mode: 'yolo' });
@@ -525,6 +636,7 @@ test('MCP stdio：10 工具、zaowu_compliance_check 只读预检、run_job/redo
     const runBlocked = await mcp.call('zaowu_run_job', { outDir: outBad, row: badRow, complianceMode: 'strict' });
     assert.equal(runBlocked.isError, true); assert.equal(runBlocked.json.code, 'COMPLIANCE_BLOCKED');
     assert.equal(runBlocked.json.compliance.status, 'blocked'); assert.ok(runBlocked.json.suggestions.length >= 1);
+    assert.equal(runBlocked.json.compliance.manualFixRequiredCount, 3); assert.equal(runBlocked.json.compliance.autoFixableCount, 0); assert.ok(runBlocked.json.compliance.disclaimer.includes('未命中不代表合规'));
     // MCP 只允许在 outDir/.mcp 写临时 row 作用域文件；不得产生任何成片、账本或运行目录
     assert.equal(fs.existsSync(path.join(outBad, 'row-result.json')), false);
     assert.equal(fs.existsSync(path.join(outBad, 'batch-ledger.json')), false);
@@ -587,7 +699,7 @@ test('MCP 合规全链路自检脚本（mcp-compliance-verify.cjs，fake worker�
     const summary = JSON.parse(fs.readFileSync(path.join(out, 'mcp-compliance-verify-summary.json'), 'utf8'));
     assert.equal(summary.ok, true, JSON.stringify(Object.entries(summary.checks).filter(([, v]) => v !== true)));
     assert.equal(summary.mode, 'full-fake-worker'); assert.equal(summary.checks.toolsCount, 10); assert.equal(summary.checks.requiredCoreOk, true);
-    for (const k of ['checkScopeRejected', 'checkStrictHitOk', 'checkPassOk', 'checkBadModeRejected', 'checkCustomDictOk', 'runStrictBlocked', 'strictBlockedNoArtifacts', 'runWarnOk', 'warnExportOk', 'warnZipHasComplianceReport', 'warnZipChecksumsIndependentOk', 'warnExportSummary', 'runGoodOk', 'redoStrictBlocked', 'redoBlockedNoMutation', 'redoBlockedFingerprintUnchanged', 'redoGoodOk', 'redoGoodOnlyTargetShot', 'redoGoodReviewLog', 'ledgerCheckOk', 'goodExportOk', 'goodZipHasComplianceReport', 'goodZipChecksumsIndependentOk']) {
+    for (const k of ['checkScopeRejected', 'checkStrictHitOk', 'checkMixedSafeOnlyOk', 'checkPassOk', 'checkBadModeRejected', 'checkCustomDictOk', 'runStrictBlocked', 'strictBlockedNoArtifacts', 'runWarnOk', 'warnExportOk', 'warnZipHasComplianceReport', 'warnZipChecksumsIndependentOk', 'warnExportSummary', 'runGoodOk', 'redoStrictBlocked', 'redoBlockedNoMutation', 'redoBlockedFingerprintUnchanged', 'redoGoodOk', 'redoGoodOnlyTargetShot', 'redoGoodReviewLog', 'ledgerCheckOk', 'goodExportOk', 'goodZipHasComplianceReport', 'goodZipChecksumsIndependentOk']) {
       assert.equal(summary.checks[k], true, 'mcp-compliance-verify 检查未通过：' + k);
     }
     assert.ok(summary.transcriptEvents > 20);
@@ -601,15 +713,17 @@ test('MCP 合规全链路自检脚本（mcp-compliance-verify.cjs，fake worker�
 test('技能包 / 文档 / 视觉微调回归：10 工具与合规流程写进 SKILL 与 docs，无内部工单黑话，画框顶边避开斜徽章且底边 ≤ 790', () => {
   const skill = fs.readFileSync(path.join(ROOT, 'skills', 'zaowu-producer', 'SKILL.md'), 'utf8');
   assert.ok(skill.startsWith('---\nname: zaowu-producer\ndescription:'), 'SKILL.md 需要标准 frontmatter');
-  for (const kw of ['zaowu_compliance_check', 'zaowu_run_job', 'zaowu_redo_shot', 'zaowu_export_pack', 'zaowu_ab_select', 'zaowu_ab_undo', 'COMPLIANCE_BLOCKED', 'COMPLIANCE_DICT_INVALID', 'BAD_COMPLIANCE_MODE', 'complianceMode', 'compliance-report.json', '14/14', '15', '一键采用建议词', '替换该镜配图', '撤销恢复上一版', 'toolsCount=10']) {
+  for (const kw of ['zaowu_compliance_check', 'zaowu_run_job', 'zaowu_redo_shot', 'zaowu_export_pack', 'zaowu_ab_select', 'zaowu_ab_undo', 'COMPLIANCE_BLOCKED', 'COMPLIANCE_DICT_INVALID', 'BAD_COMPLIANCE_MODE', 'complianceMode', 'compliance-report.json', '14/14', '15', '一键只替换安全项', '安全项', '需按证据手改', '未命中不代表合规', '仅为词库筛查', '不构成法律意见', 'autoFix', '替换该镜配图', '撤销恢复上一版', 'toolsCount=10']) {
     assert.ok(skill.includes(kw), 'SKILL.md 缺少关键内容：' + kw);
   }
+  assert.ok(!skill.includes('一键采用建议词') && !skill.includes('合规预检通过：未命中违禁词'), 'SKILL.md 不得残留旧版一键采用/合规预检通过的措辞');
   const prior = ['zaowu_list_scenes_sops', 'zaowu_status_fingerprints', 'zaowu_comfyui_run', 'zaowu_ab_generate', 'expectedSha256', 'checksums', 'FRAME_FOREGROUND_EMPTY'];
   for (const kw of prior) assert.ok(skill.includes(kw), 'SKILL.md 丢失既有规程：' + kw);
   const docs = fs.readFileSync(path.join(ROOT, 'docs', 'mcp-setup.md'), 'utf8');
-  for (const kw of ['共 10 个', 'zaowu_compliance_check', 'zaowu_run_job', 'zaowu_redo_shot', 'complianceMode', 'COMPLIANCE_BLOCKED', 'COMPLIANCE_DICT_INVALID', 'compliance-report.json', '合规预检摘要', '15 文件', '14/14', 'y=216..744', '造物桌面工作台', '一键采用建议词', '替换该镜配图', '撤销恢复上一版', '自定义词表', 'disabledCategories']) {
+  for (const kw of ['共 10 个', 'zaowu_compliance_check', 'zaowu_run_job', 'zaowu_redo_shot', 'complianceMode', 'COMPLIANCE_BLOCKED', 'COMPLIANCE_DICT_INVALID', 'compliance-report.json', '合规预检摘要', '15 文件', '14/14', 'y=216..744', '造物桌面工作台', '一键只替换安全项', '需按证据手改', '未命中不代表合规', '仅为词库筛查', '不构成法律意见', 'autoFix', '替换该镜配图', '撤销恢复上一版', '自定义词表', 'disabledCategories']) {
     assert.ok(docs.includes(kw), 'docs/mcp-setup.md 缺少：' + kw);
   }
+  assert.ok(!docs.includes('一键采用建议词') && !docs.includes('合规预检通过：未命中违禁词') && !docs.includes('建议改为'), 'docs 不得残留旧版一键采用/建议改为/合规预检通过的措辞');
   assert.ok(!/共\s*9\s*个/.test(docs), 'docs 不应再写「共 9 个」');
   assert.ok(!/13\/13/.test(docs) && !/13\/13/.test(skill), '交付包校验数已升级为 14/14');
   // 模板视觉：画框 top=216 height=528 → 底边 744 ≤ 790；电商斜徽章（.e-callout 含旋转）实测包围盒 y=131.14..197.66，
@@ -644,7 +758,7 @@ test('技能包 / 文档 / 视觉微调回归：10 工具与合规流程写进 S
   const preload = fs.readFileSync(path.join(ROOT, 'electron', 'preload.cjs'), 'utf8');
   for (const api of ['sandboxApplyShotAsset', 'sandboxUndoShotAsset', 'sandboxListShotAssets', 'sandboxComplianceCheck']) assert.ok(preload.includes(api), 'preload.cjs 缺少桥接：' + api);
   const studio = fs.readFileSync(path.join(ROOT, 'src', 'components', 'OnboardingStudio.jsx'), 'utf8');
-  for (const kw of ['complianceGuard.checkCompliance', 'complianceGuard.applyComplianceFixes', 'studio-compliance-summary', 'studio-${keyPart}-hit-${idPart}', 'studio-${keyPart}-fix-${idPart}', 'studio-compliance-strict', 'sandboxQuickCompose({', 'sandboxApplyShotAsset', 'sandboxUndoShotAsset', 'sandboxListShotAssets', 'studio-asset-btn-', 'studio-asset-panel-', 'studio-asset-file-', 'studio-asset-ab-', 'studio-asset-undo-', 'studio-asset-reason-', 'complianceMode']) {
+  for (const kw of ['complianceGuard.checkCompliance', 'complianceGuard.applyComplianceFixes', 'studio-compliance-summary', 'studio-compliance-disclaimer', 'studio-${keyPart}-hit-${idPart}', 'studio-${keyPart}-fix-${idPart}', 'studio-${keyPart}-manual-note-${idPart}', '仅一键替换', '需按证据手改', '不会纳入一键替换', 'handFixHint', 'data-hit-action', 'studio-compliance-strict', 'sandboxQuickCompose({', 'sandboxApplyShotAsset', 'sandboxUndoShotAsset', 'sandboxListShotAssets', 'studio-asset-btn-', 'studio-asset-panel-', 'studio-asset-file-', 'studio-asset-ab-', 'studio-asset-undo-', 'studio-asset-reason-', 'complianceMode']) {
     assert.ok(studio.includes(kw), 'OnboardingStudio.jsx 缺少桌面交互锚点：' + kw);
   }
   for (const f of ['compliance-e2e.cjs', 'frame-visual-check.cjs', 'desktop-compliance-e2e.cjs', 'mcp-compliance-verify.cjs']) assert.ok(fs.existsSync(path.join(ROOT, 'scripts', f)), '缺少真机 E2E 脚本：' + f);

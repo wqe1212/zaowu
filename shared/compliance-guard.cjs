@@ -2,24 +2,32 @@
 /**
  * 企业级合规违禁词预检与阻断引擎（纯函数、零依赖、离线可审计）。
  *
- * 能力：
- * - 内置分层词库：广告法极限词（ad-law）、医疗功效夸大词（medical）、金融保本承诺词（finance），每条含级别 block / warn 与替换建议；
- * - 自定义词表 JSON：增删词条、覆盖级别/建议、全局或按场景关闭类别/词条、按场景追加专属词条；
- * - 检测品牌、品名、规格与 6 镜台词（以及短剧双角色名），输出结构化合规报告（命中镜头、字段、原文片段、命中词条、类别、级别、替换建议、规则版本、校验时间戳）；
- * - 建议替换（applyComplianceFixes）供 CLI / 桌面端一键采用，替换后再次检测不再命中。
+ * 定位（重要）：
+ * - 本引擎仅是**离线词库筛查与阻断**工具，未命中不代表合规，也不构成法律意见或平台/法务最终审核。
+ * - 内置 66 条词库逐条复核后分两类处置：
+ *   a)「安全项」（autoFix=true，仅 4 条纯营销夸张语气词：爆款→常规款、必买→可选、抢购→选购、闭眼入→按需选择）：
+ *      替换后不新增任何资质、排名、数据、功效或收益宣称，可作为桌面端快捷操作的一部分；
+ *   b)「需按证据手改」（manual，其余 62 条，涉及认证/等级/排名/价格比较/功效/安全/收益承诺等）：
+ *      绝不提供自动替换词、绝不参与一键批改或写入；只返回 handFixHint 人工手改指引，由用户按可核验的事实依据手改。
+ * - 禁止用「换一种背书」的方式改写！例如「100%有效」不得改成「用户反馈良好」、「国家级」不得改成「国标级品质」、
+ *   「销量第一」不得改成「销量靠前」——这些仍是无依据的事实宣称。既有反例已固化进回归测试。
  *
- * 模式：
- * - strict：命中任一 block 级词条直接阻断（allowed=false，status='blocked'）；
- * - warn（默认）：全部放行但写入逐条命中记录，供法务/甲方签字复核（有命中时 status='warn'）；
- * - off：跳过预检（status='skipped'）。
+ * 能力：
+ * - 分层词库：广告法极限词（ad-law）、医疗功效夸大词（medical）、金融保本承诺词（finance）；
+ * - 自定义词表 JSON：增删词条、全局/按场景开关类别与词条、按场景追加词条；自定义 add 默认 manual，
+ *   仅显式声明 `autoFix: true` 且提供 `suggestion` 才可一键；
+ * - 结构化报告（zaowu-compliance-report-v1）：命中镜头/字段/原文片段/词条/类别/级别（block/warn）/
+ *   action（auto/manual）/handFixHint/替换建议（仅安全项）/规则版本/校验时间戳/免责声明；
+ * - 模式：strict 命中 block 级直接阻断；warn（默认）放行但逐条留痕供法务复核；off 跳过并如实标注 skipped。
  */
 
 const { getOnboardingScene, normalizeSceneInputs } = require('./onboarding-scenes.cjs');
 
 const REPORT_SCHEMA = 'zaowu-compliance-report-v1';
-const RULE_VERSION = 'zaowu-compliance-cn-2026.12-v1';
+const RULE_VERSION = 'zaowu-compliance-cn-2026.12-v2';
 const VALID_MODES = ['strict', 'warn', 'off'];
 const LEVELS = ['block', 'warn'];
+const COMPLIANCE_DISCLAIMER = '本报告仅为离线词库筛查结果，不构成法律意见，也不替代平台审核、法务审查或事实核验；未命中不代表合规，命中词条须结合事实依据逐条手改，请勿把筛查措辞直接对外发布。';
 
 const CATEGORIES = {
   'ad-law': { label: '广告法极限词' },
@@ -28,85 +36,109 @@ const CATEGORIES = {
   custom: { label: '自定义词条' },
 };
 
+/** 需按证据手改词条的分类指引（绝不提供可自动写入的替换词）。 */
+const CATEGORY_HAND_HINTS = {
+  'ad-law-block': '请删除，或按可核验的事实依据手改（如检测报告、备案信息、具体工艺或规格参数）；不得改成其他排名、认证等级、价格比较或效果承诺。',
+  'ad-law-warn': '请删除，或按可核验的销量、评价数据手改；无依据时不得改成其他销量、评价或人气宣称。',
+  'medical-block': '涉及疾病治疗/预防、身体功能或疗效的表述须有可核验依据并符合医疗广告审查；请按证据手改或删除，不得改成其他功效暗示。',
+  'medical-warn': '涉及身体功能或功效的表述须有可核验依据；请按证据手改或删除，不得改成其他功效暗示。',
+  'finance-block': '保本、收益或低风险表述须与产品合同及风险揭示一致；请按合同原文手改，不得改成其他收益或安全承诺。',
+  'finance-warn': '收益或风险表述须与产品合同及风险揭示一致；请按合同原文手改，不得改成其他收益承诺。',
+  custom: '自定义词条需按事实依据与法务意见手改，系统不提供自动替换。',
+};
+
+function handFixHintFor(rule) {
+  if (!rule) return CATEGORY_HAND_HINTS.custom;
+  if (rule.autoFix === true) return ''; // 安全项不产生手改指引
+  if (rule.handFixHint) return rule.handFixHint;
+  const key = `${rule.category}-${rule.level}`;
+  return CATEGORY_HAND_HINTS[key] || CATEGORY_HAND_HINTS[rule.category] || CATEGORY_HAND_HINTS.custom;
+}
+
 // 「第一」只在广告/带货语境按极限词处理；知识口播、企业培训、文章、3D 里的「第一，」「第一步」属正常叙述
 const AD_ORDER_SCENES = ['ecommerce', 'drama'];
 
-/** 内置分层词库。word 按长度优先匹配；suggestion 替换后不得再次命中词库。 */
+/**
+ * 内置分层词库（66 条，逐条复核）：
+ * - 仅 4 条带 `autoFix: true` + `suggestion`（安全项：纯营销夸张语气词，替换为中性词，不新增任何背书/数据/功效）；
+ * - 其余 62 条均为需按证据手改（无 suggestion 字段，绝不提供可自动写入的替换词）。
+ * 顺序与分组：广告法极限词（阻断 27 / 提示 6）、医疗功效夸大词（阻断 11 / 提示 7）、金融保本承诺词（阻断 12 / 提示 3）。
+ */
 const BUILTIN_RULES = [
-  // ---------- 广告法极限词（阻断级） ----------
-  { word: '国家级', category: 'ad-law', level: 'block', suggestion: '国标级品质' },
-  { word: '世界级', category: 'ad-law', level: 'block', suggestion: '国际水准' },
-  { word: '最高级', category: 'ad-law', level: 'block', suggestion: '高配' },
-  { word: '最佳', category: 'ad-law', level: 'block', suggestion: '优选' },
-  { word: '顶级', category: 'ad-law', level: 'block', suggestion: '高阶' },
-  { word: '极品', category: 'ad-law', level: 'block', suggestion: '精选' },
-  { word: '唯一', category: 'ad-law', level: 'block', suggestion: '少有' },
-  { word: '首选', category: 'ad-law', level: 'block', suggestion: '优先选择' },
-  { word: '第一品牌', category: 'ad-law', level: 'block', suggestion: '优选品牌' },
-  { word: '全网第一', category: 'ad-law', level: 'block', suggestion: '人气靠前' },
-  { word: '销量第一', category: 'ad-law', level: 'block', suggestion: '销量靠前' },
-  { word: '排名第一', category: 'ad-law', level: 'block', suggestion: '排名靠前' },
-  { word: '全国第一', category: 'ad-law', level: 'block', suggestion: '广受好评' },
-  { word: '行业第一', category: 'ad-law', level: 'block', suggestion: '行业靠前' },
-  { word: '第一', category: 'ad-law', level: 'block', suggestion: '优选', includeScenes: AD_ORDER_SCENES },
-  { word: '绝对安全', category: 'ad-law', level: 'block', suggestion: '安心使用' },
-  { word: '绝对有效', category: 'ad-law', level: 'block', suggestion: '反馈良好' },
-  { word: '100%有效', category: 'ad-law', level: 'block', suggestion: '用户反馈良好' },
-  { word: '百分百有效', category: 'ad-law', level: 'block', suggestion: '用户反馈良好' },
-  { word: '全网最低', category: 'ad-law', level: 'block', suggestion: '高性价比优选' },
-  { word: '史上最低', category: 'ad-law', level: 'block', suggestion: '限时优惠' },
-  { word: '最便宜', category: 'ad-law', level: 'block', suggestion: '实惠优选' },
-  { word: '万能', category: 'ad-law', level: 'block', suggestion: '多用途' },
-  { word: '永久有效', category: 'ad-law', level: 'block', suggestion: '长期可用' },
-  { word: '秒杀全网', category: 'ad-law', level: 'block', suggestion: '限时活动' },
-  { word: '史无前例', category: 'ad-law', level: 'block', suggestion: '别具匠心' },
-  { word: 'NO.1', category: 'ad-law', level: 'block', suggestion: '人气款' },
-  // ---------- 广告法极限词（提示级） ----------
-  { word: '爆款', category: 'ad-law', level: 'warn', suggestion: '人气款' },
-  { word: '必买', category: 'ad-law', level: 'warn', suggestion: '推荐入手' },
-  { word: '抢购', category: 'ad-law', level: 'warn', suggestion: '选购' },
-  { word: '热销', category: 'ad-law', level: 'warn', suggestion: '人气' },
-  { word: '零差评', category: 'ad-law', level: 'warn', suggestion: '好评较多' },
-  { word: '闭眼入', category: 'ad-law', level: 'warn', suggestion: '推荐入手' },
+  // ---------- 广告法极限词（阻断级，27 条）：认证/等级/排名/价格比较/安全/功效/时效类，全部需按证据手改 ----------
+  { word: '国家级', category: 'ad-law', level: 'block' },
+  { word: '世界级', category: 'ad-law', level: 'block' },
+  { word: '最高级', category: 'ad-law', level: 'block' },
+  { word: '最佳', category: 'ad-law', level: 'block' },
+  { word: '顶级', category: 'ad-law', level: 'block' },
+  { word: '极品', category: 'ad-law', level: 'block' },
+  { word: '唯一', category: 'ad-law', level: 'block' },
+  { word: '首选', category: 'ad-law', level: 'block' },
+  { word: '第一品牌', category: 'ad-law', level: 'block' },
+  { word: '全网第一', category: 'ad-law', level: 'block' },
+  { word: '销量第一', category: 'ad-law', level: 'block' },
+  { word: '排名第一', category: 'ad-law', level: 'block' },
+  { word: '全国第一', category: 'ad-law', level: 'block' },
+  { word: '行业第一', category: 'ad-law', level: 'block' },
+  { word: '第一', category: 'ad-law', level: 'block', includeScenes: AD_ORDER_SCENES },
+  { word: '绝对安全', category: 'ad-law', level: 'block' },
+  { word: '绝对有效', category: 'ad-law', level: 'block' },
+  { word: '100%有效', category: 'ad-law', level: 'block' },
+  { word: '百分百有效', category: 'ad-law', level: 'block' },
+  { word: '全网最低', category: 'ad-law', level: 'block' },
+  { word: '史上最低', category: 'ad-law', level: 'block' },
+  { word: '最便宜', category: 'ad-law', level: 'block' },
+  { word: '万能', category: 'ad-law', level: 'block' },
+  { word: '永久有效', category: 'ad-law', level: 'block' },
+  { word: '秒杀全网', category: 'ad-law', level: 'block' },
+  { word: '史无前例', category: 'ad-law', level: 'block' },
+  { word: 'NO.1', category: 'ad-law', level: 'block' },
+  // ---------- 广告法极限词（提示级，6 条）：4 条纯语气夸张词为安全项可快捷替换；2 条涉及销量/评价事实需按证据手改 ----------
+  { word: '爆款', category: 'ad-law', level: 'warn', autoFix: true, suggestion: '常规款' },
+  { word: '必买', category: 'ad-law', level: 'warn', autoFix: true, suggestion: '可选' },
+  { word: '抢购', category: 'ad-law', level: 'warn', autoFix: true, suggestion: '选购' },
+  { word: '热销', category: 'ad-law', level: 'warn' },
+  { word: '零差评', category: 'ad-law', level: 'warn' },
+  { word: '闭眼入', category: 'ad-law', level: 'warn', autoFix: true, suggestion: '按需选择' },
 
-  // ---------- 医疗功效夸大词（阻断级） ----------
-  { word: '根治', category: 'medical', level: 'block', suggestion: '舒缓改善' },
-  { word: '治愈', category: 'medical', level: 'block', suggestion: '缓解不适' },
-  { word: '药到病除', category: 'medical', level: 'block', suggestion: '循序改善' },
-  { word: '包治百病', category: 'medical', level: 'block', suggestion: '日常护理' },
-  { word: '抗癌', category: 'medical', level: 'block', suggestion: '健康生活' },
-  { word: '防癌', category: 'medical', level: 'block', suggestion: '健康管理' },
-  { word: '降血压', category: 'medical', level: 'block', suggestion: '健康监测' },
-  { word: '降血糖', category: 'medical', level: 'block', suggestion: '饮食管理' },
-  { word: '治疗失眠', category: 'medical', level: 'block', suggestion: '睡前放松' },
-  { word: '无副作用', category: 'medical', level: 'block', suggestion: '温和配方' },
-  { word: '返老还童', category: 'medical', level: 'block', suggestion: '焕亮气色' },
-  // ---------- 医疗功效夸大词（提示级） ----------
-  { word: '消炎', category: 'medical', level: 'warn', suggestion: '舒缓' },
-  { word: '祛疤', category: 'medical', level: 'warn', suggestion: '淡化痕迹' },
-  { word: '生发', category: 'medical', level: 'warn', suggestion: '头皮护理' },
-  { word: '提高免疫力', category: 'medical', level: 'warn', suggestion: '营养支持' },
-  { word: '增强免疫力', category: 'medical', level: 'warn', suggestion: '营养支持' },
-  { word: '减肥神药', category: 'medical', level: 'warn', suggestion: '体重管理' },
-  { word: '立竿见影', category: 'medical', level: 'warn', suggestion: '循序渐进' },
+  // ---------- 医疗功效夸大词（阻断级，11 条）：全部需按证据手改 ----------
+  { word: '根治', category: 'medical', level: 'block' },
+  { word: '治愈', category: 'medical', level: 'block' },
+  { word: '药到病除', category: 'medical', level: 'block' },
+  { word: '包治百病', category: 'medical', level: 'block' },
+  { word: '抗癌', category: 'medical', level: 'block' },
+  { word: '防癌', category: 'medical', level: 'block' },
+  { word: '降血压', category: 'medical', level: 'block' },
+  { word: '降血糖', category: 'medical', level: 'block' },
+  { word: '治疗失眠', category: 'medical', level: 'block' },
+  { word: '无副作用', category: 'medical', level: 'block' },
+  { word: '返老还童', category: 'medical', level: 'block' },
+  // ---------- 医疗功效夸大词（提示级，7 条）：全部需按证据手改 ----------
+  { word: '消炎', category: 'medical', level: 'warn' },
+  { word: '祛疤', category: 'medical', level: 'warn' },
+  { word: '生发', category: 'medical', level: 'warn' },
+  { word: '提高免疫力', category: 'medical', level: 'warn' },
+  { word: '增强免疫力', category: 'medical', level: 'warn' },
+  { word: '减肥神药', category: 'medical', level: 'warn' },
+  { word: '立竿见影', category: 'medical', level: 'warn' },
 
-  // ---------- 金融保本承诺词（阻断级） ----------
-  { word: '保本保息', category: 'finance', level: 'block', suggestion: '风险等级以合同为准' },
-  { word: '保本', category: 'finance', level: 'block', suggestion: '风险等级以合同为准' },
-  { word: '保收益', category: 'finance', level: 'block', suggestion: '收益不确定' },
-  { word: '零风险', category: 'finance', level: 'block', suggestion: '风险自担' },
-  { word: '无风险', category: 'finance', level: 'block', suggestion: '有风险提示' },
-  { word: '稳赚不赔', category: 'finance', level: 'block', suggestion: '存在市场风险' },
-  { word: '稳赚', category: 'finance', level: 'block', suggestion: '收益浮动' },
-  { word: '高额回报', category: 'finance', level: 'block', suggestion: '回报不确定' },
-  { word: '保证收益', category: 'finance', level: 'block', suggestion: '收益不保证' },
-  { word: '承诺收益', category: 'finance', level: 'block', suggestion: '以合同为准' },
-  { word: '躺赚', category: 'finance', level: 'block', suggestion: '需理性评估' },
-  { word: '一夜暴富', category: 'finance', level: 'block', suggestion: '理性投资' },
-  // ---------- 金融保本承诺词（提示级） ----------
-  { word: '高收益', category: 'finance', level: 'warn', suggestion: '收益浮动' },
-  { word: '翻倍', category: 'finance', level: 'warn', suggestion: '波动较大' },
-  { word: '保底', category: 'finance', level: 'warn', suggestion: '以合同为准' },
+  // ---------- 金融保本承诺词（阻断级，12 条）：全部需按证据手改 ----------
+  { word: '保本保息', category: 'finance', level: 'block' },
+  { word: '保本', category: 'finance', level: 'block' },
+  { word: '保收益', category: 'finance', level: 'block' },
+  { word: '零风险', category: 'finance', level: 'block' },
+  { word: '无风险', category: 'finance', level: 'block' },
+  { word: '稳赚不赔', category: 'finance', level: 'block' },
+  { word: '稳赚', category: 'finance', level: 'block' },
+  { word: '高额回报', category: 'finance', level: 'block' },
+  { word: '保证收益', category: 'finance', level: 'block' },
+  { word: '承诺收益', category: 'finance', level: 'block' },
+  { word: '躺赚', category: 'finance', level: 'block' },
+  { word: '一夜暴富', category: 'finance', level: 'block' },
+  // ---------- 金融保本承诺词（提示级，3 条）：全部需按证据手改 ----------
+  { word: '高收益', category: 'finance', level: 'warn' },
+  { word: '翻倍', category: 'finance', level: 'warn' },
+  { word: '保底', category: 'finance', level: 'warn' },
 ];
 
 const FIELD_LABELS = {
@@ -133,7 +165,11 @@ function complianceError(code, message) {
   return err;
 }
 
-/** 校验并规范化自定义词表对象（也接受 JSON 字符串或文件路径由上层读取后传入对象）。 */
+/**
+ * 校验并规范化自定义词表对象。
+ * 安全默认：自定义 add/extraRules 默认 `autoFix=false`（需按证据手改），即使提供了 suggestion 也不会自动写入；
+ * 仅显式 `autoFix: true` 且提供非空 `suggestion` 时才标记为可一键的安全项；未声明 autoFix 时 suggestion 被丢弃（防止把新背书带进一键批改）。
+ */
 function normalizeCustomDict(input) {
   if (input === null || input === undefined || input === '') return null;
   let raw = input;
@@ -154,7 +190,12 @@ function normalizeCustomDict(input) {
     const levelRaw = String(r.level || 'warn').trim().toLowerCase();
     if (!LEVELS.includes(levelRaw)) throw complianceError('COMPLIANCE_DICT_INVALID', `${where} 词条 ${word} 的 level 只能是 block 或 warn`);
     const suggestion = String(r.suggestion || '').trim().slice(0, 60);
-    const rule = { word, category, level: levelRaw, suggestion, custom: true };
+    const autoFix = r.autoFix === true && suggestion.length > 0;
+    const rule = { word, category, level: levelRaw, custom: true, autoFix, suggestion: autoFix ? suggestion : '' };
+    if (!autoFix) {
+      const hint = String(r.handFixHint || '').trim().slice(0, 160);
+      if (hint) rule.handFixHint = hint;
+    }
     if (r.categoryLabel) rule.categoryLabel = String(r.categoryLabel).trim().slice(0, 32);
     if (Array.isArray(r.scenes) && r.scenes.length) rule.includeScenes = r.scenes.map((x) => String(x).trim()).filter(Boolean);
     if (Array.isArray(r.excludeScenes) && r.excludeScenes.length) rule.excludeScenes = r.excludeScenes.map((x) => String(x).trim()).filter(Boolean);
@@ -251,10 +292,14 @@ function resolveRules({ sceneId = 'ecommerce', dict = null } = {}) {
     if (scene) for (const r of scene.extraRules) pushRule(r);
   }
   return {
-    rules: merged.map((r) => ({
-      word: r.word, category: r.category, categoryLabel: categoryLabel(r.category, r.categoryLabel),
-      level: r.level, suggestion: r.suggestion || '', source: r.source,
-    })),
+    rules: merged.map((r) => {
+      const autoFix = r.autoFix === true && Boolean(r.suggestion);
+      return {
+        word: r.word, category: r.category, categoryLabel: categoryLabel(r.category, r.categoryLabel),
+        level: r.level, autoFix, suggestion: autoFix ? String(r.suggestion) : '',
+        handFixHint: autoFix ? '' : handFixHintFor(r), source: r.source,
+      };
+    }),
     sceneEnabled: !(scene && scene.enabled === false),
     dictSummary: describeCustomDict(custom),
   };
@@ -297,7 +342,6 @@ function extractComplianceFields({ sceneId = 'ecommerce', inputs = {}, shots = n
   for (let i = 0; i < 6; i += 1) {
     fields.push({ shotNo: i + 1, field: `line${i + 1}`, baseField: 'line', fieldLabel: fieldLabelFor('line', i + 1), text: lines[i] || '' });
   }
-  // 注：baseField 标记台词字段，供 fieldsChecked 输出 shotN.line 与建议项归类
   return { sceneId: scene.id, clean, lines, fields };
 }
 
@@ -337,7 +381,10 @@ function findHitsInText(text, rules) {
   return chosen.map((c) => ({ index: c.start, end: c.end, rule: rules[c.ruleIndex] }));
 }
 
-/** 把文本中的命中按建议词替换；不重叠、保序。 */
+/**
+ * 仅把文本中「安全项」（rule.autoFix === true 且有 suggestion）替换为中性词；需按证据手改的命中原样保留。
+ * 不重叠、保序；未经显式 autoFix 的规则绝不会被写入任何替换词。
+ */
 function applyRuleReplacements(text, rules) {
   const raw = String(text || '');
   const hits = findHitsInText(raw, rules);
@@ -346,36 +393,42 @@ function applyRuleReplacements(text, rules) {
   let cursor = 0;
   const changes = [];
   for (const h of hits) {
-    out += raw.slice(cursor, h.index);
-    const replacement = h.rule.suggestion || h.rule.word;
-    out += replacement;
-    changes.push({ word: h.rule.word, suggestion: h.rule.suggestion || '', replacement, index: h.index });
+    if (!h.rule.autoFix || !h.rule.suggestion) continue; // 需按证据手改：不改原文，不生成替换词
+    out += raw.slice(cursor, h.index) + h.rule.suggestion;
+    changes.push({ word: h.rule.word, replacement: h.rule.suggestion, index: h.index, autoFix: true });
     cursor = h.end;
   }
+  if (!changes.length) return { text: raw, changes: [] };
   out += raw.slice(cursor);
   return { text: out, changes };
 }
 
 function buildSummaryText(report) {
+  const manual = Number(report.manualFixRequiredCount) || 0;
+  const auto = Number(report.autoFixableCount) || 0;
   if (report.status === 'skipped') {
-    return report.skippedReason === 'scene_disabled'
-      ? '合规预检已跳过：自定义词表关闭了该场景的合规检查'
-      : '合规预检已跳过：当前模式为 off（不检测）';
+    const why = report.skippedReason === 'scene_disabled'
+      ? '合规词库筛查已跳过：自定义词表关闭了该场景'
+      : '合规词库筛查已跳过：当前模式为 off（不筛查）';
+    return `${why}（仅为词库筛查，未命中不代表合规）`;
   }
   const head = report.status === 'pass'
-    ? '合规预检通过：未命中违禁词'
+    ? '合规词库筛查通过：未命中内置词库词条（仅为词库筛查，未命中不代表合规）'
     : (report.status === 'blocked'
-      ? `合规预检阻断（strict）：命中 ${report.blockCount} 条阻断级、${report.warnCount} 条提示级违禁词`
-      : `合规预检提示：命中 ${report.blockCount} 条阻断级、${report.warnCount} 条提示级违禁词，需人工复核`);
+      ? `合规词库筛查阻断（strict）：命中 ${report.blockCount} 条阻断级、${report.warnCount} 条提示级词条（需按证据手改 ${manual} 条、可安全快捷替换 ${auto} 条）`
+      : `合规词库筛查提示：命中 ${report.blockCount} 条阻断级、${report.warnCount} 条提示级词条（需按证据手改 ${manual} 条、可安全快捷替换 ${auto} 条），需人工复核`);
   const first = report.hits[0];
-  const detail = first
-    ? `；首条：${first.fieldLabel}「${first.snippet}」含「${first.word}」（${first.categoryLabel} · ${first.level === 'block' ? '阻断' : '提示'}）${first.suggestion ? `，建议改为「${first.suggestion}」` : ''}`
+  const firstNote = first
+    ? (first.autoFix ? `，可安全快捷替换为「${first.suggestion}」` : '，需按证据手改，不会自动改写')
     : '';
-  return `${head}（${report.fieldCount} 个字段 · 规则版本 ${report.ruleVersion}）${detail}`;
+  const detail = first
+    ? `；首条：${first.fieldLabel}「${first.snippet}」含「${first.word}」（${first.categoryLabel} · ${first.level === 'block' ? '阻断' : '提示'}${firstNote}）`
+    : '';
+  return `${head}（${report.fieldCount} 个字段 · 规则版本 ${report.ruleVersion}）${detail}。仅为词库筛查，未命中不代表合规。`;
 }
 
 /**
- * 执行合规预检。
+ * 执行合规词库筛查（只读）。
  * @param {object} opts
  * @param {string} opts.sceneId 场景 id
  * @param {object} opts.inputs 场景输入（brand/title/spec/lines/...）
@@ -403,13 +456,17 @@ function checkCompliance({ sceneId = 'ecommerce', inputs = {}, mode = 'warn', di
     fieldsChecked: fields.map((f) => (f.baseField === 'line' ? `shot${f.shotNo}.line` : f.field)),
     fieldCount: fields.length,
     dict: resolved.dictSummary,
+    disclaimer: COMPLIANCE_DISCLAIMER,
+    screeningOnly: true,
+    legalAdvice: false,
+    autoFixScope: '安全项仅限纯营销夸张语气词（爆款/必买/抢购/闭眼入）；其余词条一律不自动改写，须按证据手改',
   };
   if (normalizedMode === 'off' || !resolved.sceneEnabled) {
     const skippedReason = !resolved.sceneEnabled ? 'scene_disabled' : 'mode_off';
     const skipped = {
       ...base, status: 'skipped', passed: true, allowed: true, skipped: true, skippedReason,
-      blockCount: 0, warnCount: 0, totalHits: 0, hits: [], suggestions: [],
-      summaryText: '',
+      blockCount: 0, warnCount: 0, totalHits: 0, autoFixableCount: 0, manualFixRequiredCount: 0,
+      hits: [], suggestions: [], summaryText: '',
     };
     skipped.summaryText = buildSummaryText(skipped);
     return skipped;
@@ -420,16 +477,21 @@ function checkCompliance({ sceneId = 'ecommerce', inputs = {}, mode = 'warn', di
   for (const f of fields) {
     const found = findHitsInText(f.text, resolved.rules);
     if (!found.length) continue;
+    const fieldId = f.baseField === 'line' ? `line${f.shotNo}` : f.field;
     for (const h of found) {
+      const autoFix = h.rule.autoFix === true && Boolean(h.rule.suggestion);
       hits.push({
         shotNo: f.shotNo,
-        field: f.baseField === 'line' ? `line${f.shotNo}` : f.field,
+        field: fieldId,
         fieldLabel: f.fieldLabel,
         word: h.rule.word,
         category: h.rule.category,
         categoryLabel: h.rule.categoryLabel,
         level: h.rule.level,
-        suggestion: h.rule.suggestion || '',
+        action: autoFix ? 'auto' : 'manual',
+        autoFix,
+        suggestion: autoFix ? h.rule.suggestion : '',
+        handFixHint: autoFix ? '' : (h.rule.handFixHint || handFixHintFor(h.rule)),
         snippet: snippetAround(f.text, h.index, h.end - h.index),
         index: h.index,
         textLength: f.text.length,
@@ -437,38 +499,53 @@ function checkCompliance({ sceneId = 'ecommerce', inputs = {}, mode = 'warn', di
       });
     }
     const replaced = applyRuleReplacements(f.text, resolved.rules);
-    const mergedChanges = [];
+    const autoChanges = [];
     for (const c of replaced.changes) {
-      const prev = mergedChanges.find((m) => m.word === c.word && m.suggestion === c.suggestion);
+      const prev = autoChanges.find((m) => m.word === c.word && m.replacement === c.replacement);
       if (prev) prev.count += 1;
-      else mergedChanges.push({ word: c.word, suggestion: c.suggestion, count: 1 });
+      else autoChanges.push({ word: c.word, replacement: c.replacement, count: 1 });
+    }
+    const manualChanges = [];
+    for (const h of found) {
+      if (h.rule.autoFix === true && h.rule.suggestion) continue;
+      const hint = h.rule.handFixHint || handFixHintFor(h.rule);
+      const prev = manualChanges.find((m) => m.word === h.rule.word && m.level === h.rule.level);
+      if (prev) prev.count += 1;
+      else manualChanges.push({ word: h.rule.word, level: h.rule.level, handFixHint: hint, count: 1 });
     }
     suggestions.push({
       shotNo: f.shotNo,
-      field: f.baseField === 'line' ? `line${f.shotNo}` : f.field,
+      field: fieldId,
       fieldLabel: f.fieldLabel,
       before: f.text,
       after: replaced.text,
       changed: replaced.text !== f.text,
-      changes: mergedChanges,
+      autoChanges,
+      manualChanges,
+      needsManualFix: manualChanges.length > 0,
+      autoFixableCount: found.filter((h) => h.rule.autoFix === true && h.rule.suggestion).length,
+      manualFixRequiredCount: found.filter((h) => !(h.rule.autoFix === true && h.rule.suggestion)).length,
     });
   }
   const blockCount = hits.filter((h) => h.level === 'block').length;
   const warnCount = hits.filter((h) => h.level === 'warn').length;
+  const autoFixableCount = hits.filter((h) => h.autoFix === true).length;
+  const manualFixRequiredCount = hits.length - autoFixableCount;
   const allowed = !(normalizedMode === 'strict' && blockCount > 0);
   const status = !allowed ? 'blocked' : (hits.length ? 'warn' : 'pass');
   const report = {
     ...base,
     status, passed: hits.length === 0, allowed,
-    blockCount, warnCount, totalHits: hits.length, hits, suggestions,
+    blockCount, warnCount, totalHits: hits.length, autoFixableCount, manualFixRequiredCount, hits, suggestions,
   };
   report.summaryText = buildSummaryText(report);
   return report;
 }
 
 /**
- * 生成修复后的输入与字段修改清单（供 CLI 提示与桌面端「一键采用建议词」）。
- * 只改写命中字段，其余字段原样保留并回传完整 fixedInputs。
+ * 生成「安全项」修复后的输入与字段清单（供 CLI 提示与桌面端快捷替换）：
+ * 只替换 autoFix 的安全项；需按证据手改的命中不改原文、不纳入 fixedFields，一律列入 manualHits/manualFields 供用户手改。
+ * 字段若只有需按证据手改的命中，则 fixedFields 不含该字段、fixedInputs 保持原文不变。
  */
 function applyComplianceFixes({ sceneId = 'ecommerce', inputs = {}, dict = null, report = null } = {}) {
   const scene = getOnboardingScene(sceneId);
@@ -477,34 +554,59 @@ function applyComplianceFixes({ sceneId = 'ecommerce', inputs = {}, dict = null,
   const clean = normalizeSceneInputs(scene.id, inputs || {});
   const baseReport = report && report.schema === REPORT_SCHEMA ? report : checkCompliance({ sceneId: scene.id, inputs: clean, mode: 'warn', dict: custom });
   const fixedFields = [];
+  const manualFields = [];
+  const manualHits = [];
   const fixedInputs = { ...clean, lines: [...clean.lines] };
+  const processField = (field, text, shotNo, fieldLabel, applyToFixed) => {
+    const found = findHitsInText(text, resolved.rules);
+    if (!found.length) return;
+    const manual = found.filter((h) => !(h.rule.autoFix === true && h.rule.suggestion));
+    const auto = found.filter((h) => h.rule.autoFix === true && h.rule.suggestion);
+    if (auto.length) {
+      const rep = applyRuleReplacements(text, resolved.rules);
+      applyToFixed(rep.text);
+      fixedFields.push({
+        field, shotNo, fieldLabel, before: text, after: rep.text, changed: rep.text !== text,
+        changes: rep.changes, autoFixableCount: auto.length, manualFixRequiredCount: manual.length,
+      });
+    }
+    if (manual.length) {
+      const list = manual.map((h) => ({
+        shotNo, field, fieldLabel, word: h.rule.word, category: h.rule.category, categoryLabel: h.rule.categoryLabel,
+        level: h.rule.level, action: 'manual', autoFix: false, handFixHint: h.rule.handFixHint || handFixHintFor(h.rule),
+        snippet: snippetAround(text, h.index, h.end - h.index),
+      }));
+      manualHits.push(...list);
+      manualFields.push({ field, shotNo, fieldLabel, before: text, hits: list });
+    }
+  };
   for (const field of ['brand', 'title', 'spec']) {
-    const r = findHitsInText(clean[field] || '', resolved.rules);
-    if (!r.length) continue;
-    const rep = applyRuleReplacements(clean[field] || '', resolved.rules);
-    fixedInputs[field] = rep.text;
-    fixedFields.push({ field, shotNo: 0, fieldLabel: fieldLabelFor(field), before: clean[field] || '', after: rep.text, changed: rep.text !== (clean[field] || ''), changes: rep.changes });
+    processField(field, clean[field] || '', 0, fieldLabelFor(field), (next) => { fixedInputs[field] = next; });
   }
   for (let i = 0; i < 6; i += 1) {
-    const text = clean.lines[i] || '';
-    const r = findHitsInText(text, resolved.rules);
-    if (!r.length) continue;
-    const rep = applyRuleReplacements(text, resolved.rules);
-    fixedInputs.lines[i] = rep.text;
-    fixedFields.push({ field: `line${i + 1}`, shotNo: i + 1, fieldLabel: fieldLabelFor('line', i + 1), before: text, after: rep.text, changed: rep.text !== text, changes: rep.changes });
+    processField(`line${i + 1}`, clean.lines[i] || '', i + 1, fieldLabelFor('line', i + 1), (next) => { fixedInputs.lines[i] = next; });
   }
   return {
     ok: true,
-    found: baseReport.totalHits > 0 || fixedFields.length > 0,
+    found: baseReport.totalHits > 0 || fixedFields.length > 0 || manualHits.length > 0,
+    autoChanged: fixedFields.length > 0,
     fixedInputs,
     fixedFields,
+    manualFields,
+    manualHits,
+    autoFixableCount: fixedFields.reduce((sum, f) => sum + (Number(f.autoFixableCount) || 0), 0),
+    manualFixRequiredCount: manualHits.length,
     report: baseReport,
+    disclaimer: COMPLIANCE_DISCLAIMER,
   };
 }
 
 function summarizeComplianceReport(report) {
   if (!report || typeof report !== 'object') {
-    return { available: false, status: 'unavailable', summaryText: '未随包提供合规预检报告', ruleVersion: '', mode: '', totalHits: 0, blockCount: 0, warnCount: 0, checkedAt: '' };
+    return {
+      available: false, status: 'unavailable', summaryText: '未随包提供合规预检报告', ruleVersion: '', mode: '', totalHits: 0, blockCount: 0, warnCount: 0,
+      autoFixableCount: 0, manualFixRequiredCount: 0, checkedAt: '', disclaimer: COMPLIANCE_DISCLAIMER,
+    };
   }
   return {
     available: true,
@@ -516,7 +618,10 @@ function summarizeComplianceReport(report) {
     totalHits: Number(report.totalHits) || 0,
     blockCount: Number(report.blockCount) || 0,
     warnCount: Number(report.warnCount) || 0,
+    autoFixableCount: Number(report.autoFixableCount) || 0,
+    manualFixRequiredCount: Number(report.manualFixRequiredCount) || 0,
     checkedAt: report.checkedAt || '',
+    disclaimer: report.disclaimer || COMPLIANCE_DISCLAIMER,
     hits: Array.isArray(report.hits) ? report.hits : [],
     dict: report.dict || null,
   };
@@ -528,7 +633,10 @@ module.exports = {
   VALID_MODES,
   LEVELS,
   CATEGORIES,
+  CATEGORY_HAND_HINTS,
+  COMPLIANCE_DISCLAIMER,
   BUILTIN_RULES,
+  handFixHintFor,
   normalizeMode,
   normalizeCustomDict,
   loadComplianceDict,

@@ -9,7 +9,8 @@
  *   → warn 违规行 compose 通过并导出（15 文件 / checksums 14/14，含 warn compliance-report.json，HTML 合规预检摘要）
  *   → strict 合规行首片合成（1080P H.264+AAC，6 镜前景非空）
  *   → redo strict 违规台词阻断（不改 row-result / 不调 worker）→ 改合规词通过（只重做该镜）
- *   → A/B：违规行 ab-apply strict 阻断 → main 生成两版 → ab-select v2 --apply 回灌（抽帧像素对比）→ ab-undo --apply 回退 v1 → 导出 15 文件 / 14/14（pass 报告）
+ *   → A/B：违规行 ab-apply strict 阻断 → main 生成两版 → ab-select v2 --apply 回灌（抽帧像素对比）→ ab-undo --apply 回退 v1 → 导出 15 文件 / 14/14（pass 报告，含免责声明）
+ *   → 真实批量两行 strict：违规行隔离为 compliance_blocked（不调 worker、无行产物），合规行正常出片并导出 15 文件 / 14/14
  *   → Electron 视觉校验：.e-callout 与 .shot-asset 间隙 18.34px、徽章区域逐像素零差异、底边 744 ≤ 790
  *   → MCP stdio 真机合规闭环（scripts/mcp-compliance-verify.cjs）。
  */
@@ -92,7 +93,7 @@ async function inspectZip(zipPath) {
   const unchecked = names.filter((n) => n !== 'checksums.txt' && !checked.includes(n));
   const report = zip.file('compliance-report.json') ? JSON.parse(await zip.file('compliance-report.json').async('string')) : null;
   const html = zip.file('acceptance-report.html') ? await zip.file('acceptance-report.html').async('string') : '';
-  return { zipSha256: sha256(buf), zipBytes: buf.length, files: names.sort(), fileCount: names.length, checksumLines: lines.length, checkedCount: checked.length, unchecked, errors, checksumsOk: errors.length === 0 && unchecked.length === 0 && checked.length === names.length - 1, complianceReport: report, html, htmlHasSection: html.includes('合规预检摘要'), htmlHasPass: html.includes('合规预检通过：未命中违禁词'), htmlHasWarn: html.includes('合规预检提示') };
+  return { zipSha256: sha256(buf), zipBytes: buf.length, files: names.sort(), fileCount: names.length, checksumLines: lines.length, checkedCount: checked.length, unchecked, errors, checksumsOk: errors.length === 0 && unchecked.length === 0 && checked.length === names.length - 1, complianceReport: report, html, htmlHasSection: html.includes('合规预检摘要'), htmlHasPass: html.includes('词库筛查通过：未命中词库词条（仅为词库筛查，未命中不代表合规）') && html.includes('data-compliance-disclaimer'), htmlHasWarn: html.includes('词库筛查提示'), htmlHasDisclaimer: html.includes('未命中不代表合规') && html.includes('不构成法律意见') };
 }
 function spawnMock(logFile) {
   return new Promise((resolve, reject) => {
@@ -124,19 +125,32 @@ async function main() {
   const chk = runCli(['compliance-check', '--row', '@' + badRowFile, '--compliance-mode', 'strict', '--report-out', badReportFile], '01a-compliance-check-bad');
   assert(chk.status === 0 && chk.json && chk.json.ok === true && chk.json.blocked === true, 'complianceCheckBadBlocked');
   assert(chk.json.compliance && chk.json.compliance.ruleVersion === RULE_VERSION && chk.json.compliance.hits.length === 3 && chk.json.compliance.hits.map((h) => h.word).join('|') === '全网最低|根治|100%有效', 'complianceCheckBadHits');
-  assert(chk.json.suggestions && chk.json.suggestions.length === 1 && chk.json.suggestions[0].field === 'line2' && chk.json.suggestions[0].after === '高性价比优选价，舒缓改善干燥，用户反馈良好！', 'complianceCheckBadSuggestion');
-  assert(fs.existsSync(badReportFile) && readJson(badReportFile).status === 'blocked', 'complianceCheckReportFileWritten');
+  assert(chk.json.compliance.manualFixRequiredCount === 3 && chk.json.compliance.autoFixableCount === 0, 'complianceCheckBadManualOnly');
+  assert(chk.json.compliance.hits.every((h) => h.action === 'manual' && h.autoFix === false && h.suggestion === '' && typeof h.handFixHint === 'string' && h.handFixHint.length > 10 && h.handFixHint.includes('手改')), 'complianceCheckBadManualHints');
+  assert(chk.json.suggestions && chk.json.suggestions.length === 1 && chk.json.suggestions[0].field === 'line2' && chk.json.suggestions[0].changed === false && chk.json.suggestions[0].after === chk.json.suggestions[0].before && chk.json.suggestions[0].autoChanges.length === 0 && chk.json.suggestions[0].manualChanges.length === 3, 'complianceCheckBadNoAutoRewrite');
+  assert(typeof chk.json.compliance.disclaimer === 'string' && chk.json.compliance.disclaimer.includes('未命中不代表合规') && chk.json.compliance.summaryText.includes('未命中不代表合规'), 'complianceCheckBadDisclaimer');
+  for (const bad of ['高性价比优选', '用户反馈良好', '舒缓改善', '国标级品质', '销量靠前']) assert(!chk.stdout.includes(bad), 'complianceCheckBadNoBackstopSuggestion_' + bad);
+  assert(fs.existsSync(badReportFile) && readJson(badReportFile).status === 'blocked' && readJson(badReportFile).manualFixRequiredCount === 3, 'complianceCheckReportFileWritten');
   const dictFile = path.join(OUT, 'custom-legal-dict.json');
-  save('custom-legal-dict.json', { version: 'e2e-legal', add: [{ word: '顶奢', category: 'custom', level: 'block', suggestion: '高阶' }], disabledCategories: ['finance'] });
-  const chkDict = runCli(['compliance-check', '--row-json', JSON.stringify({ id: 'd1', scene: 'ecommerce', line1: '顶奢体验，保本高收益', line2: 'x', line3: 'y', line4: 'z', line5: 'w', line6: 'v' }), '--compliance-mode', 'strict', '--compliance-dict', dictFile], '01b-compliance-check-custom-dict');
-  assert(chkDict.status === 0 && chkDict.json.blocked === true && chkDict.json.compliance.ruleVersion === `${RULE_VERSION}+e2e-legal` && chkDict.json.compliance.hits.length === 1 && chkDict.json.compliance.hits[0].word === '顶奢' && chkDict.json.compliance.hits[0].suggestion === '高阶', 'complianceCheckCustomDictOk');
-  step('compliance_check_readonly', { badHits: chk.json.compliance.hits.map((h) => h.word), ruleVersion: chk.json.compliance.ruleVersion, customRuleVersion: chkDict.json.compliance.ruleVersion });
+  save('custom-legal-dict.json', { version: 'e2e-legal', add: [
+    { word: '顶奢', category: 'custom', level: 'block', suggestion: '高阶' },
+    { word: '神价', category: 'promo', categoryLabel: '促销词', level: 'warn', autoFix: true, suggestion: '日常价', scenes: ['ecommerce'] },
+  ], disabledCategories: ['finance'] });
+  const chkDict = runCli(['compliance-check', '--row-json', JSON.stringify({ id: 'd1', scene: 'ecommerce', line1: '顶奢体验，保本高收益，神价', line2: 'x', line3: 'y', line4: 'z', line5: 'w', line6: 'v' }), '--compliance-mode', 'strict', '--compliance-dict', dictFile], '01b-compliance-check-custom-dict');
+  const dictHits = chkDict.json && chkDict.json.compliance ? chkDict.json.compliance.hits || [] : [];
+  assert(chkDict.status === 0 && chkDict.json.blocked === true && chkDict.json.compliance.ruleVersion === `${RULE_VERSION}+e2e-legal` && dictHits.length === 2, 'complianceCheckCustomDictHits');
+  assert(dictHits.some((h) => h.word === '顶奢' && h.action === 'manual' && h.autoFix === false && h.suggestion === '' && typeof h.handFixHint === 'string' && h.handFixHint.length > 10), 'complianceCheckCustomManualDefault');
+  assert(dictHits.some((h) => h.word === '神价' && h.action === 'auto' && h.autoFix === true && h.suggestion === '日常价' && h.categoryLabel === '促销词'), 'complianceCheckCustomExplicitAutoOnly');
+  assert(chkDict.json.suggestions[0].after === '顶奢体验，保本高收益，日常价' && !dictHits.some((h) => h.category === 'finance') && !chkDict.stdout.includes('高阶'), 'complianceCheckCustomDictSafeOnly');
+  step('compliance_check_readonly', { badHits: chk.json.compliance.hits.map((h) => h.word), manual: chk.json.compliance.manualFixRequiredCount, auto: chk.json.compliance.autoFixableCount, ruleVersion: chk.json.compliance.ruleVersion, customRuleVersion: chkDict.json.compliance.ruleVersion, customAfter: chkDict.json.suggestions[0].after });
 
   // 2) strict 违规行 compose：阻断且不创建 outDir
   const strictOut = path.join(OUT, 'strict-blocked');
   const blocked = runCli(['compose', '--out', strictOut, '--row', '@' + badRowFile, '--compliance-mode', 'strict', '--ffmpeg-dir', FF], '02-strict-blocked');
   assert(blocked.status === 2 && blocked.json && blocked.json.ok === false && blocked.json.code === 'COMPLIANCE_BLOCKED' && blocked.json.compliance.status === 'blocked', 'composeStrictBlocked');
-  assert(Array.isArray(blocked.json.suggestions) && blocked.json.suggestions.length === 1 && blocked.json.suggestions[0].after.includes('高性价比优选'), 'composeStrictBlockedSuggestions');
+  assert(Array.isArray(blocked.json.suggestions) && blocked.json.suggestions.length === 1 && blocked.json.suggestions[0].changed === false && blocked.json.suggestions[0].after === blocked.json.suggestions[0].before && blocked.json.suggestions[0].manualChanges.length === 3, 'composeStrictBlockedSuggestionsManualOnly');
+  assert(blocked.json.compliance.manualFixRequiredCount === 3 && blocked.json.compliance.autoFixableCount === 0 && blocked.json.compliance.disclaimer.includes('未命中不代表合规'), 'composeStrictBlockedManualAndDisclaimer');
+  for (const bad of ['高性价比优选', '用户反馈良好', '舒缓改善', '国标级品质', '销量靠前']) assert(!blocked.stdout.includes(bad), 'composeStrictBlockedNoBackstop_' + bad);
   assert(!fs.existsSync(strictOut), 'composeStrictBlockedWroteNothing');
   step('strict_blocked_no_files', { exit: blocked.status, code: blocked.json.code, outDirExists: fs.existsSync(strictOut), hits: blocked.json.compliance.hits.map((h) => h.word) });
 
@@ -154,8 +168,9 @@ async function main() {
   const warnZip = await inspectZip(warnExport.json.zipPath);
   save('warn-zip-inspection.json', { ...warnZip, html: undefined });
   assert(warnZip.fileCount === 15 && warnZip.checkedCount === 14 && warnZip.checksumsOk === true, 'warnZipIndependentChecksumsOk');
-  assert(warnZip.complianceReport && warnZip.complianceReport.status === 'warn' && warnZip.complianceReport.totalHits === 3 && warnZip.complianceReport.hits.length === 3, 'warnZipComplianceReportWarn');
-  assert(warnZip.htmlHasSection && warnZip.htmlHasWarn && warnZip.html.includes('全网最低') && warnZip.html.includes('根治') && warnZip.html.includes('高性价比优选') && warnZip.html.includes('合规预检通过：未命中违禁词') === false, 'warnZipAcceptanceHtmlWarnSummary');
+  assert(warnZip.complianceReport && warnZip.complianceReport.status === 'warn' && warnZip.complianceReport.totalHits === 3 && warnZip.complianceReport.hits.length === 3 && warnZip.complianceReport.manualFixRequiredCount === 3 && warnZip.complianceReport.autoFixableCount === 0 && String(warnZip.complianceReport.disclaimer || '').includes('未命中不代表合规'), 'warnZipComplianceReportWarnManualOnly');
+  assert(warnZip.htmlHasSection && warnZip.htmlHasWarn && warnZip.htmlHasDisclaimer && warnZip.html.includes('全网最低') && warnZip.html.includes('根治') && warnZip.html.includes('需按证据手改') && warnZip.htmlHasPass === false, 'warnZipAcceptanceHtmlWarnSummary');
+  for (const bad of ['高性价比优选', '用户反馈良好', '舒缓改善', '国标级品质', '销量靠前', '合规预检通过']) assert(!warnZip.html.includes(bad), 'warnZipHtmlNoBackstopOrPassWording_' + bad);
   step('warn_compose_and_export', { elapsedMs: warnCompose.elapsedMs, videoSha256: warnSha, compliance: wr.compliance.status, hits: wr.compliance.totalHits, zipSha256: warnExport.json.zipSha256, checked: '14/14', zipFiles: warnZip.fileCount, zipReportStatus: warnZip.complianceReport.status, htmlWarnSummary: true });
 
   // 4) strict 合规行首片合成
@@ -245,13 +260,48 @@ async function main() {
       const zip = await inspectZip(exp.json.zipPath);
       save('main-zip-inspection.json', { ...zip, html: undefined });
       assert(zip.fileCount === 15 && zip.checkedCount === 14 && zip.checksumsOk === true, 'exportZipIndependentChecksumsOk');
-      assert(zip.complianceReport && zip.complianceReport.status === 'pass' && zip.complianceReport.totalHits === 0 && zip.complianceReport.ruleVersion === RULE_VERSION, 'exportZipComplianceReportPass');
-      assert(zip.htmlHasSection && zip.htmlHasPass && zip.html.includes('合规预检通过：未命中违禁词') && !zip.htmlHasWarn, 'exportZipAcceptanceHtmlPassSummary');
+      assert(zip.complianceReport && zip.complianceReport.status === 'pass' && zip.complianceReport.totalHits === 0 && zip.complianceReport.ruleVersion === RULE_VERSION && String(zip.complianceReport.disclaimer || '').includes('未命中不代表合规') && zip.complianceReport.manualFixRequiredCount === 0 && zip.complianceReport.autoFixableCount === 0, 'exportZipComplianceReportPass');
+      assert(zip.htmlHasSection && zip.htmlHasPass && zip.htmlHasDisclaimer && !zip.htmlHasWarn && zip.html.includes('未命中不代表合规') && zip.html.includes('不构成法律意见') && !zip.html.includes('合规预检通过：未命中违禁词'), 'exportZipAcceptanceHtmlPassSummary');
       assert(sha256(zip.files.includes('final/shot-02.png') ? await (await JSZip.loadAsync(fs.readFileSync(exp.json.zipPath))).file('final/shot-02.png').async('nodebuffer') : Buffer.alloc(0)) === undoInfo.targetFrameSha256, 'exportZipShot2IsRestoredV1AssetFrame');
       exportInfo = { zipPath: exp.json.zipPath, zipName: exp.json.zipName, zipBytes: exp.json.zipBytes, zipSha256: exp.json.zipSha256, checkedCount: 14, totalFilesExcludingChecksums: 14, zipFileCount: zip.fileCount, zipFiles: zip.files, complianceSummary: exp.json.complianceSummary, reviewSummary: exp.json.reviewSummary };
       step('export_pass_pack', { elapsedMs: exp.elapsedMs, zipBytes: exp.json.zipBytes, zipSha256: exp.json.zipSha256, checked: '14/14', zipFiles: zip.fileCount, complianceStatus: exp.json.complianceSummary.status, reviewSummary: exp.json.reviewSummary });
 
-      // 8) Electron 视觉校验：徽章区域逐像素零遮挡（真实模板渲染帧 + 真实 worker 产出的原始帧/素材帧）
+      // 8) 真实批量两行（真实 Electron worker + FFmpeg + strict）：违规行仅隔离为 compliance_blocked（不调 worker、无产物），合规行正常出片并导出含合规报告的验收包
+      const batchDir = path.join(OUT, 'batch-strict');
+      const batchCsv = path.join(OUT, 'batch-strict-matrix.csv');
+      fs.writeFileSync(batchCsv, ['id,scene,brand,title,spec,line2', `batch-bad,ecommerce,青禾,晨露修护精华,350 毫升,"${BAD_LINE2}"`, `batch-good,ecommerce,青禾,晨露修护精华,350 毫升,${GOOD_LINE2}`].join('\n') + '\n', 'utf8');
+      const tBatch = Date.now();
+      const batchRun = runCli(['batch', '--csv', batchCsv, '--out', batchDir, '--compliance-mode', 'strict', '--ffmpeg-dir', FF], '14-batch-strict-two-rows');
+      assert(batchRun.status === 2 && batchRun.json && batchRun.json.ok === false, 'batchStrictExit2BecauseOneRowBlocked');
+      assert(batchRun.json.workerCalls === 1 && batchRun.json.summary.total === 2 && batchRun.json.summary.ok === 1 && batchRun.json.summary.complianceBlocked === 1 && batchRun.json.summary.badRow === 0 && batchRun.json.summary.error === 0, 'batchStrictIsolatesOnlyViolatingRow');
+      const bBad = (batchRun.json.rows || []).find((r) => r.rowId === 'batch-bad');
+      const bGood = (batchRun.json.rows || []).find((r) => r.rowId === 'batch-good');
+      assert(bBad && bBad.status === 'compliance_blocked' && bBad.code === 'COMPLIANCE_BLOCKED' && bBad.complianceStatus === 'blocked' && bBad.videoSha256 === '' && bBad.workerInvoked === false, 'batchBadRowIsolatedNoWorker');
+      assert(bGood && bGood.status === 'ok' && bGood.complianceStatus === 'pass' && bGood.workerInvoked === true && /^[a-f0-9]{64}$/.test(bGood.videoSha256) && /^[a-f0-9]{64}$/.test(bGood.zipSha256), 'batchGoodRowProducedNormally');
+      assert(fs.existsSync(path.join(batchDir, 'rows', 'batch-good', 'row-result.json')), 'batchGoodRowHasRowResult');
+      assert(!fs.existsSync(path.join(batchDir, 'rows', 'batch-bad', 'row-result.json')), 'batchBadRowHasNoRowResult');
+      const batchLedger = readJson(path.join(batchDir, 'batch-ledger.json'), null);
+      assert(batchLedger && batchLedger.complianceSummary && batchLedger.complianceSummary.blocked === 1 && batchLedger.complianceSummary.pass === 1, 'batchLedgerComplianceSummary');
+      const ledgerBad = (batchLedger.rows || []).find((r) => r.rowId === 'batch-bad');
+      const ledgerGood = (batchLedger.rows || []).find((r) => r.rowId === 'batch-good');
+      assert(ledgerBad && ledgerBad.compliance && ledgerBad.compliance.status === 'blocked' && ledgerBad.compliance.hits.length === 3 && ledgerBad.compliance.manualFixRequiredCount === 3 && ledgerBad.compliance.autoFixableCount === 0 && ledgerBad.compliance.hits.every((h) => h.autoFix === false && h.action === 'manual' && h.suggestion === '' && typeof h.handFixHint === 'string' && h.handFixHint.length > 10), 'batchBlockedRowReportManualOnly');
+      assert(String(ledgerBad.compliance.disclaimer).includes('未命中不代表合规') && Array.isArray(ledgerBad.suggestions) && ledgerBad.suggestions[0].after === ledgerBad.suggestions[0].before && ledgerBad.suggestions[0].changed === false, 'batchBlockedRowDisclaimerAndNoAutoRewrite');
+      for (const bad of ['高性价比优选', '用户反馈良好', '舒缓改善', '国标级品质', '销量靠前']) assert(!JSON.stringify(ledgerBad).includes(bad), 'batchBlockedRowNoBackstop_' + bad);
+      assert(ledgerGood && ledgerGood.compliance && ledgerGood.compliance.status === 'pass' && String(ledgerGood.compliance.disclaimer).includes('未命中不代表合规') && ledgerGood.workerInvoked === true, 'batchGoodRowCompliancePassWithDisclaimer');
+      // 违规行不得产生成片：sandbox-runs 下只能有合规行的 1 个 run 目录
+      const batchRuns = fs.existsSync(path.join(batchDir, 'sandbox-runs', 'offline-sandbox')) ? fs.readdirSync(path.join(batchDir, 'sandbox-runs', 'offline-sandbox')) : [];
+      assert(batchRuns.length === 1 && batchRuns[0] === ledgerGood.runId, 'batchOnlyOneRunProducedForGoodRow');
+      summary.video_batch_good = checkVideo(ledgerGood.videoPath, ledgerGood.videoBytes, 'batch-good');
+      assert(summary.video_batch_good.foreground.ok === true, 'batchGoodVideo1080pForegroundOk');
+      const batchExport = runCli(['export', '--out', batchDir, '--row', 'batch-good', '--ffmpeg-dir', FF], '15-batch-export-good');
+      assert(batchExport.status === 0 && batchExport.json.ok === true && batchExport.json.verify.ok === true && batchExport.json.verify.checkedCount === 14 && batchExport.json.verify.totalFilesExcludingChecksums === 14 && batchExport.json.complianceSummary.status === 'pass', 'batchGoodExportChecksums14of14');
+      const batchZip = await inspectZip(batchExport.json.zipPath);
+      save('batch-strict-zip-inspection.json', { ...batchZip, html: undefined });
+      assert(batchZip.fileCount === 15 && batchZip.checkedCount === 14 && batchZip.checksumsOk === true && batchZip.complianceReport && batchZip.complianceReport.status === 'pass' && batchZip.complianceReport.totalHits === 0 && String(batchZip.complianceReport.disclaimer || '').includes('未命中不代表合规') && batchZip.htmlHasPass && batchZip.htmlHasDisclaimer && !batchZip.htmlHasWarn, 'batchGoodZipCompliancePassAndDisclaimer');
+      summary.batchStrict = { exitCode: batchRun.status, workerCalls: batchRun.json.workerCalls, summary: batchRun.json.summary, ledgerComplianceSummary: batchLedger.complianceSummary, badRow: { rowId: 'batch-bad', status: bBad.status, code: bBad.code, workerInvoked: false, hits: ledgerBad.compliance.hits.map((h) => h.word), manualFixRequiredCount: ledgerBad.compliance.manualFixRequiredCount, autoFixableCount: ledgerBad.compliance.autoFixableCount, disclaimer: ledgerBad.compliance.disclaimer }, goodRow: { rowId: 'batch-good', status: bGood.status, runId: ledgerGood.runId, videoSha256: bGood.videoSha256, zipSha256: bGood.zipSha256, exportZipSha256: batchExport.json.zipSha256, exportCheckedCount: batchExport.json.verify.checkedCount, exportTotal: batchExport.json.verify.totalFilesExcludingChecksums, zipFileCount: batchZip.fileCount, complianceStatus: ledgerGood.compliance.status, disclaimer: ledgerGood.compliance.disclaimer }, video: { durationSec: summary.video_batch_good.videoDur, bytes: summary.video_batch_good.bytes, foreground: { minLumaStd: summary.video_batch_good.foreground.minLumaStd, minColorBuckets: summary.video_batch_good.foreground.minColorBuckets } }, csvPath: batchCsv, ledgerPath: path.join(batchDir, 'batch-ledger.json'), goodZipPath: batchExport.json.zipPath };
+      step('batch_strict_two_rows', { elapsedMs: Date.now() - tBatch, exit: batchRun.status, workerCalls: batchRun.json.workerCalls, summary: batchRun.json.summary, badStatus: bBad.status, goodStatus: bGood.status, goodVideoSha256: bGood.videoSha256, goodZipSha256: batchExport.json.zipSha256, checked: '14/14', zipFiles: batchZip.fileCount, foreground: { minLumaStd: summary.video_batch_good.foreground.minLumaStd, minColorBuckets: summary.video_batch_good.foreground.minColorBuckets } });
+
+      // 9) Electron 视觉校验：徽章区域逐像素零遮挡（真实模板渲染帧 + 真实 worker 产出的原始帧/素材帧）
       const elec = require('electron');
       const visualDir = path.join(OUT, 'visual');
       const tVis = Date.now();

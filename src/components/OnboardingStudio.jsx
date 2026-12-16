@@ -316,12 +316,14 @@ export default function OnboardingStudio({
       setError(tr('当前环境不支持本机合成，请在造物桌面客户端中打开。', 'Local compose requires the ZaoWu desktop app.'));
       return;
     }
-    // 合成前合规预检：strict 命中阻断级违禁词直接拦截，不调用后端、不写任何成片或账本文件
+    // 合成前词库筛查：strict 命中阻断级词条直接拦截，不调用后端、不写任何成片或账本文件。
+    // 需按证据手改的词条绝不提供一键替换；安全项也仅作快捷去修辞，是否发布仍由用户与法务判断。
     if (!compliance.allowed) {
-      const tip = (compliance.suggestions || []).find((s) => s.changed);
+      const autoCount = Number(compliance.autoFixableCount) || 0;
+      const manualCount = Number(compliance.manualFixRequiredCount) || 0;
       setError(tr(
-        `合规预检未通过（strict）：${compliance.summaryText}${tip ? `。请点下方「一键采用建议词」把「${tip.before}」改为「${tip.after}」后再合成。` : '。请按下方标红建议修改后再合成。'}`,
-        `Compliance pre-check blocked (strict): ${compliance.summaryText}${tip ? `. Apply the suggested wording "${tip.before}" → "${tip.after}" and compose again.` : ''}`,
+        `合规词库筛查未通过（strict）：${compliance.summaryText}${autoCount > 0 ? ` 可点下方「一键替换安全项」处理 ${autoCount} 条安全词条（仅去修辞，不新增背书）。` : ''}${manualCount > 0 ? ` 其余 ${manualCount} 条需按证据手改，不会自动改写。` : ''} 仅为词库筛查，未命中不代表合规。`,
+        `Keyword screening blocked (strict): ${compliance.summaryText}${autoCount > 0 ? ` You may quick-replace ${autoCount} safe wording item(s).` : ''}${manualCount > 0 ? ` ${manualCount} evidence-dependent item(s) must be revised manually and are never auto-written.` : ''}`,
       ));
       return;
     }
@@ -363,7 +365,7 @@ export default function OnboardingStudio({
   const handleRedoShot = async (shotNo) => {
     if (busy || !stateRunId) return;
     if (!compliance.allowed) {
-      setError(tr('当前文案未通过严格合规预检，请先按标红建议修改台词后再重做本镜。', 'Fix the compliance hits in the script before redoing this shot.'));
+      setError(tr('当前文案未通过严格合规词库筛查：需按证据手改的词条不会自动改写，请按标红提示处理后再重做本镜（仅为词库筛查，未命中不代表合规）。', 'Fix the keyword-screening hits first; evidence-dependent terms are never auto-replaced.'));
       return;
     }
     setBusy(`redo-${shotNo}`);
@@ -437,21 +439,36 @@ export default function OnboardingStudio({
     const hits = (compliance.hits || []).filter((h) => (shotNo > 0 ? (h.shotNo === shotNo && h.field === `line${shotNo}`) : h.field === field));
     if (!hits.length) return null;
     const fix = (complianceFixes.fixedFields || []).find((f) => f && f.field === field);
+    const autoHits = hits.filter((h) => h.autoFix === true);
+    const manualHits = hits.filter((h) => h.autoFix !== true);
     const worst = hits.some((h) => h.level === 'block') ? 'block' : 'warn';
     const keyPart = shotNo > 0 ? `line` : 'field';
     const idPart = shotNo > 0 ? String(shotNo) : field;
     return (
-      <div className={`zw-studio-compliance-hit is-${worst}`} data-testid={`studio-${keyPart}-hit-${idPart}`} data-hits={hits.length} data-worst-level={worst}>
-        {hits.map((h, k) => (
-          <div key={`${h.word}-${k}`} className="zw-studio-compliance-hit-row">
-            <span className="zw-studio-compliance-tag">{h.level === 'block' ? tr('阻断', 'Block') : tr('提示', 'Warn')}</span>
-            <span className="zw-studio-compliance-text">
-              {tr(`命中「${h.word}」（${h.categoryLabel}）`, `Matched "${h.word}" (${h.categoryLabel})`)}
-              {h.suggestion ? <b>{tr(` → 建议改为「${h.suggestion}」`, ` → use "${h.suggestion}"`)}</b> : null}
-            </span>
-            <span className="zw-studio-compliance-snippet">“{h.snippet}”</span>
+      <div className={`zw-studio-compliance-hit is-${worst}`} data-testid={`studio-${keyPart}-hit-${idPart}`} data-hits={hits.length} data-worst-level={worst} data-manual-hits={manualHits.length} data-auto-hits={autoHits.length}>
+        {hits.map((h, k) => {
+          const isAuto = h.autoFix === true && Boolean(h.suggestion);
+          return (
+            <div key={`${h.word}-${k}`} className={`zw-studio-compliance-hit-row ${isAuto ? 'is-auto' : 'is-manual'}`} data-hit-action={isAuto ? 'auto' : 'manual'}>
+              <span className="zw-studio-compliance-tag">{h.level === 'block' ? tr('阻断', 'Block') : tr('提示', 'Warn')}</span>
+              <span className="zw-studio-compliance-text">
+                {tr(`命中「${h.word}」（${h.categoryLabel}）`, `Matched "${h.word}" (${h.categoryLabel})`)}
+                {isAuto
+                  ? <b className="is-auto-label">{tr(` → 安全项，可快捷替换为「${h.suggestion}」`, ` → safe item, quick replace with "${h.suggestion}"`)}</b>
+                  : <b className="is-manual-label">{tr(' → 需按证据手改，不会自动改写', ' → manual fix with evidence; never auto-replaced')}</b>}
+              </span>
+              <span className="zw-studio-compliance-snippet">“{h.snippet}”</span>
+              {!isAuto && h.handFixHint ? (
+                <span className="zw-studio-compliance-hint" data-testid={`studio-${keyPart}-hint-${idPart}-${k}`}>{tr(h.handFixHint, h.handFixHint)}</span>
+              ) : null}
+            </div>
+          );
+        })}
+        {manualHits.length > 0 ? (
+          <div className="zw-studio-compliance-manual-note" data-testid={`studio-${keyPart}-manual-note-${idPart}`}>
+            {tr(`其中 ${manualHits.length} 条需按证据手改，不会纳入一键替换，也不提供替换词；请删除或按可核验事实改写后再合成。仅为词库筛查，未命中不代表合规。`, `${manualHits.length} hit(s) need manual revision with evidence and are never auto-replaced. Screening only; no hit does not mean compliance.`)}
           </div>
-        ))}
+        ) : null}
         {fix && fix.changed ? (
           <button
             type="button"
@@ -460,7 +477,7 @@ export default function OnboardingStudio({
             onClick={() => applyFieldFix(field)}
             title={fix.after}
           >
-            {tr(`一键采用建议词：${fix.after}`, `Apply suggested wording: ${fix.after}`)}
+            {tr(`仅一键替换 ${fix.autoFixableCount || autoHits.length} 条安全项（安全去修辞，不新增背书${(fix.manualFixRequiredCount || manualHits.length) > 0 ? `；${fix.manualFixRequiredCount || manualHits.length} 条需按证据手改的词条不会改写` : ''}）：${fix.after}`, `Quick-replace only ${fix.autoFixableCount || autoHits.length} safe wording item(s)${(fix.manualFixRequiredCount || manualHits.length) > 0 ? `; ${fix.manualFixRequiredCount || manualHits.length} evidence-dependent item(s) are left untouched` : ''}: ${fix.after}`)}
           </button>
         ) : null}
       </div>
@@ -826,14 +843,16 @@ export default function OnboardingStudio({
         data-compliance-status={compliance.status}
         data-compliance-hits={compliance.totalHits}
         data-compliance-mode={compliance.mode}
+        data-manual-count={compliance.manualFixRequiredCount || 0}
+        data-auto-count={compliance.autoFixableCount || 0}
       >
         <div className="zw-studio-compliance-head">
           <b data-testid="studio-compliance-title">
             {compliance.status === 'pass'
-              ? tr('合规预检通过：未命中违禁词', 'Compliance passed: no prohibited terms')
+              ? tr('词库筛查通过：未命中词库词条（未命中不代表合规）', 'Keyword screening passed: no list terms found (no hit does not mean compliance)')
               : (compliance.status === 'blocked'
-                ? tr(`合规预检阻断：命中 ${compliance.blockCount} 条阻断级词条`, `Compliance blocked: ${compliance.blockCount} block-level hit(s)`)
-                : tr(`合规预检提示：命中 ${compliance.totalHits} 条，请复核`, `Compliance notice: ${compliance.totalHits} hit(s), review required`))}
+                ? tr(`词库筛查阻断：命中 ${compliance.blockCount} 条阻断级词条（需按证据手改 ${compliance.manualFixRequiredCount || 0} 条），不会自动改写`, `Keyword screening blocked: ${compliance.blockCount} block-level hit(s); ${compliance.manualFixRequiredCount || 0} need manual evidence`)
+                : tr(`词库筛查提示：命中 ${compliance.totalHits} 条（需按证据手改 ${compliance.manualFixRequiredCount || 0} 条），请复核`, `Keyword screening notice: ${compliance.totalHits} hit(s); ${compliance.manualFixRequiredCount || 0} need manual evidence`))}
           </b>
           <label className="zw-studio-compliance-mode" title={tr('勾选：命中阻断级词条时拦截合成；取消：仅提示仍可合成', 'Checked: block compose on block-level hits; unchecked: warn only')}>
             <input
@@ -846,6 +865,9 @@ export default function OnboardingStudio({
           </label>
         </div>
         <small>{compliance.summaryText}</small>
+        <small className="zw-studio-compliance-disclaimer" data-testid="studio-compliance-disclaimer">
+          {tr('仅为内置词库离线筛查，不构成法律意见，也不替代平台审核或法务判断；未命中不代表合规。需按证据手改的词条只提示手改，绝不自动改写或写入替换词；安全项仅限去修辞语气词。', 'Offline keyword screening only; no hit does not mean compliance. Evidence-dependent terms are never auto-replaced.')}
+        </small>
       </div>
       <button
         type="button"
@@ -1098,7 +1120,7 @@ export default function OnboardingStudio({
               />
               {cardWorst && (
                 <small className={`zw-shot-compliance-inline is-${cardWorst}`} data-testid={`studio-shot-compliance-${shotNo}`}>
-                  {tr(`台词命中 ${cardHits.length} 条合规词条，请在左侧台词区按建议修改`, `${cardHits.length} compliance hit(s) in this line; fix on the left`)}
+                  {tr(`词库筛查命中 ${cardHits.length} 条，请在左侧台词区处理（需按证据手改的词条不会自动改写）`, `${cardHits.length} keyword-screening hit(s) in this line; evidence-dependent terms are never auto-replaced`)}
                 </small>
               )}
               <div className="zw-shot-foot">

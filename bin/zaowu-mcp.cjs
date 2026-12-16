@@ -25,7 +25,7 @@ const TOOLS = [
   },
   {
     name: 'zaowu_compliance_check',
-    description: '合规违禁词只读预检（广告法极限词 / 医疗功效夸大词 / 金融保本承诺词，支持自定义词表 JSON）：对账本行（outDir + rowId）、单条 row 对象或 scene + inputs 输出结构化合规报告（命中镜头、字段、原文片段、词条、类别、级别 block/warn、替换建议、规则版本与校验时间戳）。不写账本、不出片。',
+    description: '合规违禁词只读筛查（广告法极限词 / 医疗功效夸大词 / 金融保本承诺词，支持自定义词表 JSON）：对账本行（outDir + rowId）、单条 row 对象或 scene + inputs 输出结构化筛查报告（命中镜头、字段、原文片段、词条、类别、级别 block/warn、处置 action=auto/manual、手改指引、安全项替换建议、规则版本与校验时间戳）。仅为离线词库筛查，未命中不代表合规、不构成法律意见；需按证据手改的词条绝不提供自动替换词。不写账本、不出片。',
     inputSchema: {
       type: 'object', additionalProperties: false,
       properties: {
