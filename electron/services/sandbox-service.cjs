@@ -240,35 +240,69 @@ function createSandboxService(deps = {}) {
   async function synthesizeVoices(state, shots, ffmpegInfo, outDir) {
     const voiceDir = outDir || pathImpl.join(state.runDir, 'voice');
     fsImpl.mkdirSync(voiceDir, { recursive: true });
-    // 6 镜口播互不依赖，本机并发合成以缩短预演等待；每镜输出独立 WAV 文件，后续按实际时长对齐画面。
-    const tracks = await Promise.all(shots.map(async (shot, i) => {
-      const res = await ttsEngine.synthesizeShotAudio({
-        shot,
-        index: i,
-        outDir: pathImpl.join(voiceDir, `shot-${String(i + 1).padStart(2, '0')}`),
-        providerConfig: {},
-        ffmpegPath: ffmpegInfo.ffmpegPath || '',
-        ffprobePath: ffmpegInfo.ffprobePath || '',
-        localOnly: true,
-      });
-      if (!res || !res.ok) throw new Error(`第 ${i + 1} 镜本机配音失败`);
-      const meta = (await transformDramaVoice(shot, res.audioPath, ffmpegInfo, res)) || null;
-      const track = {
-        shotNo: shot.shotNo,
-        audioPath: res.audioPath,
-        durationSec: Number(meta?.durationSec ?? res.durationSec) || 0,
-        text: res.text || shot.narration,
-        engineUsed: meta?.engineUsed || res.engineUsed || 'local',
-        voiceId: meta?.voiceId || res.voiceId || '',
-      };
-      if (shot.sceneId === 'drama' && shot.speakerId) {
-        track.speakerId = shot.speakerId;
-        track.speakerName = shot.speakerName || '';
-        track.voiceProfile = shot.voiceProfile || '';
-        track.voiceLabel = shot.voiceLabel || '';
-      }
-      return track;
-    }));
+    // 6 镜口播互不依赖：优先一次 SAPI 批量（一个 PowerShell 进程内逐段合成，输出 WAV 与逐段逐字节一致），
+    // 再限并发 trim/probe；批量不可用或失败时回退为逐段并行 synthesizeShotAudio（原路径）。
+    let tracks = null;
+    if (!deps.ttsEngine && typeof ttsEngine.synthesizeShotsLocalBatch === 'function') {
+      try {
+        const batch = await ttsEngine.synthesizeShotsLocalBatch({
+          shots,
+          outDirRoot: voiceDir,
+          ffmpegPath: ffmpegInfo.ffmpegPath || '',
+          ffprobePath: ffmpegInfo.ffprobePath || '',
+        });
+        if (Array.isArray(batch) && batch.length === shots.length && batch.every((r) => r && r.ok && r.audioPath && fsImpl.existsSync(r.audioPath))) {
+          tracks = await Promise.all(batch.map(async (res, i) => {
+            const shot = shots[i];
+            const meta = (await transformDramaVoice(shot, res.audioPath, ffmpegInfo, res)) || null;
+            const track = {
+              shotNo: shot.shotNo,
+              audioPath: res.audioPath,
+              durationSec: Number(meta?.durationSec ?? res.durationSec) || 0,
+              text: res.text || shot.narration,
+              engineUsed: meta?.engineUsed || res.engineUsed || 'local',
+              voiceId: meta?.voiceId || res.voiceId || '',
+            };
+            if (shot.sceneId === 'drama' && shot.speakerId) {
+              track.speakerId = shot.speakerId;
+              track.speakerName = shot.speakerName || '';
+              track.voiceProfile = shot.voiceProfile || '';
+              track.voiceLabel = shot.voiceLabel || '';
+            }
+            return track;
+          }));
+        }
+      } catch { tracks = null; }
+    }
+    if (!tracks) {
+      tracks = await Promise.all(shots.map(async (shot, i) => {
+        const res = await ttsEngine.synthesizeShotAudio({
+          shot,
+          index: i,
+          outDir: pathImpl.join(voiceDir, `shot-${String(i + 1).padStart(2, '0')}`),
+          providerConfig: {},
+          ffmpegPath: ffmpegInfo.ffmpegPath || '',
+          localOnly: true,
+        });
+        if (!res || !res.ok) throw new Error(`第 ${i + 1} 镜本机配音失败`);
+        const meta = (await transformDramaVoice(shot, res.audioPath, ffmpegInfo, res)) || null;
+        const track = {
+          shotNo: shot.shotNo,
+          audioPath: res.audioPath,
+          durationSec: Number(meta?.durationSec ?? res.durationSec) || 0,
+          text: res.text || shot.narration,
+          engineUsed: meta?.engineUsed || res.engineUsed || 'local',
+          voiceId: meta?.voiceId || res.voiceId || '',
+        };
+        if (shot.sceneId === 'drama' && shot.speakerId) {
+          track.speakerId = shot.speakerId;
+          track.speakerName = shot.speakerName || '';
+          track.voiceProfile = shot.voiceProfile || '';
+          track.voiceLabel = shot.voiceLabel || '';
+        }
+        return track;
+      }));
+    }
     state.counters.ttsShotSynthCalls += tracks.length;
     state.counters.ttsBatchRuns += 1;
     state.voice = {
@@ -673,7 +707,9 @@ function createSandboxService(deps = {}) {
       if (!res?.ok || !res.mp4Path || !fsImpl.existsSync(res.mp4Path)) {
         return fail('FFmpeg 合成未产出有效 MP4。', 'COMPOSE_FAILED');
       }
+      const tProbe = Date.now();
       const probe = await probeMedia(ffmpegInfo.ffmpegPath, ffmpegInfo.ffprobePath || '', res.mp4Path);
+      const probeMs = Date.now() - tProbe;
       state.counters.composeCalls += 1;
       state.counters.realFfmpegCompose = true;
       state.compose = {
@@ -698,6 +734,8 @@ function createSandboxService(deps = {}) {
         llmApiCallsAtCompose: state.counters.llmApiCalls,
         probe,
         elapsedMs,
+        probeMs,
+        ffmpegPerf: res.perf || null,
         composedAt: now().toISOString(),
       };
       const n6 = getNode(state, 'n6_compose');
@@ -775,14 +813,20 @@ function createSandboxService(deps = {}) {
       const variant = scene.frameVariant === 'v1' ? 'v1' : 'v2';
       const dynamic = isDynamicScene(scene.id);
       let frameRes = null;
-      const voicePromise = synthesizeVoices(state, state.shots, ffmpegInfo);
+      const perfT0 = Date.now();
+      let perfVoiceMs = 0;
+      let perfFrameWallMs = 0;
+      const tVoice = Date.now();
+      const voicePromise = synthesizeVoices(state, state.shots, ffmpegInfo).then((v) => { perfVoiceMs = Date.now() - tVoice; return v; });
       if (dynamic) {
         // 动态版式帧渲染（Electron 离屏）与本机配音并行，尽量压进 45 秒门禁。
         const outDir = pathImpl.join(state.runDir, 'frames', 'dynamic');
+        const tFrame = Date.now();
         const [frameSettle, voiceSettle] = await Promise.allSettled([
           renderSceneDynamicFrames(scene, cleanInputs, outDir),
           voicePromise,
         ]);
+        perfFrameWallMs = Date.now() - tFrame;
         if (voiceSettle.status === 'rejected') throw voiceSettle.reason;
         if (frameSettle.status === 'rejected') {
           return fail(`动态分镜帧渲染失败：${frameSettle.reason?.message || frameSettle.reason}`, 'FRAME_RENDER_FAILED');
@@ -894,7 +938,10 @@ function createSandboxService(deps = {}) {
 
       const composed = await composeCurrent(state, ffmpegInfo);
       if (!composed.ok) return composed;
-      return { ok: true, state: clone(state), compose: clone(state.compose), compliance: complianceReport, elapsedMs: Date.now() - t0 };
+      const perfEntry = { at: now().toISOString(), kind: 'quickCompose', sceneId: scene.id, voiceMs: perfVoiceMs, frameWallMs: perfFrameWallMs, frameReportedMs: frameRes ? Number(frameRes.elapsedMs) || 0 : 0, composeMs: state.compose.elapsedMs, probeMs: state.compose.probeMs || 0, ffmpeg: state.compose.ffmpegPerf || null, totalMs: Date.now() - t0, prepareMs: state.prepareElapsedMs || 0 };
+      state.perfHistory = [...(state.perfHistory || []), perfEntry];
+      saveState(state);
+      return { ok: true, state: clone(state), compose: clone(state.compose), compliance: complianceReport, elapsedMs: Date.now() - t0, perf: perfEntry };
     } catch (err) {
       return fail(`一屏合成失败：${err.message || err}`, 'QUICK_COMPOSE_FAILED');
     }

@@ -506,7 +506,11 @@ async function composeFilm({
     && shotSubtitleTexts.every(Boolean)
   );
   const segSubPaths = [];
-
+  const composeT0 = Date.now();
+  const segPerf = [];
+  // 分段编码相互独立：并发池压制（编码参数/滤镜/字幕完全不变，仅并发调度；ZAOWU_COMPOSE_CONCURRENCY 可覆盖，默认 4）
+  const encodeConcurrency = Math.max(1, Math.min(Number(process.env.ZAOWU_COMPOSE_CONCURRENCY) || 3, framePlans.length));
+  const segTasks = [];
   for (let i = 0; i < framePlans.length; i++) {
     if (effSignal?.aborted) throw createAbortError();
     const { shot, matchedClip, frame, hasVisualFile, nativeAudio } = framePlans[i];
@@ -583,17 +587,36 @@ async function composeFilm({
       segPath,
     );
 
-    await runFfmpeg(ffmpegPath, args, outDir, effSignal);
-    const probedSegDur = await probeDurationSec(resolvedFfprobe, segPath);
-    if (probedSegDur > 0.1) {
-      alignedShot.actualSegDurationSec = Number(probedSegDur.toFixed(3));
-      alignedShot.durationSec = Number(probedSegDur.toFixed(2));
-    }
     segPaths.push(segPath);
-    const segPct = Math.min(72, 35 + Math.round(((i + 1) / framePlans.length) * 37));
-    emitProgress('segment_encode', `已压制分镜片段 ${i + 1} / ${framePlans.length}`, segPct);
+    segTasks.push({ i, segPath, args });
   }
-
+  let segNext = 0;
+  let segDone = 0;
+  const runSegWorker = async () => {
+    while (true) {
+      if (effSignal?.aborted) throw createAbortError();
+      const taskIdx = segNext;
+      segNext += 1;
+      if (taskIdx >= segTasks.length) return;
+      const task = segTasks[taskIdx];
+      const tSeg = Date.now();
+      await runFfmpeg(ffmpegPath, task.args, outDir, effSignal);
+      const probedSegDur = await probeDurationSec(resolvedFfprobe, task.segPath);
+      if (probedSegDur > 0.1) {
+        const alignedShot = alignedShots[task.i];
+        alignedShot.actualSegDurationSec = Number(probedSegDur.toFixed(3));
+        alignedShot.durationSec = Number(probedSegDur.toFixed(2));
+      }
+      segPerf[task.i] = { index: task.i + 1, elapsedMs: Date.now() - tSeg };
+      segDone += 1;
+      const segPct = Math.min(72, 35 + Math.round((segDone / framePlans.length) * 37));
+      emitProgress('segment_encode', `已压制分镜片段 ${segDone} / ${framePlans.length}`, segPct);
+    }
+  };
+  const segSettled = await Promise.allSettled(Array.from({ length: encodeConcurrency }, () => runSegWorker()));
+  const segErr = segSettled.find((s) => s.status === 'rejected');
+  if (segErr) throw segErr.reason;
+  const segmentsTotalMs = Date.now() - composeT0;
   if (effSignal?.aborted) throw createAbortError();
 
   // 2. 拼接所有片段为总视频
@@ -739,6 +762,7 @@ async function composeFilm({
     fastLane: perShotSubtitlePlan,
     subtitleMode: perShotSubtitlePlan ? 'per_shot_burn' : (shouldBurnSub ? 'full_burn' : 'none'),
     motionMode: (perShotSubtitlePlan && framePlans.every((p) => p.frame?.mediaKind !== 'video')) ? 'kenburns_push_1.04_bottom_anchor' : 'none',
+    perf: { concurrency: encodeConcurrency, segmentsTotalMs, segments: segPerf.filter(Boolean), totalMs: Date.now() - composeT0 },
   };
 }
 

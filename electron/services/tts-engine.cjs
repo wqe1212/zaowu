@@ -1005,6 +1005,88 @@ async function trimTrailingSilenceWav(ffmpegPath, ffprobePath, wavPath, abortSig
   try { await fs.promises.unlink(trimPath); } catch {}
 }
 
+
+/** 一次 PowerShell 进程内用同一 SpeechSynthesizer 顺序合成多段（输出 WAV 与逐段调用逐字节一致；仅省去重复进程启动）。 */
+async function speakBatchWithWindowsSapi(items = [], abortSignal = null) {
+  if (abortSignal?.aborted) throw createAbortError();
+  const list = (Array.isArray(items) ? items : []).filter((it) => it && it.outWavPath);
+  if (!list.length) return [];
+  for (const it of list) await ensureParentDir(it.outWavPath);
+  const pairs = list.map((it) => `@('${Buffer.from(String(it.text || ''), 'utf8').toString('base64')}','${Buffer.from(String(it.outWavPath), 'utf8').toString('base64')}')`).join(',');
+  const psScript = [
+    '$ErrorActionPreference = "Stop"',
+    'Add-Type -AssemblyName System.Speech',
+    `$items = @(${pairs})`,
+    '$s = New-Object System.Speech.Synthesis.SpeechSynthesizer',
+    '$zh = $s.GetInstalledVoices() | Where-Object { $_.VoiceInfo.Culture.Name -like "zh*" } | Select-Object -First 1',
+    'if ($zh) { $s.SelectVoice($zh.VoiceInfo.Name) }',
+    '$s.Rate = 0',
+    'foreach ($it in $items) { $text = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($it[0])); $out = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($it[1])); $s.SetOutputToWaveFile($out); $s.Speak($text); $s.SetOutputToNull() }',
+    '$s.Dispose()',
+  ].join('\n');
+  const encoded = Buffer.from(psScript, 'utf16le').toString('base64');
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const child = execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', encoded], { timeout: 60000, windowsHide: true }, (err) => {
+      if (abortSignal) { try { abortSignal.removeEventListener('abort', onAbort); } catch {} }
+      if (settled) return;
+      settled = true;
+      if (abortSignal?.aborted) reject(createAbortError());
+      else if (err) reject(new Error(`系统语音批量合成失败：${err.message}`));
+      else resolve(list.map((it) => it.outWavPath));
+    });
+    const onAbort = () => { killChildProcess(child); if (settled) return; settled = true; reject(createAbortError()); };
+    if (abortSignal) { if (abortSignal.aborted) onAbort(); else abortSignal.addEventListener('abort', onAbort, { once: true }); }
+  });
+}
+
+/** 首版 6 镜本机配音批量路径：一次 SAPI 批量生成 + 限并发(3) trim/probe；返回结构与 synthesizeShotAudio(localOnly) 一致。 */
+async function synthesizeShotsLocalBatch({ shots = [], outDirRoot, ffmpegPath = '', ffprobePath = '', abortSignal = null, sapiBatchImpl = speakBatchWithWindowsSapi } = {}) {
+  const effSignal = abortSignal || null;
+  const list = Array.isArray(shots) ? shots : [];
+  if (!outDirRoot) throw new Error('缺少 outDirRoot');
+  const prepared = list.map((shot, index) => {
+    const normShot = normalizeShot(shot, index, index + 1);
+    const text = String(normShot.narration || normShot.subtitle || '').trim();
+    const baseDur = Math.max(2, Number(normShot.durationSec) || 5);
+    const no = String(normShot.shotNo || index + 1).padStart(2, '0');
+    const outDir = path.join(outDirRoot, `shot-${no}`);
+    const wavPath = path.join(outDir, `audio-${no}.wav`);
+    return { index, shot, normShot, text, baseDur, no, outDir, wavPath };
+  });
+  const withText = prepared.filter((p) => p.text);
+  if (withText.length) await sapiBatchImpl(withText.map((p) => ({ text: p.text, outWavPath: p.wavPath })), effSignal);
+  const results = new Array(prepared.length).fill(null);
+  let next = 0;
+  const worker = async () => {
+    while (true) {
+      if (effSignal?.aborted) throw createAbortError();
+      const idx = next; next += 1;
+      if (idx >= prepared.length) return;
+      const p = prepared[idx];
+      if (!p.text) {
+        results[idx] = await synthesizeShotAudio({ shot: p.shot, index: idx, outDir: p.outDir, ffmpegPath, ffprobePath, localOnly: true, abortSignal: effSignal });
+        continue;
+      }
+      let size = await statSize(p.wavPath);
+      if (size > 512) {
+        await trimTrailingSilenceWav(ffmpegPath, ffprobePath, p.wavPath, effSignal);
+        size = await statSize(p.wavPath);
+        const dur = (await probeAudioDurationAsync(ffprobePath, p.wavPath)) || p.baseDur;
+        results[idx] = {
+          ok: true, shotNo: p.normShot.shotNo || idx + 1, text: p.text, protocol: 'local_preview',
+          voiceId: 'windows-sapi-zh', audioPath: p.wavPath, durationSec: dur, engineUsed: 'windows-sapi-zh',
+          localOnly: true, fileSizeBytes: size,
+        };
+      } else {
+        results[idx] = await synthesizeShotAudio({ shot: p.shot, index: idx, outDir: p.outDir, ffmpegPath, ffprobePath, localOnly: true, abortSignal: effSignal });
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(3, Math.max(1, prepared.length)) }, () => worker()));
+  return results;
+}
+
 async function synthesizeShotAudio({
   shot,
   index,
@@ -1291,6 +1373,8 @@ module.exports = {
   generateSilentWav,
   generateAudibleSynthTrack,
   speakWithWindowsSapi,
+  speakBatchWithWindowsSapi,
+  synthesizeShotsLocalBatch,
   callEdgeTtsFree,
   callOpenAiTts,
   callRemoteTts,
