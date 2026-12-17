@@ -23,6 +23,8 @@ A white-box video production line (Video CI/CD) for e-commerce, MCN and enterpri
 
 </div>
 
+**Windows download vs. source** The download has 3 dynamic scenes and 3 previews. Training edits update narration and subtitles but leave the preview artwork unchanged. Current source adds training redraws (4 dynamic scenes, 2 previews) and review rework. Scene lists below describe the download.
+
 **Is ZaoWu for you?**
 
 - **Yes**: e-commerce, MCN and enterprise content teams that ship at volume and hand work to clients; teams tired of re-rolling a whole video for one line change; teams that need a review record and per-file checksum with every delivery; or developers who want Claude Code / Codex / Cursor to drive a deterministic video line over standard MCP.
