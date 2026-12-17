@@ -127,8 +127,14 @@ node bin/zaowu-cli.cjs ab-generate --out D:/out/ab --url http://127.0.0.1:8188 -
 node bin/zaowu-cli.cjs ab-select --out D:/out/ab --shot 2 --version v2 --apply --row ab-1 --reason "选 v2" --if-sha <成片SHA> --ffmpeg-dir D:/ffmpeg/bin --json
 node bin/zaowu-cli.cjs ab-apply --out D:/out/ab --row ab-1 --shot 2 --reason "回灌 v2" --if-sha <成片SHA> --ffmpeg-dir D:/ffmpeg/bin --json
 node bin/zaowu-cli.cjs ab-undo --out D:/out/ab --shot 2 --apply --row ab-1 --reason "回退 v1" --if-sha <成片SHA> --ffmpeg-dir D:/ffmpeg/bin --json
+node bin/zaowu-cli.cjs review-playbooks --scene ecommerce --json
+node bin/zaowu-cli.cjs review --out D:/out/batch --row ecom-1 --gate g1_claim_review --decision reject --target shot:2 --reason "第 2 镜动作表述与实测不符" --reviewer 王合规 --ffmpeg-dir D:/ffmpeg/bin --json
+node bin/zaowu-cli.cjs review --out D:/out/batch --row ecom-1 --gate g2_final_signoff --decision approve --role 法务 --reviewer 李法务 --reason "依据一致，终审通过" --ffmpeg-dir D:/ffmpeg/bin --json
+node bin/zaowu-cli.cjs batch-ledger --out D:/out/batch --json
+node bin/zaowu-cli.cjs export-batch --out D:/out/batch --json
 ```
 
+- **岗位审校与批量账本**：`review-playbooks --scene <ecommerce|knowledge|drama>` 返回三套核心垂类各自岗位角色、两道审校闸门（专业审校 + 终审签字）、检查清单与按场景过滤后的适用禁用词；`review` 记录岗位 `approve|reject`：驳回必须带 `--reason`（缺失 `REASON_REQUIRED`，不写文件）、岗位必须匹配该闸门分派（否则 `ROLE_NOT_ASSIGNED`）、同一闸门驳回上限 2 次（超出 `MAX_RETRIES`）、`--target film|shot:N` 返回真实影响集（单镜只重做该镜画面与该镜配音、其余 5 镜与 5 段 WAV 复用）；带 `--ffmpeg-dir` 时每次签核同步刷新该行离线验收包（`packageRefreshed=true`，ZIP 内 `review-log.json/.csv`、`acceptance-report.html` 与 `checksums.txt` 同步更新）。`batch-review-ledger.json/.csv` 在每个 `batch/compose/redo/review` 后自动刷新；`batch-ledger` 可单独重建；`export-batch` 对账本内每行离线包逐包校验 `checksums` 100% 覆盖、必需成员齐全、0 外部资源链接、`compliance-report.json` 可解析并写入 `batch-export-ledger.json`。岗位审校记录与发布前预检/单镜自动复检等流程记录分开统计（`gateRecords` / `flowRecords`），不混算为岗位签核。
 - **合规参数**：`compose / batch / redo / ab-select --apply / ab-apply / ab-undo --apply` 均支持 `--compliance-mode strict|warn|off`（默认 `warn`）与 `--compliance-dict <自定义词表.json>`。`strict` 命中 `block` 级词条时在写任何文件 / 调 worker 之前以 exit 2 返回 `COMPLIANCE_BLOCKED`（含 `compliance` 报告与 `suggestions`；`hits[].action` 区分 `auto`/`manual`，需按证据手改项无替换词、只有 `handFixHint`），不产生成片也不改动已有账本；CSV 批量 `strict` 把违规行隔离为 `status="compliance_blocked"`（不调 worker、无行产物），其余合规行照常出片，账本 `summary.complianceBlocked` 与 `complianceSummary` 记录隔离数量；合规行可继续用 `--resume` / 指纹复用。CSV 可选列 `complianceMode` 可为单行覆盖全局模式。
 - **只读筛查**：`compliance-check` 不写任何文件（除非显式 `--report-out <file>` 另存报告）；`--out <dir> [--row <rowId>]` 检查账本行，`--row-json '<json>'` 或 `--row @file.json` 直接检查行对象。
 - `ab-select --apply` / `ab-apply` / `ab-undo --apply`：把选中的单镜素材回灌该镜动态帧并重新合成 1080P H.264+AAC 主片。必须给出 `--row`（明确作用域）、`--reason`（具体理由）、`--if-sha`（当前成片 SHA-256 乐观锁）；不匹配 exit 3 `LOCK_CONFLICT` 不修改任何文件（含 A/B 指针）；`strict` 合规阻断同样不修改任何文件。
