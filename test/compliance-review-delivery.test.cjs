@@ -156,13 +156,40 @@ test('驳回必须填写理由、岗位必须被分派到该闸门、重试上�
   assert.deepEqual(r1.impact.resetWavs, [2]);
   let current = makeRow({ reviewLog: r1.reviewLog });
 
-  // 第二次驳回允许，第三次达到上限被拒（且记录数不增加）
-  const r2 = workflow.recordReviewDecision(current, { gateId: 'g1_claim_review', decision: 'reject', reason: '返工后仍保留未证实的排名表述', target: 'film', reviewer: '王合规' });
+  // 同一初审存在未闭环驳回时拒绝新驳回：不落账、不占次数
+  const earlyReject = workflow.recordReviewDecision(current, { gateId: 'g1_claim_review', decision: 'reject', reason: '第一轮未返工就再驳回', target: 'shot:3', reviewer: '王合规' });
+  assert.equal(earlyReject.ok, false);
+  assert.equal(earlyReject.code, 'OPEN_REJECT_PENDING');
+  assert.deepEqual(earlyReject.openRejectReviewIds, [r1.record.reviewId]);
+  assert.equal(current.reviewLog.length, 1);
+  assert.equal(workflow.buildReviewAssignment(current).gates[0].remainingRetries, 1, '被拒的新驳回不占次数');
+  // 驳回未返工：不得直接签字通过
+  const g1NoRework = workflow.recordReviewDecision(current, { gateId: 'g1_claim_review', decision: 'approve', reviewer: '王合规' });
+  assert.equal(g1NoRework.ok, false);
+  assert.equal(g1NoRework.code, 'REWORK_REQUIRED');
+  const assignedRejected = workflow.buildReviewAssignment(current);
+  assert.equal(assignedRejected.reviewState, 'rejected', '第一道闸门仍有未关闭的驳回时不得视为通过');
+  assert.equal(assignedRejected.gates.find((g) => g.id === 'g1_claim_review').remainingRetries, 1);
+  assert.equal(assignedRejected.gates.find((g) => g.id === 'g1_claim_review').status, 'rejected');
+  assert.equal(assignedRejected.gates.find((g) => g.id === 'g2_final_signoff').status, 'pending');
+
+  // 第一轮顺序返工（shot:2，有效凭证 a→c）闭环后，第二次驳回允许；第三次达到上限被拒（且记录数不增加）
+  const afterRound1 = reworkedRow(makeRow({ reviewLog: r1.reviewLog }), r1.record, { afterVideoSha256: 'c'.repeat(64) });
+  const r2 = workflow.recordReviewDecision(afterRound1, { gateId: 'g1_claim_review', decision: 'reject', reason: '返工后仍保留未证实的排名表述', target: 'film', reviewer: '王合规' });
   assert.equal(r2.ok, true);
   assert.equal(r2.record.attempt, 2);
+  assert.equal(r2.record.outputHash, 'c'.repeat(64));
   assert.deepEqual(r2.impact.resetShots, [1, 2, 3, 4, 5, 6]);
-  current = makeRow({ reviewLog: r2.reviewLog });
-  const r3 = workflow.recordReviewDecision(current, { gateId: 'g1_claim_review', decision: 'reject', reason: '第三次', target: 'film' });
+  // 第二轮返工（在成片 c×64 上返工 shot:2 → d×64，凭证 2 绑定第二次驳回）
+  const voucher2 = makeVoucherFor(afterRound1, r2.record, { shotNo: 2, afterVideoSha256: 'd'.repeat(64) });
+  const rework2 = { shotNo: 2, at: voucher2.at, beforeVideoSha256: 'c'.repeat(64), afterVideoSha256: 'd'.repeat(64), voucher: voucher2 };
+  current = { ...afterRound1, reviewLog: r2.reviewLog, videoSha256: 'd'.repeat(64), redoHistory: [...afterRound1.redoHistory, rework2] };
+  const gateAfter2 = workflow.gateState(current, playbooks.getReviewPlaybook('ecommerce'), playbooks.getReviewPlaybook('ecommerce').gates[0]);
+  assert.equal(gateAfter2.rejects, 2);
+  assert.equal(gateAfter2.openRejects, 0, '正常两轮顺序返工后两条驳回均闭环（第一条经连续 redo 链延续）');
+  assert.equal(gateAfter2.status, 'pending');
+  assert.equal(workflow.rowReviewState(current, playbooks.getReviewPlaybook('ecommerce')), 'pending');
+  const r3 = workflow.recordReviewDecision(current, { gateId: 'g1_claim_review', decision: 'reject', reason: '第三次', target: 'film', reviewer: '王合规' });
   assert.equal(r3.ok, false);
   assert.equal(r3.code, 'MAX_RETRIES');
   assert.equal(current.reviewLog.length, 2);
@@ -171,23 +198,12 @@ test('驳回必须填写理由、岗位必须被分派到该闸门、重试上�
   const g2Wrong = workflow.recordReviewDecision(current, { gateId: 'g2_final_signoff', decision: 'approve', role: '品牌合规负责人' });
   assert.equal(g2Wrong.ok, false);
   assert.equal(g2Wrong.code, 'ROLE_NOT_ASSIGNED');
-  // 顺序：第一道闸门仍驳回时，法务终审不得跳序签字
+  // 顺序：第一道闸门尚未在当前成片签字通过时，法务终审不得跳序签字
   const g2OutOfOrder = workflow.recordReviewDecision(current, { gateId: 'g2_final_signoff', decision: 'approve', role: '法务', reviewer: '李法务', reason: '依据已补齐，同意终审' });
   assert.equal(g2OutOfOrder.ok, false);
   assert.equal(g2OutOfOrder.code, 'PREVIOUS_GATE_PENDING');
-  // 驳回未返工：不得直接签字通过
-  const g1NoRework = workflow.recordReviewDecision(current, { gateId: 'g1_claim_review', decision: 'approve', reviewer: '王合规' });
-  assert.equal(g1NoRework.ok, false);
-  assert.equal(g1NoRework.code, 'REWORK_REQUIRED');
-  const assignedRejected = workflow.buildReviewAssignment(current);
-  assert.equal(assignedRejected.reviewState, 'rejected', '第一道闸门仍有未关闭的驳回时不得视为通过');
-  assert.equal(assignedRejected.gates.find((g) => g.id === 'g1_claim_review').remainingRetries, 0);
-  assert.equal(assignedRejected.gates.find((g) => g.id === 'g1_claim_review').status, 'rejected');
-  assert.equal(assignedRejected.gates.find((g) => g.id === 'g2_final_signoff').status, 'pending');
-  // 有有效返工凭证（目标 shot:2、成片 a→c、目标镜实际重做）：第一道闸门通过，再法务终审通过
-  current = reworkedRow(makeRow({ reviewLog: r2.reviewLog }), r2.record);
-  assert.equal(workflow.rowReviewState(current, playbooks.getReviewPlaybook('ecommerce')), 'pending', '返工闭环后旧驳回失效，回到待复审');
-  const g1 = workflow.recordReviewDecision(current, { gateId: 'g1_claim_review', decision: 'approve', reviewer: '王合规', reason: '返工后复核通过' });
+  // 两轮返工闭环后：第一道闸门通过（重复签核被拒），再法务终审通过
+  const g1 = workflow.recordReviewDecision(current, { gateId: 'g1_claim_review', decision: 'approve', reviewer: '王合规', reason: '两轮返工后复核通过' });
   assert.equal(g1.ok, true);
   const g1Dup = workflow.recordReviewDecision({ ...current, reviewLog: g1.reviewLog }, { gateId: 'g1_claim_review', decision: 'approve', reviewer: '王合规' });
   assert.equal(g1Dup.ok, false);
@@ -467,36 +483,62 @@ test('CLI：审校表可查；无理由/错岗位驳回被拒且不写账；有�
     assert.equal(saved.rows[0].reviewLog[0].note, '第 2 镜「销量第一」无出处，请按证据手改');
     assert.equal(saved.reviewLedger.length, 1);
 
-    const second = runCli(['review', '--out', dir, '--row', 'row-1', '--gate', 'g1_claim_review', '--decision', 'reject', '--reason', '返工后仍有未证实排名', '--target', 'film']);
-    assert.equal(second.status, 0);
-    const third = runCli(['review', '--out', dir, '--row', 'row-1', '--gate', 'g1_claim_review', '--decision', 'reject', '--reason', '第三次驳回', '--target', 'film']);
-    assert.equal(third.status, 2);
-    assert.equal(third.json.code, 'MAX_RETRIES');
-
-    // 未返工不得直接通过；前序闸门未通过时法务终审不得跳序
-    const approveNoRework = runCli(['review', '--out', dir, '--row', 'row-1', '--gate', 'g1_claim_review', '--decision', 'approve', '--reviewer', '王合规']);
-    assert.equal(approveNoRework.status, 2);
-    assert.equal(approveNoRework.json.code, 'REWORK_REQUIRED');
-    const g2Early = runCli(['review', '--out', dir, '--row', 'row-1', '--gate', 'g2_final_signoff', '--decision', 'approve', '--role', '法务', '--reviewer', '李法务']);
-    assert.equal(g2Early.status, 2);
-    assert.equal(g2Early.json.code, 'PREVIOUS_GATE_PENDING');
-    // 负例：只把成片指纹从 a×64 改成 c×64、不给任何返工凭证 → 仍不得签字
+    // 第一次驳回未闭环时，同一初审再次驳回被拒（OPEN_REJECT_PENDING，不落账、不占次数）
     const ledgerFile = path.join(dir, 'batch-ledger.json');
+    const beforeEarly = fs.readFileSync(ledgerFile, 'utf8');
+    const earlySecond = runCli(['review', '--out', dir, '--row', 'row-1', '--gate', 'g1_claim_review', '--decision', 'reject', '--reason', '第一轮未返工就再驳回', '--target', 'shot:3']);
+    assert.equal(earlySecond.status, 2);
+    assert.equal(earlySecond.json.code, 'OPEN_REJECT_PENDING');
+    assert.deepEqual(earlySecond.json.openRejectReviewIds, [rej.json.record.reviewId]);
+    assert.equal(fs.readFileSync(ledgerFile, 'utf8'), beforeEarly, '被拒的新驳回不得改写账本');
+    // 负例：只把成片指纹从 a×64 改成 c×64、不给任何返工凭证 → 仍不得签字
     const led0 = JSON.parse(fs.readFileSync(ledgerFile, 'utf8'));
     led0.rows[0].videoSha256 = 'c'.repeat(64);
     fs.writeFileSync(ledgerFile, JSON.stringify(led0, null, 2));
     const fpOnly = runCli(['review', '--out', dir, '--row', 'row-1', '--gate', 'g1_claim_review', '--decision', 'approve', '--reviewer', '王合规']);
     assert.equal(fpOnly.status, 2);
     assert.equal(fpOnly.json.code, 'REWORK_REQUIRED');
+    assert.ok(Array.isArray(fpOnly.json.problems) && fpOnly.json.problems.length > 0);
     const afterFpLedger = runCli(['batch-ledger', '--out', dir]);
     assert.equal(afterFpLedger.json.entries[0].reviewState, 'rejected');
     assert.equal(afterFpLedger.json.entries[0].gates.find((g) => g.id === 'g1_claim_review').status, 'rejected');
     assert.equal(afterFpLedger.json.totals.approvedRows, 0);
-    // 模拟有效返工凭证（目标 film 任一镜 shot:2、凭证产物=当前成片；真实 redo 路径由真机 E2E 覆盖）
-    const rowForVoucher = makeRow({ rowId: 'row-1', videoSha256: 'a'.repeat(64) });
-    const voucher = makeVoucherFor(rowForVoucher, second.json.record, { shotNo: 2, afterVideoSha256: 'c'.repeat(64) });
-    led0.rows[0].redoHistory = [{ at: voucher.at, shotNo: 2, reason: '按驳回意见返工', voucher }];
+    // 第一轮返工闭环（shot:2；凭证 1 绑定第一次驳回，成片 a→c）
+    const voucher1 = makeVoucherFor(makeRow({ rowId: 'row-1' }), rej.json.record, { shotNo: 2, afterVideoSha256: 'c'.repeat(64) });
+    led0.rows[0].redoHistory = [{ at: voucher1.at, shotNo: 2, beforeVideoSha256: 'a'.repeat(64), afterVideoSha256: 'c'.repeat(64), voucher: voucher1 }];
     fs.writeFileSync(ledgerFile, JSON.stringify(led0, null, 2));
+    const ledAfter1 = runCli(['batch-ledger', '--out', dir]);
+    assert.equal(ledAfter1.json.entries[0].gates.find((g) => g.id === 'g1_claim_review').status, 'pending');
+    // 第一道闸门尚未在当前成片签字通过：法务终审不得跳序
+    const g2Early = runCli(['review', '--out', dir, '--row', 'row-1', '--gate', 'g2_final_signoff', '--decision', 'approve', '--role', '法务', '--reviewer', '李法务']);
+    assert.equal(g2Early.status, 2);
+    assert.equal(g2Early.json.code, 'PREVIOUS_GATE_PENDING');
+    // 第一轮闭环后才允许第二次驳回（attempt 2，target film，成片 c）；第三次达到上限被拒（不占次数）
+    const second = runCli(['review', '--out', dir, '--row', 'row-1', '--gate', 'g1_claim_review', '--decision', 'reject', '--reason', '返工后仍有未证实排名', '--target', 'film']);
+    assert.equal(second.status, 0, second.stderr);
+    assert.equal(second.json.record.attempt, 2);
+    // 第二次驳回未闭环时再驳回：仍先拦截为 OPEN_REJECT_PENDING（不落账、不占次数）
+    const thirdEarly = runCli(['review', '--out', dir, '--row', 'row-1', '--gate', 'g1_claim_review', '--decision', 'reject', '--reason', '第三次驳回', '--target', 'film']);
+    assert.equal(thirdEarly.status, 2);
+    assert.equal(thirdEarly.json.code, 'OPEN_REJECT_PENDING');
+    // 第二轮返工（在成片 c×64 上返工 shot:2 → d×64，凭证 2 绑定第二次驳回）→ 正常两轮顺序返工不锁死
+    const voucher2 = makeVoucherFor(makeRow({ rowId: 'row-1', videoSha256: 'c'.repeat(64) }), second.json.record, { shotNo: 2, afterVideoSha256: 'd'.repeat(64), beforeVideoSha256: 'c'.repeat(64) });
+    const led2 = JSON.parse(fs.readFileSync(ledgerFile, 'utf8'));
+    led2.rows[0].videoSha256 = 'd'.repeat(64);
+    led2.rows[0].redoHistory = [...led2.rows[0].redoHistory, { at: voucher2.at, shotNo: 2, beforeVideoSha256: 'c'.repeat(64), afterVideoSha256: 'd'.repeat(64), voucher: voucher2 }];
+    fs.writeFileSync(ledgerFile, JSON.stringify(led2, null, 2));
+    const ledAfter2 = runCli(['batch-ledger', '--out', dir]);
+    assert.equal(ledAfter2.json.entries[0].reviewState, 'pending');
+    const g1After2 = ledAfter2.json.entries[0].gates.find((g) => g.id === 'g1_claim_review');
+    assert.equal(g1After2.status, 'pending');
+    assert.equal(g1After2.openRejects, 0);
+    assert.equal(ledAfter2.json.entries[0].reworkVouchers.length, 2);
+    // 两轮均已闭环后第三次驳回 → MAX_RETRIES（不落账、不改账）
+    const beforeThird = fs.readFileSync(ledgerFile, 'utf8');
+    const third = runCli(['review', '--out', dir, '--row', 'row-1', '--gate', 'g1_claim_review', '--decision', 'reject', '--reason', '第三次驳回', '--target', 'film']);
+    assert.equal(third.status, 2);
+    assert.equal(third.json.code, 'MAX_RETRIES');
+    assert.equal(fs.readFileSync(ledgerFile, 'utf8'), beforeThird);
     const approve = runCli(['review', '--out', dir, '--row', 'row-1', '--gate', 'g1_claim_review', '--decision', 'approve', '--reviewer', '王合规', '--reason', '已按依据更正']);
     assert.equal(approve.status, 0, approve.stderr);
     assert.equal(approve.json.decision, 'approve');
@@ -617,7 +659,7 @@ test('驳回后返工凭证：redo 绑定未闭环岗位驳回 reviewId 与目�
   // 流程记录上的 voucher 也计入凭证（归并去重后再补全缺失字段）
   const flowVoucher = { ...auto.voucher, shotNo: 2, at: '2026-12-17T01:00:00.000Z' };
   const flowRecord = { reviewId: 'rev_flow_1', nodeId: 'n4_visual', decision: 'reject', note: '返工', reviewer: '一屏导演台', reviewerRole: '单镜重做', outputHash: 'c'.repeat(64), createdAt: '2026-12-17T01:00:01.000Z', voucher: flowVoucher };
-  const withFlow = makeRow({ reviewLog: [...rej.reviewLog, flowRecord], videoSha256: 'c'.repeat(64), redoHistory: [{ shotNo: 2, voucher }], compliance: { status: 'pass', totalHits: 0 } });
+  const withFlow = makeRow({ reviewLog: [...rej.reviewLog, flowRecord], videoSha256: 'c'.repeat(64), redoHistory: [{ shotNo: 2, at: voucher.at, beforeVideoSha256: 'a'.repeat(64), afterVideoSha256: 'c'.repeat(64), voucher }], compliance: { status: 'pass', totalHits: 0 } });
   const merged = workflow.collectReworkVouchers(withFlow).filter((v) => v.rejectReviewId === rejId);
   assert.equal(merged.length, 1, '同一凭证不重复计数');
   assert.equal(merged[0].afterVideoSha256, 'c'.repeat(64), '流程记录缺的产物字段由 redoHistory 凭证补齐');
@@ -662,7 +704,7 @@ test('返工凭证严格校验负例：仅改指纹、改其他镜、旧凭证�
   assert.equal(wrongAuto.ok, true);
   assert.equal(wrongAuto.voucher, null);
   const otherShotVoucher = makeVoucherFor(rowRejected, rejRec, { shotNo: 3, afterVideoSha256: 'b'.repeat(64) });
-  const otherShotRow = makeRow({ rowId: 'row-9', reviewLog: rej.reviewLog, videoSha256: 'b'.repeat(64), redoHistory: [{ shotNo: 3, voucher: otherShotVoucher }], compliance: { status: 'pass', totalHits: 0 } });
+  const otherShotRow = makeRow({ rowId: 'row-9', reviewLog: rej.reviewLog, videoSha256: 'b'.repeat(64), redoHistory: [{ shotNo: 3, at: otherShotVoucher.at, beforeVideoSha256: 'a'.repeat(64), afterVideoSha256: 'b'.repeat(64), voucher: otherShotVoucher }], compliance: { status: 'pass', totalHits: 0 } });
   const otherCheck = workflow.validateReworkVoucher(otherShotRow, rejRec, otherShotVoucher);
   assert.equal(otherCheck.ok, false);
   assert.ok(otherCheck.problems.some((p) => p.includes('不在驳回目标范围内')));
@@ -671,28 +713,28 @@ test('返工凭证严格校验负例：仅改指纹、改其他镜、旧凭证�
 
   // 3) 有效凭证闭环；成片此后又被修改（旧凭证）→ 旧凭证失效，驳回回到未闭环，不得放行
   const goodVoucher = makeVoucherFor(rowRejected, rejRec, { afterVideoSha256: 'c'.repeat(64) });
-  const goodRow = makeRow({ rowId: 'row-9', reviewLog: rej.reviewLog, videoSha256: 'c'.repeat(64), redoHistory: [{ shotNo: 2, voucher: goodVoucher }], compliance: { status: 'pass', totalHits: 0 } });
+  const goodRow = makeRow({ rowId: 'row-9', reviewLog: rej.reviewLog, videoSha256: 'c'.repeat(64), redoHistory: [{ shotNo: 2, at: goodVoucher.at, beforeVideoSha256: 'a'.repeat(64), afterVideoSha256: 'c'.repeat(64), voucher: goodVoucher }], compliance: { status: 'pass', totalHits: 0 } });
   assert.equal(workflow.rowReviewState(goodRow, pb), 'pending');
   assert.equal(workflow.gateState(goodRow, pb, pb.gates[0]).rejectsWithRework[0].fulfilled, true);
-  const laterRow = makeRow({ rowId: 'row-9', reviewLog: rej.reviewLog, videoSha256: 'd'.repeat(64), redoHistory: [{ shotNo: 2, voucher: goodVoucher }], compliance: { status: 'pass', totalHits: 0 } });
+  const laterRow = makeRow({ rowId: 'row-9', reviewLog: rej.reviewLog, videoSha256: 'd'.repeat(64), redoHistory: [{ shotNo: 2, at: goodVoucher.at, beforeVideoSha256: 'a'.repeat(64), afterVideoSha256: 'c'.repeat(64), voucher: goodVoucher }], compliance: { status: 'pass', totalHits: 0 } });
   assert.equal(workflow.rowReviewState(laterRow, pb), 'rejected', '旧凭证的产物不是当前成片 → 驳回重新未闭环');
   const oldApprove = workflow.recordReviewDecision(laterRow, { gateId: 'g1_claim_review', decision: 'approve', reviewer: '王合规' });
   assert.equal(oldApprove.ok, false);
   assert.equal(oldApprove.code, 'REWORK_REQUIRED');
-  assert.ok(workflow.gateState(laterRow, pb, pb.gates[0]).rejectsWithRework[0].problems.some((p) => p.includes('不是当前成片')));
+  assert.ok(workflow.gateState(laterRow, pb, pb.gates[0]).rejectsWithRework[0].problems.some((p) => p.includes('未延续到当前成片')));
   const oldVoucherUse = workflow.resolveReworkVoucher(laterRow, { rejectId: rejRec.reviewId, shotNo: 2 });
   assert.equal(oldVoucherUse.ok, true, '旧凭证不算闭环，允许对当前成片重新返工并绑定同一驳回');
   assert.equal(oldVoucherUse.voucher.rejectedOutputHash, rejRec.outputHash);
 
   // 4) 无变化返工 / 目标镜画面与配音均未变化 / 错行错闸门错轮次错目标缺字段
   const sameVoucher = makeVoucherFor(rowRejected, rejRec, { beforeVideoSha256: 'a'.repeat(64), afterVideoSha256: 'a'.repeat(64) });
-  const sameRow = makeRow({ rowId: 'row-9', reviewLog: rej.reviewLog, videoSha256: 'a'.repeat(64), redoHistory: [{ shotNo: 2, voucher: sameVoucher }], compliance: { status: 'pass', totalHits: 0 } });
+  const sameRow = makeRow({ rowId: 'row-9', reviewLog: rej.reviewLog, videoSha256: 'a'.repeat(64), redoHistory: [{ shotNo: 2, at: sameVoucher.at, beforeVideoSha256: 'a'.repeat(64), afterVideoSha256: 'a'.repeat(64), voucher: sameVoucher }], compliance: { status: 'pass', totalHits: 0 } });
   const sameCheck = workflow.validateReworkVoucher(sameRow, rejRec, sameVoucher);
   assert.equal(sameCheck.ok, false);
   assert.ok(sameCheck.problems.some((p) => p.includes('无变化返工')));
   assert.equal(workflow.rowReviewState(sameRow, pb), 'rejected');
   const unchangedTarget = makeVoucherFor(rowRejected, rejRec, { afterVideoSha256: 'c'.repeat(64), targetShotChanged: false, frameUnchanged: true, wavUnchanged: true });
-  const unchangedRow = makeRow({ rowId: 'row-9', reviewLog: rej.reviewLog, videoSha256: 'c'.repeat(64), redoHistory: [{ shotNo: 2, voucher: unchangedTarget }], compliance: { status: 'pass', totalHits: 0 } });
+  const unchangedRow = makeRow({ rowId: 'row-9', reviewLog: rej.reviewLog, videoSha256: 'c'.repeat(64), redoHistory: [{ shotNo: 2, at: unchangedTarget.at, beforeVideoSha256: 'a'.repeat(64), afterVideoSha256: 'c'.repeat(64), voucher: unchangedTarget }], compliance: { status: 'pass', totalHits: 0 } });
   const unchangedCheck = workflow.validateReworkVoucher(unchangedRow, rejRec, unchangedTarget);
   assert.equal(unchangedCheck.ok, false);
   assert.ok(unchangedCheck.problems.some((p) => p.includes('未证明目标镜')) && unchangedCheck.problems.some((p) => p.includes('均未变化')));
@@ -716,7 +758,7 @@ test('返工凭证严格校验负例：仅改指纹、改其他镜、旧凭证�
   const base2 = makeRow({ rowId: 'row-10', compliance: { status: 'pass', totalHits: 0 } });
   const rejFilm = workflow.recordReviewDecision(base2, { gateId: 'g1_claim_review', decision: 'reject', reason: '整条需重审', target: 'film', reviewer: '王合规' });
   const filmVoucher = makeVoucherFor(base2, rejFilm.record, { shotNo: 3, afterVideoSha256: 'c'.repeat(64) });
-  const filmRow = makeRow({ rowId: 'row-10', reviewLog: rejFilm.reviewLog, videoSha256: 'c'.repeat(64), redoHistory: [{ shotNo: 3, voucher: filmVoucher }], compliance: { status: 'pass', totalHits: 0 } });
+  const filmRow = makeRow({ rowId: 'row-10', reviewLog: rejFilm.reviewLog, videoSha256: 'c'.repeat(64), redoHistory: [{ shotNo: 3, at: filmVoucher.at, beforeVideoSha256: 'a'.repeat(64), afterVideoSha256: 'c'.repeat(64), voucher: filmVoucher }], compliance: { status: 'pass', totalHits: 0 } });
   assert.equal(workflow.rowReviewState(filmRow, pb), 'pending');
   assert.equal(workflow.gateState(filmRow, pb, pb.gates[0]).rejectsWithRework[0].fulfilled, true);
 });
@@ -767,6 +809,93 @@ test('旧签失效：成片返工/变更后旧的通过签核自动失效，必�
   assert.equal(ledger2.totals.approvedRows, 1);
   assert.equal(ledger2.totals.approves, 2);
   assert.equal(ledger2.totals.staleApproves, 2);
+});
+
+test('连续驳回与旧账多条：同闸门未闭环时拒绝新驳回且不落账不占次数；正常两轮顺序返工、终审退回重签不锁死；旧账多条未闭环不得误放', () => {
+  const pb = playbooks.getReviewPlaybook('ecommerce');
+
+  // A) 同闸门连续驳回：第一轮闭环后第二次驳回才允许（OPEN_REJECT_PENDING 已在前测验证不落账不占次数）
+  const row0 = makeRow({ rowId: 'row-seq', compliance: { status: 'pass', totalHits: 0 } });
+  const r1 = workflow.recordReviewDecision(row0, { gateId: 'g1_claim_review', decision: 'reject', reason: '第 2 镜需改写', target: 'shot:2', reviewer: '王合规' });
+  assert.equal(r1.ok, true);
+  const row1 = reworkedRow(makeRow({ rowId: 'row-seq', reviewLog: r1.reviewLog, compliance: { status: 'pass', totalHits: 0 } }), r1.record, { afterVideoSha256: 'c'.repeat(64) });
+  const r2 = workflow.recordReviewDecision(row1, { gateId: 'g1_claim_review', decision: 'reject', reason: '第 3 镜需改写', target: 'shot:3', reviewer: '王合规' });
+  assert.equal(r2.ok, true, '第一轮闭环后允许第二轮驳回');
+  assert.equal(r2.record.attempt, 2);
+  assert.equal(r2.record.outputHash, 'c'.repeat(64));
+  const v2 = makeVoucherFor(row1, r2.record, { shotNo: 3, afterVideoSha256: 'd'.repeat(64) });
+  const row2 = { ...row1, reviewLog: r2.reviewLog, videoSha256: 'd'.repeat(64), redoHistory: [...row1.redoHistory, { shotNo: 3, at: v2.at, beforeVideoSha256: 'c'.repeat(64), afterVideoSha256: 'd'.repeat(64), voucher: v2 }] };
+  const g1s = workflow.gateState(row2, pb, pb.gates[0]);
+  assert.equal(g1s.rejects, 2);
+  assert.equal(g1s.openRejects, 0, '两条驳回均闭环（第一条凭证经连续 redo 链延续到当前成片）');
+  assert.equal(g1s.status, 'pending');
+  assert.equal(g1s.rejectsWithRework.every((x) => x.fulfilled), true);
+  const a1 = workflow.recordReviewDecision(row2, { gateId: 'g1_claim_review', decision: 'approve', reviewer: '王合规' });
+  assert.equal(a1.ok, true, '两轮顺序返工后初审可正常签字，不被锁死');
+  const row2b = { ...row2, reviewLog: a1.reviewLog };
+  const a2 = workflow.recordReviewDecision(row2b, { gateId: 'g2_final_signoff', decision: 'approve', role: '法务', reviewer: '李法务' });
+  assert.equal(a2.ok, true);
+  assert.equal(workflow.rowReviewState({ ...row2b, reviewLog: a2.reviewLog }, pb), 'approved');
+
+  // B) 终审退回重签不锁死：g1 通过 A → g2 驳回 shot:3 → 返工 shot:3（凭证绑定 g2）→ g1 旧签失效回 pending → g1 重签 → g2 重签通过
+  const b0 = makeRow({ rowId: 'row-g2reject', compliance: { status: 'pass', totalHits: 0 } });
+  const b1 = workflow.recordReviewDecision(b0, { gateId: 'g1_claim_review', decision: 'approve', reviewer: '王合规' });
+  const b2rej = workflow.recordReviewDecision(makeRow({ rowId: 'row-g2reject', reviewLog: b1.reviewLog, compliance: { status: 'pass', totalHits: 0 } }), { gateId: 'g2_final_signoff', decision: 'reject', reason: '终审发现第 3 镜字幕归属需改', target: 'shot:3', role: '法务', reviewer: '李法务' });
+  assert.equal(b2rej.ok, true);
+  const bRejRow = makeRow({ rowId: 'row-g2reject', reviewLog: b2rej.reviewLog, compliance: { status: 'pass', totalHits: 0 } });
+  assert.equal(workflow.rowReviewState(bRejRow, pb), 'rejected');
+  const bV = makeVoucherFor(bRejRow, b2rej.record, { shotNo: 3, afterVideoSha256: 'c'.repeat(64) });
+  const bReworked = makeRow({ rowId: 'row-g2reject', reviewLog: b2rej.reviewLog, videoSha256: 'c'.repeat(64), redoHistory: [{ shotNo: 3, at: bV.at, beforeVideoSha256: 'a'.repeat(64), afterVideoSha256: 'c'.repeat(64), voucher: bV }], compliance: { status: 'pass', totalHits: 0 } });
+  const g1After = workflow.gateState(bReworked, pb, pb.gates[0]);
+  const g2After = workflow.gateState(bReworked, pb, pb.gates[1]);
+  assert.equal(g2After.status, 'pending');
+  assert.equal(g2After.rejectsWithRework[0].fulfilled, true);
+  assert.equal(g1After.status, 'pending', 'g1 旧签在成片变更后失效，待重签');
+  assert.equal(g1After.staleApproval, true);
+  const reG1 = workflow.recordReviewDecision(bReworked, { gateId: 'g1_claim_review', decision: 'approve', reviewer: '王合规', reason: '返工后复审通过' });
+  assert.equal(reG1.ok, true, '终审退回返工后初审可重签，不被锁死');
+  const bReworked2 = { ...bReworked, reviewLog: reG1.reviewLog };
+  const reG2 = workflow.recordReviewDecision(bReworked2, { gateId: 'g2_final_signoff', decision: 'approve', role: '法务', reviewer: '李法务', reason: '返工后终审通过' });
+  assert.equal(reG2.ok, true);
+  assert.equal(workflow.rowReviewState({ ...bReworked2, reviewLog: reG2.reviewLog }, pb), 'approved');
+
+  // C) 旧账多条未闭环不得误放：手造两条未闭环驳回（shot:2、shot:3），只为第二条提供第 3 镜有效凭证 → 仍 rejected，不得通过
+  const legacyBase = makeRow({ rowId: 'row-legacy', compliance: { status: 'pass', totalHits: 0 } });
+  const oldRej1 = workflow.recordReviewDecision(legacyBase, { gateId: 'g1_claim_review', decision: 'reject', reason: '第 2 镜需改', target: 'shot:2', reviewer: '王合规', createdAt: '2026-12-17T01:00:00.000Z' });
+  assert.equal(oldRej1.ok, true);
+  const legacyRej2 = {
+    ...oldRej1.record, reviewId: 'rej_legacy_2', reviewId2: undefined, targetNodeId: 'shot:3', targetNodeTitle: '第 3 镜',
+    note: '第 3 镜需改', attempt: 2, createdAt: '2026-12-17T01:05:00.000Z', outputHash: 'b'.repeat(64),
+    output: { videoSha256: 'b'.repeat(64), zipSha256: '', complianceStatus: 'pass' }, impact: workflow.computeRejectImpact('shot:3'),
+  };
+  delete legacyRej2.reviewId2;
+  const legacyLog = [...oldRej1.reviewLog, legacyRej2];
+  // 尝试按新规则再驳回（未闭环）→ OPEN_REJECT_PENDING
+  const trySecond = workflow.recordReviewDecision(makeRow({ rowId: 'row-legacy', reviewLog: oldRej1.reviewLog, compliance: { status: 'pass', totalHits: 0 } }), { gateId: 'g1_claim_review', decision: 'reject', reason: '第二轮', target: 'shot:3', reviewer: '王合规' });
+  assert.equal(trySecond.ok, false);
+  assert.equal(trySecond.code, 'OPEN_REJECT_PENDING');
+  // 手造旧账：第二条（shot:3）b→c 有有效凭证；第一条（shot:2）无凭证
+  const v3 = makeVoucherFor(makeRow({ rowId: 'row-legacy', videoSha256: 'b'.repeat(64) }), legacyRej2, { shotNo: 3, afterVideoSha256: 'c'.repeat(64), beforeVideoSha256: 'b'.repeat(64) });
+  const legacyRow = makeRow({ rowId: 'row-legacy', videoSha256: 'c'.repeat(64), reviewLog: legacyLog, redoHistory: [{ shotNo: 3, at: v3.at, beforeVideoSha256: 'b'.repeat(64), afterVideoSha256: 'c'.repeat(64), voucher: v3 }], compliance: { status: 'pass', totalHits: 0 } });
+  const gLegacy = workflow.gateState(legacyRow, pb, pb.gates[0]);
+  assert.equal(gLegacy.rejects, 2);
+  assert.equal(gLegacy.rejectsWithRework.find((x) => x.reviewId === 'rej_legacy_2').fulfilled, true, '第二条驳回已闭环');
+  assert.equal(gLegacy.rejectsWithRework.find((x) => x.reviewId === oldRej1.record.reviewId).fulfilled, false, '第一条驳回（shot:2）未闭环');
+  assert.equal(gLegacy.openRejects, 1);
+  assert.equal(gLegacy.status, 'rejected', '存在未闭环旧驳回时，即使最后一条已闭环也不得视为通过');
+  assert.equal(workflow.rowReviewState(legacyRow, pb), 'rejected');
+  const legacyApprove = workflow.recordReviewDecision(legacyRow, { gateId: 'g1_claim_review', decision: 'approve', reviewer: '王合规' });
+  assert.equal(legacyApprove.ok, false);
+  assert.equal(legacyApprove.code, 'REWORK_REQUIRED');
+  assert.ok(legacyApprove.openRejectReviewIds.includes(oldRej1.record.reviewId));
+  assert.equal(workflow.buildBatchReviewLedger({ rows: [legacyRow], csvPath: 'r.csv', outDir: 'o' }).totals.approvedRows, 0);
+  // 再按旧驳回目标 shot:2 返工闭环（c→d，凭证绑定 rej1）：两条均经连续 redo 链闭环 → pending → 可签（旧账不锁死）
+  const v1 = makeVoucherFor(legacyRow, oldRej1.record, { shotNo: 2, afterVideoSha256: 'd'.repeat(64), beforeVideoSha256: 'c'.repeat(64) });
+  const legacyFixed = { ...legacyRow, videoSha256: 'd'.repeat(64), redoHistory: [...legacyRow.redoHistory, { shotNo: 2, at: v1.at, beforeVideoSha256: 'c'.repeat(64), afterVideoSha256: 'd'.repeat(64), voucher: v1 }] };
+  const gFixed = workflow.gateState(legacyFixed, pb, pb.gates[0]);
+  assert.equal(gFixed.openRejects, 0, '旧账两条均闭环后不再锁死');
+  assert.equal(gFixed.status, 'pending');
+  assert.equal(workflow.recordReviewDecision(legacyFixed, { gateId: 'g1_claim_review', decision: 'approve', reviewer: '王合规' }).ok, true);
 });
 
 test('内网协同服务默认只监听本机回环地址且强制口令', () => {

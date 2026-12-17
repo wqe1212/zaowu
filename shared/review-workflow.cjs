@@ -143,6 +143,22 @@ function rejectTargetShots(rejectRecord, totalShots = TOTAL_SHOTS) {
 
 const SHA256_RE = /^[a-f0-9]{64}$/i;
 
+/** 从某次返工的成片指纹出发，沿 redoHistory 连续链走到最新成片，返回终点与后续改动过的镜头号。 */
+function redoChainFrom(row, afterSha) {
+  let cur = String(afterSha || '');
+  const touchedShots = [];
+  const steps = [];
+  for (const h of (Array.isArray(row && row.redoHistory) ? row.redoHistory : [])) {
+    if (!h || !h.beforeVideoSha256 || !h.afterVideoSha256) continue;
+    if (h.beforeVideoSha256 === cur) {
+      cur = String(h.afterVideoSha256);
+      touchedShots.push(Number(h.shotNo) || 0);
+      steps.push({ shotNo: Number(h.shotNo) || 0, at: String(h.at || ''), before: String(h.beforeVideoSha256), after: String(h.afterVideoSha256) });
+    }
+  }
+  return { startSha: String(afterSha || ''), endSha: cur, touchedShots, steps };
+}
+
 /**
  * 校验一条返工凭证是否有效绑定：驳回记录（reviewId/闸门/轮次/驳回时成片指纹）、成片行 rowId、
  * 退回目标（targetNodeId 且 shotNo 属于目标的 resetShots）、实际返工产物
@@ -170,7 +186,18 @@ function validateReworkVoucher(row, rejectRecord, voucher) {
   if (!SHA256_RE.test(before) || !SHA256_RE.test(after)) problems.push('凭证缺少返工前后的成片 SHA-256');
   else if (before === after) problems.push('返工前后成片未变化（无变化返工不算闭环）');
   const cur = rowFingerprint(row);
-  if (!SHA256_RE.test(after) || !cur || after !== cur) problems.push('凭证记录的返工产物不是当前成片（旧凭证或成片此后又被修改）');
+  if (!SHA256_RE.test(after) || !cur) {
+    problems.push('凭证缺少有效的返工产物指纹');
+  } else {
+    // 凭证必须对应 redoHistory 中真实的一次返工（同驳回、同 at/shotNo、同前后成片指纹）
+    const hist = (Array.isArray(row.redoHistory) ? row.redoHistory : []).find((h) => h && h.voucher && h.voucher.rejectReviewId === rejectRecord.reviewId && String(h.voucher.at || '') === String(voucher.at || '') && Number(h.shotNo) === shotNo && h.beforeVideoSha256 === before && h.afterVideoSha256 === after);
+    if (!hist) {
+      problems.push('凭证未对应 redoHistory 中真实返工记录（旧凭证或链断裂）');
+    } else {
+      const chain = redoChainFrom(row, after);
+      if (chain.endSha !== cur) problems.push('凭证产物未延续到当前成片（旧凭证、链断裂或成片被改动后未重新返工）');
+    }
+  }
   if (voucher.targetShotChanged !== true) problems.push('凭证未证明目标镜画面或配音实际发生重做');
   const framePair = voucher.beforeFrameSha256 && voucher.afterFrameSha256 ? [voucher.beforeFrameSha256, voucher.afterFrameSha256] : null;
   const wavPair = voucher.beforeWavSha256 && voucher.afterWavSha256 ? [voucher.beforeWavSha256, voucher.afterWavSha256] : null;
@@ -251,14 +278,15 @@ function gateState(row, playbook, gate) {
     return { reviewId: r.reviewId || '', fulfilled: st.fulfilled, via: st.via, voucher: st.voucher || null, problems: st.problems || [] };
   });
   const lastRejectState = last && last.decision === 'reject' ? rejectsWithRework[rejectsWithRework.length - 1] : null;
+  // 不只看最后一条：闸门内任何一条未闭环驳回（含旧账多条）都不得放行，必须全部闭环
+  const openRejectReviewIds = rejectsWithRework.filter((x) => !x.fulfilled).map((x) => x.reviewId);
+  const openRejects = openRejectReviewIds.length;
   let status = 'pending';
-  if (last) {
-    if (last.decision === 'reject') {
-      // 驳回不因成片指纹变化自动失效：只有通过严格校验的返工凭证闭环后，才回到待复审
-      status = lastRejectState && lastRejectState.fulfilled ? 'pending' : 'rejected';
-    } else {
-      status = lastValid ? 'approved' : 'pending';
-    }
+  if (openRejects > 0) {
+    status = 'rejected';
+  } else if (last) {
+    if (last.decision === 'reject') status = 'pending'; // 最后一条驳回已由有效凭证闭环，回到待复审
+    else status = lastValid ? 'approved' : 'pending';
   }
   return {
     id: gate.id,
@@ -273,7 +301,9 @@ function gateState(row, playbook, gate) {
     stale: Boolean(last && last.decision === 'approve' && !lastValid),
     staleApproval: Boolean(last && last.decision === 'approve' && !lastValid),
     reworkPending: status === 'rejected',
-    rejectClosed: Boolean(lastRejectState && lastRejectState.fulfilled),
+    rejectClosed: Boolean(rejects.length > 0 && openRejects === 0),
+    openRejects,
+    openRejectReviewIds,
     remainingRetries: Math.max(0, gate.retryLimit - rejects.length),
     status,
     lastDecision: last ? last.decision : '',
@@ -333,18 +363,27 @@ function recordReviewDecision(row, input = {}) {
   }
   const prior = gateRecordsOf(row, gate.id);
   const priorRejects = prior.filter((r) => r.decision === 'reject');
-  if (decision === 'reject' && priorRejects.length >= gate.retryLimit) {
-    return { ok: false, code: 'MAX_RETRIES', error: `闸门「${gate.title}」已驳回 ${priorRejects.length} 次，达到上限 ${gate.retryLimit} 次；请先完成返工并签字通过，不再接受新的驳回` };
-  }
+  // 先算各闸门当前状态：用于顺序校验、同闸门未闭环驳回拦截与旧账多条未闭环校验
+  const gateIndex = playbook.gates.findIndex((g) => g.id === gate.id);
+  const gateStates = playbook.gates.map((g) => gateState(row, playbook, g));
+  const myState = gateStates[gateIndex];
   const complianceStatus = (row.compliance && row.compliance.status) || 'unknown';
   if (decision === 'approve' && (row.status === 'compliance_blocked' || complianceStatus === 'blocked')) {
     return { ok: false, code: 'COMPLIANCE_BLOCKED', error: '合规词库筛查处于阻断状态，不能签字通过；请先按证据改词并通过 strict 复查' };
   }
-
+  // 同闸门存在未闭环驳回时拒绝新驳回：不落账、不占次数（不能靠连续驳回绕过前一条驳回的返工）
+  if (decision === 'reject' && myState.openRejects > 0) {
+    return {
+      ok: false,
+      code: 'OPEN_REJECT_PENDING',
+      error: `闸门「${gate.title}」仍有未闭环驳回（${myState.openRejectReviewIds.join('、')}）：请先按驳回目标镜头完成返工并让凭证闭环，再提交新的驳回；本次不落账、不占驳回次数`,
+      openRejectReviewIds: myState.openRejectReviewIds,
+    };
+  }
+  if (decision === 'reject' && priorRejects.length >= gate.retryLimit) {
+    return { ok: false, code: 'MAX_RETRIES', error: `闸门「${gate.title}」已驳回 ${priorRejects.length} 次，达到上限 ${gate.retryLimit} 次；请先完成返工并签字通过，不再接受新的驳回` };
+  }
   // 审校顺序：必须按审校表闸门顺序逐道签字；前序闸门未有效通过时不得跳序；被驳回后必须先返工出新成片才能签字。
-  const gateIndex = playbook.gates.findIndex((g) => g.id === gate.id);
-  const gateStates = playbook.gates.map((g) => gateState(row, playbook, g));
-  const myState = gateStates[gateIndex];
   const priorGate = gateStates.slice(0, Math.max(0, gateIndex)).find((s) => s.status !== 'approved');
   if (priorGate) {
     const stateLabel = priorGate.status === 'rejected' ? '已驳回待返工' : '尚未通过';
@@ -354,12 +393,14 @@ function recordReviewDecision(row, input = {}) {
     return { ok: false, code: 'ALREADY_APPROVED', error: `闸门「${gate.title}」已在当前成片版本（${String(rowFingerprint(row)).slice(0, 12)}…）上签字通过，同一版本不能重复签核或改判` };
   }
   if (decision === 'approve' && myState.status === 'rejected') {
-    const problems = (myState.rejectsWithRework[myState.rejectsWithRework.length - 1] || {}).problems || [];
+    const openList = myState.rejectsWithRework.filter((x) => !x.fulfilled);
+    const problems = openList.flatMap((x) => x.problems || []);
     return {
       ok: false,
       code: 'REWORK_REQUIRED',
-      error: `闸门「${gate.title}」已被驳回且未通过有效返工凭证闭环；请按驳回目标镜头返工（redo 自动绑定该驳回 reviewId，需成片变化、目标镜画面或配音实际重做、凭证产物等于当前成片）后再签字通过`,
+      error: `闸门「${gate.title}」仍有未闭环驳回（${openList.map((x) => x.reviewId).join('、')}）：请按各驳回的目标镜头完成返工并让凭证闭环后再签字通过`,
       problems,
+      openRejectReviewIds: openList.map((x) => x.reviewId),
     };
   }
 

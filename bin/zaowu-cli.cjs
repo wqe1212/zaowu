@@ -618,7 +618,7 @@ async function cmdReview(args) {
     role: args.role !== undefined && args.role !== true ? String(args.role) : '',
     target: args.target !== undefined && args.target !== true ? String(args.target) : undefined,
   });
-  if (!res.ok) fail(res.code || 'REVIEW_FAILED', res.error || '审校记录失败', { rowId: row.rowId, sceneId: row.sceneId || '', gateId, problems: res.problems || [] });
+  if (!res.ok) fail(res.code || 'REVIEW_FAILED', res.error || '审校记录失败', { rowId: row.rowId, sceneId: row.sceneId || '', gateId, problems: res.problems || [], openRejectReviewIds: res.openRejectReviewIds || [] });
 
   const updated = {
     ...row,
@@ -703,7 +703,7 @@ async function cmdBatchLedger(args) {
       rowId: e.rowId, sceneId: e.sceneId, rowStatus: e.rowStatus, hasPlaybook: e.hasPlaybook, reviewState: e.reviewState,
       approves: e.approves, staleApproves: e.staleApproves || 0, rejects: e.rejects, latestRejectReason: e.latestRejectReason, complianceStatus: e.complianceStatus,
       reworkVouchers: (e.reworkVouchers || []).map((v) => ({ rejectReviewId: v.rejectReviewId, rowId: v.rowId, gateId: v.gateId, gateTitle: v.gateTitle, targetNodeId: v.targetNodeId, shotNo: v.shotNo, at: v.at, rejectReason: v.rejectReason, beforeVideoSha256: v.beforeVideoSha256, afterVideoSha256: v.afterVideoSha256, targetShotChanged: v.targetShotChanged === true })),
-      gates: e.gates.map((g) => ({ id: g.id, title: g.title, roleLabel: g.roleLabel, status: g.status, stale: g.stale === true, staleApproval: g.staleApproval === true, staleApproves: g.staleApproves || 0, reworkPending: g.reworkPending === true, rejectClosed: g.rejectClosed === true, rejects: g.rejects, approves: g.approves, remainingRetries: g.remainingRetries, lastReason: g.lastReason, lastTarget: g.lastTarget, rejectsWithRework: g.rejectsWithRework || [] })),
+      gates: e.gates.map((g) => ({ id: g.id, title: g.title, roleLabel: g.roleLabel, status: g.status, stale: g.stale === true, staleApproval: g.staleApproval === true, staleApproves: g.staleApproves || 0, reworkPending: g.reworkPending === true, rejectClosed: g.rejectClosed === true, openRejects: g.openRejects || 0, openRejectReviewIds: g.openRejectReviewIds || [], rejects: g.rejects, approves: g.approves, remainingRetries: g.remainingRetries, lastReason: g.lastReason, lastTarget: g.lastTarget, rejectsWithRework: g.rejectsWithRework || [] })),
     })),
   };
 }
