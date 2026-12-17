@@ -172,7 +172,7 @@ function createSandboxService(deps = {}) {
     }
   }
 
-  /** 预览场景（企业培训 / 文章 / 3D）专属示意版式帧：复制进 runDir 供合成与导出。 */
+  /** 预览场景（文章 / 3D）专属示意版式帧：复制进 runDir 供合成与导出。 */
   function copyPreviewFrames(state, sceneId) {
     const targetDir = pathImpl.join(state.runDir, 'frames', `preview-${sceneId}`);
     const out = [];
@@ -1197,7 +1197,7 @@ function createSandboxService(deps = {}) {
     if (!Number.isInteger(idx) || idx < 0 || idx >= shots.length) return fail('镜头编号无效（仅支持 1–6 镜）。', 'BAD_SHOT');
     const scene = getOnboardingScene(state.sceneId || 'ecommerce');
     if (!isDynamicScene(scene.id) || !Array.isArray(state.frames?.dynamicFrames) || state.frames.dynamicFrames.length !== 6) {
-      return fail('当前场景没有动态版式帧（仅电商/知识/短剧动态场景支持单镜素材回灌）。', 'NOT_DYNAMIC_SCENE');
+      return fail('当前场景没有动态版式帧（仅电商/知识/短剧/企业培训动态场景支持单镜素材回灌）。', 'NOT_DYNAMIC_SCENE');
     }
     const cleanReason = String(reason || '').trim().slice(0, 240);
     if (!cleanReason) return fail('素材回灌/回退必须提供具体理由（写入审校账本）。', 'REASON_REQUIRED');
@@ -1452,7 +1452,7 @@ function createSandboxService(deps = {}) {
     if (!Number.isInteger(idx) || idx < 0 || idx >= shots.length) return fail('镜头编号无效（仅支持 1–6 镜）。', 'BAD_SHOT');
     const scene = getOnboardingScene(state.sceneId || 'ecommerce');
     if (!isDynamicScene(scene.id) || !Array.isArray(state.frames?.dynamicFrames) || state.frames.dynamicFrames.length !== 6) {
-      return fail('当前场景没有动态版式帧（仅电商/知识/短剧动态场景支持单镜素材回退）。', 'NOT_DYNAMIC_SCENE');
+      return fail('当前场景没有动态版式帧（仅电商/知识/短剧/企业培训动态场景支持单镜素材回退）。', 'NOT_DYNAMIC_SCENE');
     }
     const cleanReason = String(reason || '').trim().slice(0, 240);
     if (!cleanReason) return fail('撤销单镜素材回灌必须提供具体理由（写入审校账本）。', 'REASON_REQUIRED');

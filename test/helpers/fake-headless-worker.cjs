@@ -58,7 +58,7 @@ async function main() {
     result = {
       ok: true, action: 'compose', runId, stage: 'exported', sceneId: job.sceneId, projectTitle: job.projectTitle, compliance,
       videoPath: video.path, videoSha256: video.sha256, videoBytes: video.bytes, durationSec: 9.0, width: 1920, height: 1080,
-      framesMode: job.sceneId === 'training' ? 'preview-static' : 'dynamic', motionMode: 'kenburns_push_1.04_bottom_anchor', fastLane: true, subtitleMode: 'per_shot_burn',
+      framesMode: (job.sceneId === 'article' || job.sceneId === 'stage3d') ? 'preview-static' : 'dynamic', motionMode: 'kenburns_push_1.04_bottom_anchor', fastLane: true, subtitleMode: 'per_shot_burn',
       posterPath: frames[0].path, srtPath: srtInfo.path, srtText: srt, frames, wavs, tracks, shots, reviewLog,
       delivery: { zipPath: zip.zipPath, zipName: 'fake-pack.zip', bytes: zip.bytes, zipSha256: zip.zipSha256, files: Object.keys(entries), unpackDir: '' },
       verify: { ok: true, checkedCount: Object.keys(entries).length, totalFilesExcludingChecksums: Object.keys(entries).length, unchecked: [], errors: [] },

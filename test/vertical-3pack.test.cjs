@@ -1,7 +1,7 @@
 'use strict';
 /**
  * 垂直场景精修防回归测试：
- * 三大核心垂类动态版式帧（电商规格 / 知识数字断句 / 短剧双角色反打）、专属封面与预览示意帧、
+ * 四大核心垂类动态版式帧（电商规格 / 知识数字断句 / 短剧双角色反打 / 企业培训步骤重绘）、专属封面与预览示意帧、
  * 字幕净空标记、声线绑定、单镜局部重渲染、video poster 与快车道微动效。
  */
 const { test } = require('node:test');
@@ -97,8 +97,8 @@ function makeService() {
 
 const GROSS_SOURCE = '毛利率和加价率有什么区别？进价80元，售价100元，毛利率20%，加价率25%。';
 
-test('三大核心垂类与专属素材：6 张新封面 + 3 个预览场景专属示意帧 + 报告净空达标', () => {
-  assert.deepEqual(scenes.DYNAMIC_SCENE_IDS, ['ecommerce', 'knowledge', 'drama']);
+test('四大核心垂类与专属素材：6 张新封面 + 2 个预览场景专属示意帧 + 报告净空达标', () => {
+  assert.deepEqual(scenes.DYNAMIC_SCENE_IDS, ['ecommerce', 'knowledge', 'drama', 'training']);
   for (const s of scenes.ONBOARDING_SCENES) {
     assert.ok(['dynamic', 'preview'].includes(s.frameMode), `${s.id} frameMode 非法`);
     assert.ok(s.badge && s.badge.length > 2, `${s.id} 缺少卡片徽章`);
@@ -116,18 +116,20 @@ test('三大核心垂类与专属素材：6 张新封面 + 3 个预览场景专�
   const drama = scenes.getOnboardingScene('drama');
   assert.equal(drama.roles.length, 2);
   assert.deepEqual(drama.speakers, ['a', 'b', 'a', 'b', 'a', 'b']);
-  assert.equal(scenes.isDynamicScene('training'), false);
+  assert.equal(scenes.isDynamicScene('training'), true);
+  assert.equal(scenes.getOnboardingScene('training').frameMode, 'dynamic');
+  assert.equal(scenes.isDynamicScene('article'), false);
   assert.equal(scenes.isDynamicScene('stage3d'), false);
 
   const reportPath = path.join(ROOT, 'electron', 'assets', 'scenes', 'scene-assets-report.json');
   assert.ok(fs.existsSync(reportPath), '缺少 scene-assets-report.json，请重跑 scripts/scene-assets-tool.cjs --mode=assets');
   const report = JSON.parse(fs.readFileSync(reportPath, 'utf8'));
   assert.equal(report.covers.length, 6);
-  assert.equal(report.previewFrames.length, 18);
+  assert.equal(report.previewFrames.length, 12);
   assert.ok(report.summary.maxFgBottomPx <= 790, `预览帧前景底边超限 ${report.summary.maxFgBottomPx}`);
   assert.ok(report.summary.minFooterTopPx >= 1000);
   assert.ok(report.summary.maxFooterBottomPx <= 1043);
-  for (const sceneId of ['training', 'article', 'stage3d']) {
+  for (const sceneId of ['article', 'stage3d']) {
     for (let i = 1; i <= 6; i += 1) {
       const no = String(i).padStart(2, '0');
       const main = path.join(ROOT, 'electron', 'assets', 'scenes', `${sceneId}-shot-${no}.jpg`);
@@ -351,23 +353,99 @@ test('短剧 quickCompose + 换序单镜重做：双声线、单镜只 +1 次 TT
   }
 });
 
-test('预览场景（企业培训）使用专属示意帧合成，不调用动态渲染且明示不随改词重绘', async () => {
-  const { service, frameCalls, composeCalls, tmp } = makeService();
+test('企业培训动态版式：品牌/课程名/当前台词实时画入，改第 3 镜只有该镜画面变化且旧词不残留', () => {
+  const inputs = {
+    brand: '澄明设备', title: '退货处理流程',
+    lines: [
+      '欢迎学习澄明设备退货处理流程，本课演示标准四步处理规范。',
+      '第一步，核对订单编号与签收时间，确认商品外包装完好。',
+      '第二步，按图示复检配件清单，确认指示灯由红转绿后再登记。',
+      '第三步，连接诊断工具，记录设备编号与故障代码。',
+      '第四步，上传工单并请复核人签字，全程留痕可追溯。',
+      '本课内容仅作示范，请结合所在单位售后规范执行。',
+    ],
+  };
+  const htmls = [];
+  for (let i = 0; i < 6; i += 1) {
+    const html = tpl.buildSceneFrameHtml('training', inputs, i);
+    htmls.push(html);
+    assert.ok(html.includes('澄明设备'), `第 ${i + 1} 镜应画入企业品牌`);
+    assert.ok(html.includes('退货处理流程'), `第 ${i + 1} 镜应画入课程名`);
+    assert.ok(html.includes(inputs.lines[i]), `第 ${i + 1} 镜应画入当前镜台词`);
+    assert.ok(!html.includes('新品售后操作规范'), '旧默认课程名不应残留');
+    assert.ok(!html.includes('按图示复位卡扣'), '旧默认步骤台词不应残留');
+    assert.match(html, /data-subtitle-fg="copy"/);
+    assert.match(html, /data-subtitle-fg="training-board"/);
+    assert.match(html, /data-footer="1"/);
+    assert.match(html, /非 AI 实时生成/);
+    assert.match(html, /内置动态版式帧/);
+    assert.match(html, /bottom:46px/);
+    assert.match(html, /1920px;height:1080px/);
+    assert.ok(!html.includes('不随改词重绘'), '培训动态版式不应再标注不随改词重绘');
+  }
+  assert.equal(new Set(htmls).size, 6, '6 镜版式必须各不相同');
+  assert.ok(htmls[2].includes('STEP 03 / 06') && htmls[2].includes('第二步'), '第 3 镜应带当前步骤编号/阶段');
+  // 其它镜的步骤卡只放通用阶段名，不泄漏被改镜的台词（单镜重绘不连带其它 5 镜）
+  assert.ok(!htmls[0].includes('第二步，按图示复检配件清单'), '未改镜画面不应夹带第 3 镜台词');
+  // 单句改词后重渲染该镜 HTML：新词出现、旧词消失
+  const changed = tpl.buildSceneFrameHtml('training', { ...inputs, lines: inputs.lines.map((l, i) => (i === 2 ? '第二步，按图示复检配件清单，确认指示灯由红转绿后再登记，并拍照留档。' : l)) }, 2);
+  assert.ok(changed.includes('并拍照留档'), '改词后目标镜动态帧应包含新台词');
+  assert.ok(!changed.includes('确认指示灯由红转绿后再登记。'), '旧句不应残留在目标镜动态帧');
+  // 用户输入 HTML 特殊字符必须转义
+  const xss = tpl.buildSceneFrameHtml('training', { brand: '<script>alert(1)</script>', title: 'A&B"<', lines: ['<img src=x onerror=alert(1)>', '', '', '', '', ''] }, 0);
+  assert.ok(!xss.includes('<script>alert(1)</script>') && !xss.includes('<img src=x'));
+  assert.ok(xss.includes('&lt;script&gt;'));
+});
+
+test('企业培训走动态版式合成：6 镜动态帧 + 单镜重做只重渲染目标镜并复用其余 5 镜帧与 WAV', async () => {
+  const { service, ttsCalls, composeCalls, frameCalls, tmp } = makeService();
   try {
     const res = await service.quickCompose({ sceneId: 'training', inputs: { brand: '澄明设备', title: '退货处理流程', lines: [] } });
     assert.equal(res.ok, true, res.error);
-    assert.equal(frameCalls.length, 0, '预览场景不得走动态帧渲染');
+    assert.equal(frameCalls.length, 1, '企业培训必须走动态帧渲染');
+    assert.equal(frameCalls[0].inputs.title, '退货处理流程');
     const st = res.state;
-    assert.equal(st.frames.preview, true);
-    assert.equal(st.frames.previewSceneId, 'training');
-    assert.equal(st.frames.staticSceneFrames.length, 6);
+    assert.equal(st.frames.dynamic, true);
+    assert.equal(st.frames.dynamicFrames.length, 6);
+    assert.equal(st.frames.preview, undefined, '企业培训不应再走预览示意帧');
     const call = composeCalls[0];
-    assert.match(call.visualFrames[0].path, /training-shot-01\.jpg$/);
-    assert.ok(call.visualFrames.every((f) => fs.existsSync(f.path) && /training-shot-0[1-6]\.jpg$/.test(f.path)));
-    assert.equal(st.compose.framesMode, 'preview-static');
-    assert.equal(st.compose.posterPath, st.frames.staticSceneFrames[0].path);
-    assert.ok(st.reviewLog[0].note.includes('预览专属示意版式帧'));
-    assert.ok(!st.reviewLog[0].note.includes('动态版式帧（'));
+    assert.equal(call.visualFrames.length, 6);
+    call.visualFrames.forEach((f, i) => {
+      assert.equal(f.path, st.frames.dynamicFrames[i].path, '合成必须使用 6 张动态版式帧');
+      assert.ok(/scene-training-shot-0[1-6]\.png$/.test(f.path));
+    });
+    assert.equal(st.compose.framesMode, 'dynamic');
+    assert.equal(st.compose.posterPath, st.frames.dynamicFrames[0].path);
+    assert.ok(st.reviewLog[0].note.includes('动态版式帧'));
+    assert.ok(!st.reviewLog[0].note.includes('预览专属示意版式帧'));
+
+    const beforeFrames = st.frames.dynamicFrames.map((f) => ({ ...f }));
+    const beforeTracks = st.voice.tracks.map((t) => ({ ...t }));
+    const newLine = '第二步，按图示复检配件清单，确认指示灯由红转绿后再登记，并拍照留档。';
+    const redo = await service.redoShot({ runId: st.runId, shotNo: 3, line: newLine, reason: '售后口径补充拍照留档' });
+    assert.equal(redo.ok, true, redo.error);
+    assert.equal(redo.redo.frameRendered, true);
+    assert.equal(redo.redo.reusedShots, 5);
+    assert.deepEqual(redo.redo.reusedShotNos, [1, 2, 4, 5, 6]);
+    assert.equal(redo.redo.ttsCallsDelta, 1);
+    assert.equal(ttsCalls.length, 7, '单镜重做只 +1 次 TTS');
+    assert.equal(frameCalls.length, 2);
+    assert.deepEqual(frameCalls[1].onlyShotNos, [3], '只重渲染第 3 镜动态帧');
+    assert.ok(frameCalls[1].inputs.lines[2].includes('并拍照留档'), '重渲染输入应带新台词');
+    const after = redo.state;
+    assert.equal(after.shots[2].subtitle, newLine);
+    assert.equal(after.compose.framesMode, 'dynamic');
+    for (const i of [0, 1, 3, 4, 5]) {
+      assert.equal(after.frames.dynamicFrames[i].sha256, beforeFrames[i].sha256, `其余第 ${i + 1} 镜动态帧必须复用`);
+      assert.equal(after.voice.tracks[i].audioPath, beforeTracks[i].audioPath, `其余第 ${i + 1} 镜 WAV 路径必须复用`);
+      assert.equal(after.voice.tracks[i].text, beforeTracks[i].text, `其余第 ${i + 1} 镜配音文本必须保持不变`);
+    }
+    assert.notEqual(after.frames.dynamicFrames[2].sha256, beforeFrames[2].sha256, '被重做的第 3 镜动态帧应更新');
+    assert.equal(after.voice.tracks[2].text, newLine, '被重做的第 3 镜 WAV 文本应更新');
+    assert.equal(after.voice.tracks[2].redoCount, 1, '被重做的第 3 镜应记录 redoCount');
+    assert.equal(composeCalls.length, 2);
+    assert.equal(composeCalls[1].shots[2].subtitle, newLine);
+    assert.equal(composeCalls[1].voiceTracks[2].text, newLine);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
