@@ -974,6 +974,32 @@ async function statSize(filePath) {
 }
 
 /** 裁掉 Windows SAPI WAV 末尾多余静音（通常 0.8s+），保留 0.14s 自然收尾，避免镜尾长时间留白。 */
+/** 直接读 PCM WAV 头算时长（dataSize / byteRate），与 ffprobe 对未压缩 WAV 的结果一致；省去每段一次 ffprobe 子进程。 */
+async function wavDurationSecByHeader(filePath) {
+  try {
+    const fh = await fs.promises.open(filePath, 'r');
+    try {
+      const st = await fh.stat();
+      const len = Math.min(st.size, 131072);
+      const buf = Buffer.alloc(len);
+      await fh.read(buf, 0, len, 0);
+      if (len < 44 || buf.toString('ascii', 0, 4) !== 'RIFF' || buf.toString('ascii', 8, 12) !== 'WAVE') return 0;
+      let off = 12; let byteRate = 0; let dataSize = 0;
+      while (off + 8 <= len) {
+        const id = buf.toString('ascii', off, off + 4);
+        const sz = buf.readUInt32LE(off + 4);
+        if (id === 'fmt ' && off + 24 <= len) byteRate = buf.readUInt32LE(off + 16);
+        else if (id === 'data') {
+          dataSize = (sz === 0 || sz === 0xFFFFFFFF) ? Math.max(0, st.size - (off + 8)) : Math.min(sz, Math.max(0, st.size - (off + 8)));
+          break;
+        }
+        off += 8 + sz + (sz % 2);
+      }
+      return byteRate > 0 && dataSize > 0 ? dataSize / byteRate : 0;
+    } finally { await fh.close(); }
+  } catch { return 0; }
+}
+
 async function trimTrailingSilenceWav(ffmpegPath, ffprobePath, wavPath, abortSignal = null) {
   if (!ffmpegPath || !wavPath || abortSignal?.aborted) return;
   const origSize = await statSize(wavPath);
@@ -993,7 +1019,7 @@ async function trimTrailingSilenceWav(ffmpegPath, ffprobePath, wavPath, abortSig
     );
     const trimmedSize = await statSize(trimPath);
     if (trimmedSize > 512) {
-      const trimmedDur = ffprobePath ? await probeAudioDurationAsync(ffprobePath, trimPath) : 1;
+      const trimmedDur = (await wavDurationSecByHeader(trimPath)) || (ffprobePath ? await probeAudioDurationAsync(ffprobePath, trimPath) : 1);
       if (trimmedDur >= 0.35) {
         await fs.promises.rename(trimPath, wavPath);
         return;
@@ -1072,7 +1098,7 @@ async function synthesizeShotsLocalBatch({ shots = [], outDirRoot, ffmpegPath = 
       if (size > 512) {
         await trimTrailingSilenceWav(ffmpegPath, ffprobePath, p.wavPath, effSignal);
         size = await statSize(p.wavPath);
-        const dur = (await probeAudioDurationAsync(ffprobePath, p.wavPath)) || p.baseDur;
+        const dur = (await wavDurationSecByHeader(p.wavPath)) || (await probeAudioDurationAsync(ffprobePath, p.wavPath)) || p.baseDur;
         results[idx] = {
           ok: true, shotNo: p.normShot.shotNo || idx + 1, text: p.text, protocol: 'local_preview',
           voiceId: 'windows-sapi-zh', audioPath: p.wavPath, durationSec: dur, engineUsed: 'windows-sapi-zh',

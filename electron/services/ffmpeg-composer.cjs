@@ -5,6 +5,7 @@
  * 并同步导出精美排版的拍摄通告单 HTML（支持浏览器直接打印存 PDF）。
  */
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const { execFile } = require('child_process');
 const { normalizeShot } = require('../../shared/shot-normalizer.cjs');
@@ -510,6 +511,13 @@ async function composeFilm({
   const segPerf = [];
   // 分段编码相互独立：并发池压制（编码参数/滤镜/字幕完全不变，仅并发调度；ZAOWU_COMPOSE_CONCURRENCY 可覆盖，默认 4）
   const encodeConcurrency = Math.max(1, Math.min(Number(process.env.ZAOWU_COMPOSE_CONCURRENCY) || 3, framePlans.length));
+  // 分段编码线程上限（仅并发调度约束，不改 preset/crf/滤镜/时长）：
+  // 3 段并行时 x264 默认会把每段开满线程（8 逻辑核 ×1.5=12/段 → 36 线程抢 8 核），反导致吞吐下降与冷机抖动；
+  // 按逻辑核数×1.5 的 x264 经验总线程预算均分到并发段，8 逻辑核/3 并发 → 4 线程/段（实测 24.9s→18.8s）。
+  // ZAOWU_COMPOSE_THREADS 可显式覆盖（0 或未设走自动预算）。
+  const cpuCount = Math.max(1, ((os.cpus && os.cpus()) || []).length);
+  const envThreads = Math.floor(Number(process.env.ZAOWU_COMPOSE_THREADS) || 0);
+  const encodeThreads = envThreads > 0 ? Math.min(16, envThreads) : Math.max(1, Math.min(16, Math.floor((cpuCount * 1.5) / encodeConcurrency)));
   const segTasks = [];
   for (let i = 0; i < framePlans.length; i++) {
     if (effSignal?.aborted) throw createAbortError();
@@ -582,6 +590,7 @@ async function composeFilm({
       '-vf', videoFilter,
       '-af', `aresample=44100,aformat=channel_layouts=stereo,apad,afade=t=in:ss=0:d=0.04,afade=t=out:st=${Math.max(0.2, segTargetDur - 0.1).toFixed(2)}:d=0.08`,
       '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '18', '-maxrate', '10M', '-bufsize', '20M', '-pix_fmt', 'yuv420p',
+      ...(encodeThreads > 0 ? ['-threads', String(encodeThreads)] : []),
       '-c:a', 'aac', '-b:a', '128k',
       '-shortest',
       segPath,
