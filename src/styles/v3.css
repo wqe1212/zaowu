@@ -743,6 +743,18 @@
   color: var(--accent);
 }
 
+.zw-tbtn.is-gallery {
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 34%, transparent);
+  font-weight: 600;
+}
+
+.zw-tbtn.is-gallery:hover {
+  background: color-mix(in srgb, var(--accent) 16%, var(--surface));
+  color: var(--text);
+}
+
 @container zwtop (max-width: 960px) {
   .zw-tbtn .lb { display: none; }
   .zw-tbtn { padding: 0 8px; }
@@ -1078,6 +1090,66 @@
   font-size: var(--fs-12);
   line-height: 1.55;
   color: var(--text-3);
+}
+
+/* 升级老用户首屏显眼入口：旧式主页也一眼可见 6 场景画廊，不覆盖旧项目与偏好 */
+.zw-hero-gallery-entry {
+  width: 100%;
+  max-width: 660px;
+  margin: 10px 0 4px;
+  padding: 12px 14px;
+  border-radius: 14px;
+  border: 1px solid color-mix(in srgb, var(--accent) 46%, var(--line));
+  background: linear-gradient(135deg, color-mix(in srgb, var(--accent) 12%, var(--surface)) 0%, var(--surface) 74%);
+  box-shadow: 0 6px 20px color-mix(in srgb, var(--accent) 12%, transparent);
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  text-align: left;
+}
+
+.zw-hero-gallery-copy {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.zw-hero-gallery-copy .zw-hero-gallery-kicker {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: var(--fs-12);
+  color: var(--text-3);
+}
+
+.zw-hero-gallery-copy > b {
+  font-size: var(--fs-15);
+  line-height: 1.35;
+  color: var(--text);
+}
+
+.zw-hero-gallery-copy > small {
+  font-size: var(--fs-12);
+  line-height: 1.5;
+  color: var(--text-3);
+}
+
+.zw-hero-gallery-entry > .zw-btn {
+  flex: none;
+  white-space: nowrap;
+}
+
+@container (max-width: 660px) {
+  .zw-hero-gallery-entry {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .zw-hero-gallery-entry > .zw-btn {
+    justify-content: center;
+  }
 }
 
 .zw-sugs {

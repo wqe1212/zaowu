@@ -2650,10 +2650,26 @@ export default function DirectorPanel({
         <div className="zw-hero">
           <BrandTile size={52} />
           <h1>{t('chat.heroTitle')}</h1>
+          {onOpenFirstRun && (
+            <div className="zw-hero-gallery-entry" data-testid="hero-scene-gallery-entry" role="region" aria-label={isEn ? 'Six commercial scene gallery entry' : '6 大商业场景画廊入口'}>
+              <div className="zw-hero-gallery-copy">
+                <span className="zw-hero-gallery-kicker">
+                  <span className="zw-badge acc">{isEn ? '6 commercial scenes · zero setup' : '6 大商业场景 · 免配置'}</span>
+                  <span>{isEn ? 'One screen · no commands' : '一屏直达 · 不用敲命令'}</span>
+                </span>
+                <b>{isEn ? 'Pick a scene, edit a line, get a 1080P narrated film' : '点场景 → 改两句词 → 直出 1080P 有声成片'}</b>
+                <small>{isEn ? 'E-commerce, talking-head, micro-drama, training, article and 3D storyboard. Your old projects and settings stay as they are.' : '电商带货 · 知识口播 · 短剧分镜 · 企业培训 · 文章成片 · 3D 运镜；旧项目和原有设置原样保留。'}</small>
+              </div>
+              <button type="button" className="zw-btn pri" onClick={() => onOpenFirstRun()} data-testid="hero-open-gallery-btn">
+                <ZwIcon name="sparkles" size={14} />
+                {isEn ? 'Open scene gallery' : '打开 6 大场景画廊'}
+              </button>
+            </div>
+          )}
           <p>{t('chat.heroSubtitle')}</p>
           <p className="zw-hero-note">{t('onboarding.audienceNote')}</p>
           {onOpenFirstRun && (
-            <button type="button" className="zw-btn sm ghost u-mt8" onClick={() => onOpenFirstRun()}>
+            <button type="button" className="zw-btn sm ghost u-mt8" onClick={() => onOpenFirstRun()} data-testid="hero-wizard-fallback-btn">
               <ZwIcon name="sparkles" size={13} />
               {t('onboarding.openWizard')}
             </button>

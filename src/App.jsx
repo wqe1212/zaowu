@@ -754,6 +754,15 @@ export default function App() {
 
           <span className="sp" />
 
+          <button
+            type="button"
+            className="zw-tbtn is-gallery"
+            onClick={openOnboardingStudio}
+            data-testid="top-open-gallery-btn"
+            title={language === 'en-US' ? 'Open the 6-scene commercial studio gallery' : '打开 6 大商业场景画廊：点场景 → 改词 → 直出 1080P'}
+          >
+            <ZwIcon name="sparkles" size={15} /><span className="lb">{language === 'en-US' ? 'Scene gallery' : '场景画廊'}</span>
+          </button>
           {blocks.expertCanvas !== false && (
             <button type="button" className={`zw-tbtn${expertActive ? ' on' : ''}`} onClick={() => toggleLeftCanvas()} title={t('nav.expertCanvasTitle')}>
               <ZwIcon name="zw-expert" size={15} /><span className="lb">{t('nav.expertCanvas')}</span>
