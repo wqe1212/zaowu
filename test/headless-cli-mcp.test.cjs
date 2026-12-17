@@ -451,8 +451,8 @@ test('sandbox-service.applyShotAsset：只重渲染目标镜并复用 5 镜帧�
     const back = await svc.applyShotAsset({ runId, shotNo: 2, assetPath: assetFile, assetSha256: assetSha, version: 'v1', label: 'ComfyUI · v1', reason: '撤销回退 v1', action: 'ab-undo' });
     assert.equal(back.ok, true, back.error); assert.ok(back.apply.framePath.includes('-asset-v1.png')); assert.equal(back.apply.action, 'ab-undo');
     const st3 = svc.get({ runId }).state; assert.equal(st3.frames.dynamicFrames[1].assetVersion, 'v1'); assert.equal(st3.reviewLog.length, 5); assert.equal(st3.shotAssetHistory.length, 2);
-    // 预览静态场景不支持素材回灌
-    const pre = await svc.quickCompose({ sceneId: 'training', inputs: { brand: '澄明设备', title: '退货处理流程' } });
+    // 预览静态场景不支持素材回灌（企业培训已升级为动态版式，改用文章场景）
+    const pre = await svc.quickCompose({ sceneId: 'article', inputs: { brand: '城市观察笔记', title: '一份关于睡眠的真相清单' } });
     assert.equal(pre.ok, true, pre.error);
     const preApply = await svc.applyShotAsset({ runId: pre.state.runId, shotNo: 2, assetPath: assetFile, assetSha256: assetSha, version: 'v2', reason: '预览场景测试' });
     assert.equal(preApply.ok, false); assert.equal(preApply.code, 'NOT_DYNAMIC_SCENE');

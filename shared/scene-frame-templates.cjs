@@ -1,14 +1,14 @@
 'use strict';
 /**
- * 造物三大垂类动态分镜帧 + 专属封面 + 预览场景示意帧的 HTML/CSS/SVG 模板（1920×1080）。
+ * 造物四大垂类动态分镜帧 + 专属封面 + 预览场景示意帧的 HTML/CSS/SVG 模板（1920×1080）。
  *
  * 设计铁律：
  * 1. 自包含、零外链；用户输入统一 esc 转义；中文系统字体，Electron 离屏 Chromium 真实渲染。
  * 2. 所有前景文字与核心主体容器带 data-subtitle-fg，视觉底边必须 ≤ 770px（为 790px 门禁留 20px 余量）；
  *    页脚 .footbar bottom:46px（y=1010..1034），不与成片两行烧录字幕（白字 y≈816..944）相撞。
- * 3. 三大核心场景（ecommerce / knowledge / drama）所有品牌、品名、规格、数字与角色全部来自用户当前输入，
+ * 3. 四大核心场景（ecommerce / knowledge / drama / training）所有品牌、品名、规格、数字、角色与每镜台词全部来自用户当前输入，
  *    模板内不写死任何示例品牌、商品名或容量，杜绝“画面印旧品牌、配音喊新词”的穿帮。
- * 4. 非 AI 实时生成的诚实标注常驻页脚；预览场景（training / article / stage3d）独立示意版式，不串护肤品。
+ * 4. 非 AI 实时生成的诚实标注常驻页脚；预览场景（article / stage3d）独立示意版式，不串护肤品。
  */
 
 const { getOnboardingScene, normalizeSceneInputs, extractNumberTokens } = require('./onboarding-scenes.cjs');
@@ -562,7 +562,73 @@ function dramaBody(scene, clean, idx) {
 }
 
 /* ======================================================================
- * 四、预览场景（企业培训 / 文章 / 3D）专属示意版式帧
+ * 四、企业培训宣教（深青琥珀 · 动态品牌/课程名/每镜步骤台词）
+ *    左侧当前台词大字 + 右侧 SOP 步骤卡（当前镜高亮并实时显示当前台词）；
+ *    其余步骤用通用阶段名，不写死任何品牌、课程名或旧台词，改哪一镜只重绘哪一镜不穿帮。
+ * ==================================================================== */
+
+const TRAINING_CSS = `
+.stage{--ink:#F4F1E8;--soft:rgba(244,241,232,.78);--accent:#F2A93B;--accent2:#58C2B4;--line:rgba(242,169,59,.28);--line-strong:rgba(242,169,59,.52);--chip:rgba(9,36,46,.66);--chipInk:#071A22;--watermark:rgba(242,169,59,.06);background:linear-gradient(135deg,#06171F 0%,#0B2A36 52%,#12414C 100%);}
+.tr .pill{background:#F2A93B;color:#071A22;}
+.tl .mark{color:#F2A93B;}
+.t-glow1{right:-160px;top:-180px;width:1040px;height:1040px;background:radial-gradient(circle,rgba(242,169,59,.30) 0%,transparent 68%);}
+.t-glow2{left:-240px;top:560px;width:820px;height:820px;background:radial-gradient(circle,rgba(88,194,180,.24) 0%,transparent 68%);}
+.t-ghost{position:absolute;right:64px;top:126px;font-family:Bahnschrift,"Segoe UI",sans-serif;font-size:420px;font-weight:800;line-height:1;letter-spacing:-8px;color:rgba(242,169,59,.08);z-index:2;}
+.t-copy{position:absolute;left:104px;top:206px;width:940px;z-index:20;}
+.t-kick{margin-bottom:22px;}
+.t-h1{font-weight:700;line-height:1.38;letter-spacing:1px;color:var(--ink);}
+.t-tags{display:flex;gap:11px;margin-top:22px;flex-wrap:wrap;}
+.t-tag{padding:9px 19px;border-radius:999px;background:#F2A93B;color:#071A22;font-size:18px;letter-spacing:2px;font-weight:700;}
+.t-tag.ghost{background:rgba(9,36,46,.56);border:1px solid var(--line-strong);color:var(--ink);}
+.t-note{margin-top:18px;font-size:19px;letter-spacing:2px;color:var(--soft);}
+.t-card{position:absolute;right:96px;top:190px;width:740px;height:552px;border-radius:30px;background:rgba(9,38,48,.74);border:1px solid rgba(242,169,59,.40);box-shadow:0 30px 60px rgba(0,0,0,.30);padding:34px 40px;z-index:8;overflow:hidden;}
+.t-card .thead{display:flex;justify-content:space-between;align-items:center;gap:16px;font-family:Bahnschrift,"Segoe UI",sans-serif;font-size:19px;letter-spacing:3px;color:var(--accent);white-space:nowrap;}
+.t-card .tbrand{font-family:"Microsoft YaHei","Segoe UI",sans-serif;font-size:18px;letter-spacing:1.6px;color:rgba(244,241,232,.72);overflow:hidden;text-overflow:ellipsis;}
+.t-progress{display:flex;gap:10px;margin-top:20px;}
+.t-progress i{flex:1;height:8px;border-radius:5px;background:rgba(244,241,232,.14);}
+.t-progress i.on{background:var(--accent);}
+.t-steps{margin-top:22px;display:flex;flex-direction:column;gap:10px;}
+.t-step{display:flex;align-items:center;gap:14px;height:52px;padding:0 16px;border-radius:14px;border:1px solid rgba(244,241,232,.13);background:rgba(255,255,255,.025);}
+.t-step.on{border-color:rgba(242,169,59,.82);background:rgba(242,169,59,.14);}
+.t-step b{width:32px;height:32px;flex:none;border-radius:50%;background:rgba(244,241,232,.12);color:rgba(244,241,232,.62);display:flex;align-items:center;justify-content:center;font-family:Bahnschrift,"Segoe UI",sans-serif;font-size:16px;font-weight:700;}
+.t-step.on b{background:var(--accent);color:#071A22;}
+.t-step span{flex:1;min-width:0;font-size:19px;line-height:1.3;letter-spacing:.6px;color:rgba(244,241,232,.64);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+.t-step.on span{color:#F7F3E9;font-weight:700;}
+.t-card .tfoot{margin-top:18px;font-size:16px;letter-spacing:2px;color:var(--accent2);}
+`;
+
+function trainingBody(scene, clean, idx) {
+  const brand = clean.brand;
+  const title = clean.title;
+  const line = clean.lines[idx] || '';
+  const stepNo = String(idx + 1).padStart(2, '0');
+  const stepNames = ['开场导入', '步骤演示', '关键确认', '细节核对', '记录留痕', '收尾嘱咐'];
+  const shortLine = String(line || '').replace(/\s+/g, ' ').trim();
+  const steps = stepNames.map((name, i) => {
+    const current = i === idx;
+    const text = current ? (shortLine.length > 26 ? `${shortLine.slice(0, 25)}…` : shortLine) : name;
+    return `<div class="t-step${current ? ' on' : ''}"><b>${String(i + 1).padStart(2, '0')}</b><span>${esc(text)}</span></div>`;
+  }).join('');
+  const bg = `<div class="bg"><div class="orb t-glow1"></div><div class="orb t-glow2"></div><div class="t-ghost">${stepNo}</div></div>`;
+  const head = header(scene, idx, '培训宣教');
+  const foot = footer(scene, brand);
+  const body = `<div class="t-copy" data-subtitle-fg="copy">
+    <div class="kicker t-kick">${stepNo} · 培训宣教 · ${stepNames[idx] || '步骤演示'}</div>
+    <div class="t-h1" style="font-size:${fitFont(line, 28, 56, 34)}px;">${esc(line)}</div>
+    <div class="t-tags"><span class="t-tag">${esc(brand)}</span><span class="t-tag ghost">${esc(title)}</span><span class="t-tag ghost">STEP ${stepNo} / 06</span></div>
+    <div class="t-note">画面按当前输入实时绘制 · 改哪一镜只重绘哪一镜 · 非 AI 实时生成</div>
+  </div>
+  <div class="t-card" data-subtitle-fg="training-board">
+    <div class="thead"><span>STANDARD SOP · STEP ${stepNo} / 06</span><span class="tbrand">${esc(brand)} · ${esc(title)}</span></div>
+    <div class="t-progress">${Array.from({ length: 6 }, (_, i) => `<i class="${i <= idx ? 'on' : ''}"></i>`).join('')}</div>
+    <div class="t-steps">${steps}</div>
+    <div class="tfoot">${esc(scene.subtitle)} · 流程步骤随当前台词同步重绘 · 内置动态版式帧</div>
+  </div>`;
+  return wrap(`${bg}${head}${body}${foot}`, { themeCss: TRAINING_CSS, bg: '#071A22', title: `${brand} · ${title} · 企业培训 ${idx + 1}` });
+}
+
+/* ======================================================================
+ * 五、预览场景（文章 / 3D）专属示意版式帧
  * ==================================================================== */
 
 const PREVIEW_THEME = {
@@ -667,6 +733,7 @@ function buildSceneFrameHtml(sceneId, inputs = {}, shotIndex = 0, opts = {}) {
   if (scene.id === 'ecommerce') html = ecommerceBody(scene, normalizeSceneInputs(scene.id, inputs), idx);
   else if (scene.id === 'knowledge') html = knowledgeBody(scene, normalizeSceneInputs(scene.id, inputs), idx);
   else if (scene.id === 'drama') html = dramaBody(scene, normalizeSceneInputs(scene.id, inputs), idx);
+  else if (scene.id === 'training') html = trainingBody(scene, normalizeSceneInputs(scene.id, inputs), idx);
   else return buildPreviewFrameHtml(scene.id, idx);
   const overlay = opts && opts.shotAsset ? shotAssetOverlay(opts.shotAsset, idx) : '';
   if (!overlay) return html;
@@ -745,9 +812,9 @@ function buildCoverHtml(sceneId) {
   if (scene.id === 'training') {
     return coverShell({
       sceneId, kicker: '04 · TRAINING / 企业培训宣教', title: '标准流程<br>一看就会', subtitle: '培训宣教 · 合规留痕',
-      bullets: '把操作手册拆成步骤图卡与口播，人工审校与验收包全程留痕。此为预览示意版式，可按步骤改词试听。',
+      bullets: '把操作手册拆成步骤图卡与口播，品牌、课程名与每镜步骤台词实时画入 6 镜动态帧；本机配音与烧录字幕同步替换。',
       bg: 'linear-gradient(135deg,#06171F 0%,#0B2A36 52%,#12414C 100%)', ink: '#F4F1E8', soft: 'rgba(244,241,232,.76)', accent: '#F2A93B', accent2: '#58C2B4',
-      badge: { text: '预览 · 专属示意版式', ink: '#071A22' },
+      badge: { text: '动态版式 · 改词即重绘', ink: '#071A22' },
       graphic: {
         chips: ['步骤拆解', '审校签字留痕', '离线验收包'],
         css: `.cover .steps{position:absolute;right:200px;top:150px;width:620px;height:620px;z-index:8;}.cover .step{display:flex;align-items:center;gap:16px;margin-top:15px;padding:15px 22px;border-radius:20px;background:rgba(9,38,48,.72);border:1px solid rgba(242,169,59,.34);}.cover .step:nth-child(2){border-color:rgba(242,169,59,.86);background:rgba(242,169,59,.14);transform:translateX(-22px);}.cover .step b{width:48px;height:48px;flex:none;border-radius:50%;background:#F2A93B;color:#071A22;display:flex;align-items:center;justify-content:center;font-family:Bahnschrift,sans-serif;font-size:24px;font-weight:800;}.cover .step span{font-size:25px;font-weight:700;letter-spacing:1.6px;}.cover .step small{margin-left:auto;font-size:16px;letter-spacing:2px;color:rgba(244,241,232,.56);}`,

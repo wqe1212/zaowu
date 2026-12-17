@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-16T15:06:21.933Z",
+  "generatedAt": "2026-12-17T06:52:06.364Z",
   "covers": [
     {
       "sceneId": "ecommerce",
@@ -30,8 +30,8 @@
       "path": "D:\\claude code  专属\\公益广告网站\\zaowu\\src\\assets\\scenes\\training.jpg",
       "width": 1280,
       "height": 720,
-      "bytes": 61553,
-      "sha256": "38c63effb8d12d7d3d62c04918fc9341026d55948fba5bfe8f5d9a58c1cbd680"
+      "bytes": 61874,
+      "sha256": "c4c14d2303136a3d6801743199d5258f0c55720eba36c0dc8a30accac27904c2"
     },
     {
       "sceneId": "article",
@@ -51,102 +51,6 @@
     }
   ],
   "previewFrames": [
-    {
-      "sceneId": "training",
-      "shotNo": 1,
-      "path": "D:\\claude code  专属\\公益广告网站\\zaowu\\electron\\assets\\scenes\\training-shot-01.jpg",
-      "width": 1920,
-      "height": 1080,
-      "bytes": 173931,
-      "sha256": "3e2f3cd0aee96725f9e57bb58bfeb83d97f857a4594462936ac118e8f606e0a8",
-      "maxFgBottom": 554.34,
-      "footer": {
-        "top": 1010,
-        "bottom": 1034,
-        "left": 84,
-        "right": 1836
-      }
-    },
-    {
-      "sceneId": "training",
-      "shotNo": 2,
-      "path": "D:\\claude code  专属\\公益广告网站\\zaowu\\electron\\assets\\scenes\\training-shot-02.jpg",
-      "width": 1920,
-      "height": 1080,
-      "bytes": 161072,
-      "sha256": "5d072d02b24c1e2b2113d4bd4b73a487af2586d1ee78060b17393b8b6d664f66",
-      "maxFgBottom": 554.34,
-      "footer": {
-        "top": 1010,
-        "bottom": 1034,
-        "left": 84,
-        "right": 1836
-      }
-    },
-    {
-      "sceneId": "training",
-      "shotNo": 3,
-      "path": "D:\\claude code  专属\\公益广告网站\\zaowu\\electron\\assets\\scenes\\training-shot-03.jpg",
-      "width": 1920,
-      "height": 1080,
-      "bytes": 159115,
-      "sha256": "19a72d5f8ba8e4005875a7a8b01892bdccef6b2d06fecd6f627bf5d7d6c52d20",
-      "maxFgBottom": 554.34,
-      "footer": {
-        "top": 1010,
-        "bottom": 1034,
-        "left": 84,
-        "right": 1836
-      }
-    },
-    {
-      "sceneId": "training",
-      "shotNo": 4,
-      "path": "D:\\claude code  专属\\公益广告网站\\zaowu\\electron\\assets\\scenes\\training-shot-04.jpg",
-      "width": 1920,
-      "height": 1080,
-      "bytes": 161964,
-      "sha256": "48a276c9a2525c4a83526e63806240a53a68b76bbf0109a046106080dce385ad",
-      "maxFgBottom": 554.34,
-      "footer": {
-        "top": 1010,
-        "bottom": 1034,
-        "left": 84,
-        "right": 1836
-      }
-    },
-    {
-      "sceneId": "training",
-      "shotNo": 5,
-      "path": "D:\\claude code  专属\\公益广告网站\\zaowu\\electron\\assets\\scenes\\training-shot-05.jpg",
-      "width": 1920,
-      "height": 1080,
-      "bytes": 161357,
-      "sha256": "ec0f6e0c512fc4df11897ea15856d0f63b6c4f474f7eaff10174a8fe790ff27b",
-      "maxFgBottom": 554.34,
-      "footer": {
-        "top": 1010,
-        "bottom": 1034,
-        "left": 84,
-        "right": 1836
-      }
-    },
-    {
-      "sceneId": "training",
-      "shotNo": 6,
-      "path": "D:\\claude code  专属\\公益广告网站\\zaowu\\electron\\assets\\scenes\\training-shot-06.jpg",
-      "width": 1920,
-      "height": 1080,
-      "bytes": 163100,
-      "sha256": "fae9b7ab81a9dd4e3374abdbe74fd7d500e12764687c6bf455c1b29062411fab",
-      "maxFgBottom": 554.34,
-      "footer": {
-        "top": 1010,
-        "bottom": 1034,
-        "left": 84,
-        "right": 1836
-      }
-    },
     {
       "sceneId": "article",
       "shotNo": 1,
@@ -297,8 +201,8 @@
       "path": "D:\\claude code  专属\\公益广告网站\\zaowu\\electron\\assets\\scenes\\stage3d-shot-04.jpg",
       "width": 1920,
       "height": 1080,
-      "bytes": 178507,
-      "sha256": "907bde68aec2e9fd1f12d0a144d07b076933449dead01ea920bb74b48a5837c5",
+      "bytes": 178517,
+      "sha256": "07f92a68f3e933ec26314886cedde73e12ab19ade705d03f7bd2e7d7c5dc4c02",
       "maxFgBottom": 554.34,
       "footer": {
         "top": 1010,
@@ -342,7 +246,7 @@
   ],
   "summary": {
     "covers": 6,
-    "previewFrames": 18,
+    "previewFrames": 12,
     "maxFgBottomPx": 554.34,
     "minFooterTopPx": 1010,
     "maxFooterBottomPx": 1034

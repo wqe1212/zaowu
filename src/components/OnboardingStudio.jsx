@@ -27,8 +27,8 @@ const SCENE_COVERS = {
   stage3d: coverStage3d,
 };
 
-// 预览场景（企业培训 / 文章 / 3D）的专属示意版式缩略图；动态三场景由同源 HTML 模板在 iframe 内实时渲染。
-const PREVIEW_MODULES = import.meta.glob('../assets/scenes/{training,article,stage3d}-[0-9][0-9].jpg', { eager: true, query: '?url', import: 'default' });
+// 预览场景（文章 / 3D）的专属示意版式缩略图；动态四场景由同源 HTML 模板在 iframe 内实时渲染。
+const PREVIEW_MODULES = import.meta.glob('../assets/scenes/{article,stage3d}-[0-9][0-9].jpg', { eager: true, query: '?url', import: 'default' });
 function previewThumb(sceneId, index) {
   const key = `../assets/scenes/${sceneId}-${String(index + 1).padStart(2, '0')}.jpg`;
   const hit = PREVIEW_MODULES[key];
@@ -749,8 +749,8 @@ export default function OnboardingStudio({
       </div>
       <p className="zw-studio-note" data-testid="gallery-honesty-note">
         {tr(
-          '画面说明：电商新品带货、知识口播、微短剧分镜 3 大场景为动态版式帧，品牌、规格、数字与角色会实时画入 6 镜画面；企业培训、文章与 3D 为预览示意版式帧。全部画面为内置精调版式演示帧，非 AI 实时生成；配音由本机语音真实合成、成片由本机 FFmpeg 真实合成。想自由生成新画面，点右上角「连接 AI 模型（自由生成）」。',
-          'E-commerce, knowledge and drama scenes draw your brand, spec, numbers and roles into the 6 dynamic frames; training, article and 3D are preview layouts. All visuals are built-in tuned demo frames, not live AI generation. Narration and film are composed locally on this PC.',
+          '画面说明：电商新品带货、知识口播、微短剧分镜、企业培训 4 大场景为动态版式帧，品牌、规格、数字、角色与每镜步骤台词会实时画入 6 镜画面；文章与 3D 为预览示意版式帧。全部画面为内置精调版式演示帧，非 AI 实时生成；配音由本机语音真实合成、成片由本机 FFmpeg 真实合成。想自由生成新画面，点右上角「连接 AI 模型（自由生成）」。',
+          'E-commerce, knowledge, drama and training scenes draw your brand, spec, numbers, roles and per-shot lines into the 6 dynamic frames; article and 3D are preview layouts. All visuals are built-in tuned demo frames, not live AI generation. Narration and film are composed locally on this PC.',
         )}
       </p>
     </div>

@@ -1,18 +1,18 @@
 'use strict';
 /**
- * 一屏式商业场景视觉引导（Onboarding V2）共享数据 + 三大垂类动态版式输入模型。
+ * 一屏式商业场景视觉引导（Onboarding V2）共享数据 + 四大垂类动态版式输入模型。
  *
  * 6 大高频商业场景：
- * - 核心直出（dynamic）：电商新品带货 / 知识干货口播 / 微短剧分镜预演
- *   → 用户改写的品牌名 / 品名 / 规格 / 数字要点 / 角色与对白会实时画入 1080P 分镜帧，
+ * - 核心直出（dynamic）：电商新品带货 / 知识干货口播 / 微短剧分镜预演 / 企业培训宣教
+ *   → 用户改写的品牌名 / 课程名 / 品名 / 规格 / 数字要点 / 角色与对白 / 每镜步骤台词会实时画入 1080P 分镜帧，
  *     并进入本机配音与烧录字幕；分镜帧由 shared/scene-frame-templates.cjs 生成。
- * - 预览（preview）：企业培训宣教 / 文章一键成片 / 3D 运镜与多分支画布
+ * - 预览（preview）：文章一键成片 / 3D 运镜与多分支画布
  *   → 配专属示意版式帧与封面，可按场景改词试听，但画面为预览版式，不随改词重绘。
  *
  * 剧本、版式帧为离线演示样板数据；配音由本机语音真实合成，成片由本机 FFmpeg 真实合成。
  */
 
-const DYNAMIC_SCENE_IDS = ['ecommerce', 'knowledge', 'drama'];
+const DYNAMIC_SCENE_IDS = ['ecommerce', 'knowledge', 'drama', 'training'];
 
 const ONBOARDING_SCENES = [
   {
@@ -109,8 +109,8 @@ const ONBOARDING_SCENES = [
     tags: ['企业培训', '合规 SOP'],
     flow: ['步骤拆解', '审校留痕', '离线验收包'],
     frameVariant: 'v1',
-    frameMode: 'preview',
-    badge: '预览 · 专属示意版式',
+    frameMode: 'dynamic',
+    badge: '动态版式 · 改词即重绘',
     brandLabel: '企业 / 品牌',
     brandDefault: '澄明设备',
     titleLabel: '课程名',

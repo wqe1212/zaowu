@@ -139,7 +139,7 @@ node bin/zaowu-cli.cjs export-batch --out D:/out/batch --json
 - **只读筛查**：`compliance-check` 不写任何文件（除非显式 `--report-out <file>` 另存报告）；`--out <dir> [--row <rowId>]` 检查账本行，`--row-json '<json>'` 或 `--row @file.json` 直接检查行对象。
 - `ab-select --apply` / `ab-apply` / `ab-undo --apply`：把选中的单镜素材回灌该镜动态帧并重新合成 1080P H.264+AAC 主片。必须给出 `--row`（明确作用域）、`--reason`（具体理由）、`--if-sha`（当前成片 SHA-256 乐观锁）；不匹配 exit 3 `LOCK_CONFLICT` 不修改任何文件（含 A/B 指针）；`strict` 合规阻断同样不修改任何文件。
 - 回灌时素材以画框形式嵌入该镜动态帧右侧视觉区（`y=216..744`，顶边避开电商第 2 镜右上斜徽章并留出 18.34px 间距、徽章区域零像素遮挡，底边在字幕净空线 790 内），渲染器自动做前景非空校验（最多重试 3 次，连续空白报 `FRAME_FOREGROUND_EMPTY` 不落盘）与字幕净空校验；只重渲染该镜，其余 5 镜动态帧与 6 镜本机 WAV 复用（`othersWavsUnchanged=true`、`othersFramesUnchanged=true`、`ttsCallsDelta=0`）；审校账本追加带「驳回理由：…」的 `reject` 与 `approve`，并重新导出验收包。
-- 仅动态场景（`ecommerce` / `knowledge` / `drama`）支持素材回灌；`training` / `article` / `stage3d` 返回 `NOT_DYNAMIC_SCENE`。
+- 仅动态场景（`ecommerce` / `knowledge` / `drama` / `training`）支持素材回灌；`article` / `stage3d` 返回 `NOT_DYNAMIC_SCENE`。
 - 不带 `--apply` 的 `ab-select` / `ab-undo` 只改 A/B 指针（不触发重合成），与旧行为兼容。
 
 CSV 列：`id,scene,brand,title,spec,sourceText,roleA,roleB,line1..line6,speaker1..speaker6,projectTitle,complianceMode`（除 `scene` 外均可选）。

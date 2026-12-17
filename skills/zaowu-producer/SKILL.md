@@ -20,7 +20,7 @@ description: 造物 ZaoWu 确定性白盒视频导演技能：用无头 CLI 或�
 
 - MCP：`zaowu_list_scenes_sops`（只读）
 - CLI：`node bin/zaowu-cli.cjs scenes --json`、`node bin/zaowu-cli.cjs sops --json`
-- 确认目标 `scene` 是 `ecommerce | knowledge | drama | training | article | stage3d` 之一；电商/知识/短剧使用动态版式帧，支持单镜素材回灌；培训/文章/3D 为预览专属示意帧。
+- 确认目标 `scene` 是 `ecommerce | knowledge | drama | training | article | stage3d` 之一；电商/知识/短剧/企业培训使用动态版式帧，支持单镜素材回灌；文章/3D 为预览专属示意帧。
 
 ### 2) 合规违禁词只读筛查（合成前先查；仅为词库筛查，未命中不代表合规）
 

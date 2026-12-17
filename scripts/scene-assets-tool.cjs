@@ -1,8 +1,8 @@
 'use strict';
 /**
  * 造物场景素材与动态模板自检工具（Electron）：
- *   npx electron scripts/scene-assets-tool.cjs --mode=assets           生成 6 张专属封面 + 3 个预览场景 × 6 镜专属示意帧
- *   npx electron scripts/scene-assets-tool.cjs --mode=dynamic-check --out=<dir>  用 3 个核心场景的默认/改词输入各渲染 6 镜并校验字幕净空
+ *   npx electron scripts/scene-assets-tool.cjs --mode=assets           生成 6 张专属封面 + 2 个预览场景 × 6 镜专属示意帧
+ *   npx electron scripts/scene-assets-tool.cjs --mode=dynamic-check --out=<dir>  用 4 个动态场景的默认/改词输入各渲染 6 镜并校验字幕净空
  *   npx electron scripts/scene-assets-tool.cjs --mode=all
  */
 const fs = require('fs');
@@ -58,6 +58,24 @@ const DYNAMIC_CASES = [
       ],
     },
   },
+  {
+    key: 'training-default', sceneId: 'training',
+    inputs: scenes.defaultSceneInputs('training'),
+  },
+  {
+    key: 'training-custom', sceneId: 'training',
+    inputs: {
+      brand: '澄明设备', title: '退货处理流程',
+      lines: [
+        '欢迎学习澄明设备退货处理流程，本课演示标准四步处理规范。',
+        '第一步，核对订单编号与签收时间，确认商品外包装完好。',
+        '第二步，按图示复检配件清单，确认指示灯由红转绿后再登记。',
+        '第三步，连接诊断工具，记录设备编号与故障代码。',
+        '第四步，上传工单并请复核人签字，全程留痕可追溯。',
+        '本课内容仅作示范，请结合所在单位售后规范执行。',
+      ],
+    },
+  },
 ];
 
 async function runAssets() {
@@ -72,7 +90,7 @@ async function runAssets() {
       debugName: `cover-${scene.id}`, meta: { kind: 'cover', sceneId: scene.id },
     });
   }
-  for (const sceneId of ['training', 'article', 'stage3d']) {
+  for (const sceneId of ['article', 'stage3d']) {
     for (let i = 0; i < 6; i += 1) {
       const html = tpl.buildPreviewFrameHtml(sceneId, i);
       const no = String(i + 1).padStart(2, '0');
