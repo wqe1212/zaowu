@@ -121,7 +121,9 @@ test('双比例模板：1920×1080 与 1080×1920 各自原生尺寸，底部字
       const html = tpl.buildLongformShotHtml(clip, shotNo, { ratio, series: s, totalClips: s.clips.length });
       assert.ok(html.includes(`html, body { width: ${m.width}px; height: ${m.height}px;`), `${ratio} 画布尺寸`);
       assert.ok(html.includes('data-subtitle-fg="content"'));
-      assert.ok(html.includes(`padding-bottom: ${m.height - m.maxFgBottomPx - 8}px`), `${ratio} 底部净空`);
+      const pad = m.height - m.maxFgBottomPx + 4;
+      assert.ok(new RegExp(`padding:\\s*\\d+px\\s+\\d+px\\s+${pad}px\\s+\\d+px;`).test(html), `${ratio} 底部净空（frame padding-bottom ${pad}px）`);
+      assert.ok(html.includes(`.main {\n    flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; justify-content: center;`), 'main 前景容器不得用 padding 撑到画布底，其盒底须落在净空带上限内');
       assert.ok(!/<script/i.test(html), '模板不得含脚本');
       assert.ok(!/https?:\/\//i.test(html), '模板不得引外链资源');
       assert.ok(html.includes('longform') || html.includes('data-ratio'));

@@ -59,7 +59,8 @@ function buildLongformShotHtml(clip, shotNo, opts = {}) {
   const quote = String(clip.keyQuote || clip.shots?.[2]?.narration || '').trim();
   const progressPct = Math.round((clipIndex / total) * 100);
   const isPortrait = ratio === '9:16';
-  const padBottom = metrics.height - metrics.maxFgBottomPx - 8;
+  // 底部字幕净空带由 .frame 的 padding-bottom 承担：main 前景容器底边 = height - padBottom = maxFgBottomPx - 4（实测必过上限）。
+  const padBottom = metrics.height - metrics.maxFgBottomPx + 4;
 
   let bodyHtml = '';
   if (role.key === 'hook') {
@@ -100,7 +101,7 @@ function buildLongformShotHtml(clip, shotNo, opts = {}) {
   }
   .frame {
     position: relative; width: ${metrics.width}px; height: ${metrics.height}px; overflow: hidden;
-    padding: ${isPortrait ? '92px 76px 0 76px' : '60px 104px 0 104px'};
+    padding: ${isPortrait ? `92px 76px ${padBottom}px 76px` : `60px 104px ${padBottom}px 104px`};
     display: flex; flex-direction: column;
     background:
       radial-gradient(${isPortrait ? '820px 760px' : '1180px 760px'} at 8% -12%, rgba(232,181,106,.20), transparent 62%),
@@ -127,7 +128,7 @@ function buildLongformShotHtml(clip, shotNo, opts = {}) {
   .step { color: ${role.accent}; font-weight: 700; letter-spacing: .08em; white-space: nowrap; }
   .main {
     flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; justify-content: center;
-    gap: ${isPortrait ? '34px' : '24px'}; padding-bottom: ${padBottom}px;
+    gap: ${isPortrait ? '34px' : '24px'};
   }
   .kicker { display: inline-flex; align-items: center; gap: 16px; font-size: ${isPortrait ? '32px' : '28px'}; font-weight: 700; letter-spacing: .08em; color: ${role.accent}; }
   .kicker .num {

@@ -179,7 +179,9 @@ function createLongformService(deps = {}) {
   async function synthVoices({ clip, series, shots, voiceDir, ffmpegInfo }) {
     const voiceMetaPath = path.join(voiceDir, 'voice.json');
     const prev = readJson(voiceMetaPath, null);
-    if (prev && prev.ok === true && prev.fingerprint === clip.fingerprint && Array.isArray(prev.tracks) && prev.tracks.length === shots.length
+    // 配音缓存只看台词本身：仅改标题或补多语言字幕 sidecar 时，同一套 WAV 可直接复用（不重配音）。
+    const voiceKey = sha256Buf(JSON.stringify(shots.map((s) => [s.shotNo, s.narration])));
+    if (prev && prev.ok === true && prev.voiceKey === voiceKey && Array.isArray(prev.tracks) && prev.tracks.length === shots.length
       && prev.tracks.every((t) => t.audioPath && fs.existsSync(t.audioPath) && Number(t.durationSec) > 0)) {
       return prev;
     }
@@ -212,7 +214,7 @@ function createLongformService(deps = {}) {
     const voiceIds = Array.from(new Set(tracks.map((t) => t.voiceId)));
     if (voiceIds.length !== 1) throw Object.assign(new Error(`音色锁定失败：同一切片出现多个声线 ${voiceIds.join(', ')}`), { code: 'LONGFORM_VOICE_LOCK_MISMATCH' });
     const meta = {
-      ok: true, fingerprint: clip.fingerprint, profile: series.voiceProfile || 'brand-lock',
+      ok: true, voiceKey, fingerprint: clip.fingerprint, profile: series.voiceProfile || 'brand-lock',
       voiceLock: { profile: series.voiceProfile || 'brand-lock', engineUsed: tracks[0].engineUsed, voiceId: tracks[0].voiceId, consistent: true },
       tracks, synthesizedAt: now(),
     };
