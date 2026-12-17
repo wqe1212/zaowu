@@ -904,7 +904,7 @@ function createSandboxService(deps = {}) {
    * 单镜局部打回重做：只重新合成指定镜头的本机 WAV，其余 5 镜复用已有文件并重新合成 1080P 成片。
    * 审校账本记录一条局部驳回 + 一条自动复检通过。
    */
-  async function redoShot({ runId, shotNo, line = '', speakerId = '', reason = '', complianceMode = 'warn', complianceDict = null, complianceDictPath = '' } = {}) {
+  async function redoShot({ runId, shotNo, line = '', speakerId = '', reason = '', voucher = null, complianceMode = 'warn', complianceDict = null, complianceDictPath = '' } = {}) {
     const state = loadState(runId);
     if (!state) return fail('未找到该离线沙盒记录，请先合成一条成片。', 'NOT_FOUND');
     if (!state.compose?.mp4Path || !fsImpl.existsSync(state.compose.mp4Path)) {
@@ -1041,6 +1041,7 @@ function createSandboxService(deps = {}) {
         frameSha256: frameUpdate?.sha256 || '',
         frameRenderMs,
         elapsedMs: null,
+        voucher: voucher && voucher.rejectReviewId ? { ...voucher, shotNo: idx + 1 } : null,
       };
       state.shotRedos = [...(state.shotRedos || []), redoEntry];
 
@@ -1080,6 +1081,7 @@ function createSandboxService(deps = {}) {
           speakerId: newShot.speakerId || '',
           frameRendered: Boolean(frameUpdate),
           rejectReason: cleanReason,
+          voucher: voucher && voucher.rejectReviewId ? { ...voucher, shotNo: idx + 1 } : null,
         },
       });
       const loggedReject = pushReviewRecord(state, rejectRecord);
@@ -1110,6 +1112,7 @@ function createSandboxService(deps = {}) {
           ttsCallsDelta: 1,
           speakerId: newShot.speakerId || '',
           frameRendered: Boolean(frameUpdate),
+          voucher: voucher && voucher.rejectReviewId ? { ...voucher, shotNo: idx + 1 } : null,
         },
       });
       const loggedApprove = pushReviewRecord(state, approveRecord);

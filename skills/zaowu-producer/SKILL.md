@@ -127,6 +127,21 @@ description: 造物 ZaoWu 确定性白盒视频导演技能：用无头 CLI 或�
 - 交付包含：`final/video-1080p.mp4`、`final/shot-01..06.png`、`sop/*.sop.json`、`compliance-report.json`、`review-log.json`、`review-log.csv`、`cost-report.csv`、`README.md`、`acceptance-report.html`（含「合规预检摘要」区：标题写明「仅为词库筛查，未命中不代表合规」；未命中时显示「词库筛查通过：未命中词库词条（仅为词库筛查，未命中不代表合规）」；命中时逐条列出镜头/字段/原文片段/词条/类别/级别/处置/指引——安全项显示可快捷替换词，需按证据手改项只显示手改指引、绝不显示自动替换词；并始终附免责声明）、`checksums.txt`。
 - 若 `complianceSummary.status` 为 `warn`，在交付说明中如实列出命中条目，不把它说成「零违禁词」或「合规通过」；为 `blocked` 时不应存在成片交付包，需先改词重跑。
 
+### 7.1) 岗位审校表、驳回理由落账与批量汇总账本
+
+- **查审校表**：`node bin/zaowu-cli.cjs review-playbooks --scene <ecommerce|knowledge|drama> --json` 返回该垂类的岗位角色、两道审校闸门（专业审校 + 终审签字）、检查清单、适用禁用词（直接取合规引擎按场景过滤后的词表）与免责声明。`ecommerce` 岗位：品牌方 / 编导 / 品牌合规负责人 / 法务；`knowledge`：讲师 / 事实核查员 / 教研审校；`drama`：编剧 / 内容安全审校 / 导演。每道闸门对同一驳回上限 2 次。
+- **岗位签核/驳回**（每行成片成功后）：
+  ```powershell
+  node bin/zaowu-cli.cjs review --out D:/out/batch --row ecom1 --gate g1_claim_review --decision reject --target shot:2 --reason "第 2 镜动作表述与实测不符，请按真实使用方式改写" --reviewer 王合规 --ffmpeg-dir D:/ffmpeg/bin --json
+  node bin/zaowu-cli.cjs redo --out D:/out/batch --row ecom1 --shot 2 --line "新的第 2 镜台词" --reason "按合规驳回意见返工" --if-sha <当前 videoSha256> --ffmpeg-dir D:/ffmpeg/bin --json
+  node bin/zaowu-cli.cjs review --out D:/out/batch --row ecom1 --gate g1_claim_review --decision approve --reviewer 王合规 --reason "已返工并复核" --ffmpeg-dir D:/ffmpeg/bin --json
+  node bin/zaowu-cli.cjs review --out D:/out/batch --row ecom1 --gate g2_final_signoff --decision approve --role 法务 --reviewer 李法务 --reason "依据一致，终审通过" --ffmpeg-dir D:/ffmpeg/bin --json
+  ```
+  - 驳回必须写 `--reason`（缺失返回 `REASON_REQUIRED`，不写任何文件）；岗位必须匹配该闸门分派（错误岗位返回 `ROLE_NOT_ASSIGNED`）；同一闸门驳回超过 2 次返回 `MAX_RETRIES`；`--target` 可为 `film` 或 `shot:1..6`，驳回返回 `impact`（单镜只重做该镜画面与该镜配音，其余 5 镜画面与 5 段 WAV 复用；整条 6 镜全部重做）。
+  - 带 `--ffmpeg-dir` 时，每次签核会自动把最新 `reviewLog` 同步到该 run 并重新导出该行离线验收包（`packageRefreshed=true`），保证 ZIP 内 `review-log.json/.csv`、`acceptance-report.html` 与 `checksums.txt` 同步包含驳回理由与签字记录。
+- **批量汇总审校账本**：`batch / compose / redo / review` 后都会自动刷新 `batch-review-ledger.json` 与 `batch-review-ledger.csv`（每行每道闸门列出负责岗位、状态、驳回理由、尝试次数与剩余次数；岗位审校记录与发布前预检等自动流程记录分开计数：`gateRecords` / `flowRecords`）。也可单独重建：`node bin/zaowu-cli.cjs batch-ledger --out D:/out/batch --json`。
+- **批量离线包 100% 校验**：`node bin/zaowu-cli.cjs export-batch --out D:/out/batch --json` 逐行读取账本里的离线验收包并校验：`checksums.txt` 覆盖除自身外全部成员且逐项哈希一致（`verify.checkedCount === verify.totalFilesExcludingChecksums`、`unchecked=[]`）、必需成员齐全（`sop/*.sop.json`、`review-log.json/.csv`、`cost-report.csv`、`compliance-report.json`、`acceptance-report.html`、`checksums.txt`、`final/video-1080p.mp4`）、0 个外部资源链接（`audit.externalLinks=[]`）、`compliance-report.json` 可解析且 `screeningOnly=true`；结果写入 `batch-export-ledger.json`，`totals.allOk=true` 才可批量交付。
+
 ### 8) 造物桌面工作台（非技术运营，零命令行）
 
 - 打开桌面端 → 首屏点「电商新品带货 / 知识干货口播 / 微短剧分镜预演」场景卡进入主画布（6 镜台词区）。
@@ -149,6 +164,9 @@ description: 造物 ZaoWu 确定性白盒视频导演技能：用无头 CLI 或�
 | `ASSET_NOT_FOUND` / `ASSET_SHA_MISMATCH` / `ASSET_INVALID` | 素材缺失 / 与 A/B 账本指纹不符 / 非 PNG/JPG | 重新生成或重新选择素材，禁止手改账本绕过 |
 | `NO_SELECTION` / `NOTHING_TO_UNDO` / `VERSION_NOT_FOUND` | 未选中版本 / 无可撤销选择 / 版本不存在 | 先 `zaowu_ab_generate` 与 `zaowu_ab_select` 建立选择历史；桌面端先对某镜完成一次回灌 |
 | `NOT_DYNAMIC_SCENE` | 当前场景是预览静态帧 | 改用电商/知识/短剧场景，或改用 `zaowu_redo_shot` 重做台词 |
+| `ROLE_NOT_ASSIGNED` / `GATE_NOT_FOUND` / `PLAYBOOK_NOT_FOUND` | 岗位不在该闸门分派表 / 闸门 id 不存在 / 场景不在三套核心垂类审校表内 | 先 `review-playbooks --scene <场景>` 核对闸门 id 与负责岗位，不要越权代签 |
+| `MAX_RETRIES` / `BAD_TARGET` | 同一闸门驳回已达上限 2 次 / 退回目标不在允许范围 | 先按驳回意见返工并签字通过；退回目标只用 `film` 或 `shot:1..6` |
+| `ROW_NOT_READY` | 该行未成功出片（含合规阻断行） | 先完成合成或按证据改词通过合规复查，再进入岗位审校 |
 
 ## 四、诚实与安全底线
 

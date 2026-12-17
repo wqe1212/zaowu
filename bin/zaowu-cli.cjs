@@ -28,6 +28,8 @@ const { spawnSync } = require('child_process');
 const core = require('../shared/headless-core.cjs');
 const scenesMod = require('../shared/onboarding-scenes.cjs');
 const complianceGuard = require('../shared/compliance-guard.cjs');
+const reviewPlaybooks = require('../shared/review-playbooks.cjs');
+const reviewWorkflow = require('../shared/review-workflow.cjs');
 const ROOT = path.resolve(__dirname, '..');
 const { sha256, fileSha256, readJson, writeJson, TEMPLATE_VERSION, parseCsv, validateAndNormalizeRow, diffShotFingerprints, ONBOARDING_SCENES, DYNAMIC_SCENE_IDS } = core;
 
@@ -191,7 +193,13 @@ function writeBatchLedger(outDir, { csvPath = '', rows, workerCalls = 0, prev = 
   };
   const ledgerPath = path.join(outDir, 'batch-ledger.json');
   writeJson(ledgerPath, ledger);
-  return { ledger, ledgerPath };
+  // 批量汇总审校账本（按三套垂类审校表列出岗位、闸门状态、驳回理由与剩余次数）
+  const reviewLedger = reviewWorkflow.buildBatchReviewLedger({ rows, csvPath, outDir, generatedAt: now() });
+  const reviewLedgerPath = path.join(outDir, 'batch-review-ledger.json');
+  const reviewLedgerCsvPath = path.join(outDir, 'batch-review-ledger.csv');
+  writeJson(reviewLedgerPath, reviewLedger);
+  fs.writeFileSync(reviewLedgerCsvPath, reviewWorkflow.batchReviewLedgerToCsv(reviewLedger), 'utf8');
+  return { ledger, ledgerPath, reviewLedger, reviewLedgerPath, reviewLedgerCsvPath };
 }
 
 function parseRowArg(args) {
@@ -395,6 +403,11 @@ async function cmdRedo(args) {
   if (lockSha && lockSha !== row.videoSha256) {
     fail('LOCK_CONFLICT', 'SHA-256 乐观锁不匹配：当前成片 SHA 与 expectedSha256 不一致，未执行任何修改', { currentVideoSha256: row.videoSha256, expectedSha256: lockSha, rowId: row.rowId }, 3);
   }
+  // 驳回后返工凭证：redo 必须关联该行未闭环的岗位驳回记录（可用 --reject-id 显式指定；无岗位驳回时为 null）
+  const rejectIdArg = args['reject-id'] !== undefined && args['reject-id'] !== true ? String(args['reject-id']).trim() : '';
+  const voucherRes = reviewWorkflow.resolveReworkVoucher(row, { rejectId: rejectIdArg, shotNo });
+  if (!voucherRes.ok) fail(voucherRes.code || 'REJECT_VOUCHER_INVALID', voucherRes.error || '返工凭证无效', { rowId: row.rowId, rejectId: rejectIdArg, shotNo });
+  const voucher = voucherRes.voucher ? { ...voucherRes.voucher, rowId: row.rowId, shotNo, at: now() } : null;
   const newLines = row.lines.slice(); if (args.line !== undefined) newLines[shotNo - 1] = String(args.line);
   const inputs = { ...row.inputs, lines: newLines };
   if (row.sceneId === 'drama' && (args.speaker === 'a' || args.speaker === 'b')) {
@@ -408,7 +421,7 @@ async function cmdRedo(args) {
   // 单镜重做前合规预检：strict 命中 block 级违禁词直接阻断，不写 row-result / 账本 / 配音 / 成片
   const compliance = complianceOptsOf(args);
   const preReport = precheckRowCompliance({ sceneId: v.normalized.sceneId, inputs: v.normalized.inputs, compliance });
-  const job = { action: 'redo', outRoot: path.join(outDir, 'sandbox-runs'), runId: row.runId, sceneId: row.sceneId, shotNo, line: v.normalized.lines[shotNo - 1], speakerId: args.speaker || v.normalized.speakers?.[shotNo - 1] || '', reason, ffmpegDir: ffmpegDirOf(args), rowId: row.rowId, complianceMode: compliance.mode, complianceDictPath: compliance.dictPath, previous: { videoSha256: row.videoSha256, frames: row.frames || [], wavs: row.wavs || [], reviewLog: row.reviewLog || [], lines: row.lines || [], shots: row.shots || [] } };
+  const job = { action: 'redo', outRoot: path.join(outDir, 'sandbox-runs'), runId: row.runId, sceneId: row.sceneId, shotNo, line: v.normalized.lines[shotNo - 1], speakerId: args.speaker || v.normalized.speakers?.[shotNo - 1] || '', reason, voucher, ffmpegDir: ffmpegDirOf(args), rowId: row.rowId, complianceMode: compliance.mode, complianceDictPath: compliance.dictPath, previous: { videoSha256: row.videoSha256, frames: row.frames || [], wavs: row.wavs || [], reviewLog: row.reviewLog || [], lines: row.lines || [], shots: row.shots || [] } };
   const before = { videoSha256: row.videoSha256, wavFingerprints: row.wavFingerprints || [], framesFingerprints: row.framesFingerprints || [], rowFingerprint: row.effectiveRowFingerprint };
   const res = runWorkerJob(outDir, job);
   if (!res.ok) fail(res.code || 'REDO_FAILED', res.error || 'redo worker failed', { rowId: row.rowId, shotNo });
@@ -421,13 +434,21 @@ async function cmdRedo(args) {
   if (!updated.compliance) updated.compliance = preReport;
   const othersWavsUnchanged = before.wavFingerprints.filter((w) => w.shotNo !== shotNo).every((w) => (updated.wavFingerprints || []).some((n) => n.shotNo === w.shotNo && n.sha256 === w.sha256));
   const othersFramesUnchanged = before.framesFingerprints.filter((f) => f.shotNo !== shotNo).every((f) => (updated.framesFingerprints || []).some((n) => n.shotNo === f.shotNo && n.sha256 === f.sha256));
-  const redoEntry = { at: now(), rowId: row.rowId, shotNo, line: updated.lines[shotNo - 1], speakerId: job.speakerId, reason, lockSha256: lockSha, beforeVideoSha256: before.videoSha256, afterVideoSha256: updated.videoSha256, recomputedShots: [shotNo], othersWavsUnchanged, othersFramesUnchanged, redo: res.redo || null };
+  const beforeFrame = (before.framesFingerprints || []).find((f) => f.shotNo === shotNo) || {};
+  const afterFrame = (updated.framesFingerprints || []).find((f) => f.shotNo === shotNo) || {};
+  const beforeWav = (before.wavFingerprints || []).find((w) => w.shotNo === shotNo) || {};
+  const afterWav = (updated.wavFingerprints || []).find((w) => w.shotNo === shotNo) || {};
+  const frameChanged = Boolean(beforeFrame.sha256 && afterFrame.sha256 && beforeFrame.sha256 !== afterFrame.sha256);
+  const wavChanged = Boolean(beforeWav.sha256 && afterWav.sha256 && beforeWav.sha256 !== afterWav.sha256);
+  const targetShotChanged = frameChanged || wavChanged;
+  const voucherFull = voucher ? { ...voucher, rowId: row.rowId, shotNo, beforeVideoSha256: before.videoSha256, afterVideoSha256: updated.videoSha256, targetShotChanged, beforeFrameSha256: beforeFrame.sha256 || '', afterFrameSha256: afterFrame.sha256 || '', beforeWavSha256: beforeWav.sha256 || '', afterWavSha256: afterWav.sha256 || '' } : null;
+  const redoEntry = { at: now(), rowId: row.rowId, shotNo, line: updated.lines[shotNo - 1], speakerId: job.speakerId, reason, lockSha256: lockSha, beforeVideoSha256: before.videoSha256, afterVideoSha256: updated.videoSha256, recomputedShots: [shotNo], othersWavsUnchanged, othersFramesUnchanged, targetShotChanged, voucher: voucherFull, redo: res.redo || null };
   updated.redoHistory = [...(row.redoHistory || []), redoEntry];
   writeJson(path.join(outDir, 'rows', row.rowId, 'row-result.json'), updated);
   if (!prevLedger || (!prevLedger.csvPath && prevLedger.rows && prevLedger.rows.length === 1)) writeJson(path.join(outDir, 'row-result.json'), updated);
   const rows = prevLedger ? prevLedger.rows.map((r) => (r.rowId === row.rowId ? updated : r)) : [updated];
   const { ledger, ledgerPath } = writeBatchLedger(outDir, { csvPath: prevLedger?.csvPath || '', rows, workerCalls: 1, prev: prevLedger });
-  return { ok: true, command: 'redo', outDir, ledgerPath, rowId: row.rowId, shotNo, reason, lockChecked: Boolean(lockSha), redo: res.redo || null, before, after: { videoSha256: updated.videoSha256, videoPath: updated.videoPath, zipSha256: updated.zipSha256, zipPath: updated.zipPath, framesFingerprints: updated.framesFingerprints, wavFingerprints: updated.wavFingerprints }, compliance: updated.compliance || preReport, othersWavsUnchanged, othersFramesUnchanged, reviewLog: updated.reviewLog, reviewCount: ledger.reviewLedger.length, summary: ledger.summary };
+  return { ok: true, command: 'redo', outDir, ledgerPath, rowId: row.rowId, shotNo, reason, lockChecked: Boolean(lockSha), voucher: redoEntry.voucher, redo: res.redo || null, before, after: { videoSha256: updated.videoSha256, videoPath: updated.videoPath, zipSha256: updated.zipSha256, zipPath: updated.zipPath, framesFingerprints: updated.framesFingerprints, wavFingerprints: updated.wavFingerprints }, compliance: updated.compliance || preReport, othersWavsUnchanged, othersFramesUnchanged, reviewLog: updated.reviewLog, reviewCount: ledger.reviewLedger.length, summary: ledger.summary };
 }
 
 /**
@@ -562,6 +583,192 @@ async function cmdExport(args) {
   return { ok: verify.ok, command: 'export', outDir, rowId: rec.rowId, runId: rec.runId, zipPath: rec.zipPath, zipName: path.basename(rec.zipPath || ''), zipSha256: rec.zipSha256, zipBytes: rec.zipBytes, videoSha256: rec.videoSha256, verify, reviewLog, compliance: rec.compliance || null, complianceSummary: complianceGuard.summarizeComplianceReport(rec.compliance || null), reviewSummary: { total: reviewLog.length, rejects: reviewLog.filter((r) => r.decision === 'reject').length, approves: reviewLog.filter((r) => r.decision === 'approve').length, lastDecision: reviewLog.length ? reviewLog[reviewLog.length - 1].decision : '' } };
 }
 
+/** 三套核心垂类审校表：不带 --scene 返回摘要列表，带 --scene <ecommerce|knowledge|drama> 返回完整表（含按场景过滤后的禁用词）。 */
+async function cmdReviewPlaybooks(args) {
+  const sceneId = args.scene && args.scene !== true ? String(args.scene).trim() : '';
+  if (sceneId) {
+    const playbook = reviewPlaybooks.getReviewPlaybook(sceneId, {});
+    if (!playbook) fail('PLAYBOOK_NOT_FOUND', `暂无该场景的审校表：${sceneId}（支持：${reviewPlaybooks.CORE_SCENES.join(' / ')}）`);
+    return { ok: true, command: 'review-playbooks', sceneId, playbook };
+  }
+  return {
+    ok: true, command: 'review-playbooks',
+    coreScenes: reviewPlaybooks.CORE_SCENES.slice(),
+    playbooks: reviewPlaybooks.listReviewPlaybooks({}),
+    hint: '加 --scene <ecommerce|knowledge|drama> 查看该模板完整岗位角色、闸门清单与适用禁用词',
+  };
+}
+
+/** 岗位审校：approve / reject 落账（驳回必填理由、校验岗位分派与重试上限、给出真实影响集）。 */
+async function cmdReview(args) {
+  const outDir = path.resolve(String(args.out || ''));
+  if (!args.out || args.out === true || !args.row || args.row === true) {
+    fail('ARGS_REQUIRED', 'review 需要 --out <dir> --row <rowId> --gate <闸门id> --decision approve|reject [--reason <理由>] [--reviewer <姓名>] [--role <岗位>] [--target film|shot:N]');
+  }
+  const rowId = String(args.row);
+  const gateId = args.gate && args.gate !== true ? String(args.gate) : '';
+  if (!gateId) fail('GATE_REQUIRED', 'review 需要 --gate <闸门 id>（用 review-playbooks --scene <场景> 查看该场景的闸门）');
+  const { ledger, row } = findLedgerRow(outDir, rowId);
+  if (!row) fail('ROW_NOT_FOUND', '账本中无该行：' + rowId);
+  const res = reviewWorkflow.recordReviewDecision(row, {
+    gateId,
+    decision: args.decision && args.decision !== true ? String(args.decision) : '',
+    reason: args.reason !== undefined && args.reason !== true ? String(args.reason) : '',
+    reviewer: args.reviewer !== undefined && args.reviewer !== true ? String(args.reviewer) : '',
+    role: args.role !== undefined && args.role !== true ? String(args.role) : '',
+    target: args.target !== undefined && args.target !== true ? String(args.target) : undefined,
+  });
+  if (!res.ok) fail(res.code || 'REVIEW_FAILED', res.error || '审校记录失败', { rowId: row.rowId, sceneId: row.sceneId || '', gateId, problems: res.problems || [], openRejectReviewIds: res.openRejectReviewIds || [] });
+
+  const updated = {
+    ...row,
+    reviewLog: res.reviewLog,
+    lastReviewAt: now(),
+    reviewAssignment: reviewWorkflow.buildReviewAssignment({ ...row, reviewLog: res.reviewLog }),
+    updatedAt: now(),
+  };
+  // 把最新审校账本同步到该 run 的 sandbox 状态并重新导出离线验收包：
+  // 保证 review-log.json / review-log.csv / acceptance-report.html 与 checksums 都包含本次岗位签核与驳回理由。
+  let packageInfo = { refreshed: false };
+  let finalRow = updated;
+  const statePath = updated.runId ? path.join(outDir, 'sandbox-runs', 'offline-sandbox', updated.runId, 'sandbox-state.json') : '';
+  if (statePath && fs.existsSync(statePath)) {
+    try {
+      const st = readJson(statePath, null);
+      if (st && st.runId === updated.runId) {
+        st.reviewLog = res.reviewLog;
+        writeJson(statePath, st);
+        const exp = runWorkerJob(outDir, {
+          action: 'export', outRoot: path.join(outDir, 'sandbox-runs'), runId: updated.runId,
+          ffmpegDir: ffmpegDirOf(args), rowId: updated.rowId,
+        });
+        if (exp.ok) {
+          finalRow = { ...updated };
+          applyWorkerResult(finalRow, exp, { workerInvoked: true, reused: false, incremental: 'export' });
+          finalRow.reviewLog = res.reviewLog;
+          finalRow.lastReviewAt = updated.lastReviewAt;
+          finalRow.reviewAssignment = updated.reviewAssignment;
+          packageInfo = { refreshed: true, zipPath: finalRow.zipPath, zipSha256: finalRow.zipSha256, zipBytes: finalRow.zipBytes, verify: finalRow.verify || null };
+        } else {
+          packageInfo = { refreshed: false, error: exp.error || exp.code || 'export failed' };
+        }
+      }
+    } catch (e) {
+      packageInfo = { refreshed: false, error: String(e && e.message ? e.message : e) };
+    }
+  } else {
+    packageInfo = { refreshed: false, error: 'sandbox-state.json 不存在，未重新打包（账本已落盘）' };
+  }
+
+  const rowDir = path.join(outDir, 'rows', row.rowId);
+  fs.mkdirSync(rowDir, { recursive: true });
+  writeJson(path.join(rowDir, 'row-result.json'), finalRow);
+  writeJson(path.join(rowDir, 'review-log.json'), res.reviewLog);
+  const singlePath = path.join(outDir, 'row-result.json');
+  const single = readJson(singlePath, null);
+  if (single && single.rowId === row.rowId) {
+    writeJson(singlePath, finalRow);
+    writeJson(path.join(outDir, 'review-log.json'), res.reviewLog);
+  }
+  const nextLedger = ledger && Array.isArray(ledger.rows)
+    ? { ...ledger, rows: ledger.rows.map((r) => (r.rowId === row.rowId ? finalRow : r)) }
+    : null;
+  const rowsForLedger = nextLedger ? nextLedger.rows : [finalRow];
+  const written = writeBatchLedger(outDir, { csvPath: (nextLedger && nextLedger.csvPath) || '', rows: rowsForLedger, workerCalls: packageInfo.refreshed ? 1 : 0, prev: nextLedger });
+  return {
+    ok: true, command: 'review', outDir, rowId: finalRow.rowId, sceneId: finalRow.sceneId,
+    decision: res.record.decision, record: res.record, impact: res.impact || null,
+    gate: res.gate, playbook: res.playbook,
+    reviewState: reviewWorkflow.rowReviewState(finalRow, reviewPlaybooks.getReviewPlaybook(finalRow.sceneId)),
+    reviewLogPath: path.join(rowDir, 'review-log.json'),
+    packageRefreshed: packageInfo.refreshed === true, package: packageInfo,
+    ledgerPath: written.ledgerPath, reviewLedgerPath: written.reviewLedgerPath, reviewLedgerCsvPath: written.reviewLedgerCsvPath,
+    reviewTotals: written.reviewLedger.totals,
+  };
+}
+
+/** 重建并输出批量汇总审校账本（batch-review-ledger.json / .csv）。 */
+async function cmdBatchLedger(args) {
+  const outDir = path.resolve(String(args.out || ''));
+  if (!args.out || args.out === true) fail('OUT_REQUIRED', 'batch-ledger 需要 --out <dir>');
+  const ledger = readJson(path.join(outDir, 'batch-ledger.json'), null);
+  if (!ledger || !Array.isArray(ledger.rows)) fail('LEDGER_NOT_FOUND', '未找到 batch-ledger.json：' + outDir + '（请先运行 batch 或 compose）');
+  const written = writeBatchLedger(outDir, { csvPath: ledger.csvPath || '', rows: ledger.rows, workerCalls: 0, prev: ledger });
+  const rl = written.reviewLedger;
+  return {
+    ok: true, command: 'batch-ledger', outDir,
+    ledgerPath: written.ledgerPath, reviewLedgerPath: written.reviewLedgerPath, reviewLedgerCsvPath: written.reviewLedgerCsvPath,
+    totals: rl.totals,
+    entries: rl.entries.map((e) => ({
+      rowId: e.rowId, sceneId: e.sceneId, rowStatus: e.rowStatus, hasPlaybook: e.hasPlaybook, reviewState: e.reviewState,
+      approves: e.approves, staleApproves: e.staleApproves || 0, rejects: e.rejects, latestRejectReason: e.latestRejectReason, complianceStatus: e.complianceStatus,
+      reworkVouchers: (e.reworkVouchers || []).map((v) => ({ rejectReviewId: v.rejectReviewId, rowId: v.rowId, gateId: v.gateId, gateTitle: v.gateTitle, targetNodeId: v.targetNodeId, shotNo: v.shotNo, at: v.at, rejectReason: v.rejectReason, beforeVideoSha256: v.beforeVideoSha256, afterVideoSha256: v.afterVideoSha256, targetShotChanged: v.targetShotChanged === true })),
+      gates: e.gates.map((g) => ({ id: g.id, title: g.title, roleLabel: g.roleLabel, status: g.status, stale: g.stale === true, staleApproval: g.staleApproval === true, staleApproves: g.staleApproves || 0, reworkPending: g.reworkPending === true, rejectClosed: g.rejectClosed === true, openRejects: g.openRejects || 0, openRejectReviewIds: g.openRejectReviewIds || [], rejects: g.rejects, approves: g.approves, remainingRetries: g.remainingRetries, lastReason: g.lastReason, lastTarget: g.lastTarget, rejectsWithRework: g.rejectsWithRework || [] })),
+    })),
+  };
+}
+
+/** 批量导出校验：对账本内每条成片离线包做成员完整性、零外链、checksums 100% 校验，输出 batch-export-ledger.json。 */
+async function cmdExportBatch(args) {
+  const outDir = path.resolve(String(args.out || ''));
+  if (!args.out || args.out === true) fail('OUT_REQUIRED', 'export-batch 需要 --out <dir>');
+  const ledger = readJson(path.join(outDir, 'batch-ledger.json'), null);
+  if (!ledger || !Array.isArray(ledger.rows) || !ledger.rows.length) fail('LEDGER_NOT_FOUND', '未找到 batch-ledger.json 或账本为空：' + outDir + '（请先运行 batch 或 compose）');
+  const JSZip = require('jszip');
+  const rows = [];
+  for (const row of ledger.rows) {
+    const base = { rowId: row.rowId || '', sceneId: row.sceneId || '', rowStatus: row.status || '', zipPath: row.zipPath || '' };
+    if (row.status !== 'ok') {
+      rows.push({ ...base, ok: false, code: row.code || 'ROW_NOT_OK', error: row.error || '该行未成功出片，没有离线验收包', zipExists: false, verified: false });
+      continue;
+    }
+    const zipPath = row.zipPath || '';
+    const zipExists = Boolean(zipPath && fs.existsSync(zipPath));
+    if (!zipExists) {
+      rows.push({ ...base, ok: false, code: 'ZIP_MISSING', error: '离线验收包不存在：' + zipPath, zipExists: false, verified: false });
+      continue;
+    }
+    try {
+      const verify = await verifyZip(zipPath);
+      const zip = await JSZip.loadAsync(fs.readFileSync(zipPath));
+      const names = Object.keys(zip.files).filter((n) => !zip.files[n].dir);
+      const texts = {};
+      for (const n of ['acceptance-report.html', 'README.md']) {
+        if (zip.file(n)) texts[n] = await zip.file(n).async('string');
+      }
+      const audit = reviewWorkflow.auditOfflinePackage({ fileNames: names, texts });
+      let compliance = { present: false, parsed: false, screeningOnly: false, ruleVersion: '', status: '' };
+      if (zip.file('compliance-report.json')) {
+        compliance.present = true;
+        try {
+          const parsed = JSON.parse(await zip.file('compliance-report.json').async('string'));
+          compliance.parsed = true;
+          compliance.screeningOnly = parsed.screeningOnly === true;
+          compliance.ruleVersion = String(parsed.ruleVersion || '');
+          compliance.status = String(parsed.status || '');
+        } catch { /* 报告损坏时 parsed 保持 false */ }
+      }
+      let reviewLogCount = 0;
+      if (zip.file('review-log.json')) {
+        try { const rl = JSON.parse(await zip.file('review-log.json').async('string')); reviewLogCount = Array.isArray(rl) ? rl.length : 0; } catch { /* ignore */ }
+      }
+      const ok = verify.ok === true && audit.ok === true && compliance.parsed === true;
+      rows.push({
+        ...base, zipExists: true, zipName: path.basename(zipPath),
+        zipSha256: fileSha256(zipPath), zipBytes: fs.statSync(zipPath).size,
+        verified: verify.ok === true, verify,
+        audit, compliance, reviewLogCount, ok,
+      });
+    } catch (e) {
+      rows.push({ ...base, ok: false, code: 'PACKAGE_AUDIT_FAILED', error: String(e && e.message ? e.message : e), zipExists: true, verified: false });
+    }
+  }
+  const exportLedger = reviewWorkflow.buildBatchExportLedger({ outDir, rows, generatedAt: now() });
+  const exportLedgerPath = path.join(outDir, 'batch-export-ledger.json');
+  writeJson(exportLedgerPath, exportLedger);
+  return { ok: exportLedger.totals.allOk, command: 'export-batch', outDir, exportLedgerPath, totals: exportLedger.totals, rows };
+}
+
 function rowForComfy(args) {
   return { sceneId: String(args.scene || 'training'), brand: String(args.brand || '造物'), title: String(args.title || '无头镜头'), lines: Array.isArray(args.lines) ? args.lines : [] };
 }
@@ -573,7 +780,7 @@ async function main() {
   let result; let exitCode = 0;
   try {
     if (!cmd || cmd === 'help' || cmd === '--help') {
-      result = { ok: true, command: 'help', usage: 'zaowu-cli <scenes|sops|version|compose|batch|status|redo|export|compliance-check|comfy-run|ab-generate|ab-select|ab-apply|ab-undo> [options] [--json]', complianceOptions: 'compose/batch/redo/ab-apply/ab-select --apply/ab-undo --apply 支持 --compliance-mode strict|warn|off（默认 warn）与 --compliance-dict <自定义词表.json>；compliance-check 只读预检（--out <dir> [--row <id>] 或 --row-json <json> / --row @file.json，--report-out <file> 可另存报告）' };
+      result = { ok: true, command: 'help', usage: 'zaowu-cli <scenes|sops|version|compose|batch|status|redo|export|compliance-check|review-playbooks|review|batch-ledger|export-batch|comfy-run|ab-generate|ab-select|ab-apply|ab-undo> [options] [--json]', complianceOptions: 'compose/batch/redo/ab-apply/ab-select --apply/ab-undo --apply 支持 --compliance-mode strict|warn|off（默认 warn）与 --compliance-dict <自定义词表.json>；compliance-check 只读预检（--out <dir> [--row <id>] 或 --row-json <json> / --row @file.json，--report-out <file> 可另存报告）', reviewOptions: 'review-playbooks [--scene ecommerce|knowledge|drama] 查看审校表与适用禁用词；review --out <dir> --row <id> --gate <闸门id> --decision approve|reject [--reason <理由>] [--reviewer <姓名>] [--role <岗位>] [--target film|shot:N] [--ffmpeg-dir <含 ffmpeg/ffprobe 的目录>] 落账岗位审校（带 --ffmpeg-dir 时同步刷新该行离线验收包）；batch-ledger --out <dir> 重建批量汇总审校账本；export-batch --out <dir> 逐包审计离线验收包并输出 batch-export-ledger.json' };
     } else if (cmd === 'version') result = { ok: true, command: 'version', version: require('../package.json').version, templateVersion: TEMPLATE_VERSION };
     else if (cmd === 'scenes') result = await cmdScenes();
     else if (cmd === 'sops') result = await cmdSops();
@@ -583,6 +790,10 @@ async function main() {
     else if (cmd === 'redo') result = await cmdRedo(args);
     else if (cmd === 'export') { result = await cmdExport(args); exitCode = result.ok ? 0 : 2; }
     else if (cmd === 'compliance-check') result = await cmdComplianceCheck(args);
+    else if (cmd === 'review-playbooks') result = await cmdReviewPlaybooks(args);
+    else if (cmd === 'review') result = await cmdReview(args);
+    else if (cmd === 'batch-ledger') result = await cmdBatchLedger(args);
+    else if (cmd === 'export-batch') { result = await cmdExportBatch(args); exitCode = result.ok ? 0 : 2; }
     else if (cmd === 'comfy-run') {
       const comfy = require('../shared/comfyui-adapter.cjs');
       const outDir = path.resolve(String(args.out || ''));
