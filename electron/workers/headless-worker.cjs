@@ -163,6 +163,14 @@ async function main() {
       const ex = await svc.exportPack({ runId: job.runId, locale: 'zh-CN' });
       result = ex.ok ? collectResult(ex.state, 'export') : { ok: false, code: ex.code || 'EXPORT_FAILED', error: ex.error || 'export failed' };
     }
+  } else if (job.action === 'longformCompose') {
+    const { runLongformComposeJob } = require('../services/longform-service.cjs');
+    result = await runLongformComposeJob({
+      ...job,
+      outDir: job.outDir || outRoot,
+      ffmpegPath: ff.ffmpegPath,
+      ffprobePath: ff.ffprobePath,
+    });
   } else {
     result = { ok: false, code: 'BAD_ACTION', error: `未知 action：${job.action}` };
   }

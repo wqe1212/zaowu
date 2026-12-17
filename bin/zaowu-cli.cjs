@@ -773,6 +773,196 @@ function rowForComfy(args) {
   return { sceneId: String(args.scene || 'training'), brand: String(args.brand || '造物'), title: String(args.title || '无头镜头'), lines: Array.isArray(args.lines) ? args.lines : [] };
 }
 
+// ---------------------------------------------------------------------------
+// 长文 / 网页 / 长资料 → 双比例口播切片矩阵（每段 3 镜 × 16:9 与 9:16 1080P；改一段只重做一段）
+// ---------------------------------------------------------------------------
+function clipsLibOf() { return require('../shared/longform-clips.cjs'); }
+
+function summarizeClipVideos(result) {
+  if (!result || !result.videos) return null;
+  const out = {};
+  for (const [ratio, v] of Object.entries(result.videos)) {
+    out[ratio] = { mp4Path: v.mp4Path, sha256: v.sha256, bytes: v.bytes, width: v.width, height: v.height, durationSec: v.durationSec, frames: (v.frames || []).map((f) => ({ shotNo: f.shotNo, sha256: f.sha256, maxFgBottom: f.maxFgBottom, limitPx: f.limitPx })) };
+  }
+  return out;
+}
+
+function cmdClipsAnalyze(args) {
+  const lib = clipsLibOf();
+  const outDir = path.resolve(String(args.out || ''));
+  if (!args.out || args.out === true) fail('ARGS_REQUIRED', 'clips-analyze 需要 --out <dir>');
+  const fileArg = args.file && args.file !== true ? path.resolve(String(args.file)) : '';
+  let raw = ''; let filename = '';
+  if (fileArg) {
+    if (!fs.existsSync(fileArg)) fail('FILE_NOT_FOUND', `找不到长文文件：${fileArg}`);
+    raw = fs.readFileSync(fileArg, 'utf8'); filename = path.basename(fileArg);
+  } else if (typeof args.text === 'string') { raw = args.text; filename = 'inline.txt'; }
+  else fail('ARGS_REQUIRED', 'clips-analyze 需要 --file <长文 .txt/.md/.html> 或 --text <文本>');
+  const seriesPath = path.join(outDir, 'series.json');
+  if (fs.existsSync(seriesPath) && args.force !== true) fail('SERIES_EXISTS', `已存在切片清单 ${seriesPath}；如需重新分析请加 --force`);
+  let series;
+  try {
+    series = lib.analyzeLongform({
+      text: raw, filename,
+      title: args.title && args.title !== true ? String(args.title) : '',
+      brand: args.brand && args.brand !== true ? String(args.brand) : '',
+      languages: args.languages && args.languages !== true ? String(args.languages).split(',').map((s) => s.trim()).filter(Boolean) : ['zh-CN'],
+      clipCount: args.clips ? Number(args.clips) : 0,
+      voiceProfile: args.voice && args.voice !== true ? String(args.voice) : 'brand-lock',
+    });
+  } catch (e) {
+    if (e && e.code) fail(e.code, e.message, e.actualChars !== undefined ? { actualChars: e.actualChars, minChars: e.minChars } : {});
+    throw e;
+  }
+  const clean = lib.normalizeSourceText(raw, filename);
+  fs.mkdirSync(outDir, { recursive: true });
+  writeJson(seriesPath, series);
+  fs.writeFileSync(path.join(outDir, 'source.txt'), clean + '\n', 'utf8');
+  return {
+    ok: true, command: 'clips-analyze', outDir, seriesPath, title: series.title, brand: series.brand,
+    sourceChars: series.source.chars, clipCount: series.clips.length, orientations: series.orientations, languages: series.languages,
+    voiceProfile: series.voiceProfile,
+    clips: series.clips.map((c) => ({
+      id: c.id, index: c.index, title: c.title, hook: c.hook, points: c.points, keyQuote: c.keyQuote, fingerprint: c.fingerprint,
+      shots: c.shots.map((s) => ({ shotNo: s.shotNo, role: s.role, narration: s.narration, subtitle: s.subtitle })),
+    })),
+  };
+}
+
+async function cmdClipsCompose(args) {
+  const lib = clipsLibOf();
+  if (!args.out || args.out === true) fail('ARGS_REQUIRED', 'clips-compose 需要 --out <dir>');
+  const outDir = path.resolve(String(args.out));
+  const seriesPath = path.join(outDir, 'series.json');
+  if (!fs.existsSync(seriesPath)) fail('SERIES_NOT_FOUND', `未找到切片清单：${seriesPath}（请先运行 clips-analyze）`);
+  const series = readJson(seriesPath, null);
+  const problems = lib.validateSeries(series);
+  if (problems.length) fail('SERIES_INVALID', problems.join('；'));
+  const orientations = lib.parseOrientations(args.ratios && args.ratios !== true ? String(args.ratios) : '');
+  const only = args.clip && args.clip !== true ? String(args.clip).split(',').map((s) => s.trim()).filter(Boolean) : [];
+  for (const id of only) if (!series.clips.some((c) => c.id === id)) fail('CLIP_NOT_FOUND', `未找到切片：${id}`);
+  const targets = series.clips.filter((c) => !only.length || only.includes(c.id));
+  const resultOf = (id) => readJson(path.join(outDir, 'clips', id, 'clip-result.json'), null);
+  const need = targets.filter((c) => args.force === true || !lib.clipIsCurrent(c, resultOf(c.id), orientations, fs.existsSync));
+  let workerResult = null; let workerCalls = 0;
+  if (need.length) {
+    workerCalls = 1;
+    workerResult = runWorkerJob(outDir, {
+      action: 'longformCompose', jobId: `clips-compose-${Date.now()}`, outRoot: outDir, outDir, seriesPath,
+      clipIds: need.map((c) => c.id), orientations, force: args.force === true, ffmpegDir: ffmpegDirOf(args),
+    });
+    if (!workerResult || workerResult.ok !== true) {
+      const failed = workerResult || { code: 'WORKER_NO_RESULT', error: 'worker 未返回结果' };
+      return { ok: false, command: 'clips-compose', code: failed.code || 'CLIPS_COMPOSE_FAILED', error: failed.error || '切片合成失败', outDir, workerCalls, worker: { jobId: failed.jobId || '', exitCode: failed.workerExitCode, logPath: failed.logPath || '' } };
+    }
+  }
+  const updated = {
+    ...series, updatedAt: now(),
+    clips: series.clips.map((c) => {
+      const r = resultOf(c.id);
+      if (!r || r.fingerprint !== c.fingerprint) return c;
+      return { ...c, composedFingerprint: c.fingerprint, composedAt: r.composedAt, status: 'composed' };
+    }),
+  };
+  writeJson(seriesPath, updated);
+  const logPath = path.join(outDir, 'compose-log.json');
+  const log = Array.isArray(readJson(logPath, [])) ? readJson(logPath, []) : [];
+  log.push({ at: now(), action: 'clips-compose', orientations, requestedClipIds: targets.map((c) => c.id), recomposedClipIds: need.map((c) => c.id), reusedClipIds: targets.filter((c) => !need.includes(c)).map((c) => c.id), workerCalls });
+  writeJson(logPath, log);
+  const clipsOut = series.clips.map((c) => {
+    const r = resultOf(c.id);
+    const current = Boolean(r && r.fingerprint === c.fingerprint && lib.clipIsCurrent(c, r, orientations, fs.existsSync));
+    return { clipId: c.id, fingerprint: c.fingerprint, revision: c.revision || 1, composed: Boolean(r && r.fingerprint === c.fingerprint), reused: !need.includes(c), videos: r && r.fingerprint === c.fingerprint ? summarizeClipVideos(r) : null };
+  });
+  return {
+    ok: true, command: 'clips-compose', outDir, orientations, workerCalls,
+    recomposedClipIds: need.map((c) => c.id), reusedClipIds: targets.filter((c) => !need.includes(c)).map((c) => c.id),
+    clips: clipsOut, worker: workerResult ? { jobId: workerResult.jobId, exitCode: workerResult.workerExitCode } : null,
+  };
+}
+
+async function cmdClipsRedo(args) {
+  const lib = clipsLibOf();
+  if (!args.out || args.out === true) fail('ARGS_REQUIRED', 'clips-redo 需要 --out <dir>');
+  const outDir = path.resolve(String(args.out));
+  const seriesPath = path.join(outDir, 'series.json');
+  if (!fs.existsSync(seriesPath)) fail('SERIES_NOT_FOUND', `未找到切片清单：${seriesPath}`);
+  const series = readJson(seriesPath, null);
+  const clipId = args.clip && args.clip !== true ? String(args.clip).trim() : '';
+  if (!clipId) fail('CLIP_REQUIRED', 'clips-redo 需要 --clip <clip-02>');
+  const reason = args.reason && args.reason !== true ? String(args.reason).trim() : '';
+  if (!reason) fail('REASON_REQUIRED', 'clips-redo 必须给出 --reason <改词理由>');
+  const edit = { clipId, reason };
+  if (args.title && args.title !== true) edit.title = String(args.title);
+  if (args.text && args.text !== true) { edit.shotNo = args.shot ? Number(args.shot) : 2; edit.narration = String(args.text); }
+  if (args.line && args.line !== true) { edit.shotNo = args.shot ? Number(args.shot) : 2; edit.narration = String(args.line); }
+  if (args.narration && args.narration !== true) { edit.shotNo = args.shot ? Number(args.shot) : 1; edit.narration = String(args.narration); }
+  if (args.subtitle && args.subtitle !== true) { edit.shotNo = args.shot ? Number(args.shot) : 1; edit.subtitle = String(args.subtitle); }
+  if (args['subtitles-json'] && args['subtitles-json'] !== true) {
+    try { edit.subtitleI18n = JSON.parse(String(args['subtitles-json'])); } catch { fail('BAD_JSON', '--subtitles-json 不是合法 JSON（如 {"en-US":["line1","line2","line3"]}）'); }
+  }
+  const editKeys = Object.keys(edit).filter((k) => !['clipId', 'reason', 'shotNo'].includes(k));
+  if (!editKeys.length) fail('ARGS_REQUIRED', 'clips-redo 需要至少一项编辑：--title / --text / --line / --shot N --narration|--subtitle / --subtitles-json');
+  let res;
+  try { res = lib.applyClipEdit(series, edit, now()); } catch (e) { if (e && e.code) fail(e.code, e.message); throw e; }
+  if (!res.changed) {
+    return { ok: true, command: 'clips-redo', outDir, clipId, changed: false, workerCalls: 0, message: '改后内容与改前一致，未重做任何切片', untouchedClipIds: series.clips.filter((c) => c.id !== clipId).map((c) => c.id) };
+  }
+  writeJson(seriesPath, res.series);
+  const orientations = lib.parseOrientations(args.ratios && args.ratios !== true ? String(args.ratios) : '');
+  const workerResult = runWorkerJob(outDir, {
+    action: 'longformCompose', jobId: `clips-redo-${Date.now()}`, outRoot: outDir, outDir, seriesPath,
+    clipIds: [clipId], orientations, force: true, ffmpegDir: ffmpegDirOf(args),
+  });
+  const resultPath = path.join(outDir, 'clips', clipId, 'clip-result.json');
+  const clipResult = readJson(resultPath, null);
+  const ok = Boolean(workerResult && workerResult.ok === true && clipResult && clipResult.fingerprint === res.afterFingerprint);
+  if (ok) {
+    const updated = {
+      ...res.series,
+      clips: res.series.clips.map((c) => (c.id === clipId ? { ...c, composedFingerprint: c.fingerprint, composedAt: clipResult.composedAt, status: 'composed' } : c)),
+    };
+    writeJson(seriesPath, updated);
+  }
+  const untouched = res.series.clips.filter((c) => c.id !== clipId).map((c) => c.id);
+  const logPath = path.join(outDir, 'redo-log.json');
+  const log = Array.isArray(readJson(logPath, [])) ? readJson(logPath, []) : [];
+  log.push({
+    at: now(), clipId, reason, changedFields: res.changedFields, beforeFingerprint: res.beforeFingerprint, afterFingerprint: res.afterFingerprint,
+    recomposedClipIds: [clipId], untouchedClipIds: untouched, workerCalls: 1, ok, newVideos: summarizeClipVideos(clipResult),
+    error: ok ? '' : ((workerResult && (workerResult.error || workerResult.code)) || 'worker failed'),
+  });
+  writeJson(logPath, log);
+  const base = {
+    command: 'clips-redo', outDir, clipId, changed: true, changedFields: res.changedFields, reason,
+    beforeFingerprint: res.beforeFingerprint, afterFingerprint: res.afterFingerprint,
+    workerCalls: 1, recomposedClipIds: [clipId], untouchedClipIds: untouched, resultPath,
+    videos: summarizeClipVideos(clipResult),
+    worker: workerResult ? { jobId: workerResult.jobId, exitCode: workerResult.workerExitCode, logPath: workerResult.logPath || '' } : null,
+  };
+  if (!ok) return { ok: false, code: (workerResult && workerResult.code) || 'CLIPS_REDO_FAILED', error: (workerResult && workerResult.error) || '切片重做失败', ...base };
+  return { ok: true, ...base };
+}
+
+async function cmdClipsExport(args) {
+  const lib = clipsLibOf();
+  if (!args.out || args.out === true) fail('ARGS_REQUIRED', 'clips-export 需要 --out <dir>');
+  const outDir = path.resolve(String(args.out));
+  const seriesPath = path.join(outDir, 'series.json');
+  if (!fs.existsSync(seriesPath)) fail('SERIES_NOT_FOUND', `未找到切片清单：${seriesPath}`);
+  const series = readJson(seriesPath, null);
+  const problems = lib.validateSeries(series);
+  if (problems.length) fail('SERIES_INVALID', problems.join('；'));
+  const svc = require('../electron/services/longform-service.cjs').createLongformService({});
+  const exp = await svc.exportSeriesPack({ outDir, series });
+  if (!exp.ok) return { ...exp, command: 'clips-export' };
+  const logPath = path.join(outDir, 'compose-log.json');
+  const log = Array.isArray(readJson(logPath, [])) ? readJson(logPath, []) : [];
+  log.push({ at: now(), action: 'clips-export', zipPath: exp.zipPath, zipSha256: exp.zipSha256, zipBytes: exp.zipBytes, filesCount: exp.filesCount, checksumOk: exp.checksumOk });
+  writeJson(logPath, log);
+  return { ...exp, command: 'clips-export' };
+}
+
 async function main() {
   const [cmd, ...rest] = process.argv.slice(2);
   const args = parseArgs(rest);
@@ -780,7 +970,7 @@ async function main() {
   let result; let exitCode = 0;
   try {
     if (!cmd || cmd === 'help' || cmd === '--help') {
-      result = { ok: true, command: 'help', usage: 'zaowu-cli <scenes|sops|version|compose|batch|status|redo|export|compliance-check|review-playbooks|review|batch-ledger|export-batch|comfy-run|ab-generate|ab-select|ab-apply|ab-undo> [options] [--json]', complianceOptions: 'compose/batch/redo/ab-apply/ab-select --apply/ab-undo --apply 支持 --compliance-mode strict|warn|off（默认 warn）与 --compliance-dict <自定义词表.json>；compliance-check 只读预检（--out <dir> [--row <id>] 或 --row-json <json> / --row @file.json，--report-out <file> 可另存报告）', reviewOptions: 'review-playbooks [--scene ecommerce|knowledge|drama] 查看审校表与适用禁用词；review --out <dir> --row <id> --gate <闸门id> --decision approve|reject [--reason <理由>] [--reviewer <姓名>] [--role <岗位>] [--target film|shot:N] [--ffmpeg-dir <含 ffmpeg/ffprobe 的目录>] 落账岗位审校（带 --ffmpeg-dir 时同步刷新该行离线验收包）；batch-ledger --out <dir> 重建批量汇总审校账本；export-batch --out <dir> 逐包审计离线验收包并输出 batch-export-ledger.json' };
+      result = { ok: true, command: 'help', usage: 'zaowu-cli <scenes|sops|version|compose|batch|status|redo|export|compliance-check|review-playbooks|review|batch-ledger|export-batch|clips-analyze|clips-compose|clips-redo|clips-export|comfy-run|ab-generate|ab-select|ab-apply|ab-undo> [options] [--json]', clipsOptions: '长文口播切片矩阵：clips-analyze --file <≥2000字长文.txt|.md|.html> --out <dir> [--title <标题>] [--brand <品牌>] [--clips N] [--languages zh-CN,en-US]；clips-compose --out <dir> [--clip clip-02] [--ratios 16:9,9:16] [--force] [--ffmpeg-dir dir]；clips-redo --out <dir> --clip clip-02 --reason <理由> [--text <新口播>|--shot N --narration <新词> --subtitle <字幕>|--title <标题>|--subtitles-json <json>] [--ffmpeg-dir dir]；clips-export --out <dir>（双比例 1080P、改一段只重做该段；导出含逐条审校记录与 checksums 的系列交付包）', complianceOptions: 'compose/batch/redo/ab-apply/ab-select --apply/ab-undo --apply 支持 --compliance-mode strict|warn|off（默认 warn）与 --compliance-dict <自定义词表.json>；compliance-check 只读预检（--out <dir> [--row <id>] 或 --row-json <json> / --row @file.json，--report-out <file> 可另存报告）', reviewOptions: 'review-playbooks [--scene ecommerce|knowledge|drama] 查看审校表与适用禁用词；review --out <dir> --row <id> --gate <闸门id> --decision approve|reject [--reason <理由>] [--reviewer <姓名>] [--role <岗位>] [--target film|shot:N] [--ffmpeg-dir <含 ffmpeg/ffprobe 的目录>] 落账岗位审校（带 --ffmpeg-dir 时同步刷新该行离线验收包）；batch-ledger --out <dir> 重建批量汇总审校账本；export-batch --out <dir> 逐包审计离线验收包并输出 batch-export-ledger.json' };
     } else if (cmd === 'version') result = { ok: true, command: 'version', version: require('../package.json').version, templateVersion: TEMPLATE_VERSION };
     else if (cmd === 'scenes') result = await cmdScenes();
     else if (cmd === 'sops') result = await cmdSops();
@@ -794,6 +984,10 @@ async function main() {
     else if (cmd === 'review') result = await cmdReview(args);
     else if (cmd === 'batch-ledger') result = await cmdBatchLedger(args);
     else if (cmd === 'export-batch') { result = await cmdExportBatch(args); exitCode = result.ok ? 0 : 2; }
+    else if (cmd === 'clips-analyze') result = cmdClipsAnalyze(args);
+    else if (cmd === 'clips-compose') { result = await cmdClipsCompose(args); exitCode = result.ok ? 0 : 2; }
+    else if (cmd === 'clips-redo') { result = await cmdClipsRedo(args); exitCode = result.ok ? 0 : 2; }
+    else if (cmd === 'clips-export') { result = await cmdClipsExport(args); exitCode = result.ok ? 0 : 2; }
     else if (cmd === 'comfy-run') {
       const comfy = require('../shared/comfyui-adapter.cjs');
       const outDir = path.resolve(String(args.out || ''));
