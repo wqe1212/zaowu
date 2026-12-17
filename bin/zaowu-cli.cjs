@@ -403,6 +403,11 @@ async function cmdRedo(args) {
   if (lockSha && lockSha !== row.videoSha256) {
     fail('LOCK_CONFLICT', 'SHA-256 乐观锁不匹配：当前成片 SHA 与 expectedSha256 不一致，未执行任何修改', { currentVideoSha256: row.videoSha256, expectedSha256: lockSha, rowId: row.rowId }, 3);
   }
+  // 驳回后返工凭证：redo 必须关联该行未闭环的岗位驳回记录（可用 --reject-id 显式指定；无岗位驳回时为 null）
+  const rejectIdArg = args['reject-id'] !== undefined && args['reject-id'] !== true ? String(args['reject-id']).trim() : '';
+  const voucherRes = reviewWorkflow.resolveReworkVoucher(row, { rejectId: rejectIdArg });
+  if (!voucherRes.ok) fail(voucherRes.code || 'REJECT_VOUCHER_INVALID', voucherRes.error || '返工凭证无效', { rowId: row.rowId, rejectId: rejectIdArg });
+  const voucher = voucherRes.voucher ? { ...voucherRes.voucher, at: now() } : null;
   const newLines = row.lines.slice(); if (args.line !== undefined) newLines[shotNo - 1] = String(args.line);
   const inputs = { ...row.inputs, lines: newLines };
   if (row.sceneId === 'drama' && (args.speaker === 'a' || args.speaker === 'b')) {
@@ -416,7 +421,7 @@ async function cmdRedo(args) {
   // 单镜重做前合规预检：strict 命中 block 级违禁词直接阻断，不写 row-result / 账本 / 配音 / 成片
   const compliance = complianceOptsOf(args);
   const preReport = precheckRowCompliance({ sceneId: v.normalized.sceneId, inputs: v.normalized.inputs, compliance });
-  const job = { action: 'redo', outRoot: path.join(outDir, 'sandbox-runs'), runId: row.runId, sceneId: row.sceneId, shotNo, line: v.normalized.lines[shotNo - 1], speakerId: args.speaker || v.normalized.speakers?.[shotNo - 1] || '', reason, ffmpegDir: ffmpegDirOf(args), rowId: row.rowId, complianceMode: compliance.mode, complianceDictPath: compliance.dictPath, previous: { videoSha256: row.videoSha256, frames: row.frames || [], wavs: row.wavs || [], reviewLog: row.reviewLog || [], lines: row.lines || [], shots: row.shots || [] } };
+  const job = { action: 'redo', outRoot: path.join(outDir, 'sandbox-runs'), runId: row.runId, sceneId: row.sceneId, shotNo, line: v.normalized.lines[shotNo - 1], speakerId: args.speaker || v.normalized.speakers?.[shotNo - 1] || '', reason, voucher, ffmpegDir: ffmpegDirOf(args), rowId: row.rowId, complianceMode: compliance.mode, complianceDictPath: compliance.dictPath, previous: { videoSha256: row.videoSha256, frames: row.frames || [], wavs: row.wavs || [], reviewLog: row.reviewLog || [], lines: row.lines || [], shots: row.shots || [] } };
   const before = { videoSha256: row.videoSha256, wavFingerprints: row.wavFingerprints || [], framesFingerprints: row.framesFingerprints || [], rowFingerprint: row.effectiveRowFingerprint };
   const res = runWorkerJob(outDir, job);
   if (!res.ok) fail(res.code || 'REDO_FAILED', res.error || 'redo worker failed', { rowId: row.rowId, shotNo });
@@ -429,13 +434,13 @@ async function cmdRedo(args) {
   if (!updated.compliance) updated.compliance = preReport;
   const othersWavsUnchanged = before.wavFingerprints.filter((w) => w.shotNo !== shotNo).every((w) => (updated.wavFingerprints || []).some((n) => n.shotNo === w.shotNo && n.sha256 === w.sha256));
   const othersFramesUnchanged = before.framesFingerprints.filter((f) => f.shotNo !== shotNo).every((f) => (updated.framesFingerprints || []).some((n) => n.shotNo === f.shotNo && n.sha256 === f.sha256));
-  const redoEntry = { at: now(), rowId: row.rowId, shotNo, line: updated.lines[shotNo - 1], speakerId: job.speakerId, reason, lockSha256: lockSha, beforeVideoSha256: before.videoSha256, afterVideoSha256: updated.videoSha256, recomputedShots: [shotNo], othersWavsUnchanged, othersFramesUnchanged, redo: res.redo || null };
+  const redoEntry = { at: now(), rowId: row.rowId, shotNo, line: updated.lines[shotNo - 1], speakerId: job.speakerId, reason, lockSha256: lockSha, beforeVideoSha256: before.videoSha256, afterVideoSha256: updated.videoSha256, recomputedShots: [shotNo], othersWavsUnchanged, othersFramesUnchanged, voucher: voucher ? { ...voucher, shotNo, beforeVideoSha256: before.videoSha256, afterVideoSha256: updated.videoSha256 } : null, redo: res.redo || null };
   updated.redoHistory = [...(row.redoHistory || []), redoEntry];
   writeJson(path.join(outDir, 'rows', row.rowId, 'row-result.json'), updated);
   if (!prevLedger || (!prevLedger.csvPath && prevLedger.rows && prevLedger.rows.length === 1)) writeJson(path.join(outDir, 'row-result.json'), updated);
   const rows = prevLedger ? prevLedger.rows.map((r) => (r.rowId === row.rowId ? updated : r)) : [updated];
   const { ledger, ledgerPath } = writeBatchLedger(outDir, { csvPath: prevLedger?.csvPath || '', rows, workerCalls: 1, prev: prevLedger });
-  return { ok: true, command: 'redo', outDir, ledgerPath, rowId: row.rowId, shotNo, reason, lockChecked: Boolean(lockSha), redo: res.redo || null, before, after: { videoSha256: updated.videoSha256, videoPath: updated.videoPath, zipSha256: updated.zipSha256, zipPath: updated.zipPath, framesFingerprints: updated.framesFingerprints, wavFingerprints: updated.wavFingerprints }, compliance: updated.compliance || preReport, othersWavsUnchanged, othersFramesUnchanged, reviewLog: updated.reviewLog, reviewCount: ledger.reviewLedger.length, summary: ledger.summary };
+  return { ok: true, command: 'redo', outDir, ledgerPath, rowId: row.rowId, shotNo, reason, lockChecked: Boolean(lockSha), voucher: redoEntry.voucher, redo: res.redo || null, before, after: { videoSha256: updated.videoSha256, videoPath: updated.videoPath, zipSha256: updated.zipSha256, zipPath: updated.zipPath, framesFingerprints: updated.framesFingerprints, wavFingerprints: updated.wavFingerprints }, compliance: updated.compliance || preReport, othersWavsUnchanged, othersFramesUnchanged, reviewLog: updated.reviewLog, reviewCount: ledger.reviewLedger.length, summary: ledger.summary };
 }
 
 /**
@@ -688,8 +693,9 @@ async function cmdBatchLedger(args) {
     totals: rl.totals,
     entries: rl.entries.map((e) => ({
       rowId: e.rowId, sceneId: e.sceneId, rowStatus: e.rowStatus, hasPlaybook: e.hasPlaybook, reviewState: e.reviewState,
-      approves: e.approves, rejects: e.rejects, latestRejectReason: e.latestRejectReason, complianceStatus: e.complianceStatus,
-      gates: e.gates.map((g) => ({ id: g.id, title: g.title, roleLabel: g.roleLabel, status: g.status, rejects: g.rejects, approves: g.approves, remainingRetries: g.remainingRetries, lastReason: g.lastReason, lastTarget: g.lastTarget })),
+      approves: e.approves, staleApproves: e.staleApproves || 0, rejects: e.rejects, latestRejectReason: e.latestRejectReason, complianceStatus: e.complianceStatus,
+      reworkVouchers: (e.reworkVouchers || []).map((v) => ({ rejectReviewId: v.rejectReviewId, gateId: v.gateId, gateTitle: v.gateTitle, shotNo: v.shotNo, at: v.at, rejectReason: v.rejectReason, beforeVideoSha256: v.beforeVideoSha256, afterVideoSha256: v.afterVideoSha256 })),
+      gates: e.gates.map((g) => ({ id: g.id, title: g.title, roleLabel: g.roleLabel, status: g.status, stale: g.stale === true, staleApproval: g.staleApproval === true, staleApproves: g.staleApproves || 0, rejects: g.rejects, approves: g.approves, remainingRetries: g.remainingRetries, lastReason: g.lastReason, lastTarget: g.lastTarget, rejectsWithRework: g.rejectsWithRework || [] })),
     })),
   };
 }

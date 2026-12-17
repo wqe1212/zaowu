@@ -138,7 +138,7 @@ async function main() {
       else result = collectResult(ex.state, 'compose');
     }
   } else if (job.action === 'redo') {
-    const r = await svc.redoShot({ runId: job.runId, shotNo: Number(job.shotNo), line: job.line || '', speakerId: job.speakerId || '', reason: job.reason || '', ...complianceOpts });
+    const r = await svc.redoShot({ runId: job.runId, shotNo: Number(job.shotNo), line: job.line || '', speakerId: job.speakerId || '', reason: job.reason || '', voucher: job.voucher || null, ...complianceOpts });
     if (!r.ok) result = failureOf(r, 'REDO_FAILED', 'redo failed');
     else {
       const ex = await svc.exportPack({ runId: job.runId, locale: 'zh-CN' });

@@ -66,11 +66,123 @@ function gateRecordsOf(row, gateId) {
   return (Array.isArray(row && row.reviewLog) ? row.reviewLog : []).filter((r) => r && (r.gateId === gateId || (!r.gateId && r.nodeId === gateId)));
 }
 
+/** 当前成片指纹：签核记录与返工凭证都以它为准（优先成片 SHA-256）。 */
+function rowFingerprint(row) {
+  if (!row || typeof row !== 'object') return '';
+  return String(row.videoSha256 || row.zipSha256 || row.sourceRowFingerprint || '');
+}
+
+/** 一条审校记录是否仍对应当前成片版本（成片返工/变更后，旧记录即失效）。 */
+function recordValidForRow(row, record) {
+  if (!record) return false;
+  const cur = rowFingerprint(row);
+  if (!cur) return true;
+  if (!record.outputHash) return true;
+  return record.outputHash === cur;
+}
+
+/** 收集返工凭证：CLI redo 写入 row.redoHistory 与审校账本流程记录（voucher 字段）。 */
+function collectReworkVouchers(row) {
+  // 同一驳回记录只对应一次返工：按 rejectReviewId 归并（redoHistory 的凭证最完整，流程记录上的 voucher 补齐缺失字段）
+  const byId = new Map(); const order = [];
+  const push = (raw) => {
+    if (!raw || !raw.rejectReviewId) return;
+    const id = String(raw.rejectReviewId);
+    const norm = {
+      rejectReviewId: id,
+      gateId: String(raw.gateId || ''),
+      gateTitle: String(raw.gateTitle || ''),
+      roleId: String(raw.roleId || ''),
+      roleLabel: String(raw.roleLabel || raw.reviewerRole || ''),
+      reviewer: String(raw.reviewer || ''),
+      rejectReason: String(raw.rejectReason || ''),
+      attempt: Number(raw.attempt) || 0,
+      targetNodeId: String(raw.targetNodeId || ''),
+      rejectedAt: String(raw.rejectedAt || ''),
+      rejectedOutputHash: String(raw.rejectedOutputHash || ''),
+      shotNo: Number(raw.shotNo) || 0,
+      at: String(raw.at || ''),
+      beforeVideoSha256: String(raw.beforeVideoSha256 || ''),
+      afterVideoSha256: String(raw.afterVideoSha256 || ''),
+    };
+    const cur = byId.get(id);
+    if (!cur) { byId.set(id, norm); order.push(id); return; }
+    for (const k of Object.keys(norm)) {
+      const empty = cur[k] === '' || cur[k] === 0 || cur[k] === null || cur[k] === undefined;
+      if (empty && norm[k] !== '' && norm[k] !== 0 && norm[k] !== null && norm[k] !== undefined) cur[k] = norm[k];
+    }
+  };
+  for (const h of (Array.isArray(row && row.redoHistory) ? row.redoHistory : [])) {
+    if (h && h.voucher) push(h.voucher);
+  }
+  for (const r of (Array.isArray(row && row.reviewLog) ? row.reviewLog : [])) {
+    if (r && r.voucher) push(r.voucher);
+  }
+  return order.map((id) => byId.get(id));
+}
+
+/** 该驳回记录是否已闭环：已有返工凭证，或成片指纹已不同于驳回时的成片。 */
+function rejectFulfilled(row, rejectRecord, vouchers) {
+  const cur = rowFingerprint(row);
+  const v = (vouchers || collectReworkVouchers(row)).find((x) => x.rejectReviewId === rejectRecord.reviewId);
+  if (v) return { fulfilled: true, via: 'voucher', voucher: v };
+  if (cur && rejectRecord.outputHash && cur !== rejectRecord.outputHash) return { fulfilled: true, via: 'fingerprint', voucher: null };
+  return { fulfilled: false, via: '', voucher: null };
+}
+
+/**
+ * 解析一次 redo 的返工凭证：绑定该行最新的未闭环岗位驳回记录（或显式 --reject-id）。
+ * 返回 { ok, voucher|null, code?, error? }。无岗位驳回时 voucher=null（兼容非岗位流 redo）。
+ */
+function resolveReworkVoucher(row, input = {}) {
+  const playbook = getReviewPlaybook(row && row.sceneId);
+  const gateIds = new Set(playbook ? playbook.gates.map((g) => g.id) : []);
+  const log = Array.isArray(row && row.reviewLog) ? row.reviewLog : [];
+  const rejects = log.filter((r) => r && r.decision === 'reject' && gateIds.has(r.gateId || r.nodeId));
+  const vouchers = collectReworkVouchers(row);
+  const makeVoucher = (r) => ({
+    rejectReviewId: String(r.reviewId || ''),
+    gateId: String(r.gateId || r.nodeId || ''),
+    gateTitle: String(r.nodeTitle || ''),
+    playbookId: String(r.playbookId || (playbook && playbook.id) || ''),
+    roleId: String(r.roleId || ''),
+    roleLabel: String(r.reviewerRole || ''),
+    reviewer: String(r.reviewer || ''),
+    rejectReason: String(r.note || ''),
+    attempt: Number(r.attempt) || 0,
+    targetNodeId: String(r.targetNodeId || ''),
+    rejectedAt: String(r.createdAt || ''),
+    rejectedOutputHash: String(r.outputHash || ''),
+  });
+  const rejectId = String(input.rejectId || '').trim();
+  if (rejectId) {
+    const r = rejects.find((x) => x.reviewId === rejectId);
+    if (!r) return { ok: false, code: 'REJECT_NOT_FOUND', error: `未找到该岗位驳回记录：${rejectId}（只能引用本行审校表中的 reject 记录）` };
+    const st = rejectFulfilled(row, r, vouchers);
+    if (st.fulfilled) return { ok: false, code: 'REJECT_ALREADY_FULFILLED', error: `驳回记录 ${rejectId} 已完成返工（${st.via === 'voucher' ? '已有返工凭证' : '成片指纹已变更'}），不能重复作为返工凭证` };
+    return { ok: true, voucher: makeVoucher(r) };
+  }
+  const open = rejects.filter((r) => !rejectFulfilled(row, r, vouchers).fulfilled);
+  if (!open.length) return { ok: true, voucher: null };
+  const latest = open[open.length - 1];
+  return { ok: true, voucher: makeVoucher(latest) };
+}
+
 function gateState(row, playbook, gate) {
   const records = gateRecordsOf(row, gate.id);
   const rejects = records.filter((r) => r.decision === 'reject');
-  const approves = records.filter((r) => r.decision === 'approve');
+  const cur = rowFingerprint(row);
+  const vouchers = collectReworkVouchers(row);
+  const validFlags = records.map((r) => recordValidForRow(row, r));
+  const validApproves = records.filter((r, i) => validFlags[i] && r.decision === 'approve');
+  const staleApproves = records.filter((r, i) => !validFlags[i] && r.decision === 'approve');
   const last = records.length ? records[records.length - 1] : null;
+  const lastValid = last ? recordValidForRow(row, last) : false;
+  let status = 'pending';
+  if (last) {
+    if (!lastValid) status = 'pending';
+    else status = last.decision === 'reject' ? 'rejected' : 'approved';
+  }
   return {
     id: gate.id,
     title: gate.title,
@@ -79,14 +191,22 @@ function gateState(row, playbook, gate) {
     roleLabel: gate.roleLabel,
     retryLimit: gate.retryLimit,
     rejects: rejects.length,
-    approves: approves.length,
+    approves: validApproves.length,
+    staleApproves: staleApproves.length,
+    stale: Boolean(last && !lastValid),
+    staleApproval: Boolean(last && !lastValid && last.decision === 'approve'),
     remainingRetries: Math.max(0, gate.retryLimit - rejects.length),
-    status: last ? (last.decision === 'reject' ? 'rejected' : 'approved') : 'pending',
+    status,
     lastDecision: last ? last.decision : '',
     lastReason: last ? String(last.note || '') : '',
     lastReviewer: last ? String(last.reviewer || '') : '',
     lastAt: last ? String(last.createdAt || '') : '',
     lastTarget: last ? String(last.targetNodeId || '') : '',
+    rejectsWithRework: rejects.map((r) => {
+      const st = rejectFulfilled(row, r, vouchers);
+      return { reviewId: r.reviewId || '', fulfilled: st.fulfilled, via: st.via, voucher: st.voucher || null };
+    }),
+    currentFingerprint: cur,
   };
 }
 
@@ -143,6 +263,22 @@ function recordReviewDecision(row, input = {}) {
   const complianceStatus = (row.compliance && row.compliance.status) || 'unknown';
   if (decision === 'approve' && (row.status === 'compliance_blocked' || complianceStatus === 'blocked')) {
     return { ok: false, code: 'COMPLIANCE_BLOCKED', error: '合规词库筛查处于阻断状态，不能签字通过；请先按证据改词并通过 strict 复查' };
+  }
+
+  // 审校顺序：必须按审校表闸门顺序逐道签字；前序闸门未有效通过时不得跳序；被驳回后必须先返工出新成片才能签字。
+  const gateIndex = playbook.gates.findIndex((g) => g.id === gate.id);
+  const gateStates = playbook.gates.map((g) => gateState(row, playbook, g));
+  const myState = gateStates[gateIndex];
+  const priorGate = gateStates.slice(0, Math.max(0, gateIndex)).find((s) => s.status !== 'approved');
+  if (priorGate) {
+    const stateLabel = priorGate.status === 'rejected' ? '已驳回待返工' : '尚未通过';
+    return { ok: false, code: 'PREVIOUS_GATE_PENDING', error: `上一道闸门「${priorGate.title}」（${priorGate.roleLabel}）${stateLabel}，必须按顺序先通过前序闸门，不能跳序签字` };
+  }
+  if (myState.status === 'approved') {
+    return { ok: false, code: 'ALREADY_APPROVED', error: `闸门「${gate.title}」已在当前成片版本（${String(rowFingerprint(row)).slice(0, 12)}…）上签字通过，同一版本不能重复签核或改判` };
+  }
+  if (decision === 'approve' && myState.status === 'rejected') {
+    return { ok: false, code: 'REWORK_REQUIRED', error: `闸门「${gate.title}」已被驳回且尚未返工；请先按驳回理由返工并更新成片（成片指纹变化并写入返工凭证）后再签字通过` };
   }
 
   let target = '';
@@ -217,6 +353,7 @@ function summarizeTotals(rowEntries) {
     gateRecords: 0,
     flowRecords: 0,
     approves: 0,
+    staleApproves: 0,
     rejects: 0,
     byRole: [],
     byGate: [],
@@ -234,6 +371,7 @@ function summarizeTotals(rowEntries) {
     totals.gateRecords += entry.gateRecordCount;
     totals.flowRecords += entry.flowRecordCount;
     totals.approves += entry.approves;
+    totals.staleApproves += entry.staleApproves || 0;
     totals.rejects += entry.rejects;
     for (const r of entry.records) {
       const roleKey = r.reviewerRole || '未记录岗位';
@@ -265,7 +403,8 @@ function buildBatchReviewLedger({ rows = [], csvPath = '', outDir = '', generate
     const gateRecords = reviewLog.filter(isGateRecord);
     const flowRecords = reviewLog.filter((r) => !isGateRecord(r));
     const rejects = gateRecords.filter((r) => r.decision === 'reject');
-    const approves = gateRecords.filter((r) => r.decision === 'approve');
+    const approves = gateRecords.filter((r) => r.decision === 'approve' && recordValidForRow(row, r));
+    const staleApproves = gateRecords.filter((r) => r.decision === 'approve' && !recordValidForRow(row, r));
     const last = gateRecords.length ? gateRecords[gateRecords.length - 1] : null;
     return {
       rowId: (row && row.rowId) || '',
@@ -280,10 +419,13 @@ function buildBatchReviewLedger({ rows = [], csvPath = '', outDir = '', generate
       gateRecordCount: gateRecords.length,
       flowRecordCount: flowRecords.length,
       approves: approves.length,
+      staleApproves: staleApproves.length,
       rejects: rejects.length,
       latestDecision: last ? last.decision : '',
+      latestValid: last ? recordValidForRow(row, last) : false,
       latestRejectReason: rejects.length ? String(rejects[rejects.length - 1].note || '') : '',
       latestRejectTarget: rejects.length ? String(rejects[rejects.length - 1].targetNodeId || '') : '',
+      reworkVouchers: collectReworkVouchers(row),
       complianceStatus: (row && row.compliance && row.compliance.status) || '',
       videoSha256: (row && row.videoSha256) || '',
       zipSha256: (row && row.zipSha256) || '',
@@ -291,6 +433,8 @@ function buildBatchReviewLedger({ rows = [], csvPath = '', outDir = '', generate
         reviewId: r.reviewId || '', gateId: r.gateId || r.nodeId || '', nodeTitle: r.nodeTitle || '', decision: r.decision || '',
         note: r.note || '', reviewer: r.reviewer || '', reviewerRole: r.reviewerRole || '', attempt: r.attempt || 0, maxRetries: r.maxRetries || 0,
         targetNodeId: r.targetNodeId || '', impactSummary: r.impactSummary || '', outputHash: r.outputHash || '', createdAt: r.createdAt || '',
+        valid: isGateRecord(r) ? recordValidForRow(row, r) : null,
+        voucher: r.voucher && r.voucher.rejectReviewId ? { rejectReviewId: r.voucher.rejectReviewId, gateId: r.voucher.gateId || '', shotNo: r.voucher.shotNo || 0 } : null,
       })),
     };
   });
@@ -395,6 +539,11 @@ module.exports = {
   REQUIRED_PACKAGE_MEMBERS,
   normalizeTarget,
   computeRejectImpact,
+  rowFingerprint,
+  recordValidForRow,
+  collectReworkVouchers,
+  rejectFulfilled,
+  resolveReworkVoucher,
   gateState,
   rowReviewState,
   buildReviewAssignment,
