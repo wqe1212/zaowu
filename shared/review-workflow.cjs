@@ -83,15 +83,20 @@ function recordValidForRow(row, record) {
 
 /** 收集返工凭证：CLI redo 写入 row.redoHistory 与审校账本流程记录（voucher 字段）。 */
 function collectReworkVouchers(row) {
-  // 同一驳回记录只对应一次返工：按 rejectReviewId 归并（redoHistory 的凭证最完整，流程记录上的 voucher 补齐缺失字段）
-  const byId = new Map(); const order = [];
+  // 同一次返工（同一驳回 + 同一次 redo 的 at/shotNo）在 redoHistory 与审校账本流程记录各有一份：
+  // 按 rejectReviewId::at::shotNo 归并（redoHistory 的凭证最完整，流程记录上的 voucher 补齐缺失字段）；
+  // 同一驳回若被多次返工（旧凭证失效后重新返工），各次凭证都保留为历史，只有产物等于当前成片的那条有效。
+  const byKey = new Map(); const order = [];
   const push = (raw) => {
     if (!raw || !raw.rejectReviewId) return;
     const id = String(raw.rejectReviewId);
+    const key = `${id}::${String(raw.at || '')}::${Number(raw.shotNo) || 0}`;
     const norm = {
       rejectReviewId: id,
+      rowId: String(raw.rowId || ''),
       gateId: String(raw.gateId || ''),
       gateTitle: String(raw.gateTitle || ''),
+      playbookId: String(raw.playbookId || ''),
       roleId: String(raw.roleId || ''),
       roleLabel: String(raw.roleLabel || raw.reviewerRole || ''),
       reviewer: String(raw.reviewer || ''),
@@ -104,12 +109,17 @@ function collectReworkVouchers(row) {
       at: String(raw.at || ''),
       beforeVideoSha256: String(raw.beforeVideoSha256 || ''),
       afterVideoSha256: String(raw.afterVideoSha256 || ''),
+      targetShotChanged: raw.targetShotChanged === true,
+      beforeFrameSha256: String(raw.beforeFrameSha256 || ''),
+      afterFrameSha256: String(raw.afterFrameSha256 || ''),
+      beforeWavSha256: String(raw.beforeWavSha256 || ''),
+      afterWavSha256: String(raw.afterWavSha256 || ''),
     };
-    const cur = byId.get(id);
-    if (!cur) { byId.set(id, norm); order.push(id); return; }
+    const cur = byKey.get(key);
+    if (!cur) { byKey.set(key, norm); order.push(key); return; }
+    const empty = (v) => v === '' || v === 0 || v === null || v === undefined;
     for (const k of Object.keys(norm)) {
-      const empty = cur[k] === '' || cur[k] === 0 || cur[k] === null || cur[k] === undefined;
-      if (empty && norm[k] !== '' && norm[k] !== 0 && norm[k] !== null && norm[k] !== undefined) cur[k] = norm[k];
+      if (empty(cur[k]) && !empty(norm[k])) cur[k] = norm[k];
     }
   };
   for (const h of (Array.isArray(row && row.redoHistory) ? row.redoHistory : [])) {
@@ -118,16 +128,68 @@ function collectReworkVouchers(row) {
   for (const r of (Array.isArray(row && row.reviewLog) ? row.reviewLog : [])) {
     if (r && r.voucher) push(r.voucher);
   }
-  return order.map((id) => byId.get(id));
+  return order.map((key) => byKey.get(key));
 }
 
-/** 该驳回记录是否已闭环：已有返工凭证，或成片指纹已不同于驳回时的成片。 */
-function rejectFulfilled(row, rejectRecord, vouchers) {
+/** 驳回目标允许被返工的镜头集合：shot:N → [N]；film → 全部 6 镜。 */
+function rejectTargetShots(rejectRecord, totalShots = TOTAL_SHOTS) {
+  const impactShots = rejectRecord && rejectRecord.impact && Array.isArray(rejectRecord.impact.resetShots)
+    ? rejectRecord.impact.resetShots.map(Number).filter((n) => Number.isInteger(n) && n >= 1 && n <= totalShots) : [];
+  if (impactShots.length) return impactShots;
+  const parsed = normalizeTarget(rejectRecord && rejectRecord.targetNodeId, totalShots);
+  if (!parsed.ok) return [];
+  return parsed.target === 'film' ? Array.from({ length: totalShots }, (_, i) => i + 1) : [parsed.shotNo];
+}
+
+const SHA256_RE = /^[a-f0-9]{64}$/i;
+
+/**
+ * 校验一条返工凭证是否有效绑定：驳回记录（reviewId/闸门/轮次/驳回时成片指纹）、成片行 rowId、
+ * 退回目标（targetNodeId 且 shotNo 属于目标的 resetShots）、实际返工产物
+ * （before≠after，after=当前成片，且目标镜画面或配音指纹确有变化）。
+ * 前置条件：任何一项不满足即无效，不再用“成片指纹变了”兜底。
+ */
+function validateReworkVoucher(row, rejectRecord, voucher) {
+  const problems = [];
+  if (!voucher || typeof voucher !== 'object') return { ok: false, problems: ['缺少返工凭证'] };
+  if (!rejectRecord || !rejectRecord.reviewId) return { ok: false, problems: ['缺少有效的驳回记录'] };
+  const rejectGate = String(rejectRecord.gateId || rejectRecord.nodeId || '');
+  if (voucher.rejectReviewId !== rejectRecord.reviewId) problems.push('凭证绑定的驳回记录不一致');
+  if (!voucher.rowId || !row || voucher.rowId !== row.rowId) problems.push('凭证绑定的成片行不一致');
+  if (String(voucher.gateId || '') !== rejectGate) problems.push('凭证绑定的审校闸门不一致');
+  if (Number(voucher.attempt) !== Number(rejectRecord.attempt || 0)) problems.push('凭证绑定的驳回轮次不一致');
+  if (voucher.playbookId && rejectRecord.playbookId && voucher.playbookId !== rejectRecord.playbookId) problems.push('凭证绑定的审校表不一致');
+  if (String(voucher.targetNodeId || '') !== String(rejectRecord.targetNodeId || '')) problems.push('凭证绑定的退回目标不一致');
+  if (String(voucher.rejectedOutputHash || '') !== String(rejectRecord.outputHash || '')) problems.push('凭证记录的驳回时成片指纹不一致');
+  const shotNo = Number(voucher.shotNo);
+  if (!Number.isInteger(shotNo) || shotNo < 1 || shotNo > TOTAL_SHOTS) problems.push('凭证缺少有效的返工镜头号');
+  const allowed = rejectTargetShots(rejectRecord);
+  if (!allowed.includes(shotNo)) problems.push(`返工镜头 shot:${shotNo} 不在驳回目标范围内（允许：${allowed.map((n) => `shot:${n}`).join(' / ') || '无'}）`);
+  const before = String(voucher.beforeVideoSha256 || '');
+  const after = String(voucher.afterVideoSha256 || '');
+  if (!SHA256_RE.test(before) || !SHA256_RE.test(after)) problems.push('凭证缺少返工前后的成片 SHA-256');
+  else if (before === after) problems.push('返工前后成片未变化（无变化返工不算闭环）');
   const cur = rowFingerprint(row);
-  const v = (vouchers || collectReworkVouchers(row)).find((x) => x.rejectReviewId === rejectRecord.reviewId);
-  if (v) return { fulfilled: true, via: 'voucher', voucher: v };
-  if (cur && rejectRecord.outputHash && cur !== rejectRecord.outputHash) return { fulfilled: true, via: 'fingerprint', voucher: null };
-  return { fulfilled: false, via: '', voucher: null };
+  if (!SHA256_RE.test(after) || !cur || after !== cur) problems.push('凭证记录的返工产物不是当前成片（旧凭证或成片此后又被修改）');
+  if (voucher.targetShotChanged !== true) problems.push('凭证未证明目标镜画面或配音实际发生重做');
+  const framePair = voucher.beforeFrameSha256 && voucher.afterFrameSha256 ? [voucher.beforeFrameSha256, voucher.afterFrameSha256] : null;
+  const wavPair = voucher.beforeWavSha256 && voucher.afterWavSha256 ? [voucher.beforeWavSha256, voucher.afterWavSha256] : null;
+  const pairs = [framePair, wavPair].filter(Boolean);
+  if (pairs.length && !pairs.some(([a, b]) => a !== b)) problems.push('目标镜画面与配音指纹均未变化');
+  return { ok: problems.length === 0, problems };
+}
+
+/** 驳回闭环判定：只认通过严格校验的返工凭证；成片指纹变化本身不再算返工。 */
+function rejectFulfilled(row, rejectRecord, vouchers) {
+  const list = vouchers || collectReworkVouchers(row);
+  const candidates = list.filter((x) => x && x.rejectReviewId === rejectRecord.reviewId);
+  let lastProblems = ['未找到绑定该驳回记录的返工凭证'];
+  for (const v of candidates) {
+    const check = validateReworkVoucher(row, rejectRecord, v);
+    if (check.ok) return { fulfilled: true, via: 'voucher', voucher: v, problems: [] };
+    lastProblems = check.problems;
+  }
+  return { fulfilled: false, via: '', voucher: null, problems: lastProblems };
 }
 
 /**
@@ -140,8 +202,11 @@ function resolveReworkVoucher(row, input = {}) {
   const log = Array.isArray(row && row.reviewLog) ? row.reviewLog : [];
   const rejects = log.filter((r) => r && r.decision === 'reject' && gateIds.has(r.gateId || r.nodeId));
   const vouchers = collectReworkVouchers(row);
+  const shotRaw = input.shotNo === undefined || input.shotNo === null || input.shotNo === '' ? NaN : Number(input.shotNo);
+  const hasShot = Number.isInteger(shotRaw) && shotRaw >= 1 && shotRaw <= TOTAL_SHOTS;
   const makeVoucher = (r) => ({
     rejectReviewId: String(r.reviewId || ''),
+    rowId: String(row.rowId || ''),
     gateId: String(r.gateId || r.nodeId || ''),
     gateTitle: String(r.nodeTitle || ''),
     playbookId: String(r.playbookId || (playbook && playbook.id) || ''),
@@ -159,13 +224,16 @@ function resolveReworkVoucher(row, input = {}) {
     const r = rejects.find((x) => x.reviewId === rejectId);
     if (!r) return { ok: false, code: 'REJECT_NOT_FOUND', error: `未找到该岗位驳回记录：${rejectId}（只能引用本行审校表中的 reject 记录）` };
     const st = rejectFulfilled(row, r, vouchers);
-    if (st.fulfilled) return { ok: false, code: 'REJECT_ALREADY_FULFILLED', error: `驳回记录 ${rejectId} 已完成返工（${st.via === 'voucher' ? '已有返工凭证' : '成片指纹已变更'}），不能重复作为返工凭证` };
+    if (st.fulfilled) return { ok: false, code: 'REJECT_ALREADY_FULFILLED', error: `驳回记录 ${rejectId} 已有有效返工凭证并闭环，不能重复作为返工凭证` };
+    if (hasShot && !rejectTargetShots(r).includes(shotRaw)) {
+      return { ok: false, code: 'REWORK_TARGET_MISMATCH', error: `本次返工镜头 shot:${shotRaw} 不是驳回记录 ${rejectId} 的退回目标（允许：${rejectTargetShots(r).map((n) => `shot:${n}`).join(' / ')}）；改其他镜不算响应驳回` };
+    }
     return { ok: true, voucher: makeVoucher(r) };
   }
-  const open = rejects.filter((r) => !rejectFulfilled(row, r, vouchers).fulfilled);
+  let open = rejects.filter((r) => !rejectFulfilled(row, r, vouchers).fulfilled);
+  if (hasShot) open = open.filter((r) => rejectTargetShots(r).includes(shotRaw));
   if (!open.length) return { ok: true, voucher: null };
-  const latest = open[open.length - 1];
-  return { ok: true, voucher: makeVoucher(latest) };
+  return { ok: true, voucher: makeVoucher(open[open.length - 1]) };
 }
 
 function gateState(row, playbook, gate) {
@@ -178,10 +246,19 @@ function gateState(row, playbook, gate) {
   const staleApproves = records.filter((r, i) => !validFlags[i] && r.decision === 'approve');
   const last = records.length ? records[records.length - 1] : null;
   const lastValid = last ? recordValidForRow(row, last) : false;
+  const rejectsWithRework = rejects.map((r) => {
+    const st = rejectFulfilled(row, r, vouchers);
+    return { reviewId: r.reviewId || '', fulfilled: st.fulfilled, via: st.via, voucher: st.voucher || null, problems: st.problems || [] };
+  });
+  const lastRejectState = last && last.decision === 'reject' ? rejectsWithRework[rejectsWithRework.length - 1] : null;
   let status = 'pending';
   if (last) {
-    if (!lastValid) status = 'pending';
-    else status = last.decision === 'reject' ? 'rejected' : 'approved';
+    if (last.decision === 'reject') {
+      // 驳回不因成片指纹变化自动失效：只有通过严格校验的返工凭证闭环后，才回到待复审
+      status = lastRejectState && lastRejectState.fulfilled ? 'pending' : 'rejected';
+    } else {
+      status = lastValid ? 'approved' : 'pending';
+    }
   }
   return {
     id: gate.id,
@@ -193,8 +270,10 @@ function gateState(row, playbook, gate) {
     rejects: rejects.length,
     approves: validApproves.length,
     staleApproves: staleApproves.length,
-    stale: Boolean(last && !lastValid),
-    staleApproval: Boolean(last && !lastValid && last.decision === 'approve'),
+    stale: Boolean(last && last.decision === 'approve' && !lastValid),
+    staleApproval: Boolean(last && last.decision === 'approve' && !lastValid),
+    reworkPending: status === 'rejected',
+    rejectClosed: Boolean(lastRejectState && lastRejectState.fulfilled),
     remainingRetries: Math.max(0, gate.retryLimit - rejects.length),
     status,
     lastDecision: last ? last.decision : '',
@@ -202,10 +281,7 @@ function gateState(row, playbook, gate) {
     lastReviewer: last ? String(last.reviewer || '') : '',
     lastAt: last ? String(last.createdAt || '') : '',
     lastTarget: last ? String(last.targetNodeId || '') : '',
-    rejectsWithRework: rejects.map((r) => {
-      const st = rejectFulfilled(row, r, vouchers);
-      return { reviewId: r.reviewId || '', fulfilled: st.fulfilled, via: st.via, voucher: st.voucher || null };
-    }),
+    rejectsWithRework,
     currentFingerprint: cur,
   };
 }
@@ -278,7 +354,13 @@ function recordReviewDecision(row, input = {}) {
     return { ok: false, code: 'ALREADY_APPROVED', error: `闸门「${gate.title}」已在当前成片版本（${String(rowFingerprint(row)).slice(0, 12)}…）上签字通过，同一版本不能重复签核或改判` };
   }
   if (decision === 'approve' && myState.status === 'rejected') {
-    return { ok: false, code: 'REWORK_REQUIRED', error: `闸门「${gate.title}」已被驳回且尚未返工；请先按驳回理由返工并更新成片（成片指纹变化并写入返工凭证）后再签字通过` };
+    const problems = (myState.rejectsWithRework[myState.rejectsWithRework.length - 1] || {}).problems || [];
+    return {
+      ok: false,
+      code: 'REWORK_REQUIRED',
+      error: `闸门「${gate.title}」已被驳回且未通过有效返工凭证闭环；请按驳回目标镜头返工（redo 自动绑定该驳回 reviewId，需成片变化、目标镜画面或配音实际重做、凭证产物等于当前成片）后再签字通过`,
+      problems,
+    };
   }
 
   let target = '';
@@ -542,6 +624,8 @@ module.exports = {
   rowFingerprint,
   recordValidForRow,
   collectReworkVouchers,
+  rejectTargetShots,
+  validateReworkVoucher,
   rejectFulfilled,
   resolveReworkVoucher,
   gateState,

@@ -405,9 +405,9 @@ async function cmdRedo(args) {
   }
   // 驳回后返工凭证：redo 必须关联该行未闭环的岗位驳回记录（可用 --reject-id 显式指定；无岗位驳回时为 null）
   const rejectIdArg = args['reject-id'] !== undefined && args['reject-id'] !== true ? String(args['reject-id']).trim() : '';
-  const voucherRes = reviewWorkflow.resolveReworkVoucher(row, { rejectId: rejectIdArg });
-  if (!voucherRes.ok) fail(voucherRes.code || 'REJECT_VOUCHER_INVALID', voucherRes.error || '返工凭证无效', { rowId: row.rowId, rejectId: rejectIdArg });
-  const voucher = voucherRes.voucher ? { ...voucherRes.voucher, at: now() } : null;
+  const voucherRes = reviewWorkflow.resolveReworkVoucher(row, { rejectId: rejectIdArg, shotNo });
+  if (!voucherRes.ok) fail(voucherRes.code || 'REJECT_VOUCHER_INVALID', voucherRes.error || '返工凭证无效', { rowId: row.rowId, rejectId: rejectIdArg, shotNo });
+  const voucher = voucherRes.voucher ? { ...voucherRes.voucher, rowId: row.rowId, shotNo, at: now() } : null;
   const newLines = row.lines.slice(); if (args.line !== undefined) newLines[shotNo - 1] = String(args.line);
   const inputs = { ...row.inputs, lines: newLines };
   if (row.sceneId === 'drama' && (args.speaker === 'a' || args.speaker === 'b')) {
@@ -434,7 +434,15 @@ async function cmdRedo(args) {
   if (!updated.compliance) updated.compliance = preReport;
   const othersWavsUnchanged = before.wavFingerprints.filter((w) => w.shotNo !== shotNo).every((w) => (updated.wavFingerprints || []).some((n) => n.shotNo === w.shotNo && n.sha256 === w.sha256));
   const othersFramesUnchanged = before.framesFingerprints.filter((f) => f.shotNo !== shotNo).every((f) => (updated.framesFingerprints || []).some((n) => n.shotNo === f.shotNo && n.sha256 === f.sha256));
-  const redoEntry = { at: now(), rowId: row.rowId, shotNo, line: updated.lines[shotNo - 1], speakerId: job.speakerId, reason, lockSha256: lockSha, beforeVideoSha256: before.videoSha256, afterVideoSha256: updated.videoSha256, recomputedShots: [shotNo], othersWavsUnchanged, othersFramesUnchanged, voucher: voucher ? { ...voucher, shotNo, beforeVideoSha256: before.videoSha256, afterVideoSha256: updated.videoSha256 } : null, redo: res.redo || null };
+  const beforeFrame = (before.framesFingerprints || []).find((f) => f.shotNo === shotNo) || {};
+  const afterFrame = (updated.framesFingerprints || []).find((f) => f.shotNo === shotNo) || {};
+  const beforeWav = (before.wavFingerprints || []).find((w) => w.shotNo === shotNo) || {};
+  const afterWav = (updated.wavFingerprints || []).find((w) => w.shotNo === shotNo) || {};
+  const frameChanged = Boolean(beforeFrame.sha256 && afterFrame.sha256 && beforeFrame.sha256 !== afterFrame.sha256);
+  const wavChanged = Boolean(beforeWav.sha256 && afterWav.sha256 && beforeWav.sha256 !== afterWav.sha256);
+  const targetShotChanged = frameChanged || wavChanged;
+  const voucherFull = voucher ? { ...voucher, rowId: row.rowId, shotNo, beforeVideoSha256: before.videoSha256, afterVideoSha256: updated.videoSha256, targetShotChanged, beforeFrameSha256: beforeFrame.sha256 || '', afterFrameSha256: afterFrame.sha256 || '', beforeWavSha256: beforeWav.sha256 || '', afterWavSha256: afterWav.sha256 || '' } : null;
+  const redoEntry = { at: now(), rowId: row.rowId, shotNo, line: updated.lines[shotNo - 1], speakerId: job.speakerId, reason, lockSha256: lockSha, beforeVideoSha256: before.videoSha256, afterVideoSha256: updated.videoSha256, recomputedShots: [shotNo], othersWavsUnchanged, othersFramesUnchanged, targetShotChanged, voucher: voucherFull, redo: res.redo || null };
   updated.redoHistory = [...(row.redoHistory || []), redoEntry];
   writeJson(path.join(outDir, 'rows', row.rowId, 'row-result.json'), updated);
   if (!prevLedger || (!prevLedger.csvPath && prevLedger.rows && prevLedger.rows.length === 1)) writeJson(path.join(outDir, 'row-result.json'), updated);
@@ -610,7 +618,7 @@ async function cmdReview(args) {
     role: args.role !== undefined && args.role !== true ? String(args.role) : '',
     target: args.target !== undefined && args.target !== true ? String(args.target) : undefined,
   });
-  if (!res.ok) fail(res.code || 'REVIEW_FAILED', res.error || '审校记录失败', { rowId: row.rowId, sceneId: row.sceneId || '', gateId });
+  if (!res.ok) fail(res.code || 'REVIEW_FAILED', res.error || '审校记录失败', { rowId: row.rowId, sceneId: row.sceneId || '', gateId, problems: res.problems || [] });
 
   const updated = {
     ...row,
@@ -694,8 +702,8 @@ async function cmdBatchLedger(args) {
     entries: rl.entries.map((e) => ({
       rowId: e.rowId, sceneId: e.sceneId, rowStatus: e.rowStatus, hasPlaybook: e.hasPlaybook, reviewState: e.reviewState,
       approves: e.approves, staleApproves: e.staleApproves || 0, rejects: e.rejects, latestRejectReason: e.latestRejectReason, complianceStatus: e.complianceStatus,
-      reworkVouchers: (e.reworkVouchers || []).map((v) => ({ rejectReviewId: v.rejectReviewId, gateId: v.gateId, gateTitle: v.gateTitle, shotNo: v.shotNo, at: v.at, rejectReason: v.rejectReason, beforeVideoSha256: v.beforeVideoSha256, afterVideoSha256: v.afterVideoSha256 })),
-      gates: e.gates.map((g) => ({ id: g.id, title: g.title, roleLabel: g.roleLabel, status: g.status, stale: g.stale === true, staleApproval: g.staleApproval === true, staleApproves: g.staleApproves || 0, rejects: g.rejects, approves: g.approves, remainingRetries: g.remainingRetries, lastReason: g.lastReason, lastTarget: g.lastTarget, rejectsWithRework: g.rejectsWithRework || [] })),
+      reworkVouchers: (e.reworkVouchers || []).map((v) => ({ rejectReviewId: v.rejectReviewId, rowId: v.rowId, gateId: v.gateId, gateTitle: v.gateTitle, targetNodeId: v.targetNodeId, shotNo: v.shotNo, at: v.at, rejectReason: v.rejectReason, beforeVideoSha256: v.beforeVideoSha256, afterVideoSha256: v.afterVideoSha256, targetShotChanged: v.targetShotChanged === true })),
+      gates: e.gates.map((g) => ({ id: g.id, title: g.title, roleLabel: g.roleLabel, status: g.status, stale: g.stale === true, staleApproval: g.staleApproval === true, staleApproves: g.staleApproves || 0, reworkPending: g.reworkPending === true, rejectClosed: g.rejectClosed === true, rejects: g.rejects, approves: g.approves, remainingRetries: g.remainingRetries, lastReason: g.lastReason, lastTarget: g.lastTarget, rejectsWithRework: g.rejectsWithRework || [] })),
     })),
   };
 }
