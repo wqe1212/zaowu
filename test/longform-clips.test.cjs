@@ -274,6 +274,18 @@ test('服务：单段重做只重做该段，其余切片产物字节与内容�
   assert.ok(names.includes('review-log.json'));
   assert.ok(names.includes('acceptance-report.html'));
   assert.ok(names.includes('checksums.txt'));
+  // 双比例字幕各自成文件，不得同名覆盖（包内每个 checksums 条目唯一且文件数 = 校验行数 + checksums.txt）
+  for (const cid of ['clip-01', 'clip-02', 'clip-03']) {
+    for (const slug of ['16x9', '9x16']) {
+      assert.ok(names.includes(`${cid}/${cid}-${slug}-subtitles.zh-CN.srt`), `${cid} ${slug} zh-CN srt`);
+      assert.ok(names.includes(`${cid}/${cid}-${slug}-subtitles.zh-CN.vtt`), `${cid} ${slug} zh-CN vtt`);
+      assert.ok(names.includes(`${cid}/${cid}-${slug}-subtitles.en-US.srt`), `${cid} ${slug} en-US srt`);
+    }
+  }
+  assert.equal(exp.checkedCount, exp.checksumLines);
+  const checksumLines = fs.readFileSync(exp.checksumsPath, 'utf8').trim().split(/\r?\n/);
+  assert.equal(new Set(checksumLines.map((l) => l.slice(66))).size, checksumLines.length, 'checksums.txt 不得有重复文件名');
+  assert.equal(names.filter((n) => n !== 'checksums.txt').length, checksumLines.length, '包内文件数必须与 checksums 行数一致');
   const reviewLog = JSON.parse(fs.readFileSync(exp.reviewLogPath, 'utf8'));
   assert.equal(reviewLog.entries.length, 6);
   assert.equal(reviewLog.entries.every((e) => e.reviewStatus === 'pending_review' && ['16:9', '9:16'].includes(e.orientation)), true);

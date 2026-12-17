@@ -346,7 +346,8 @@ function createLongformService(deps = {}) {
     const deliveryDir = path.join(outDir, 'delivery');
     fs.rmSync(deliveryDir, { recursive: true, force: true });
     fs.mkdirSync(deliveryDir, { recursive: true });
-    const entries = []; // {rel, sha256, bytes, kind, clipId, ratio}
+    const entries = []; // {rel, sha256, bytes, kind, clipId, ratio}；rel 唯一（不允许两比例同名文件互相覆盖）
+    const entryByRel = new Map();
     const addFile = (src, rel, extra = {}) => {
       if (!src || !fs.existsSync(src)) return null;
       const dest = path.join(deliveryDir, rel);
@@ -354,7 +355,9 @@ function createLongformService(deps = {}) {
       fs.copyFileSync(src, dest);
       const st = fs.statSync(dest);
       const e = { rel, sha256: fileSha(dest), bytes: st.size, ...extra };
-      entries.push(e);
+      if (entryByRel.has(rel)) entries[entries.indexOf(entryByRel.get(rel))] = e;
+      else entries.push(e);
+      entryByRel.set(rel, e);
       return e;
     };
     const reviewEntries = [];
@@ -367,7 +370,8 @@ function createLongformService(deps = {}) {
         const v = r.videos[ratio];
         addFile(v.mp4Path, `${clip.id}/${clip.id}-${meta.slug}-1080p.mp4`, { kind: 'video', clipId: clip.id, ratio });
         addFile((v.frames && v.frames[0] && v.frames[0].path) || '', `${clip.id}/${clip.id}-${meta.slug}-poster.png`, { kind: 'poster', clipId: clip.id, ratio });
-        for (const sub of v.subtitleFiles || []) addFile(sub, `${clip.id}/${path.basename(sub)}`, { kind: 'subtitle', clipId: clip.id, ratio });
+        // 字幕必须按画幅分别入包：横屏与竖屏各自一份（此前同名会互相覆盖导致 checksums 行数 > 包内文件数）
+        for (const sub of v.subtitleFiles || []) addFile(sub, `${clip.id}/${clip.id}-${meta.slug}-${path.basename(sub)}`, { kind: 'subtitle', clipId: clip.id, ratio });
         clipSummary.orientations[ratio] = { width: v.width, height: v.height, durationSec: v.durationSec, mp4Sha256: v.sha256, bytes: v.bytes, voiceId: r.voiceLock?.voiceId || '' };
         reviewEntries.push({
           clipId: clip.id, clipIndex: clip.index, title: clip.title, orientation: ratio, width: v.width, height: v.height,
