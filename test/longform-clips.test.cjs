@@ -266,7 +266,7 @@ test('服务：单段重做只重做该段，其余切片产物字节与内容�
   assert.ok(fs.existsSync(exp.checksumsPath));
   const JSZip = require('jszip');
   const zip = await JSZip.loadAsync(fs.readFileSync(exp.zipPath));
-  const names = Object.keys(zip.files);
+  const names = Object.keys(zip.files).filter((n) => !zip.files[n].dir);
   for (const cid of ['clip-01', 'clip-02', 'clip-03']) {
     assert.ok(names.includes(`${cid}/${cid}-16x9-1080p.mp4`), `${cid} 横屏成片进包`);
     assert.ok(names.includes(`${cid}/${cid}-9x16-1080p.mp4`), `${cid} 竖屏成片进包`);
