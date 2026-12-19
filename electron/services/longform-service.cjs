@@ -166,7 +166,12 @@ function createLongformService(deps = {}) {
   const ttsEngine = deps.ttsEngine || require('./tts-engine.cjs');
   const ffmpegComposer = deps.ffmpegComposer || require('./ffmpeg-composer.cjs');
   const complianceGuard = deps.complianceGuard || require('../../shared/compliance-guard.cjs');
-  const JSZip = deps.JSZip || require('jszip');
+  // 启动段瘦身（工单 47）：JSZip 延后到首次导出交付包时再加载，不阻塞冷启。
+  let lazyJSZip = deps.JSZip || null;
+  const getJSZip = () => {
+    if (!lazyJSZip) lazyJSZip = require('jszip');
+    return lazyJSZip;
+  };
   const now = deps.now || nowIso;
 
   function clipShotsForSpeech(clip, series) {
@@ -275,7 +280,9 @@ function createLongformService(deps = {}) {
     const tracks = voice.tracks;
     const voiceTracks = tracks.map((t) => ({ shotNo: t.shotNo, audioPath: t.audioPath, durationSec: t.durationSec, text: t.text, engineUsed: t.engineUsed, voiceId: t.voiceId }));
     const newVideos = {};
+    const ratioTimingsMs = {};
     for (const ratio of orientations) {
+      const ratioT0 = Date.now();
       const meta = ORIENTATIONS[ratio];
       if (!meta) return { ok: false, clipId: clip.id, code: 'BAD_ORIENTATION', error: `不支持的画幅比例：${ratio}` };
       const ratioDir = path.join(clipDir, meta.slug);
@@ -317,12 +324,13 @@ function createLongformService(deps = {}) {
         srtPath: res.srtPath || '', vttPath: res.vttPath || '', subtitleFiles,
         frames: fr.results.map((r) => ({ shotNo: r.shotNo, path: r.path, sha256: r.sha256, bytes: r.bytes, maxFgBottom: r.maxFgBottom, limitPx: r.limitPx, width: r.width, height: r.height, foregroundOk: r.foregroundOk === true })),
       };
+      ratioTimingsMs[ratio] = Date.now() - ratioT0;
     }
     const prevVideos = (prev && prev.fingerprint === clip.fingerprint && prev.videos) ? prev.videos : {};
     const mergedVideos = { ...prevVideos, ...newVideos };
     const result = {
       ok: true, clipId: clip.id, fingerprint: clip.fingerprint, revision: clip.revision || 1,
-      orientations: RATIO_KEYS.filter((r) => mergedVideos[r]), videos: mergedVideos,
+      orientations: RATIO_KEYS.filter((r) => mergedVideos[r]), videos: mergedVideos, ratioTimingsMs,
       voiceLock: voice.voiceLock, voiceTracks: tracks.map((t) => ({ shotNo: t.shotNo, sha256: t.sha256, bytes: t.bytes, durationSec: t.durationSec, voiceId: t.voiceId, engineUsed: t.engineUsed })),
       subtitleLanguages: Object.keys(clip.subtitleI18n || { 'zh-CN': [] }), burnedLanguages: ['zh-CN'],
       compliance: compliance ? { status: compliance.status, ruleVersion: compliance.ruleVersion, mode: compliance.mode } : null,
@@ -335,6 +343,9 @@ function createLongformService(deps = {}) {
   /** 导出双比例系列交付包（zip + checksums + 逐条审校记录 + 汇总报告）。 */
   async function exportSeriesPack({ outDir, series } = {}) {
     const orientations = series.orientations && series.orientations.length ? series.orientations : RATIO_KEYS;
+    // 逐条审校结论只对当前切片指纹有效；改词重做后旧审校自动失效回待审校。
+    const reviews = (series.reviews && typeof series.reviews === 'object') ? series.reviews : {};
+    const _reviewStatuses = ['pending_review', 'approved', 'needs_redo'];
     const missing = [];
     const results = {};
     for (const clip of series.clips || []) {
@@ -373,12 +384,14 @@ function createLongformService(deps = {}) {
         // 字幕必须按画幅分别入包：横屏与竖屏各自一份（此前同名会互相覆盖导致 checksums 行数 > 包内文件数）
         for (const sub of v.subtitleFiles || []) addFile(sub, `${clip.id}/${clip.id}-${meta.slug}-${path.basename(sub)}`, { kind: 'subtitle', clipId: clip.id, ratio });
         clipSummary.orientations[ratio] = { width: v.width, height: v.height, durationSec: v.durationSec, mp4Sha256: v.sha256, bytes: v.bytes, voiceId: r.voiceLock?.voiceId || '' };
+        const rvRaw = reviews[clip.id] && reviews[clip.id].fingerprint === clip.fingerprint ? reviews[clip.id] : null;
+        const rvStatus = rvRaw && _reviewStatuses.includes(rvRaw.status) ? rvRaw.status : 'pending_review';
         reviewEntries.push({
           clipId: clip.id, clipIndex: clip.index, title: clip.title, orientation: ratio, width: v.width, height: v.height,
           durationSec: v.durationSec, mp4Sha256: v.sha256, fingerprint: clip.fingerprint, revision: clip.revision || 1,
           voiceId: r.voiceLock?.voiceId || '', burnedSubtitleLanguages: r.burnedLanguages || ['zh-CN'],
           sidecarSubtitleLanguages: (clip.subtitleI18n ? Object.keys(clip.subtitleI18n) : ['zh-CN']),
-          reviewStatus: 'pending_review', reviewer: '', reviewedAt: '',
+          reviewStatus: rvStatus, reviewer: rvRaw ? String(rvRaw.reviewer || '') : '', reviewedAt: rvRaw ? String(rvRaw.updatedAt || '') : '', reviewNote: rvRaw ? String(rvRaw.note || '') : '',
         });
       }
       clipSummaries.push(clipSummary);
@@ -386,14 +399,20 @@ function createLongformService(deps = {}) {
     for (const rel of ['series.json', 'source.txt']) addFile(path.join(outDir, rel), rel, { kind: 'manifest' });
     const reviewLog = {
       schema: 'zaowu-longform-review-log-v1', generatedAt: now(), title: series.title,
-      totals: { clips: series.clips.length, deliverables: reviewEntries.length, pending: reviewEntries.length, approved: 0 },
+      totals: {
+        clips: series.clips.length, deliverables: reviewEntries.length,
+        pending: reviewEntries.filter((e) => e.reviewStatus === 'pending_review').length,
+        approved: reviewEntries.filter((e) => e.reviewStatus === 'approved').length,
+        needs_redo: reviewEntries.filter((e) => e.reviewStatus === 'needs_redo').length,
+      },
       entries: reviewEntries,
     };
     const reviewLogPath = path.join(deliveryDir, 'review-log.json');
     writeJson(reviewLogPath, reviewLog);
     entries.push({ rel: 'review-log.json', sha256: fileSha(reviewLogPath), bytes: fs.statSync(reviewLogPath).size, kind: 'review-log' });
 
-    const rowsHtml = reviewEntries.map((e) => `<tr><td>${e.clipId}</td><td>${e.title}</td><td>${e.orientation}</td><td>${e.width}×${e.height}</td><td>${Number(e.durationSec).toFixed(2)}s</td><td><code>${String(e.mp4Sha256).slice(0, 16)}…</code></td><td>待审校</td></tr>`).join('');
+    const reviewLabelOf = (st) => ({ pending_review: '待审校', approved: '已通过', needs_redo: '需重做' }[st] || '待审校');
+    const rowsHtml = reviewEntries.map((e) => `<tr><td>${e.clipId}</td><td>${e.title}</td><td>${e.orientation}</td><td>${e.width}×${e.height}</td><td>${Number(e.durationSec).toFixed(2)}s</td><td><code>${String(e.mp4Sha256).slice(0, 16)}…</code></td><td>${reviewLabelOf(e.reviewStatus)}${e.reviewer ? ` · ${e.reviewer}` : ''}${e.reviewNote ? `<br><small>${e.reviewNote}</small>` : ''}</td></tr>`).join('');
     const reportHtml = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>${series.title} · 系列交付报告</title><style>body{font-family:"Microsoft YaHei",system-ui,sans-serif;margin:32px;color:#16202e}h1{font-size:24px}table{border-collapse:collapse;width:100%;font-size:13px}th,td{border:1px solid #cfd8e3;padding:8px 10px;text-align:left;vertical-align:top}th{background:#f1f5f9}small{color:#52637a}</style></head><body><h1>${series.title} · 长文口播切片系列交付报告</h1><p>原文 ${series.source?.chars || 0} 字 · ${series.clips.length} 条切片 · ${reviewEntries.length} 条 1080P 成片（16:9 横屏 + 9:16 竖屏）· 音色锁定 ${(results[series.clips[0].id]?.voiceLock?.voiceId) || ''}</p><p><small>每条切片独立指纹；改一段只重做该段；字幕 zh-CN 已烧录进画面，其他语言为清单提供的 sidecar 字幕（未机翻）。审校为逐条待审状态，须人工审核后使用。</small></p><table><thead><tr><th>切片</th><th>标题</th><th>画幅</th><th>分辨率</th><th>时长</th><th>成片 SHA-256</th><th>审校</th></tr></thead><tbody>${rowsHtml}</tbody></table></body></html>`;
     const reportPath = path.join(deliveryDir, 'acceptance-report.html');
     fs.writeFileSync(reportPath, reportHtml, 'utf8');
@@ -414,7 +433,7 @@ function createLongformService(deps = {}) {
     }
     const zipName = `${(series.title || 'longform').replace(/[\\/:*?"<>|\s]+/g, '-').slice(0, 40)}-longform-series-pack.zip`;
     const zipPath = path.join(outDir, zipName);
-    const zip = new JSZip();
+    const zip = new (getJSZip())();
     zip.file('checksums.txt', fs.readFileSync(checksumsPath));
     for (const e of entries) zip.file(e.rel, fs.readFileSync(path.join(deliveryDir, e.rel)));
     const zipBuf = await zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE', compressionOptions: { level: 6 } });

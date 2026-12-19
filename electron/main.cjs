@@ -1,4 +1,13 @@
 'use strict';
+// 工单 47 启动段剖析：仅当 ZAOWU_STARTUP_TRACE=1 时向主进程 stdout 打印阶段时间戳，平时零输出、零额外开销。
+const __zwStartupTraceOn = process.env.ZAOWU_STARTUP_TRACE === '1';
+const __zwStartupTrace = (name, extra) => {
+  if (!__zwStartupTraceOn) return;
+  try {
+    console.log('[zw-startup] ' + JSON.stringify({ name, at: Date.now(), uptimeMs: Math.round(process.uptime() * 1000), ...(extra || {}) }));
+  } catch { /* ignore */ }
+};
+__zwStartupTrace('main-entry');
 /**
  * Electron 主进程入口：安全协议、离屏电影分镜帧渲染、密钥加解密与全链路 IPC 调度。
  */
@@ -56,7 +65,10 @@ const { registerCollabIpc } = require('./ipc/collab.cjs');
 const { registerRunIpc } = require('./ipc/run.cjs');
 const { registerMediaIpc } = require('./ipc/media.cjs');
 const { registerOnboardingIpc } = require('./services/onboarding.cjs');
+const { createLongformWorkbenchService } = require('./services/longform-workbench-service.cjs');
+const { registerLongformIpc } = require('./ipc/longform.cjs');
 const { createUpdateService } = require('./services/updater.cjs');
+__zwStartupTrace('main-requires-done', { rssMb: Math.round(process.memoryUsage().rss / 1048576) });
 
 // U203 便携模式：必须在任何 app.getPath('userData') 与单实例锁之前重定向用户数据目录
 if (process.env.PORTABLE_EXECUTABLE_DIR) {
@@ -485,12 +497,15 @@ function resolveNodeProviderConfig({ kind = 'image', model = '', modelProviderId
 }
 
 function getPublicAppState() {
+  const __zwStateT0 = Date.now();
   ensureProjectsBootstrapped();
   const cfg = configStore.loadRawConfig(getConfigPath());
   const pub = configStore.toPublicState(cfg, cryptoCodec.isAvailable());
   const permMode = cfg.uiPrefs?.agentPrefs?.permissionMode || 'auto';
   const defaultChatMode = cfg.uiPrefs?.agentPrefs?.chatMode || 'agent';
+  __zwStartupTrace('state-config-loaded', { ms: Date.now() - __zwStateT0 });
   const ffInfo = getFfmpegInfo();
+  __zwStartupTrace('state-ffmpeg-detected', { ms: Date.now() - __zwStateT0 });
   const userDataDir = app.getPath('userData');
   const storagePrefs = outputPaths.loadStoragePrefs(userDataDir);
   const currentOutputBaseDir = getOutputBaseDir();
@@ -498,6 +513,15 @@ function getPublicAppState() {
   const ffmpegRecommendedDir = path.join(userDataDir, 'bin');
   const ffmpegRecommendedPath = path.join(ffmpegRecommendedDir, process.platform === 'win32' ? 'ffmpeg.exe' : 'ffmpeg');
   const usageSummary = usageLedger.getUsageSummary(userDataDir);
+  __zwStartupTrace('state-usage-loaded', { ms: Date.now() - __zwStateT0 });
+  const projectsList = projectStore.listProjects(getProjectsDir());
+  const extensionsList = extensionHost.listExtensions(getExtensionsDir());
+  const agentTools = getAgentToolsCatalog(permMode, {
+    providerConfig: getRuntimeProvider(),
+    outputBaseDir: currentOutputBaseDir,
+    chatMode: defaultChatMode,
+  });
+  __zwStartupTrace('state-assembled', { ms: Date.now() - __zwStateT0 });
   return {
     ...pub,
     userDataDir,
@@ -511,13 +535,9 @@ function getPublicAppState() {
     ffmpegRecommendedPath,
     extensionsDir: getExtensionsDir(),
     projectsDir: getProjectsDir(),
-    projects: projectStore.listProjects(getProjectsDir()),
-    extensions: extensionHost.listExtensions(getExtensionsDir()),
-    agentTools: getAgentToolsCatalog(permMode, {
-      providerConfig: getRuntimeProvider(),
-      outputBaseDir: currentOutputBaseDir,
-      chatMode: defaultChatMode,
-    }),
+    projects: projectsList,
+    extensions: extensionsList,
+    agentTools,
     ffmpeg: ffInfo,
     usageSummary,
     appVersion: app.getVersion(),
@@ -702,8 +722,11 @@ async function captureWorkspaceMotionFrames({
 }
 
 function registerIpc() {
+  const __zwIpcT0 = Date.now();
+  __zwStartupTrace('ipc-start');
   ensureProjectsBootstrapped();
   syncBaseMediaRoots();
+  __zwStartupTrace('ipc-boot-sync', { ms: Date.now() - __zwIpcT0 });
   if (!localTranslatorEngine) {
     localTranslatorEngine = createLocalTranslatorEngine({
       userDataDir: app.getPath('userData'),
@@ -718,6 +741,7 @@ function registerIpc() {
   if (typeof runHistoryStore.cleanupStaleRuns === 'function') {
     try { runHistoryStore.cleanupStaleRuns(); } catch {}
   }
+  __zwStartupTrace('ipc-stale-runs-cleaned', { sinceIpcStartMs: Date.now() - __zwIpcT0 });
   let commandBus = null;
 
   const agentOrchestrator = createAgentOrchestrator({
@@ -764,6 +788,7 @@ function registerIpc() {
     },
   });
 
+  __zwStartupTrace('ipc-orchestrator-created', { sinceIpcStartMs: Date.now() - __zwIpcT0 });
   const commandHandlers = createM2CommandHandlers({
     getProjectsDir,
     getSessionsDir,
@@ -833,6 +858,7 @@ function registerIpc() {
     });
   }
 
+  __zwStartupTrace('ipc-ffmpeg-installer-created', { sinceIpcStartMs: Date.now() - __zwIpcT0 });
   const ipcCtx = {
     app, BrowserWindow, ipcMain, dialog, shell, session, clipboard, path, fs, gift, schema,
     topoSortNodes, sliceSubgraphFrom,
@@ -870,6 +896,13 @@ function registerIpc() {
   });
   registerSandboxIpc({ ipcMain, sandboxService });
   registerOnboardingIpc({ ipcMain, configStore, getConfigPath });
+  // 工单 35：长文口播切片桌面工作台（复用 shared/longform-clips.cjs + electron/services/longform-service.cjs；不新增模型调用/联网）
+  const longformWorkbenchService = createLongformWorkbenchService({
+    getFfmpegInfo,
+    outputRoot: path.join(getOutputBaseDir(), 'longform-workbench'),
+  });
+  registerLongformIpc({ ipcMain, workbench: longformWorkbenchService });
+  __zwStartupTrace('ipc-handlers-registered', { sinceIpcStartMs: Date.now() - __zwIpcT0 });
 
   updateService = createUpdateService({ app, getWindow: () => mainWindow });
   for (const channel of ['update:check', 'update:download', 'update:install', 'update:getState']) {
@@ -880,6 +913,7 @@ function registerIpc() {
   ipcMain.handle('update:install', () => updateService.install());
   ipcMain.handle('update:getState', () => updateService.getState());
   updateService.startAutoCheck();
+  __zwStartupTrace('ipc-registered', { sinceIpcStartMs: Date.now() - __zwIpcT0 });
 }
 
 function resolveWindowIconPath() {
@@ -984,6 +1018,7 @@ function createWindow() {
   }
 
   mainWindow.once('ready-to-show', () => {
+    __zwStartupTrace('window-ready-to-show');
     mainWindowReady = true;
     if (splash && !splash.isDestroyed()) splash.destroy();
     if (!hideWindow && mainWindow && !mainWindow.isDestroyed()) mainWindow.show();
@@ -1030,6 +1065,7 @@ function createWindow() {
 
 app.whenReady().then(() => {
   if (!hasInstanceLock) return;
+  __zwStartupTrace('app-whenReady');
   // 安全媒体流协议：仅允许加载本机已存在的受支持图片/音视频资源，完整支持单区间 HTTP Range 206 字节流，确保多视频首帧秒出不卡顿
   const MIME_BY_EXT = {
     '.mp4': 'video/mp4',
@@ -1123,8 +1159,11 @@ app.whenReady().then(() => {
     registerIngestAdapter: contextIngest.registerIngestAdapter,
     registerRenderSkill: textCreativeEngine.registerRenderSkill,
   });
+  __zwStartupTrace('before-registerIpc');
   registerIpc();
+  __zwStartupTrace('before-createWindow');
   createWindow();
+  __zwStartupTrace('after-createWindow');
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();

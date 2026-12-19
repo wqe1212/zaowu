@@ -7,7 +7,12 @@
 const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
-const JSZip = require('jszip');
+// 启动段瘦身（工单 47）：JSZip 延后到导出压缩包时再加载。
+let __zwJSZip = null;
+function loadJSZip() {
+  if (!__zwJSZip) __zwJSZip = require('jszip');
+  return __zwJSZip;
+}
 const { summarizeReviewLog, reviewLogToCsv } = require('../../shared/review-log.cjs');
 const { buildAcceptanceReport } = require('../../shared/acceptance-report.cjs');
 
@@ -289,7 +294,7 @@ async function exportDeliveryPackage({
     .sort();
   fs.writeFileSync(path.join(workDir, 'checksums.txt'), checksumLines.join('\n') + '\n', 'utf8');
 
-  const zip = new JSZip();
+  const zip = new (loadJSZip())();
   const zipEntries = [];
   const addDir = (dir, prefix = '') => {
     fs.readdirSync(dir, { withFileTypes: true }).forEach((entry) => {

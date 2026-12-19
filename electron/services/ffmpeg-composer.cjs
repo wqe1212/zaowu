@@ -509,15 +509,15 @@ async function composeFilm({
   const segSubPaths = [];
   const composeT0 = Date.now();
   const segPerf = [];
-  // 分段编码相互独立：并发池压制（编码参数/滤镜/字幕完全不变，仅并发调度；ZAOWU_COMPOSE_CONCURRENCY 可覆盖，默认 4）
-  const encodeConcurrency = Math.max(1, Math.min(Number(process.env.ZAOWU_COMPOSE_CONCURRENCY) || 3, framePlans.length));
-  // 分段编码线程上限（仅并发调度约束，不改 preset/crf/滤镜/时长）：
-  // 3 段并行时 x264 默认会把每段开满线程（8 逻辑核 ×1.5=12/段 → 36 线程抢 8 核），反导致吞吐下降与冷机抖动；
-  // 按逻辑核数×1.5 的 x264 经验总线程预算均分到并发段，8 逻辑核/3 并发 → 4 线程/段（实测 24.9s→18.8s）。
-  // ZAOWU_COMPOSE_THREADS 可显式覆盖（0 或未设走自动预算）。
-  const cpuCount = Math.max(1, ((os.cpus && os.cpus()) || []).length);
+  // 分段编码相互独立：并发池压制（编码参数/滤镜/字幕完全不变，仅并发调度；ZAOWU_COMPOSE_CONCURRENCY 可覆盖，默认 2）
+  // 2026-12-18 同素材本地实测：单路并发 2 与 3 基本持平（15.36s vs 15.47s）；双路并发 2 对比 3 墙钟中位 32.3s vs 41.1s（-21%）；并发 2 对 3 成片 SSIM 0.997158 / PSNR 49.721 dB，音频解码 PCM MD5 一致。
+  const encodeConcurrency = Math.max(1, Math.min(Number(process.env.ZAOWU_COMPOSE_CONCURRENCY) || 2, framePlans.length));
+  // 分段编码线程预算（仅并发调度约束，不改 preset/crf/滤镜/时长）：
+  // 默认 2 线程/段（8 逻辑核）。固定并发 2 下双路编码对照：单段 2 线程（t2）对默认自动 6 线程（t6），合并 8 个实例墙钟中位 48,110→41,509ms（-13.7%），t2 对 t6 参考 SSIM 0.997158 / PSNR 49.721 dB、音频解码 PCM MD5 一致；
+  // 2026-12-18 隔离便携解压版完整冷启 E2E（固定并发 2）：单路冷启 t2 3/3 ≤45s（42.1–44.4s），t6 仅 1/3 过。
+  // ZAOWU_COMPOSE_THREADS 可显式覆盖（>0 生效，上限 16）；未设或为 0 时默认 2 线程/段。
   const envThreads = Math.floor(Number(process.env.ZAOWU_COMPOSE_THREADS) || 0);
-  const encodeThreads = envThreads > 0 ? Math.min(16, envThreads) : Math.max(1, Math.min(16, Math.floor((cpuCount * 1.5) / encodeConcurrency)));
+  const encodeThreads = envThreads > 0 ? Math.min(16, envThreads) : 2;
   const segTasks = [];
   for (let i = 0; i < framePlans.length; i++) {
     if (effSignal?.aborted) throw createAbortError();

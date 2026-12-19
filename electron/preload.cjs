@@ -22,6 +22,13 @@ const api = {
   sandboxListShotAssets: (payload) => ipcRenderer.invoke('sandbox:listShotAssets', payload || {}),
   sandboxComplianceCheck: (payload) => ipcRenderer.invoke('sandbox:complianceCheck', payload || {}),
   sandboxExport: (payload) => ipcRenderer.invoke('sandbox:export', payload || {}),
+  // 工单 35：长文口播切片桌面工作台（本地分析/合成/单段重做/逐条审校/导出交付包）
+  longformAnalyze: (payload) => ipcRenderer.invoke('longform:analyze', payload || {}),
+  longformGet: (payload) => ipcRenderer.invoke('longform:get', payload || {}),
+  longformCompose: (payload) => ipcRenderer.invoke('longform:compose', payload || {}),
+  longformRedo: (payload) => ipcRenderer.invoke('longform:redo', payload || {}),
+  longformReview: (payload) => ipcRenderer.invoke('longform:review', payload || {}),
+  longformExport: (payload) => ipcRenderer.invoke('longform:export', payload || {}),
   openExternal: (url) => ipcRenderer.invoke('app:openExternal', url),
   openFile: (filePath) => ipcRenderer.invoke('app:openFile', filePath),
   showInFolder: (filePath) => ipcRenderer.invoke('app:showInFolder', filePath),

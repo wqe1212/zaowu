@@ -11,7 +11,12 @@ const path = require('path');
 const os = require('os');
 const crypto = require('crypto');
 const { execFile, execFileSync } = require('child_process');
-const JSZip = require('jszip');
+// 启动段瘦身（工单 47）：JSZip 体积较大，改为首次解压/打包时再加载，避免拖慢主进程启动。
+let __zwJSZip = null;
+function loadJSZip() {
+  if (!__zwJSZip) __zwJSZip = require('jszip');
+  return __zwJSZip;
+}
 
 const REGISTRY_URL = 'https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json';
 
@@ -299,7 +304,7 @@ async function extractArchive(archivePath, targetDir) {
   const lower = archivePath.toLowerCase();
   if (lower.endsWith('.zip')) {
     const zipData = fs.readFileSync(archivePath);
-    const zip = await JSZip.loadAsync(zipData);
+    const zip = await loadJSZip().loadAsync(zipData);
     for (const [entryName, entry] of Object.entries(zip.files)) {
       const cleanRel = entryName.replace(/^[/\\]+/, '');
       if (!cleanRel) continue;

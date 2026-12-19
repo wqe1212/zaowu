@@ -686,6 +686,7 @@ export default function DirectorPanel({
   onExportMarkdown,
   onOpenSettings,
   onOpenFirstRun,
+  onOpenLongform,
   onOpenSandbox,
   onOpenCanvasSide,
   onOpenSopInExpertCanvas,
@@ -2663,6 +2664,22 @@ export default function DirectorPanel({
               <button type="button" className="zw-btn pri" onClick={() => onOpenFirstRun()} data-testid="hero-open-gallery-btn">
                 <ZwIcon name="sparkles" size={14} />
                 {isEn ? 'Open scene gallery' : '打开 6 大场景画廊'}
+              </button>
+            </div>
+          )}
+          {onOpenLongform && (
+            <div className="zw-hero-gallery-entry zw-hero-longform-entry" data-testid="hero-longform-entry" role="region" aria-label={isEn ? 'Longform talking-head clip workbench entry' : '长文口播切片工作台入口'}>
+              <div className="zw-hero-gallery-copy">
+                <span className="zw-hero-gallery-kicker">
+                  <span className="zw-badge acc">{isEn ? 'Longform → clip matrix' : '长文口播切片 · 本地免配置'}</span>
+                  <span>{isEn ? 'Paste 2000+ chars · edit one clip only' : '粘贴 2000 字以上长文 · 改一段只重做该段'}</span>
+                </span>
+                <b>{isEn ? 'Editable clip list → dual 1080P → review pack' : '3–6 条可编辑切片 → 横竖双 1080P → 审校交付包'}</b>
+                <small>{isEn ? 'Reuses the local clip matrix engine; no model calls. Your old projects and preferences stay untouched.' : '复用本机口播切片引擎，不调用模型；旧项目与偏好原样保留。'}</small>
+              </div>
+              <button type="button" className="zw-btn pri" onClick={() => onOpenLongform()} data-testid="hero-open-longform-btn">
+                <ZwIcon name="file-text" size={14} />
+                {isEn ? 'Open longform workbench' : '打开长文切片工作台'}
               </button>
             </div>
           )}

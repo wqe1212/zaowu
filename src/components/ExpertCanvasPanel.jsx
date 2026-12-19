@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
+import '@xyflow/react/dist/style.css';
 import { ReactFlow, Background } from '@xyflow/react';
 import { usePresence } from '../hooks/usePresence.js';
 import { ZwIcon } from './Icons.jsx';

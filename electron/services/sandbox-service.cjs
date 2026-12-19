@@ -67,7 +67,12 @@ function createSandboxService(deps = {}) {
   const ttsEngine = deps.ttsEngine || require('./tts-engine.cjs');
   const ffmpegComposer = deps.ffmpegComposer || require('./ffmpeg-composer.cjs');
   const deliveryPackage = deps.deliveryPackage || require('./delivery-package.cjs');
-  const JSZip = deps.JSZip || require('jszip');
+  // 启动段瘦身（工单 47）：JSZip 延后到首次导入离线验收包时再加载（单次约 95ms），不阻塞冷启。
+  let lazyJSZip = deps.JSZip || null;
+  const getJSZip = () => {
+    if (!lazyJSZip) lazyJSZip = require('jszip');
+    return lazyJSZip;
+  };
   const now = deps.now || (() => new Date());
   const runs = new Map();
 
@@ -1728,7 +1733,7 @@ function createSandboxService(deps = {}) {
   }
 
   async function extractZip(zipPath, destDir) {
-    const zip = await JSZip.loadAsync(fsImpl.readFileSync(zipPath));
+    const zip = await getJSZip().loadAsync(fsImpl.readFileSync(zipPath));
     fsImpl.mkdirSync(destDir, { recursive: true });
     const names = Object.keys(zip.files);
     for (const name of names) {

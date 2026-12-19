@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useCallback, useRef, useMemo } from 'react';
+import '@xyflow/react/dist/style.css';
 import { ReactFlow, Background, addEdge } from '@xyflow/react';
 import { Stage3DModal } from './Stage3DViewport.jsx';
 import ContextualHint from './ContextualHint.jsx';

@@ -1,11 +1,13 @@
+import './startup-marks.js';
+import { markStartup } from './startup-marks.js';
 import React from 'react';
 import ReactDOM from 'react-dom/client';
-import '@xyflow/react/dist/style.css';
 import './styles/app.css';
 import './styles/studio.css';
 import App from './App.jsx';
 import ErrorBoundary from './components/ErrorBoundary.jsx';
 
+markStartup('mainModuleBody');
 ReactDOM.createRoot(document.getElementById('root')).render(
   <React.StrictMode>
     <ErrorBoundary>
@@ -13,3 +15,4 @@ ReactDOM.createRoot(document.getElementById('root')).render(
     </ErrorBoundary>
   </React.StrictMode>,
 );
+markStartup('rootRenderCalled');

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef, lazy, Suspense } from 'react';
 import { emptyRunState } from './app/flow-helpers.js';
 import { extractEnvelopeSessionId, shouldApplyRemoteCommandEnvelope } from './app/run-reducer.js';
 import { useToast } from './hooks/useToast.js';
@@ -14,19 +14,29 @@ import { useAgentTurn } from './hooks/useAgentTurn.js';
 import { ZwIcon } from './components/Icons.jsx';
 import Sidebar from './components/Sidebar.jsx';
 import DirectorPanel from './components/DirectorPanel.jsx';
-import ExpertCanvasPanel from './components/ExpertCanvasPanel.jsx';
-import InfiniteCanvasView from './components/InfiniteCanvasView.jsx';
-import SopNode from './components/SopNode.jsx';
-import OnboardingModal from './components/OnboardingModal.jsx';
-import OnboardingStudio from './components/OnboardingStudio.jsx';
-import SopMarketplaceModal from './components/SopMarketplaceModal.jsx';
-import SettingsModal from './components/SettingsModal.jsx';
-import CommandPalette from './components/CommandPalette.jsx';
-import EmployeeFormView from './components/EmployeeFormView.jsx';
-import DesignSystemShowcase from './components/DesignSystemShowcase.jsx';
-import ProjectDrawerModal from './components/ProjectDrawerModal.jsx';
-import ConfirmDialog from './components/ConfirmDialog.jsx';
+// 启动段瘦身（工单 47）：非首屏重模块按需拆分，主包只保留首屏外壳；各模块在首次需要时才加载。
+const ExpertCanvasPanel = lazy(() => import('./components/ExpertCanvasPanel.jsx'));
+const InfiniteCanvasView = lazy(() => import('./components/InfiniteCanvasView.jsx'));
+const SopNode = lazy(() => import('./components/SopNode.jsx'));
+const OnboardingModal = lazy(() => import('./components/OnboardingModal.jsx'));
+const OnboardingStudio = lazy(() => import('./components/OnboardingStudio.jsx'));
+const LongformWorkbench = lazy(() => import('./components/LongformWorkbench.jsx'));
+const SopMarketplaceModal = lazy(() => import('./components/SopMarketplaceModal.jsx'));
+const SettingsModal = lazy(() => import('./components/SettingsModal.jsx'));
+const CommandPalette = lazy(() => import('./components/CommandPalette.jsx'));
+const EmployeeFormView = lazy(() => import('./components/EmployeeFormView.jsx'));
+const DesignSystemShowcase = lazy(() => import('./components/DesignSystemShowcase.jsx'));
+const ProjectDrawerModal = lazy(() => import('./components/ProjectDrawerModal.jsx'));
+const ConfirmDialog = lazy(() => import('./components/ConfirmDialog.jsx'));
 import { createRendererCommandClient } from './commands/registry.js';
+import { markStartup } from './startup-marks.js';
+
+// 记录“曾打开过”的浮层：首次打开前不加载代码，打开后保留挂载以维持原有退场动画与内部状态。
+function useEverOpened(key, value) {
+  const seenRef = useRef({});
+  if (value) seenRef.current[key] = true;
+  return Boolean(seenRef.current[key]);
+}
 
 export default function App() {
   const hasElectron = typeof window !== 'undefined' && Boolean(window.zaowuAPI);
@@ -58,10 +68,19 @@ export default function App() {
   const [onboardingOpen, setOnboardingOpen] = useState(false);
   const [firstRunOpen, setFirstRunOpen] = useState(false);
   const [studioEntry, setStudioEntry] = useState({ mode: 'gallery', sceneId: '' });
+  const [longformOpen, setLongformOpen] = useState(false);
   const [showcaseOpen, setShowcaseOpen] = useState(false);
   const [confirmDialog, setConfirmDialog] = useState({ open: false });
   const confirmResolverRef = useRef(null);
   const [projectDrawer, setProjectDrawer] = useState({ open: false, tab: 'artifacts', project: null });
+  // 浮层首次打开前不渲染、不下载对应代码块；首次打开后一直保留挂载（与原先常驻挂载行为一致）。
+  const sopMarketSeen = useEverOpened('sopMarket', sopMarketModal.open);
+  const formSeen = useEverOpened('form', formOpen);
+  const cmdSeen = useEverOpened('cmd', cmdOpen);
+  const onboardingSeen = useEverOpened('onboarding', onboardingOpen);
+  const settingsSeen = useEverOpened('settings', settingsModal.open);
+  const projectDrawerSeen = useEverOpened('projectDrawer', projectDrawer.open);
+  const confirmSeen = useEverOpened('confirm', Boolean(confirmDialog.open));
   const [drillContext, setDrillContext] = useState(null);
   const [openInspectorSignal, setOpenInspectorSignal] = useState(0);
   const [openFormBuilderSignal, setOpenFormBuilderSignal] = useState(0);
@@ -118,6 +137,11 @@ export default function App() {
     setStudioEntry({ mode: 'gallery', sceneId: '' });
     setFirstRunOpen(true);
   }, []);
+  const openLongformWorkbench = useCallback(() => {
+    setFirstRunOpen(false);
+    setOnboardingOpen(false);
+    setLongformOpen(true);
+  }, []);
 
   const openSopMarket = useCallback((rawTab = 'market') => {
     const validTabs = new Set(['local', 'new', 'market']);
@@ -166,6 +190,9 @@ export default function App() {
     : uiPrefs?.language;
   const { language, t } = useI18n(resolvedLanguage);
   const { sidebarOpen, setSidebarOpen, openLeft, setOpenLeft, openRight, setOpenRight, maxPanel, setMaxPanel, activeCanvasTarget, setActiveCanvasTarget, panelPx, isResizing, startSplitDrag, resetSplitRatio, stageRef, toggleLeftCanvas, toggleRightCanvas, stageClass, expertActive, infiniteActive } = useShellLayout({ blocks, updateUiPrefs });
+  // 左右重画布首屏默认收起：首次真正打开前不加载（InfiniteCanvasView 单独约 875KB），打开后保留挂载。
+  const expertPanelSeen = useEverOpened('expertPanel', openLeft || maxPanel === 'L');
+  const infinitePanelSeen = useEverOpened('infinitePanel', openRight || maxPanel === 'R');
   const [focusedInfiniteNode, setFocusedInfiniteNode] = useState(null);
   const [clearInfiniteSelSeq, setClearInfiniteSelSeq] = useState(0);
 
@@ -300,11 +327,15 @@ export default function App() {
   const rawWorkflowItemsRef = useRef([]);
   const refreshAll = useCallback(async (keepPath = '', preserveSession = false) => {
     if (!hasElectron) return;
+    markStartup('refreshAllStart');
+    // 与状态/工作流 IPC 并行预热首启画廊代码块，避免串行等待（首次失败不影响主流程，后续仍由 Suspense 按需加载）。
+    import('./components/OnboardingStudio.jsx').catch(() => {});
     const [st, sopRes, projList] = await Promise.all([
       window.zaowuAPI.getState(),
       window.zaowuAPI.listSops(),
       window.zaowuAPI.listProjects?.().catch(() => []) || [],
     ]);
+    markStartup('refreshAllIpcResolved');
     const rawItems = sopRes?.items || [];
     rawWorkflowItemsRef.current = rawItems;
     const effectiveLanguage = st?.uiPrefs ? (() => {
@@ -327,6 +358,7 @@ export default function App() {
       if (!st.uiPrefs.onboarded) {
         setStudioEntry({ mode: 'gallery', sceneId: '' });
         setFirstRunOpen(true);
+        markStartup('firstRunFlagSet');
       }
       if (typeof st.uiPrefs.ideLayout?.sidebarOpen === 'boolean') setSidebarOpen(st.uiPrefs.ideLayout.sidebarOpen);
     }
@@ -656,11 +688,13 @@ export default function App() {
   // 组件展示页优先视图 (B-12)。必须放在所有 hook 之后：提前 return 会让后面的 hook 少执行一次，React 直接报错，整个窗口白屏
   if (showcaseOpen) {
     return (
-      <DesignSystemShowcase
-        themeMode={themePrefs.mode === 'dark' ? 'dark' : 'light'}
-        onToggleTheme={handleToggleTheme}
-        onBack={() => setShowcaseOpen(false)}
-      />
+      <Suspense fallback={null}>
+        <DesignSystemShowcase
+          themeMode={themePrefs.mode === 'dark' ? 'dark' : 'light'}
+          onToggleTheme={handleToggleTheme}
+          onBack={() => setShowcaseOpen(false)}
+        />
+      </Suspense>
     );
   }
 
@@ -756,6 +790,15 @@ export default function App() {
 
           <button
             type="button"
+            className="zw-tbtn is-longform"
+            onClick={openLongformWorkbench}
+            data-testid="top-open-longform-btn"
+            title={language === 'en-US' ? 'Open longform talking-head clip workbench: paste 2000+ chars, edit a clip, redo only that clip, dual 1080P + verifiable pack' : '打成长文口播切片工作台：粘贴 2000 字以上长文，可编辑切片清单，改一段只重做该段，双比例 1080P + 可验交付包'}
+          >
+            <ZwIcon name="file-text" size={15} /><span className="lb">{language === 'en-US' ? 'Longform clips' : '长文切片'}</span>
+          </button>
+          <button
+            type="button"
             className="zw-tbtn is-gallery"
             onClick={openOnboardingStudio}
             data-testid="top-open-gallery-btn"
@@ -782,6 +825,8 @@ export default function App() {
         >
           <div className="zw-slot zw-slot-l" aria-hidden={!openLeft && maxPanel !== 'L'}>
             <div className="zw-panel">
+              {expertPanelSeen && (
+              <Suspense fallback={null}>
               <ExpertCanvasPanel
                 activeSop={activeSop} activeItem={activeItem} nodeTypes={nodeTypes} flowNodes={flowNodes} flowEdges={flowEdges}
                 onNodesChange={onNodesChange} onEdgesChange={onEdgesChange} onConnect={onConnect}
@@ -814,6 +859,8 @@ export default function App() {
                 onSelectedNodeChange={setFocusedInfiniteNode}
                 clearSelectionSignal={clearInfiniteSelSeq}
               />
+              </Suspense>
+              )}
             </div>
           </div>
 
@@ -865,6 +912,7 @@ export default function App() {
             onCopyMarkdown={handleCopyMarkdown} onExportMarkdown={handleExportMarkdown}
             onOpenSettings={(pageId = 'model') => setSettingsModal({ open: true, page: pageId, teamTab: 'connect' })}
             onOpenFirstRun={openOnboardingStudio}
+            onOpenLongform={openLongformWorkbench}
             onOpenSandbox={openOfflineSandbox}
             onOpenCanvasSide={(side) => ((side === 'R' || side === 'infinite') ? toggleRightCanvas(true) : toggleLeftCanvas(true))}
             onInspectWorkflowNode={(nodeId) => { toggleLeftCanvas(true); setSelectedNodeId(nodeId); setOpenInspectorSignal((n) => n + 1); }}
@@ -888,6 +936,8 @@ export default function App() {
 
           <div className="zw-slot zw-slot-r" aria-hidden={!openRight && maxPanel !== 'R'}>
             <div className="zw-panel">
+              {infinitePanelSeen && (
+              <Suspense fallback={null}>
               <InfiniteCanvasView
                 appState={appState} uiPrefs={uiPrefs} drillContext={drillContext} syncImagesBatch={syncImagesBatch}
                 sopSyncSignal={sopBoardSyncSignal}
@@ -903,6 +953,8 @@ export default function App() {
                 onSelectedNodeChange={setFocusedInfiniteNode}
                 clearSelectionSignal={clearInfiniteSelSeq}
               />
+              </Suspense>
+              )}
             </div>
           </div>
         </div>
@@ -931,8 +983,10 @@ export default function App() {
         </div>
       )}
 
-      <EmployeeFormView
-        open={formOpen} sop={activeSop} sops={workflowItems} activeSopPath={activePath}
+      {formSeen && (
+        <Suspense fallback={null}>
+        <EmployeeFormView
+          open={formOpen} sop={activeSop} sops={workflowItems} activeSopPath={activePath}
         slots={slots} ffmpegInfo={appState?.ffmpeg}
         projectId={activeProjectId}
         collabConnected={Boolean(collabState?.client?.connected)}
@@ -962,9 +1016,24 @@ export default function App() {
         onCopyMarkdown={handleCopyMarkdown} onExportMarkdown={handleExportMarkdown}
         onOpenCollabTasks={() => { setFormOpen(false); setSettingsModal({ open: true, page: 'team', teamTab: 'tickets' }); }}
         onClose={() => setFormOpen(false)}
-      />
+        />
+        </Suspense>
+      )}
+
+      {longformOpen && (
+        <Suspense fallback={null}>
+        <LongformWorkbench
+          open={longformOpen}
+          language={language}
+          appState={appState}
+          onClose={() => setLongformOpen(false)}
+          onShowToast={showToast}
+        />
+        </Suspense>
+      )}
 
       {firstRunOpen && (
+        <Suspense fallback={null}>
         <OnboardingStudio
           open={firstRunOpen}
           language={language}
@@ -981,9 +1050,12 @@ export default function App() {
           onShowToast={showToast}
           onDone={async () => { setFirstRunOpen(false); await updateUiPrefs({ onboarded: true }); }}
         />
+        </Suspense>
       )}
 
-      <SopMarketplaceModal
+      {sopMarketSeen && (
+        <Suspense fallback={null}>
+        <SopMarketplaceModal
         open={sopMarketModal.open} initialTab={sopMarketModal.tab} workflowItems={workflowItems}
         activeSop={activeSop} activePath={activePath}
         onSelectWorkflow={(item) => { handleSelectSopForSession(item); toggleLeftCanvas(true); }}
@@ -993,8 +1065,12 @@ export default function App() {
         onClose={() => setSopMarketModal({ open: false, tab: 'local' })}
         language={language}
       />
+        </Suspense>
+      )}
 
-      <SettingsModal
+      {settingsSeen && (
+        <Suspense fallback={null}>
+        <SettingsModal
         open={settingsModal.open} initialPage={settingsModal.page} initialTeamTab={settingsModal.teamTab}
         appState={appState} uiPrefs={uiPrefs} projects={projects} activeProjectId={activeProjectId}
         collabState={collabState} activeSop={activeSop} onStateChange={setAppState} onSaveUiPrefs={updateUiPrefs}
@@ -1008,30 +1084,46 @@ export default function App() {
         onRequestConfirm={requestConfirm}
         onClose={() => setSettingsModal((s) => ({ ...s, open: false }))}
       />
+        </Suspense>
+      )}
 
-      <CommandPalette
+      {cmdSeen && (
+        <Suspense fallback={null}>
+        <CommandPalette
         open={cmdOpen} commands={globalCommands} projects={projects} sessions={sessionsList} sops={workflowItems}
         onSelectProject={handleSelectProject} onSelectSession={(id) => loadSessionWithPaging(id)}
         onSelectSop={(item) => { handleSelectSopForSession(item); toggleLeftCanvas(true); }}
         onClose={() => setCmdOpen(false)}
         language={language}
       />
+        </Suspense>
+      )}
 
-      <OnboardingModal
+      {onboardingSeen && (
+        <Suspense fallback={null}>
+        <OnboardingModal
         open={onboardingOpen} currentTier={uiPrefs.tier} language={language}
         onSelectTier={async (tierKey) => { await updateUiPrefs({ applyTier: tierKey, onboarded: true }); setOnboardingOpen(false); showToast(t('tier.enabledToast', { name: t(`tier.${tierKey}.name`) }), 'ok'); }}
         onOpenBlocks={() => { setOnboardingOpen(false); setSettingsModal({ open: true, page: 'layout', teamTab: 'connect' }); }}
         onDismiss={async () => { setOnboardingOpen(false); await updateUiPrefs({ onboarded: true }); }}
       />
+        </Suspense>
+      )}
 
-      <ProjectDrawerModal
+      {projectDrawerSeen && (
+        <Suspense fallback={null}>
+        <ProjectDrawerModal
         projectDrawer={projectDrawer} activeProject={activeProject} projects={projects} runRecords={runRecords}
         onChangeTab={(tab) => setProjectDrawer((p) => ({ ...p, tab }))}
         onOpenRules={(pid) => { setProjectDrawer({ open: false, tab: 'artifacts', project: null }); setSettingsModal({ open: true, page: 'rules', teamTab: 'connect' }); if (pid) setActiveProjectId(pid); }}
         onClose={() => setProjectDrawer((p) => ({ ...p, open: false }))}
       />
+        </Suspense>
+      )}
 
-      <ConfirmDialog
+      {confirmSeen && (
+        <Suspense fallback={null}>
+        <ConfirmDialog
         open={Boolean(confirmDialog.open)}
         title={confirmDialog.title}
         message={confirmDialog.message}
@@ -1042,6 +1134,8 @@ export default function App() {
         onConfirm={() => resolveConfirmDialog(true)}
         onCancel={() => resolveConfirmDialog(false)}
       />
+        </Suspense>
+      )}
     </div>
   );
 }

@@ -9,7 +9,12 @@
 const fs = require('fs');
 const path = require('path');
 const zlib = require('zlib');
-const JSZip = require('jszip');
+// 启动段瘦身（工单 47）：JSZip 延后到解析文档时再加载。
+let __zwJSZip = null;
+function loadJSZip() {
+  if (!__zwJSZip) __zwJSZip = require('jszip');
+  return __zwJSZip;
+}
 
 const customAdapters = [];
 
@@ -46,7 +51,7 @@ function stripTagsPreserveLines(xml, breakTagRe) {
 }
 
 async function parseDocxBuffer(buf) {
-  const zip = await JSZip.loadAsync(buf);
+  const zip = await loadJSZip().loadAsync(buf);
   const docFile = zip.file('word/document.xml');
   if (!docFile) throw new Error('无效的 Word (.docx) 文件：缺少 word/document.xml。');
   const xml = await docFile.async('string');
@@ -55,7 +60,7 @@ async function parseDocxBuffer(buf) {
 }
 
 async function parsePptxBuffer(buf) {
-  const zip = await JSZip.loadAsync(buf);
+  const zip = await loadJSZip().loadAsync(buf);
   const slideNames = Object.keys(zip.files)
     .filter((n) => /^ppt\/slides\/slide\d+\.xml$/i.test(n))
     .sort((a, b) => {
@@ -280,7 +285,7 @@ function buildTableSummary(headers = [], rows = [], { sheetName = '' } = {}) {
 }
 
 async function parseXlsxBuffer(buf) {
-  const zip = await JSZip.loadAsync(buf);
+  const zip = await loadJSZip().loadAsync(buf);
   const sharedFile = zip.file('xl/sharedStrings.xml');
   const shared = [];
   if (sharedFile) {

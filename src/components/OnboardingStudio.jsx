@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState, useDeferredValue } from 'react';
+import { markStartup } from '../startup-marks.js';
 import { ZwIcon } from './Icons.jsx';
 import FfmpegSetupCard from './FfmpegSetupCard.jsx';
 import {
@@ -115,6 +116,7 @@ function toFileUrl(mp4Path, cacheKey) {
   return cacheKey ? `${base}?v=${encodeURIComponent(cacheKey)}` : base;
 }
 
+markStartup('onboardingStudioModule');
 export default function OnboardingStudio({
   open = true,
   language = 'zh-CN',
@@ -187,6 +189,10 @@ export default function OnboardingStudio({
     }
     return map;
   }, [compliance]);
+
+  useEffect(() => {
+    if (open) markStartup('onboardingStudioOpenEffect');
+  }, [open]);
 
   if (!open) return null;
 

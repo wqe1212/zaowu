@@ -382,7 +382,8 @@ test('一屏式 Studio 引导：模型设置与工作流市场弹层压在 Studi
     'App.jsx 中 OnboardingStudio 必须渲染在 SopMarketplaceModal 与 SettingsModal 之前');
   assert.doesNotMatch(appSrc, /<FirstRunWizard\b/, 'App.jsx 不再挂载 FirstRunWizard 首屏探测阻断墙');
   assert.doesNotMatch(appSrc, /<OfflineSandboxModal\b/, 'App.jsx 不再挂载 OfflineSandboxModal 双弹窗套娃');
-  assert.match(appSrc, /from '\.\/components\/OnboardingStudio\.jsx'/, 'App.jsx 必须接入一屏式 OnboardingStudio');
+  // 工单 47：OnboardingStudio 改为按需拆包（lazy import）后仍由 App 接入；静态 import 或动态 import() 均可。
+  assert.match(appSrc, /(?:from '\.\/components\/OnboardingStudio\.jsx'|import\('\.\/components\/OnboardingStudio\.jsx'\))/, 'App.jsx 必须接入一屏式 OnboardingStudio');
   assert.match(appSrc, /is-studio/, '首屏 Studio 打开时必须标记根容器以隐藏后台主界面黑话');
 
   const baseZ = Number((cssSrc.match(/\.zw-ov\s*\{[\s\S]*?z-index:\s*(\d+)/) || [])[1]);

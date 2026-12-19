@@ -1,5 +1,4 @@
 import { useState, useCallback, useMemo, useEffect, useRef } from 'react';
-import { addEdge } from '@xyflow/react';
 import {
   emptyRunState,
   computeAutoLayoutPositions,
@@ -10,6 +9,23 @@ import {
 } from '../app/flow-helpers.js';
 
 export const SOP_DRAFT_STORAGE_PREFIX = 'zaowu:sop-form-draft:';
+
+// 启动段瘦身（工单 47）：与 @xyflow/system addEdge 的判定与返回值逐条一致（输入始终带 id/source/target、无 options），
+// 本地实现可让首屏主包不再为这一个纯函数拉入整套 @xyflow/react（改由专家画布/无限画布懒加载块携带）。
+function addEdge(edgeParams, edges) {
+  const list = Array.isArray(edges) ? edges : [];
+  if (!edgeParams || !edgeParams.source || !edgeParams.target) return list;
+  const edge = { ...edgeParams };
+  const exists = list.some((el) => (
+    el.source === edge.source && el.target === edge.target
+    && (el.sourceHandle === edge.sourceHandle || (!el.sourceHandle && !edge.sourceHandle))
+    && (el.targetHandle === edge.targetHandle || (!el.targetHandle && !edge.targetHandle))
+  ));
+  if (exists) return list;
+  if (edge.sourceHandle === null) delete edge.sourceHandle;
+  if (edge.targetHandle === null) delete edge.targetHandle;
+  return list.concat(edge);
+}
 
 function resolveBrowserStorage(customStorage) {
   if (customStorage) return customStorage;
