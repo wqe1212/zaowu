@@ -11,6 +11,13 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const {
+  documentToTimelineIR,
+  validateEditorialExport,
+  exportOpenTimelineIO,
+  parseOpenTimelineIO,
+  exportCmx3600Edl,
+} = require('../../shared/editorial-interchange.cjs');
 
 function makeId(prefix = 'id') {
   const uuid = typeof crypto.randomUUID === 'function'
@@ -530,6 +537,80 @@ function exportFcpxml({
 }
 
 /**
+ * 导出标准 OpenTimelineIO (.otio) 文件。
+ */
+function exportOtioFile({ outPath = '', timelineIR = null, document = null, name = '造物时间轴', fps = 25, width = 1920, height = 1080 } = {}) {
+  if (!outPath) throw new Error('exportOtioFile 缺少输出路径 outPath');
+  const ir = timelineIR || documentToTimelineIR(document || {}, { fps, width, height });
+  const check = validateEditorialExport(ir);
+  const otio = exportOpenTimelineIO(ir, { name });
+  const resolvedOut = path.resolve(outPath);
+  fs.mkdirSync(path.dirname(resolvedOut), { recursive: true });
+  fs.writeFileSync(resolvedOut, otio.json, 'utf8');
+  return {
+    ok: true,
+    format: 'otio_timeline_1',
+    outPath: resolvedOut,
+    durationSec: ir.durationSec,
+    validation: check,
+  };
+}
+
+/**
+ * 导出工业标准 CMX 3600 EDL (.edl) 文件。
+ */
+function exportEdlFile({ outPath = '', timelineIR = null, document = null, title = 'ZAOWU_TIMELINE', fps = 25, width = 1920, height = 1080 } = {}) {
+  if (!outPath) throw new Error('exportEdlFile 缺少输出路径 outPath');
+  const ir = timelineIR || documentToTimelineIR(document || {}, { fps, width, height });
+  const edl = exportCmx3600Edl(ir, { title });
+  const resolvedOut = path.resolve(outPath);
+  fs.mkdirSync(path.dirname(resolvedOut), { recursive: true });
+  fs.writeFileSync(resolvedOut, edl, 'utf8');
+  return {
+    ok: true,
+    format: 'cmx_3600_edl',
+    outPath: resolvedOut,
+    durationSec: ir.durationSec,
+  };
+}
+
+/**
+ * 从统一 DocumentGraph 一键导出全套非编互操作包（OTIO + CMX 3600 EDL + FCPXML 1.9 + 剪映草稿）。
+ */
+function exportEditorialBundleFromDocument({ document, outDir, name = '造物成片时间轴', fps = 25, width = 1920, height = 1080 } = {}) {
+  if (!outDir) throw new Error('exportEditorialBundleFromDocument 缺少输出目录 outDir');
+  const resolvedDir = path.resolve(String(outDir));
+  const safeBase = String(name || 'zaowu-timeline').replace(/[\\/:*?"<>|]/g, '_');
+  const ir = documentToTimelineIR(document || {}, { fps, width, height });
+  const videoTrack = (ir.tracks || []).find((t) => t.kind === 'video');
+  const audioTrack = (ir.tracks || []).find((t) => t.kind === 'audio');
+  const clips = (videoTrack?.clips || []).map((c) => ({
+    title: c.title,
+    path: c.src,
+    startSec: c.startSec,
+    durationSec: c.durationSec,
+  }));
+  const voiceTracks = (audioTrack?.clips || []).map((c) => ({
+    title: c.title,
+    path: c.src,
+    startSec: c.startSec,
+    durationSec: c.durationSec,
+  }));
+  const nle = exportNlePackage({ outDir: resolvedDir, projectName: safeBase, draftName: name, fps, width, height, clips, voiceTracks });
+  const otio = exportOtioFile({ outPath: path.join(resolvedDir, `${safeBase}.otio`), timelineIR: ir, name });
+  const edl = exportEdlFile({ outPath: path.join(resolvedDir, `${safeBase}.edl`), timelineIR: ir, title: safeBase.toUpperCase() });
+  return {
+    ok: Boolean(nle.ok && otio.ok && edl.ok),
+    outDir: resolvedDir,
+    timelineIR: ir,
+    jianying: nle.jianying,
+    fcpxml: nle.fcpxml,
+    otio,
+    edl,
+  };
+}
+
+/**
  * 统一 NLE 导出包入口：同时导出剪映草稿目录与 FCPXML 1.9。
  */
 function exportNlePackage(opts = {}) {
@@ -555,5 +636,9 @@ module.exports = {
   secToFcpxmlTime,
   exportJianyingDraft,
   exportFcpxml,
+  exportOtioFile,
+  exportEdlFile,
+  exportEditorialBundleFromDocument,
   exportNlePackage,
+  parseOpenTimelineIO,
 };

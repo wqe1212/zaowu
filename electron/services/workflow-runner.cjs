@@ -11,6 +11,12 @@ const {
   computeRejectImpact,
   hasReusableNonPlaceholderOutput,
 } = require('../../shared/reject-impact.cjs');
+const {
+  computeActionCacheKey,
+  computeDirtySubgraph,
+  createActionCacheStore,
+  executeIncrementalDag,
+} = require('../../shared/action-cache-dag.cjs');
 const cliBridge = require('./cli-subscription-bridge.cjs');
 const { normalizeShot, normalizeShotsList } = require('../../shared/shot-normalizer.cjs');
 const llmClient = require('./llm-client.cjs');
@@ -1223,4 +1229,8 @@ module.exports = {
   resumeRun,
   connectorHub,
   brandMemoryStore,
+  computeActionCacheKey,
+  computeDirtySubgraph,
+  createActionCacheStore,
+  executeIncrementalDag,
 };

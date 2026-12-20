@@ -11,6 +11,11 @@ const path = require('path');
 const { execFile, spawn } = require('child_process');
 const { sanitizeOfflineHtml } = require('./html-renderer.cjs');
 const stageRenderer = require('./stage3d-renderer.cjs');
+const {
+  normalizeTimelineIR,
+  evaluateFrame,
+  buildOfflineFrameManifest,
+} = require('../../shared/frame-runtime.cjs');
 
 /**
  * 构建虚拟确定性时钟脚本：劫持 requestAnimationFrame / performance.now / Date.now，
@@ -388,4 +393,7 @@ module.exports = {
   encodePngSequenceToMp4,
   encodeFramesViaPipe,
   renderMotionScenes,
+  normalizeTimelineIR,
+  evaluateFrame,
+  buildOfflineFrameManifest,
 };
