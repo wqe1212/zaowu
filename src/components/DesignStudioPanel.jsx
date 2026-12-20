@@ -425,106 +425,6 @@ export default function DesignStudioPanel({
     onToast?.(text, isError ? 'err' : 'ok');
   }, [onToast]);
 
-  const activeDtcgTokens = useMemo(
-    () => toDtcgTokens(artifact?.tokens || {}),
-    [artifact?.tokens],
-  );
-
-  const openOrToggleDirectEdit = useCallback(() => {
-    setDirectEditOpen((prev) => {
-      const nextOpen = !prev;
-      if (nextOpen && artifact) {
-        const parsed = artifact.html ? parseCodeToScene(artifact.html) : { ok: false };
-        const initialScene = parsed?.ok && parsed.scene
-          ? parsed.scene
-          : createDesignScene({
-            id: artifact.id || 'design_scene',
-            title: artifact.title || '活交互设计稿',
-            width: currentViewport.width,
-            height: currentViewport.height,
-            dtcgTokens: activeDtcgTokens,
-            nodes: [
-              {
-                id: 'n_title',
-                kind: 'text',
-                name: '主标题',
-                x: 64,
-                y: 72,
-                width: Math.min(560, currentViewport.width - 128),
-                height: 76,
-                text: artifact.title || '把流程交还造物',
-                style: { fontSize: 36, fontWeight: 700, color: '{color.text}' },
-              },
-              {
-                id: 'n_cta',
-                kind: 'button',
-                name: '主行动按钮',
-                x: 64,
-                y: 196,
-                width: 180,
-                height: 44,
-                text: '立即体验',
-                style: { background: '{color.primary}', color: '{color.onPrimary}', borderRadius: 10, fontSize: 15 },
-              },
-            ],
-          });
-        directTxRef.current = createTransactionManager({
-          initialDoc: { docId: initialScene.id, revision: 0, scene: initialScene },
-          maxHistory: 60,
-        });
-        setDirectScene(initialScene);
-        setDirectHistoryMeta({ canUndo: false, canRedo: false });
-      }
-      return nextOpen;
-    });
-  }, [artifact, currentViewport.width, currentViewport.height, activeDtcgTokens]);
-
-  const handleDirectSceneChange = useCallback((nextScene, label = '精修画布微调') => {
-    if (!nextScene) return;
-    if (!directTxRef.current) {
-      directTxRef.current = createTransactionManager({
-        initialDoc: { docId: nextScene.id || 'design_scene', revision: 0, scene: nextScene },
-        maxHistory: 60,
-      });
-    } else {
-      directTxRef.current.execute({
-        label,
-        actor: 'user',
-        source: 'direct-manipulation-canvas',
-        mutate: (draft) => { draft.scene = nextScene; },
-      });
-    }
-    setDirectScene(nextScene);
-    setDirectHistoryMeta({
-      canUndo: directTxRef.current.canUndo(),
-      canRedo: directTxRef.current.canRedo(),
-    });
-    const recompiled = compileSceneToCode(nextScene, { dtcgTokens: activeDtcgTokens });
-    setArtifact((cur) => (cur ? { ...cur, html: recompiled } : cur));
-  }, [activeDtcgTokens]);
-
-  const handleDirectUndo = useCallback(() => {
-    const tx = directTxRef.current;
-    if (!tx) return;
-    const res = tx.undo();
-    if (!res?.ok || !res.doc?.scene) return;
-    setDirectScene(res.doc.scene);
-    setDirectHistoryMeta({ canUndo: tx.canUndo(), canRedo: tx.canRedo() });
-    const recompiled = compileSceneToCode(res.doc.scene, { dtcgTokens: activeDtcgTokens });
-    setArtifact((cur) => (cur ? { ...cur, html: recompiled } : cur));
-  }, [activeDtcgTokens]);
-
-  const handleDirectRedo = useCallback(() => {
-    const tx = directTxRef.current;
-    if (!tx) return;
-    const res = tx.redo();
-    if (!res?.ok || !res.doc?.scene) return;
-    setDirectScene(res.doc.scene);
-    setDirectHistoryMeta({ canUndo: tx.canUndo(), canRedo: tx.canRedo() });
-    const recompiled = compileSceneToCode(res.doc.scene, { dtcgTokens: activeDtcgTokens });
-    setArtifact((cur) => (cur ? { ...cur, html: recompiled } : cur));
-  }, [activeDtcgTokens]);
-
   const appendMsg = useCallback((msg) => {
     setMessages((prev) => [...prev, { id: `m-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`, ...msg }]);
   }, []);
@@ -666,6 +566,106 @@ export default function DesignStudioPanel({
     () => VIEWPORTS.find((v) => v.id === viewportId) || VIEWPORTS[0],
     [viewportId],
   );
+
+  const activeDtcgTokens = useMemo(
+    () => toDtcgTokens(artifact?.tokens || {}),
+    [artifact?.tokens],
+  );
+
+  const openOrToggleDirectEdit = useCallback(() => {
+    setDirectEditOpen((prev) => {
+      const nextOpen = !prev;
+      if (nextOpen && artifact) {
+        const parsed = artifact.html ? parseCodeToScene(artifact.html) : { ok: false };
+        const initialScene = parsed?.ok && parsed.scene
+          ? parsed.scene
+          : createDesignScene({
+            id: artifact.id || 'design_scene',
+            title: artifact.title || '活交互设计稿',
+            width: currentViewport.width,
+            height: currentViewport.height,
+            dtcgTokens: activeDtcgTokens,
+            nodes: [
+              {
+                id: 'n_title',
+                kind: 'text',
+                name: '主标题',
+                x: 64,
+                y: 72,
+                width: Math.min(560, currentViewport.width - 128),
+                height: 76,
+                text: artifact.title || '把流程交还造物',
+                style: { fontSize: 36, fontWeight: 700, color: '{color.text}' },
+              },
+              {
+                id: 'n_cta',
+                kind: 'button',
+                name: '主行动按钮',
+                x: 64,
+                y: 196,
+                width: 180,
+                height: 44,
+                text: '立即体验',
+                style: { background: '{color.primary}', color: '{color.onPrimary}', borderRadius: 10, fontSize: 15 },
+              },
+            ],
+          });
+        directTxRef.current = createTransactionManager({
+          initialDoc: { docId: initialScene.id, revision: 0, scene: initialScene },
+          maxHistory: 60,
+        });
+        setDirectScene(initialScene);
+        setDirectHistoryMeta({ canUndo: false, canRedo: false });
+      }
+      return nextOpen;
+    });
+  }, [artifact, currentViewport.width, currentViewport.height, activeDtcgTokens]);
+
+  const handleDirectSceneChange = useCallback((nextScene, label = '精修画布微调') => {
+    if (!nextScene) return;
+    if (!directTxRef.current) {
+      directTxRef.current = createTransactionManager({
+        initialDoc: { docId: nextScene.id || 'design_scene', revision: 0, scene: nextScene },
+        maxHistory: 60,
+      });
+    } else {
+      directTxRef.current.execute({
+        label,
+        actor: 'user',
+        source: 'direct-manipulation-canvas',
+        mutate: (draft) => { draft.scene = nextScene; },
+      });
+    }
+    setDirectScene(nextScene);
+    setDirectHistoryMeta({
+      canUndo: directTxRef.current.canUndo(),
+      canRedo: directTxRef.current.canRedo(),
+    });
+    const recompiled = compileSceneToCode(nextScene, { dtcgTokens: activeDtcgTokens });
+    setArtifact((cur) => (cur ? { ...cur, html: recompiled } : cur));
+  }, [activeDtcgTokens]);
+
+  const handleDirectUndo = useCallback(() => {
+    const tx = directTxRef.current;
+    if (!tx) return;
+    const res = tx.undo();
+    if (!res?.ok || !res.doc?.scene) return;
+    setDirectScene(res.doc.scene);
+    setDirectHistoryMeta({ canUndo: tx.canUndo(), canRedo: tx.canRedo() });
+    const recompiled = compileSceneToCode(res.doc.scene, { dtcgTokens: activeDtcgTokens });
+    setArtifact((cur) => (cur ? { ...cur, html: recompiled } : cur));
+  }, [activeDtcgTokens]);
+
+  const handleDirectRedo = useCallback(() => {
+    const tx = directTxRef.current;
+    if (!tx) return;
+    const res = tx.redo();
+    if (!res?.ok || !res.doc?.scene) return;
+    setDirectScene(res.doc.scene);
+    setDirectHistoryMeta({ canUndo: tx.canUndo(), canRedo: tx.canRedo() });
+    const recompiled = compileSceneToCode(res.doc.scene, { dtcgTokens: activeDtcgTokens });
+    setArtifact((cur) => (cur ? { ...cur, html: recompiled } : cur));
+  }, [activeDtcgTokens]);
 
   const iframeScale = useMemo(() => {
     if (zoomMode !== 'fit') return Number(zoomMode) || 1;
