@@ -20,6 +20,7 @@ import CanvasCardNode, {
 import PromptToolbar from './infinite/PromptToolbar.jsx';
 import { executeInfiniteCanvasNode } from './infinite/node-runner.js';
 import { reconcileRestoredNodeData, hasLiveRunToken } from '../../shared/infinite-recovery.cjs';
+import { workspaceStore } from '../state/workspaceStore.js';
 import {
   AssetsAndBoardsDrawer,
   FullscreenNodeViewer,
@@ -235,11 +236,12 @@ export default function InfiniteCanvasView({
       });
       const live = boardMetaRef.current;
       const meta = live?.id === boardAtSchedule?.id ? live : boardAtSchedule;
-      Promise.resolve(window.zaowuAPI.saveInfiniteBoard({
+      const targetBoardId = String(meta?.id || 'default-board');
+      workspaceStore.enqueueScopeWrite(`board:${targetBoardId}`, () => Promise.resolve(window.zaowuAPI.saveInfiniteBoard({
         ...(meta || { id: 'default-board', title: t('infinite.defaultBoard') }),
         nodes: cleanNodes,
         edges: nextEdges.map((e) => ({ id: e.id, source: e.source, target: e.target, label: e.label || '', ...(e.data ? { data: e.data } : {}) })),
-      })).then(() => setSaveFailed(false), () => setSaveFailed(true));
+      }))).then(() => setSaveFailed(false), () => setSaveFailed(true));
     };
     pendingSaveRef.current = run;
     saveTimerRef.current = setTimeout(() => {
@@ -304,9 +306,26 @@ export default function InfiniteCanvasView({
   }, []);
 
   const patchNodeData = useCallback((nodeId, patch) => {
+    const isUndoableEdit = patch && typeof patch === 'object' && [
+      'title', 'prompt', 'systemPrompt', 'content', 'ratio', 'durationSec',
+      'model', 'cameraMove', 'locked', 'stageSpec', 'assetRefs', 'characterId', 'sceneId',
+    ].some((k) => Object.prototype.hasOwnProperty.call(patch, k));
     setNodes((prev) => {
       const next = prev.map((n) => (n.id === nodeId ? { ...n, data: { ...n.data, ...patch } } : n));
       nodesRef.current = next;
+      if (isUndoableEdit) {
+        workspaceStore.commitDocumentTx({
+          label: `更新画布节点 ${nodeId}`,
+          actor: 'user',
+          source: 'infinite-canvas-ui',
+          mutate: (draft) => {
+            const target = (draft.canvas?.nodes || []).find((item) => item && item.id === nodeId);
+            if (target) {
+              target.data = { ...(target.data || {}), ...patch };
+            }
+          },
+        });
+      }
       scheduleSave(next, edgesRef.current);
       return next;
     });
@@ -357,16 +376,22 @@ export default function InfiniteCanvasView({
   const initBoardDoneRef = useRef(false);
 
   const nextRunToken = useCallback((bid, nid) => {
-    const key = `${bid || 'default-board'}::${nid}`;
+    const boardId = bid || 'default-board';
+    const key = `${boardId}::${nid}`;
+    const smRes = workspaceStore.sendNodeEvent(boardId, nid, 'START', { boardId });
     runTokenSeqRef.current += 1;
-    const token = `tok_${Date.now().toString(36)}_${runTokenSeqRef.current}`;
+    const token = smRes?.ok && smRes.state?.context?.runToken
+      ? smRes.state.context.runToken
+      : `tok_${Date.now().toString(36)}_${runTokenSeqRef.current}`;
     runTokenByNodeRef.current.set(key, token);
     cancelledIdsRef.current.delete(nid);
     return token;
   }, []);
 
   const invalidateRunToken = useCallback((bid, nid) => {
-    const key = `${bid || 'default-board'}::${nid}`;
+    const boardId = bid || 'default-board';
+    const key = `${boardId}::${nid}`;
+    workspaceStore.sendNodeEvent(boardId, nid, 'CANCEL', { boardId, reason: 'invalidated' });
     runTokenSeqRef.current += 1;
     runTokenByNodeRef.current.set(key, `cancelled_${runTokenSeqRef.current}`);
   }, []);
@@ -552,9 +577,40 @@ export default function InfiniteCanvasView({
     edgesRef.current = loadedEdges;
     setNodes(hydrated);
     setEdges(loadedEdges);
+    workspaceStore.hydrateBoardDocument(
+      { id: board.id, title: board.title || board.id, nodes: hydrated, edges: loadedEdges },
+      { characterBank, resetHistory: false },
+    );
     if (repaired) scheduleSave(hydrated, loadedEdges);
     return hydrated;
-  }, [decorateNodeHandlers, scheduleSave]);
+  }, [decorateNodeHandlers, scheduleSave, characterBank]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return undefined;
+    const onUndoRedoKeyDown = (e) => {
+      if (editing3dNodeId) return;
+      const tag = String(e.target?.tagName || '').toLowerCase();
+      if (tag === 'input' || tag === 'textarea' || tag === 'select' || e.target?.isContentEditable) return;
+      const isMod = Boolean(e.ctrlKey || e.metaKey);
+      if (!isMod || String(e.key || '').toLowerCase() !== 'z') return;
+      const res = e.shiftKey ? workspaceStore.redoDocument() : workspaceStore.undoDocument();
+      if (!res?.ok) return;
+      e.preventDefault();
+      const restored = workspaceStore.exportLegacyBoard();
+      const restoredNodes = (restored.nodes || []).map((n) => decorateNodeHandlers(n));
+      const restoredEdges = (restored.edges || []).map((ed) => ({
+        ...ed,
+        style: { stroke: 'var(--rf-edge)', strokeWidth: 1.7 },
+      }));
+      nodesRef.current = restoredNodes;
+      edgesRef.current = restoredEdges;
+      setNodes(restoredNodes);
+      setEdges(restoredEdges);
+      scheduleSave(restoredNodes, restoredEdges);
+    };
+    window.addEventListener('keydown', onUndoRedoKeyDown);
+    return () => window.removeEventListener('keydown', onUndoRedoKeyDown);
+  }, [editing3dNodeId, decorateNodeHandlers, scheduleSave]);
 
   const focusTimerRefs = useRef([]);
 

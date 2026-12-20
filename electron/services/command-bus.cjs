@@ -3,6 +3,22 @@ const {
   getCommandDescriptor,
   listCommandDescriptors,
 } = require('../../shared/command-registry.cjs');
+const { createTransactionManager } = require('../../shared/command-transaction.cjs');
+
+const WRITE_SCOPE_CATEGORIES = new Set(['canvas', 'sop', 'project', 'design', 'workflow', 'session']);
+
+function resolveCommandScopeKey(commandId, descriptor, args = {}, context = {}) {
+  const category = String(descriptor?.category || '').trim().toLowerCase();
+  if (!WRITE_SCOPE_CATEGORIES.has(category) && !/\.(save|update|delete|add|patch|write|connect|build|layout|commit|undo|redo)/i.test(commandId)) {
+    return '';
+  }
+  if (args && args.boardId) return `board:${String(args.boardId)}`;
+  if (args && args.sopPath) return `sop:${String(args.sopPath)}`;
+  if (args && args.sopId) return `sop:${String(args.sopId)}`;
+  if (args && args.projectId) return `project:${String(args.projectId)}`;
+  if (context && context.sessionId) return `session:${String(context.sessionId)}`;
+  return `category:${category || 'global'}`;
+}
 
 function isNonCloneableSignal(val) {
   return Boolean(
@@ -78,6 +94,7 @@ function createCommandBus({
   onCommandExecuted = () => {},
 } = {}) {
   const registeredHandlers = new Map(Object.entries(handlers || {}));
+  const scopeTx = createTransactionManager({ initialDoc: { docId: 'command-bus', revision: 0 }, maxHistory: 0 });
 
   function registerHandler(commandId, fn) {
     if (typeof fn !== 'function') {
@@ -100,49 +117,59 @@ function createCommandBus({
       throw new Error(`未注册的命令 ID: ${id}`);
     }
 
-    const source = context.source || 'ui';
-    const startedAt = Date.now();
-    const handler = registeredHandlers.get(id);
+    const executeInner = async () => {
+      const source = context.source || 'ui';
+      const startedAt = Date.now();
+      const handler = registeredHandlers.get(id);
 
-    let data = null;
-    let handledInMain = false;
+      let data = null;
+      let handledInMain = false;
 
-    if (typeof handler === 'function') {
-      data = await handler(args || {}, { ...context, commandId: id, descriptor });
-      handledInMain = true;
-    } else if (descriptor.side === 'main') {
-      throw new Error(`命令 ${id} 缺少主进程处理器`);
-    } else {
-      // 纯渲染层意向命令（如 view.switch / view.openSettings），经总线广播同步到前端渲染器
-      data = { forwardedToRenderer: true, args: sanitizeCloneableValue(args || {}) || {} };
-    }
+      if (typeof handler === 'function') {
+        data = await handler(args || {}, { ...context, commandId: id, descriptor });
+        handledInMain = true;
+      } else if (descriptor.side === 'main') {
+        throw new Error(`命令 ${id} 缺少主进程处理器`);
+      } else {
+        // 纯渲染层意向命令（如 view.switch / view.openSettings），经总线广播同步到前端渲染器
+        data = { forwardedToRenderer: true, args: sanitizeCloneableValue(args || {}) || {} };
+      }
 
-    const durationMs = Date.now() - startedAt;
-    const sessionId = typeof context?.sessionId === 'string'
-      ? context.sessionId
-      : (context?.sessionId !== undefined && context?.sessionId !== null ? String(context.sessionId) : '');
-    const envelope = {
-      ok: true,
-      commandId: id,
-      category: descriptor.category,
-      riskLevel: descriptor.riskLevel,
-      source,
-      sessionId,
-      handledInMain,
-      durationMs,
-      args: sanitizeCloneableValue(args || {}) || {},
-      data: sanitizeCloneableValue(data),
-      timestamp: new Date().toISOString(),
+      const durationMs = Date.now() - startedAt;
+      const sessionId = typeof context?.sessionId === 'string'
+        ? context.sessionId
+        : (context?.sessionId !== undefined && context?.sessionId !== null ? String(context.sessionId) : '');
+      const envelope = {
+        ok: true,
+        commandId: id,
+        category: descriptor.category,
+        riskLevel: descriptor.riskLevel,
+        source,
+        sessionId,
+        handledInMain,
+        durationMs,
+        args: sanitizeCloneableValue(args || {}) || {},
+        data: sanitizeCloneableValue(data),
+        timestamp: new Date().toISOString(),
+      };
+
+      try {
+        onCommandExecuted(envelope);
+      } catch (err) {
+        const msg = String(err?.message || err || 'unknown error').slice(0, 240);
+        console.error(`[command-bus] broadcast failed for ${id}: ${msg}`);
+      }
+
+      return envelope;
     };
 
-    try {
-      onCommandExecuted(envelope);
-    } catch (err) {
-      const msg = String(err?.message || err || 'unknown error').slice(0, 240);
-      console.error(`[command-bus] broadcast failed for ${id}: ${msg}`);
+    const scopeKey = context?.skipScopeQueue
+      ? ''
+      : resolveCommandScopeKey(id, descriptor, args, context);
+    if (scopeKey) {
+      return scopeTx.enqueueScopeWrite(scopeKey, executeInner);
     }
-
-    return envelope;
+    return executeInner();
   }
 
   return {
@@ -150,6 +177,7 @@ function createCommandBus({
     getCommand: getCommandDescriptor,
     listCommands,
     dispatch,
+    enqueueScopeWrite: scopeTx.enqueueScopeWrite,
     COMMAND_REGISTRY,
   };
 }
