@@ -60,7 +60,7 @@ function writeSolidPng(filePath, width, height, r, g, b) {
   fs.writeFileSync(filePath, out);
 }
 
-test('企业真数据 E2E：真实 8 行 CSV + 2 张 PNG 商品图 + 人选要求一口气跑通 14 节点', async () => {
+test('企业真数据 E2E：真实 8 行 CSV + 2 张 PNG 商品图 + 人选要求一口气跑通 14 节点', async (t) => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'zaowu-ent-e2e-'));
   try {
     const csvPath = path.join(tmpDir, 'enterprise-campaigns.csv');
@@ -142,27 +142,58 @@ test('企业真数据 E2E：真实 8 行 CSV + 2 张 PNG 商品图 + 人选要�
       '视觉节点应接收并复用用户上传的真实 PNG 商品图',
     );
 
-    // 3. 全部 4 个人工审核卡点均已触发并放行
+    // 3. 14 个节点全部完成（按 SOP 拓扑顺序），且 4 个人工审核卡点均已触发并放行
+    const doneIds = events.filter((e) => e.type === 'node:done').map((e) => e.nodeId);
+    assert.deepEqual(doneIds, sop.nodes.map((n) => n.id), '14 个节点必须全部完成且顺序与 SOP 一致');
+    assert.equal(sop.nodes.length, 14);
     assert.equal(approvedGates.length, 4, `应经历 4 个审核卡点，实际: ${approvedGates.join(',')}`);
+    assert.deepEqual(approvedGates, ['n4_gate1_proposal', 'n6_gate2_style', 'n10_gate3_exception', 'n12_gate4_compliance']);
 
-    // 4. 最终合成产物验证
+    // 2b. 真实素材：前两镜必须直接复用用户 PNG（真实存在、字节一致），提示词携带人选要求
+    const frames = (ctx.n7_batch_visuals || {}).visualFrames || [];
+    assert.ok(frames.length >= 2, '视觉节点至少产出 2 帧');
+    assert.equal(path.resolve(frames[0].path), path.resolve(img1));
+    assert.equal(path.resolve(frames[1].path), path.resolve(img2));
+    assert.equal(frames[0].source, 'local_asset');
+    assert.equal(frames[1].source, 'local_asset');
+    assert.ok(fs.existsSync(frames[0].path) && fs.existsSync(frames[1].path));
+    assert.ok(frames[0].prompt.includes('28岁女性产品总监'), '分镜提示词必须携带人选要求');
+    assert.ok(String(ctx.n2_fetch_data.talentSpec || '').includes('28岁女性产品总监'));
+    assert.ok(String(ctx.n2_fetch_data.assetsSummary || '').includes('product-hero.png'));
+    assert.deepEqual(
+      (ctx.n2_fetch_data.userAssets.imagePaths || []).map((p) => path.resolve(p)),
+      [path.resolve(img1), path.resolve(img2)],
+      'n2 必须解析出 2 张真实图片路径',
+    );
+
+    // 4. 最终合成产物：本机有 ffmpeg 时必须产出真实 MP4（存在且 > 5000 字节），绝不静默放过
     const composeOut = ctx.n11_compose || {};
-    if (ffmpegInfo?.ok && composeOut.mp4Path && fs.existsSync(composeOut.mp4Path)) {
+    if (ffmpegInfo && ffmpegInfo.ok) {
+      assert.ok(composeOut.mp4Path, 'n11_compose 必须返回 mp4Path');
+      assert.ok(fs.existsSync(composeOut.mp4Path), `MP4 未落盘: ${composeOut.mp4Path}`);
       const stat = fs.statSync(composeOut.mp4Path);
       assert.ok(stat.size > 5000, `MP4 文件过小: ${stat.size} bytes`);
+      assert.equal(composeOut.width, 1080);
+      assert.equal(composeOut.height, 1920);
+      const head = fs.readFileSync(composeOut.mp4Path).subarray(4, 8).toString('ascii');
+      assert.equal(head, 'ftyp', '文件头必须是真实 MP4 (ftyp)');
     } else {
-      // 若当前环境未装 ffmpeg，确认合成节点仍完整返回结构化产出
-      assert.ok(composeOut.mp4Path || composeOut.storyboardPath || composeOut.manifestPath || Object.keys(composeOut).length > 0);
+      // 本机无 ffmpeg：明确标注并至少要求完整结构化产出
+      t.diagnostic('本机无 ffmpeg：跳过真实 MP4 字节断言，仅校验合成节点结构化产出');
+      assert.ok(Object.keys(composeOut).length > 0, '合成节点必须返回结构化产出');
     }
 
-    // 5. n14_memory_write 真实落盘品牌记忆文件
+    // 5. n14_memory_write 真实落盘 brand-memory.json 且含对应品牌记录
     assert.ok(ctx.n14_memory_write?.ok, '品牌记忆回写节点应成功');
     assert.ok(ctx.n14_memory_write?.writtenCount >= 1, '应至少写入 1 条品牌记忆');
     const memFile = ctx.n14_memory_write.memoryFile;
+    assert.equal(path.basename(memFile), 'brand-memory.json');
     assert.ok(memFile && fs.existsSync(memFile), `品牌记忆文件未落盘: ${memFile}`);
-    const memText = fs.readFileSync(memFile, 'utf8');
+    assert.ok(path.resolve(memFile).startsWith(path.resolve(memoryDir)), '记忆必须写入隔离的临时目录');
+    const memJson = JSON.parse(fs.readFileSync(memFile, 'utf8'));
+    const memText = JSON.stringify(memJson);
     assert.ok(memText.includes('青禾实验室'), '品牌记忆文件应包含本次品牌名');
-  } finally {
+    assert.ok(memText.includes('28岁女性产品总监'), '品牌记忆应沉淀人选要求');  } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });

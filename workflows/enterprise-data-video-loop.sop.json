@@ -355,7 +355,9 @@
       "systemPrompt": "将本轮胜出钩子、视觉 DNA、合规禁忌与审校偏好写入跨项目组织品牌记忆库。",
       "inputMapping": [
         { "key": "brandName", "source": "{{inputs.brandName}}" },
-        { "key": "content", "source": "{{n13_writeback_ad.calibrationNotes}}" }
+        { "key": "content", "source": "{{n2_fetch_data.calibrationNotes}}" },
+        { "key": "summary", "source": "{{n2_fetch_data.summary}}" },
+        { "key": "writebackNotes", "source": "{{n13_writeback_ad.calibrationNotes}}" }
       ],
       "outputSchema": [
         { "key": "writtenCount", "label": "写入记忆条数", "type": "number" },

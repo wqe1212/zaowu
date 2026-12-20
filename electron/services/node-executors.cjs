@@ -1086,7 +1086,13 @@ async function runNodeStep({
       throw new Error(connRes.error || `连接器「${connSpec.type || node.id}」执行失败。`);
     }
     if (connRes && typeof connRes === 'object' && connRes.ok) {
-      const existingNotes = Array.isArray(connRes.calibrationNotes) ? [...connRes.calibrationNotes] : [];
+      let existingNotes = Array.isArray(connRes.calibrationNotes) ? [...connRes.calibrationNotes] : [];
+      if (isWritebackAction && connRes.mode === 'mock_fallback') {
+        const mp4Ref = String(mappedInputs.mp4Path || '').trim();
+        existingNotes = [
+          `计划 ${connSpec.campaignId || 'default'} 已完成终审模拟回写（未配置投放平台实时回写 URL，仅保留本轮真实输入结论）${mp4Ref ? `（成片：${path.basename(mp4Ref)}）` : ''}`,
+        ];
+      }
       if (fileMissingWarning) existingNotes.unshift(fileMissingWarning);
       if (userAssets.summaryText) existingNotes.push(userAssets.summaryText);
       if (rawTalentSpec) existingNotes.push(`人选与画面风格要求：${rawTalentSpec}`);
