@@ -20,6 +20,20 @@ const {
   serializeDesignMarkdown,
   parseDesignMarkdown,
 } = require('../../shared/design-token-contract.cjs');
+const {
+  toDtcgTokens,
+  fromDtcgTokens,
+  resolveDtcgTokens,
+  validateDtcgTokens,
+  dtcgToCssVariables,
+} = require('../../shared/dtcg-tokens.cjs');
+const {
+  createDesignScene,
+  compileSceneToCode,
+  parseCodeToScene,
+  applyDirectManipulation,
+  applyDesignCommand,
+} = require('../../shared/visual-code-sync.cjs');
 const { extractTokens } = require('../../shared/design-token-evidence.cjs');
 
 // 启动段瘦身：JSZip 延后到首次打包/导出时再加载。
@@ -1409,6 +1423,31 @@ function escapeRegExp(str) {
 
 function applySurgicalPatchToHtml(html, { dataZwId = '', selector = '', instruction = '', stylePatch = null, textPatch = '' }) {
   let nextHtml = String(html || '');
+  // Strangler Fig 升级路径：若目标 HTML 是带 data-zw-node 锚点的结构化场景图产物，优先走 AST 级 Visual-to-Code Round-Trip Sync
+  if (dataZwId && nextHtml.includes(`data-zw-node="${dataZwId}"`)) {
+    const parsedScene = parseCodeToScene(nextHtml);
+    if (parsedScene.ok && parsedScene.scene) {
+      const cmdRes = applyDesignCommand(parsedScene.scene, {
+        nodeId: dataZwId,
+        instruction,
+        stylePatch,
+        text: typeof textPatch === 'string' && textPatch.trim() ? textPatch.trim() : undefined,
+      });
+      if (cmdRes.ok && cmdRes.scene) {
+        const recompiled = compileSceneToCode(cmdRes.scene, { dtcgTokens: cmdRes.scene.dtcgTokens });
+        return {
+          html: recompiled,
+          targetSelector: `[data-zw-node="${dataZwId}"]`,
+          textReplaced: Boolean(typeof textPatch === 'string' && textPatch.trim()),
+          stylePatched: true,
+          appliedCss: Object.entries(cmdRes.appliedPatch?.style || {}).map(([k, v]) => `${k}: ${v}`),
+          appliedText: typeof textPatch === 'string' ? textPatch.trim() : '',
+          preservedPct: 100,
+          roundTripAst: true,
+        };
+      }
+    }
+  }
   const targetSelector = dataZwId ? `[data-zw-id="${dataZwId}"]` : selector;
   if (!targetSelector) {
     throw new Error('缺少目标元素 selector 或 dataZwId');
@@ -2842,6 +2881,16 @@ function createDesignStudioService(options = {}) {
     selfReview,
     exportHandoff,
     parseDesignMarkdown,
+    toDtcgTokens,
+    fromDtcgTokens,
+    resolveDtcgTokens,
+    validateDtcgTokens,
+    dtcgToCssVariables,
+    createDesignScene,
+    compileSceneToCode,
+    parseCodeToScene,
+    applyDirectManipulation,
+    applyDesignCommand,
   };
 }
 
@@ -2851,4 +2900,11 @@ module.exports = {
   evaluateDesignArtifact,
   applySurgicalPatchToHtml,
   buildRealPptxBuffer,
+  toDtcgTokens,
+  fromDtcgTokens,
+  createDesignScene,
+  compileSceneToCode,
+  parseCodeToScene,
+  applyDirectManipulation,
+  applyDesignCommand,
 };

@@ -1,5 +1,13 @@
 import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { ZwIcon } from './Icons.jsx';
+import DirectManipulationCanvas from './design/DirectManipulationCanvas.jsx';
+import visualCodeSync from '../../shared/visual-code-sync.cjs';
+import dtcgTokensMod from '../../shared/dtcg-tokens.cjs';
+import commandTransaction from '../../shared/command-transaction.cjs';
+
+const { createDesignScene, compileSceneToCode, parseCodeToScene } = visualCodeSync;
+const { toDtcgTokens } = dtcgTokensMod;
+const { createTransactionManager } = commandTransaction;
 
 const VIEWPORTS = [
   { id: 'desktop', label: '桌面', width: 1200, height: 760, ratioLabel: '16:10' },
@@ -387,6 +395,10 @@ export default function DesignStudioPanel({
   const [zoomMode, setZoomMode] = useState('fit');
   const [stageSize, setStageSize] = useState({ width: 920, height: 640 });
   const [pinMode, setPinMode] = useState(false);
+  const [directEditOpen, setDirectEditOpen] = useState(false);
+  const [directScene, setDirectScene] = useState(null);
+  const directTxRef = useRef(null);
+  const [directHistoryMeta, setDirectHistoryMeta] = useState({ canUndo: false, canRedo: false });
 
   // 按需滑出的右侧辅助抽屉
   const [drawerTab, setDrawerTab] = useState(''); // '' | 'tweaks' | 'review' | 'handoff'
@@ -412,6 +424,106 @@ export default function DesignStudioPanel({
   const notify = useCallback((text, isError = false) => {
     onToast?.(text, isError ? 'err' : 'ok');
   }, [onToast]);
+
+  const activeDtcgTokens = useMemo(
+    () => toDtcgTokens(artifact?.tokens || {}),
+    [artifact?.tokens],
+  );
+
+  const openOrToggleDirectEdit = useCallback(() => {
+    setDirectEditOpen((prev) => {
+      const nextOpen = !prev;
+      if (nextOpen && artifact) {
+        const parsed = artifact.html ? parseCodeToScene(artifact.html) : { ok: false };
+        const initialScene = parsed?.ok && parsed.scene
+          ? parsed.scene
+          : createDesignScene({
+            id: artifact.id || 'design_scene',
+            title: artifact.title || '活交互设计稿',
+            width: currentViewport.width,
+            height: currentViewport.height,
+            dtcgTokens: activeDtcgTokens,
+            nodes: [
+              {
+                id: 'n_title',
+                kind: 'text',
+                name: '主标题',
+                x: 64,
+                y: 72,
+                width: Math.min(560, currentViewport.width - 128),
+                height: 76,
+                text: artifact.title || '把流程交还造物',
+                style: { fontSize: 36, fontWeight: 700, color: '{color.text}' },
+              },
+              {
+                id: 'n_cta',
+                kind: 'button',
+                name: '主行动按钮',
+                x: 64,
+                y: 196,
+                width: 180,
+                height: 44,
+                text: '立即体验',
+                style: { background: '{color.primary}', color: '{color.onPrimary}', borderRadius: 10, fontSize: 15 },
+              },
+            ],
+          });
+        directTxRef.current = createTransactionManager({
+          initialDoc: { docId: initialScene.id, revision: 0, scene: initialScene },
+          maxHistory: 60,
+        });
+        setDirectScene(initialScene);
+        setDirectHistoryMeta({ canUndo: false, canRedo: false });
+      }
+      return nextOpen;
+    });
+  }, [artifact, currentViewport.width, currentViewport.height, activeDtcgTokens]);
+
+  const handleDirectSceneChange = useCallback((nextScene, label = '精修画布微调') => {
+    if (!nextScene) return;
+    if (!directTxRef.current) {
+      directTxRef.current = createTransactionManager({
+        initialDoc: { docId: nextScene.id || 'design_scene', revision: 0, scene: nextScene },
+        maxHistory: 60,
+      });
+    } else {
+      directTxRef.current.execute({
+        label,
+        actor: 'user',
+        source: 'direct-manipulation-canvas',
+        mutate: (draft) => { draft.scene = nextScene; },
+      });
+    }
+    setDirectScene(nextScene);
+    setDirectHistoryMeta({
+      canUndo: directTxRef.current.canUndo(),
+      canRedo: directTxRef.current.canRedo(),
+    });
+    const recompiled = compileSceneToCode(nextScene, { dtcgTokens: activeDtcgTokens });
+    setArtifact((cur) => (cur ? { ...cur, html: recompiled } : cur));
+  }, [activeDtcgTokens]);
+
+  const handleDirectUndo = useCallback(() => {
+    const tx = directTxRef.current;
+    if (!tx) return;
+    const res = tx.undo();
+    if (!res?.ok || !res.doc?.scene) return;
+    setDirectScene(res.doc.scene);
+    setDirectHistoryMeta({ canUndo: tx.canUndo(), canRedo: tx.canRedo() });
+    const recompiled = compileSceneToCode(res.doc.scene, { dtcgTokens: activeDtcgTokens });
+    setArtifact((cur) => (cur ? { ...cur, html: recompiled } : cur));
+  }, [activeDtcgTokens]);
+
+  const handleDirectRedo = useCallback(() => {
+    const tx = directTxRef.current;
+    if (!tx) return;
+    const res = tx.redo();
+    if (!res?.ok || !res.doc?.scene) return;
+    setDirectScene(res.doc.scene);
+    setDirectHistoryMeta({ canUndo: tx.canUndo(), canRedo: tx.canRedo() });
+    const recompiled = compileSceneToCode(res.doc.scene, { dtcgTokens: activeDtcgTokens });
+    setArtifact((cur) => (cur ? { ...cur, html: recompiled } : cur));
+  }, [activeDtcgTokens]);
 
   const appendMsg = useCallback((msg) => {
     setMessages((prev) => [...prev, { id: `m-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`, ...msg }]);
@@ -1365,6 +1477,17 @@ export default function DesignStudioPanel({
             <span>{pinMode ? '点选中…' : '点选改稿'}</span>
           </button>
 
+          <button
+            type="button"
+            className={`zw-btn sm${directEditOpen ? ' pri' : ' ghost'}`}
+            disabled={!artifact || Boolean(streamState?.active)}
+            onClick={openOrToggleDirectEdit}
+            title="按需开启直接操控精修画布与明文 HTML/CSS/SVG 双向代码同步"
+          >
+            <ZwIcon name="layers" size={13} />
+            <span>{directEditOpen ? '退出精修' : '精修画布'}</span>
+          </button>
+
           <span className="sp" />
 
           <div className="zw-ds-drawer-toggles">
@@ -1467,7 +1590,19 @@ export default function DesignStudioPanel({
             </div>
           )}
 
-          {!bridgeMissing && (artifact || (streamState?.active && streamState?.previewHtml)) && !(streamState?.active && stageViewMode === 'code') && (
+          {!bridgeMissing && directEditOpen && directScene && !streamState?.active && (
+            <DirectManipulationCanvas
+              scene={directScene}
+              dtcgTokens={activeDtcgTokens}
+              onSceneChange={handleDirectSceneChange}
+              onUndo={handleDirectUndo}
+              onRedo={handleDirectRedo}
+              canUndo={directHistoryMeta.canUndo}
+              canRedo={directHistoryMeta.canRedo}
+            />
+          )}
+
+          {!bridgeMissing && !(directEditOpen && directScene && !streamState?.active) && (artifact || (streamState?.active && streamState?.previewHtml)) && !(streamState?.active && stageViewMode === 'code') && (
             <div
               className={`zw-ds-frame-shell${pinMode ? ' is-pin' : ''}`}
               style={{
