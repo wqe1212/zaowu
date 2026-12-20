@@ -9,15 +9,7 @@ const TRACK_DEFS = [
   { id: 'subtitle', zh: '字幕轨', en: 'Subtitles', icon: 'type', cls: 'is-sub' },
 ];
 
-const DEFAULT_CLIPS = [
-  { id: 'v1', track: 'video', label: '镜 1 · 开场钩子', start: 0, duration: 3.5, trimIn: 0, trimOut: 3.5 },
-  { id: 'v2', track: 'video', label: '镜 2 · 核心卖点', start: 3.5, duration: 4.5, trimIn: 0, trimOut: 4.5 },
-  { id: 'v3', track: 'video', label: '镜 3 · 行动收口', start: 8.0, duration: 3.0, trimIn: 0, trimOut: 3.0 },
-  { id: 'a1', track: 'voice', label: '主旁白 · 段落 A', start: 0.2, duration: 7.2, trimIn: 0, trimOut: 7.2 },
-  { id: 'b1', track: 'bgm', label: '品牌背景乐（人声自动闪避）', start: 0, duration: 11.0, trimIn: 0, trimOut: 11.0, ducking: true },
-  { id: 's1', track: 'sfx', label: '转场 Whoosh', start: 3.4, duration: 0.8, trimIn: 0, trimOut: 0.8 },
-  { id: 'sub1', track: 'subtitle', label: '开场字幕行', start: 0.2, duration: 3.2, trimIn: 0, trimOut: 3.2 },
-];
+const DEFAULT_CLIPS = [];
 
 function fmtTime(sec) {
   const s = Math.max(0, Number(sec) || 0);
@@ -51,7 +43,7 @@ export default function EditorTimelinePanel({
   const [exportBusy, setExportBusy] = useState('');
   const rulerRef = useRef(null);
 
-  const activeClips = Array.isArray(clips) && clips.length > 0 ? clips : internalClips;
+  const activeClips = Array.isArray(clips) ? clips : internalClips;
 
   const totalDuration = useMemo(() => {
     const maxEnd = activeClips.reduce((acc, c) => Math.max(acc, (Number(c.start) || 0) + (Number(c.duration) || 1)), 0);
@@ -62,6 +54,8 @@ export default function EditorTimelinePanel({
     () => activeClips.find((c) => c.id === selectedClipId) || null,
     [activeClips, selectedClipId],
   );
+
+  if (!expanded && activeClips.length === 0) return null;
 
   const commitClips = (next) => {
     setInternalClips(next);

@@ -723,6 +723,7 @@ export default function DirectorPanel({
   onOpenSettings,
   onOpenFirstRun,
   onOpenLongform,
+  onOpenDesignStudio,
   onOpenSandbox,
   onOpenCanvasSide,
   onOpenSopInExpertCanvas,
@@ -2663,128 +2664,102 @@ export default function DirectorPanel({
         </button>
       )}
 
-      {/* 空状态 Hero（居中上方留足空间给底部 Composer，修复截图 1） */}
+      {/* 极简清爽首页：3 张主方向卡一眼选定，下方留足空间绝不被输入框遮挡 */}
       {isEmpty && (
-        <div className="zw-hero">
-          <BrandTile size={52} />
-          <h1>{t('chat.heroTitle')}</h1>
-          {onOpenFirstRun && (
-            <div className="zw-hero-gallery-entry" data-testid="hero-scene-gallery-entry" role="region" aria-label={isEn ? 'Six commercial scene gallery entry' : '6 大商业场景画廊入口'}>
-              <div className="zw-hero-gallery-copy">
-                <span className="zw-hero-gallery-kicker">
-                  <span className="zw-badge acc">{isEn ? '6 commercial scenes · zero setup' : '6 大商业场景 · 免配置'}</span>
-                  <span>{isEn ? 'One screen · no commands' : '一屏直达 · 不用敲命令'}</span>
-                </span>
-                <b>{isEn ? 'Pick a scene, edit a line, get a 1080P narrated film' : '点场景 → 改两句词 → 直出 1080P 有声成片'}</b>
-                <small>{isEn ? 'E-commerce, talking-head, micro-drama, training, article and 3D storyboard. Your old projects and settings stay as they are.' : '电商带货 · 知识口播 · 短剧分镜 · 企业培训 · 文章成片 · 3D 运镜；旧项目和原有设置原样保留。'}</small>
-              </div>
-              <button type="button" className="zw-btn pri" onClick={() => onOpenFirstRun()} data-testid="hero-open-gallery-btn">
-                <ZwIcon name="sparkles" size={14} />
-                {isEn ? 'Open scene gallery' : '打开 6 大场景画廊'}
+        <div className="zw-hero zw-hero-clean">
+          <BrandTile size={48} />
+          <h1>{isEn ? 'What would you like to create?' : '今天想做什么？'}</h1>
+          <p className="zw-hero-lead">
+            {isEn
+              ? 'Pick a starting point below, or just type what you need in the box.'
+              : '选一个入口直接开始，或在下方直接说一句你想做的视频或设计。'}
+          </p>
+
+          <div className="zw-start-grid">
+            {onOpenFirstRun && (
+              <button
+                type="button"
+                className="zw-start-card is-primary"
+                onClick={() => onOpenFirstRun()}
+                data-testid="hero-open-gallery-btn"
+              >
+                <span className="zw-start-ic"><ZwIcon name="video" size={20} /></span>
+                <span className="zw-start-tag">{isEn ? 'Recommended · Zero setup' : '小白首选 · 免配置'}</span>
+                <b>{isEn ? 'Make a 1080P Video' : '一键做视频'}</b>
+                <small>{isEn ? 'Pick from 6 commercial scenes, edit a line, export narrated 1080P.' : '6 大商业场景画廊：选场景、改两句词，直出有声成片。'}</small>
               </button>
-            </div>
-          )}
-          {onOpenLongform && (
-            <div className="zw-hero-gallery-entry zw-hero-longform-entry" data-testid="hero-longform-entry" role="region" aria-label={isEn ? 'Longform talking-head clip workbench entry' : '长文口播切片工作台入口'}>
-              <div className="zw-hero-gallery-copy">
-                <span className="zw-hero-gallery-kicker">
-                  <span className="zw-badge acc">{isEn ? 'Longform → clip matrix' : '长文口播切片 · 本地免配置'}</span>
-                  <span>{isEn ? 'Paste 2000+ chars · edit one clip only' : '粘贴 2000 字以上长文 · 改一段只重做该段'}</span>
-                </span>
-                <b>{isEn ? 'Editable clip list → dual 1080P → review pack' : '3–6 条可编辑切片 → 横竖双 1080P → 审校交付包'}</b>
-                <small>{isEn ? 'Reuses the local clip matrix engine; no model calls. Your old projects and preferences stay untouched.' : '复用本机口播切片引擎，不调用模型；旧项目与偏好原样保留。'}</small>
-              </div>
-              <button type="button" className="zw-btn pri" onClick={() => onOpenLongform()} data-testid="hero-open-longform-btn">
-                <ZwIcon name="file-text" size={14} />
-                {isEn ? 'Open longform workbench' : '打开长文切片工作台'}
-              </button>
-            </div>
-          )}
-          <p>{t('chat.heroSubtitle')}</p>
-          <p className="zw-hero-note">{t('onboarding.audienceNote')}</p>
-          {onOpenFirstRun && (
-            <button type="button" className="zw-btn sm ghost u-mt8" onClick={() => onOpenFirstRun()} data-testid="hero-wizard-fallback-btn">
-              <ZwIcon name="sparkles" size={13} />
-              {t('onboarding.openWizard')}
+            )}
+
+            <button
+              type="button"
+              className="zw-start-card"
+              onClick={() => onOpenDesignStudio?.()}
+              data-testid="hero-open-design-btn"
+            >
+              <span className="zw-start-ic"><ZwIcon name="palette" size={20} /></span>
+              <span className="zw-start-tag">{isEn ? 'Chat to design' : '对话自然制作'}</span>
+              <b>{isEn ? 'AI Design Studio' : 'AI 设计工作室'}</b>
+              <small>{isEn ? 'Build landing pages, PPT decks, dashboards & ad matrices via chat.' : '像聊天一样做网页、PPT、看板与海报矩阵，可导出 PPTX。'}</small>
             </button>
-          )}
-          <div className="u-bd u-r14 u-p12 u-grid u-g6" style={{ width: '100%', maxWidth: 660, textAlign: 'left', borderColor: 'var(--accent)', marginTop: 10 }} data-testid="hero-featured-template">
-            <div className="u-flex u-ac u-g8 u-wrap">
-              <ZwIcon name="sparkles" size={15} />
-              <b className="u-fs13">{isEn ? FEATURED_BADGE_EN : FEATURED_BADGE}</b>
-              <span className="sp" />
-              <span className="zw-badge acc">{isEn ? 'No API key · offline sample' : '免 API Key · 离线样板'}</span>
-            </div>
-            <div className="u-fs12 u-c3">{isEn ? FEATURED_SUBTITLE_EN : FEATURED_SUBTITLE}</div>
-            <div className="u-flex u-ac u-g8 u-wrap">
-              {onOpenSandbox && (
-                <button type="button" className="zw-btn pri sm" onClick={onOpenSandbox} data-testid="hero-sandbox-btn">
-                  <ZwIcon name="play" size={13} />
-                  {isEn ? 'Zero-key sandbox: reject, sign, 1080P film & pack' : '零密钥实战体验：打回签字 → 1080P 成片 → 验收包'}
-                </button>
-              )}
-              {templatePartition.featured && onSelectSopForSession && (
-                <button type="button" className="zw-btn sm ghost" onClick={() => onSelectSopForSession(templatePartition.featured)} data-testid="hero-load-featured-btn">
-                  <ZwIcon name="workflow" size={13} />
-                  {isEn ? 'Load standard line template' : '载入标准生产线模板'}
-                </button>
-              )}
-            </div>
-            <div className="u-fs12 u-c3">
-              {isEn
-                ? 'Offline demo sample data (no API key needed) | Add your own model key or local Ollama to switch to real production'
-                : '离线演示样板数据（免 API Key 体验）｜接入自有模型 Key / 本地 Ollama 即切为真实项目生产'}
-            </div>
-            {templatePartition.others.length > 0 && (
-              <div className="u-grid u-g6">
-                <button
-                  type="button"
-                  className="zw-btn sm ghost"
-                  onClick={() => setShowMoreTemplates((v) => !v)}
-                  data-testid="hero-more-templates-btn"
-                  style={{ justifySelf: 'start' }}
-                >
-                  <ZwIcon name={showMoreTemplates ? 'chevron-down' : 'chevron-right'} size={13} />
-                  {isEn ? MORE_TEMPLATES_LABEL_EN : MORE_TEMPLATES_LABEL}（{templatePartition.others.length}）
-                </button>
-                {showMoreTemplates && (
-                  <div className="u-flex u-ac u-g6 u-wrap" data-testid="hero-more-templates-list">
-                    {templatePartition.others.map((item) => (
-                      <button
-                        key={item.filePath || item.fileName}
-                        type="button"
-                        className="zw-btn sm ghost"
-                        onClick={() => onSelectSopForSession?.(item)}
-                        title={item.sop?.meta?.description || ''}
-                      >
-                        <ZwIcon name="workflow" size={12} />
-                        {item.sop?.meta?.name || item.fileName}
-                      </button>
-                    ))}
-                  </div>
-                )}
-              </div>
+
+            {onOpenLongform && (
+              <button
+                type="button"
+                className="zw-start-card"
+                onClick={() => onOpenLongform()}
+                data-testid="hero-open-longform-btn"
+              >
+                <span className="zw-start-ic"><ZwIcon name="file-text" size={20} /></span>
+                <span className="zw-start-tag">{isEn ? 'Long text -> clips' : '长文转短视频'}</span>
+                <b>{isEn ? 'Longform Clip Matrix' : '长文口播切片'}</b>
+                <small>{isEn ? 'Paste 2000+ chars to split into 3–6 editable 1080P clips.' : '粘贴长文自动拆成 3–6 条切片，改哪段只重做哪段。'}</small>
+              </button>
             )}
           </div>
-          <div className="zw-sugs">
-            {localizedHeroPresets.map((item) => (
-              <button
-                key={item.title}
-                type="button"
-                className="zw-sug"
-                onClick={() => {
-                  setChatInput(item.text);
-                  composerInputRef.current?.focus();
-                }}
-              >
-                <span className="sug-ic">
-                  <ZwIcon name={item.icon} size={18} />
-                </span>
-                <b>{item.title}</b>
-                <span>{item.text}</span>
+
+          <div className="zw-hero-links" data-testid="hero-featured-template">
+            {onOpenSandbox && (
+              <button type="button" className="zw-hero-link" onClick={onOpenSandbox} data-testid="hero-sandbox-btn">
+                <ZwIcon name="play" size={13} />
+                <span>{isEn ? 'Zero-key demo sandbox' : '零密钥体验沙盒'}</span>
               </button>
-            ))}
+            )}
+            {templatePartition.featured && onSelectSopForSession && (
+              <button type="button" className="zw-hero-link" onClick={() => onSelectSopForSession(templatePartition.featured)} data-testid="hero-load-featured-btn">
+                <ZwIcon name="workflow" size={13} />
+                <span>{isEn ? 'Load standard SOP' : '载入标准生产线'}</span>
+              </button>
+            )}
+            {templatePartition.others.length > 0 && (
+              <button
+                type="button"
+                className="zw-hero-link"
+                onClick={() => setShowMoreTemplates((v) => !v)}
+                data-testid="hero-more-templates-btn"
+              >
+                <ZwIcon name={showMoreTemplates ? 'chevron-down' : 'chevron-right'} size={13} />
+                <span>{isEn ? `More templates (${templatePartition.others.length})` : `更多模板（${templatePartition.others.length}）`}</span>
+              </button>
+            )}
           </div>
+
+          {showMoreTemplates && templatePartition.others.length > 0 && (
+            <div className="zw-hero-more-row" data-testid="hero-more-templates-list">
+              {templatePartition.others.map((item) => (
+                <button
+                  key={item.filePath || item.fileName}
+                  type="button"
+                  className="zw-btn sm ghost"
+                  onClick={() => onSelectSopForSession?.(item)}
+                  title={item.sop?.meta?.description || ''}
+                >
+                  <ZwIcon name="workflow" size={12} />
+                  {item.sop?.meta?.name || item.fileName}
+                </button>
+              ))}
+            </div>
+          )}
+
           {resumeSession && (
             <div className="zw-resume">
               <ZwIcon name="history" size={14} />

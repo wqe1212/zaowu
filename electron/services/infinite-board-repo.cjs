@@ -39,7 +39,7 @@ function createDefaultBoard(boardId = 'default-board', title = '', locale = 'zh-
       {
         id: 'inf_note_1',
         type: 'infNote',
-        position: { x: 80, y: 120 },
+        position: { x: 60, y: 110 },
         data: {
           title: en ? 'Creative direction' : '创作灵感与基调',
           content: en
@@ -51,7 +51,7 @@ function createDefaultBoard(boardId = 'default-board', title = '', locale = 'zh-
       {
         id: 'inf_3d_1',
         type: 'infStage3d',
-        position: { x: 390, y: 90 },
+        position: { x: 460, y: 80 },
         data: {
           title: en ? '3D camera stage' : '3D 导演机位台',
           shotType: en ? 'Medium close-up · Eye level' : '中近景 · 平视',
@@ -66,7 +66,7 @@ function createDefaultBoard(boardId = 'default-board', title = '', locale = 'zh-
       {
         id: 'inf_gen_1',
         type: 'infImageGen',
-        position: { x: 760, y: 110 },
+        position: { x: 960, y: 110 },
         data: {
           title: en ? 'Visual variants (2)' : '视觉抽卡对比（2 版）',
           prompt: en

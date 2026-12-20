@@ -251,6 +251,12 @@ function buildBridgeScript() {
     overlay.style.display = 'none';
   }, true);
 
+  document.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape') {
+      window.parent.postMessage({ type: 'zw-design:escape' }, '*');
+    }
+  });
+
   document.addEventListener('click', function (e) {
     if (!pinMode) return;
     var target = findTarget(e.target);

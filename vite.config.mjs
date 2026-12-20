@@ -9,6 +9,7 @@ const PRODUCTION_CSP = [
   "media-src 'self' blob: zaowu-media:",
   "font-src 'self' data:",
   "connect-src 'self'",
+  "frame-src 'self' zaowu-design: data: blob:",
   "worker-src 'self' blob:",
   "object-src 'none'",
   "base-uri 'none'",

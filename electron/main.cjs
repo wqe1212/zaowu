@@ -120,6 +120,10 @@ protocol.registerSchemesAsPrivileged([
     scheme: 'zaowu-asset',
     privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true },
   },
+  {
+    scheme: 'zaowu-design',
+    privileges: { standard: true, secure: true },
+  },
 ]);
 
 let mainWindow = null;
@@ -928,6 +932,34 @@ function registerIpc() {
     baseDir: path.join(app.getPath('userData'), 'design-studio'),
   });
   registerDesignIpc({ ipcMain, service: designStudioService });
+  protocol.handle('zaowu-design', async (request) => {
+    try {
+      const parsed = new URL(request.url);
+      if (parsed.hostname !== 'artifact') {
+        return new Response('Forbidden', { status: 403 });
+      }
+      const rawId = decodeURIComponent(String(parsed.pathname || '').replace(/^\/+/, ''));
+      const cleanId = rawId.replace(/[^a-zA-Z0-9_-]/g, '');
+      if (!cleanId || cleanId !== rawId) {
+        return new Response('Invalid artifact id', { status: 400 });
+      }
+      const loaded = await designStudioService.getArtifact({ artifactId: cleanId });
+      const html = loaded?.artifact?.html || loaded?.html || '';
+      if (!html) {
+        return new Response('Not Found', { status: 404 });
+      }
+      return new Response(html, {
+        status: 200,
+        headers: {
+          'Content-Type': 'text/html; charset=utf-8',
+          'Cache-Control': 'no-store',
+          'Content-Security-Policy': "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob: zaowu-media:; font-src data:; connect-src 'none';",
+        },
+      });
+    } catch (err) {
+      return new Response(String(err?.message || err || 'Internal Error'), { status: 500 });
+    }
+  });
   __zwStartupTrace('ipc-handlers-registered', { sinceIpcStartMs: Date.now() - __zwIpcT0 });
 
   updateService = createUpdateService({ app, getWindow: () => mainWindow });
@@ -1071,7 +1103,7 @@ function createWindow() {
       "media-src 'self' file: zaowu-media: zaowu-asset: data: blob:",
       "font-src 'self' file: data:",
       connectSrc,
-      "frame-src 'self' blob: data:",
+      "frame-src 'self' zaowu-design: blob: data:",
       "object-src 'none'",
       "base-uri 'self'",
     ].join('; ');

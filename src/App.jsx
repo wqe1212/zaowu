@@ -99,6 +99,7 @@ export default function App() {
   const activeHitlGate = useWorkspaceSelector((s) => s.activeHitlGate);
   const updaterState = useWorkspaceSelector((s) => s.updater);
   const designStudioSeen = useEverOpened('designStudio', designStudioOpen);
+  const [topMoreOpen, setTopMoreOpen] = useState(false);
   const [drillContext, setDrillContext] = useState(null);
   const [openInspectorSignal, setOpenInspectorSignal] = useState(0);
   const [openFormBuilderSignal, setOpenFormBuilderSignal] = useState(0);
@@ -737,6 +738,8 @@ export default function App() {
       else if (mod && e.key === ']') { e.preventDefault(); toggleRightCanvas(); }
       else if (e.key === 'Escape') {
         if (confirmDialog.open || document.querySelector('[role="alertdialog"]')) return;
+        if (topMoreOpen) { setTopMoreOpen(false); return; }
+        if (designStudioOpen) { setDesignStudioOpen(false); setPrimaryFlow('studio'); return; }
         if (document.querySelector('[aria-label="双视图 3D 导演舞台"]')) return;
         if (!cmdOpen && !settingsModal.open && !sopMarketModal.open && !formOpen && !projectDrawer.open && !onboardingOpen && showcaseOpen) {
           setShowcaseOpen(false);
@@ -745,7 +748,7 @@ export default function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [handleSaveSop, handleCreateSession, setSidebarOpen, toggleLeftCanvas, toggleRightCanvas, confirmDialog.open, cmdOpen, settingsModal.open, sopMarketModal.open, formOpen, projectDrawer.open, onboardingOpen, showcaseOpen]);
+  }, [handleSaveSop, handleCreateSession, setSidebarOpen, toggleLeftCanvas, toggleRightCanvas, confirmDialog.open, topMoreOpen, designStudioOpen, cmdOpen, settingsModal.open, sopMarketModal.open, formOpen, projectDrawer.open, onboardingOpen, showcaseOpen]);
 
   const isTeamOnline = Boolean(collabState?.host?.running || collabState?.client?.connected);
   const showUpdateBanner = Boolean(
@@ -973,77 +976,139 @@ export default function App() {
 
           <span className="sp" />
 
-          {/* 三层清晰主心流导航（收束原有零散入口） */}
-          <nav className="zw-flow-nav" aria-label={language === 'en-US' ? 'Primary workflow' : '三层主心流导航'} data-testid="primary-flow-nav">
+          {/* 极简互斥 4 项主导航 + 更多进阶工具菜单 */}
+          <nav className="zw-flow-nav" aria-label={language === 'en-US' ? 'Primary navigation' : '主导航'} data-testid="primary-flow-nav">
             <button
               type="button"
-              className={`zw-flow-tab${primaryFlow === 'studio' && !openLeft && !openRight && !designStudioOpen ? ' is-active' : ''}`}
-              title={t('flow.studioTitle')}
+              className={`zw-flow-tab${!designStudioOpen && !projectDrawer.open && !openLeft && !openRight && !firstRunOpen && !longformOpen ? ' is-active' : ''}`}
+              title={language === 'en-US' ? 'Clean chat home' : '回到简洁创作对话首页'}
               data-testid="flow-tab-studio"
-              onClick={() => handleSwitchPrimaryFlow('studio')}
+              onClick={() => {
+                setTopMoreOpen(false);
+                setFirstRunOpen(false);
+                setLongformOpen(false);
+                setProjectDrawer((p) => ({ ...p, open: false }));
+                handleSwitchPrimaryFlow('studio');
+              }}
             >
               <ZwIcon name="message-square" size={13} />
-              <span>{t('flow.studio')}</span>
+              <span>{language === 'en-US' ? 'Home' : '创作台'}</span>
             </button>
             <button
               type="button"
-              className={`zw-flow-tab${primaryFlow === 'workspace' || openLeft || openRight || designStudioOpen ? ' is-active' : ''}`}
-              title={t('flow.workspaceTitle')}
-              data-testid="flow-tab-workspace"
-              onClick={() => handleSwitchPrimaryFlow('workspace')}
+              className={`zw-flow-tab${firstRunOpen ? ' is-active' : ''}`}
+              title={language === 'en-US' ? 'Open the 6-scene commercial studio gallery' : '免配置 6 大商业场景画廊：选场景 → 改词 → 直出 1080P'}
+              data-testid="top-open-gallery-btn"
+              onClick={() => {
+                setTopMoreOpen(false);
+                setDesignStudioOpen(false);
+                openOnboardingStudio();
+              }}
             >
-              <ZwIcon name="layers" size={13} />
-              <span>{t('flow.workspace')}</span>
+              <ZwIcon name="video" size={13} />
+              <span>{language === 'en-US' ? 'Make Video' : '做视频'}</span>
             </button>
             <button
               type="button"
-              className={`zw-flow-tab${primaryFlow === 'delivery' || projectDrawer.open ? ' is-active' : ''}`}
+              className={`zw-flow-tab${designStudioOpen ? ' is-active' : ''}`}
+              title={t('flow.designStudioTitle')}
+              data-testid="top-open-design-studio-btn"
+              onClick={() => {
+                setTopMoreOpen(false);
+                setFirstRunOpen(false);
+                setLongformOpen(false);
+                setDesignStudioOpen(true);
+              }}
+            >
+              <ZwIcon name="palette" size={13} />
+              <span>{language === 'en-US' ? 'Design Studio' : '设计工作室'}</span>
+            </button>
+            <button
+              type="button"
+              className={`zw-flow-tab${projectDrawer.open && !designStudioOpen ? ' is-active' : ''}`}
               title={t('flow.deliveryTitle')}
               data-testid="flow-tab-delivery"
-              onClick={() => handleSwitchPrimaryFlow('delivery')}
+              onClick={() => {
+                setTopMoreOpen(false);
+                setDesignStudioOpen(false);
+                handleSwitchPrimaryFlow('delivery');
+              }}
             >
-              <ZwIcon name="shield-check" size={13} />
-              <span>{t('flow.delivery')}</span>
+              <ZwIcon name="folder" size={13} />
+              <span>{language === 'en-US' ? 'Projects' : '项目交付'}</span>
             </button>
           </nav>
 
-          <button
-            type="button"
-            className="zw-tbtn is-longform"
-            onClick={openLongformWorkbench}
-            data-testid="top-open-longform-btn"
-            title={language === 'en-US' ? 'Open longform talking-head clip workbench: paste 2000+ chars, edit a clip, redo only that clip, dual 1080P + verifiable pack' : '打成长文口播切片工作台：粘贴 2000 字以上长文，可编辑切片清单，改一段只重做该段，双比例 1080P + 可验交付包'}
-          >
-            <ZwIcon name="file-text" size={15} /><span className="lb">{language === 'en-US' ? 'Longform clips' : '长文切片'}</span>
-          </button>
-          <button
-            type="button"
-            className="zw-tbtn is-gallery"
-            onClick={openOnboardingStudio}
-            data-testid="top-open-gallery-btn"
-            title={language === 'en-US' ? 'Open the 6-scene commercial studio gallery' : '打开 6 大商业场景画廊：点场景 → 改词 → 直出 1080P'}
-          >
-            <ZwIcon name="sparkles" size={15} /><span className="lb">{language === 'en-US' ? 'Scene gallery' : '场景画廊'}</span>
-          </button>
-          <button
-            type="button"
-            className={`zw-tbtn${designStudioOpen ? ' on' : ''}`}
-            onClick={() => setDesignStudioOpen(true)}
-            data-testid="top-open-design-studio-btn"
-            title={t('flow.designStudioTitle')}
-          >
-            <ZwIcon name="palette" size={15} /><span className="lb">{t('flow.designStudio')}</span>
-          </button>
-          {blocks.expertCanvas !== false && (
-            <button type="button" className={`zw-tbtn${expertActive ? ' on' : ''}`} onClick={() => { setPrimaryFlow('workspace'); toggleLeftCanvas(); }} title={t('nav.expertCanvasTitle')}>
-              <ZwIcon name="zw-expert" size={15} /><span className="lb">{t('nav.expertCanvas')}</span>
+          <div className="zw-top-more-wrap">
+            <button
+              type="button"
+              className={`zw-tbtn${topMoreOpen || openLeft || openRight || longformOpen ? ' on' : ''}`}
+              data-testid="top-more-tools-btn"
+              aria-expanded={topMoreOpen}
+              onClick={() => setTopMoreOpen((v) => !v)}
+              title={language === 'en-US' ? 'Advanced tools' : '展开进阶工具'}
+            >
+              <ZwIcon name="sliders-horizontal" size={14} />
+              <span className="lb">{language === 'en-US' ? 'Tools' : '工具'}</span>
+              <ZwIcon name="chevron-down" size={12} />
             </button>
-          )}
-          {blocks.infiniteCanvas !== false && (
-            <button type="button" className={`zw-tbtn${infiniteActive ? ' on' : ''}`} onClick={() => { setPrimaryFlow('workspace'); toggleRightCanvas(); }} title={t('nav.infiniteCanvasTitle')}>
-              <ZwIcon name="zw-infinite" size={15} /><span className="lb">{t('nav.infiniteCanvas')}</span>
-            </button>
-          )}
+            {topMoreOpen && (
+              <>
+                <div className="zw-top-more-backdrop" onClick={() => setTopMoreOpen(false)} aria-hidden="true" />
+                <div className="zw-top-more-menu" role="menu" data-testid="top-more-tools-menu">
+                  <button
+                    type="button"
+                    role="menuitem"
+                    data-testid="top-open-longform-btn"
+                    onClick={() => { setTopMoreOpen(false); openLongformWorkbench(); }}
+                  >
+                    <ZwIcon name="file-text" size={14} />
+                    <span>
+                      <b>{language === 'en-US' ? 'Longform Clips' : '长文口播切片'}</b>
+                      <small>{language === 'en-US' ? 'Paste 2000+ chars to split into 1080P clips' : '长文拆成 3–6 条切片并支持单段重做'}</small>
+                    </span>
+                  </button>
+                  {blocks.expertCanvas !== false && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => { setTopMoreOpen(false); setPrimaryFlow('workspace'); toggleLeftCanvas(); }}
+                    >
+                      <ZwIcon name="zw-expert" size={14} />
+                      <span>
+                        <b>{t('nav.expertCanvas')}</b>
+                        <small>{language === 'en-US' ? 'SOP workflow graph with review gates' : '可改可审的 .sop.json 专家工作流'}</small>
+                      </span>
+                    </button>
+                  )}
+                  {blocks.infiniteCanvas !== false && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => { setTopMoreOpen(false); setPrimaryFlow('workspace'); toggleRightCanvas(); }}
+                    >
+                      <ZwIcon name="zw-infinite" size={14} />
+                      <span>
+                        <b>{t('nav.infiniteCanvas')}</b>
+                        <small>{language === 'en-US' ? 'Freeform storyboard, 3D stage & variants' : '分镜卡、3D 机位台与多版本抽卡对比'}</small>
+                      </span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => { setTopMoreOpen(false); setTimelineExpanded(!timelineExpanded); }}
+                  >
+                    <ZwIcon name="video" size={14} />
+                    <span>
+                      <b>{timelineExpanded ? (language === 'en-US' ? 'Hide Timeline' : '收起多轨时间线') : (language === 'en-US' ? 'Open Timeline' : '展开多轨时间线')}</b>
+                      <small>{language === 'en-US' ? 'Export MP4, JianYing draft or FCPXML' : '按需剪辑并导出剪映草稿 / FCPXML'}</small>
+                    </span>
+                  </button>
+                </div>
+              </>
+            )}
+          </div>
         </header>
 
         <div
@@ -1141,6 +1206,7 @@ export default function App() {
             onOpenSettings={(pageId = 'model') => setSettingsModal({ open: true, page: pageId, teamTab: 'connect' })}
             onOpenFirstRun={openOnboardingStudio}
             onOpenLongform={openLongformWorkbench}
+            onOpenDesignStudio={() => setDesignStudioOpen(true)}
             onOpenSandbox={openOfflineSandbox}
             onOpenCanvasSide={(side) => ((side === 'R' || side === 'infinite') ? toggleRightCanvas(true) : toggleLeftCanvas(true))}
             onInspectWorkflowNode={(nodeId) => { toggleLeftCanvas(true); setSelectedNodeId(nodeId); setOpenInspectorSignal((n) => n + 1); }}
@@ -1187,7 +1253,7 @@ export default function App() {
           </div>
         </div>
 
-        {(openLeft || openRight || timelineExpanded) && (
+        {timelineExpanded && (
           <Suspense fallback={null}>
             <EditorTimelinePanel
               expanded={timelineExpanded}
@@ -1226,22 +1292,33 @@ export default function App() {
       {designStudioSeen && designStudioOpen && (
         <div className="zw-ds-overlay" role="dialog" aria-label="ZaoWu Design Studio" data-testid="design-studio-overlay">
           <div className="zw-ds-topbar">
-            <ZwIcon name="palette" size={15} />
-            <b>{t('designStudio.title')}</b>
-            <span className="sp" />
             <button
               type="button"
-              className="zw-btn sm ghost"
-              onClick={() => setDesignStudioOpen(false)}
+              className="zw-ds-back-btn"
+              onClick={() => {
+                setDesignStudioOpen(false);
+                setPrimaryFlow('studio');
+              }}
               data-testid="design-studio-close-btn"
+              title={language === 'en-US' ? 'Back to Home (Esc)' : '返回创作台（Esc）'}
             >
-              <ZwIcon name="x" size={14} />
-              <span>{language === 'en-US' ? 'Close' : '返回创作台'}</span>
+              <ZwIcon name="arrow-left" size={14} />
+              <span>{language === 'en-US' ? 'Back' : '返回创作台'}</span>
             </button>
+            <span className="zw-ds-topbar-sep" aria-hidden="true" />
+            <ZwIcon name="palette" size={15} />
+            <b>{t('designStudio.title')}</b>
+            <span className="zw-ds-topbar-hint">{language === 'en-US' ? 'Chat to design · Click canvas to tweak' : '对话自然制作 · 点画布可定点微调'}</span>
+            <span className="sp" />
+            <span className="zw-ds-topbar-esc">Esc</span>
           </div>
           <Suspense fallback={null}>
             <DesignStudioPanel
               active={designStudioOpen}
+              onClose={() => {
+                setDesignStudioOpen(false);
+                setPrimaryFlow('studio');
+              }}
               onToast={(msg, kind) => showToast(msg, kind || 'info')}
             />
           </Suspense>

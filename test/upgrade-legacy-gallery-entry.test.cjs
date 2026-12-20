@@ -90,25 +90,19 @@ test('normalizeUiPrefs 合并旧偏好时不覆盖无关字段', () => {
   assert.equal(merged.themePrefs.mode, 'light');
 });
 
-test('旧式主页首屏含显眼的 6 场景画廊入口，点击走同一 OnboardingStudio 画廊', () => {
+test('极简主页首屏含显眼的 6 场景画廊入口，点击走同一 OnboardingStudio 画廊', () => {
   const director = fs.readFileSync(path.join(ROOT, 'src', 'components', 'DirectorPanel.jsx'), 'utf8');
-  assert.match(director, /data-testid="hero-scene-gallery-entry"/);
   assert.match(director, /data-testid="hero-open-gallery-btn"/);
-  assert.match(director, /onClick=\{\(\) => onOpenFirstRun\(\)\} data-testid="hero-open-gallery-btn"/);
-  assert.ok(director.includes('打开 6 大场景画廊'));
-  assert.ok(director.includes('6 大商业场景 · 免配置'));
-  // 入口卡在 Hero 的 h1 之后紧邻渲染，保证老用户升级首屏即可见
-  const heroIdx = director.indexOf("t('chat.heroTitle')");
-  const entryIdx = director.indexOf('data-testid="hero-scene-gallery-entry"');
-  const subIdx = director.indexOf("t('chat.heroSubtitle')");
-  assert.ok(heroIdx > 0 && entryIdx > heroIdx && subIdx > entryIdx);
+  assert.match(director, /onClick=\{\(\) => onOpenFirstRun\(\)\}[\s\S]{0,80}data-testid="hero-open-gallery-btn"/);
+  assert.ok(director.includes('一键做视频'));
+  assert.ok(director.includes('6 大商业场景画廊'));
 });
 
-test('App 顶栏常驻场景画廊按钮，旧式主页与任意会话状态下均可见可点', () => {
+test('App 顶栏收束为简洁 4 项互斥导航，常驻「做视频」按钮直达场景画廊', () => {
   const app = fs.readFileSync(path.join(ROOT, 'src', 'App.jsx'), 'utf8');
   assert.match(app, /data-testid="top-open-gallery-btn"/);
-  assert.match(app, /className="zw-tbtn is-gallery"[\s\S]{0,80}onClick=\{openOnboardingStudio\}/);
-  assert.match(app, /onClick=\{openOnboardingStudio\}[\s\S]{0,160}data-testid="top-open-gallery-btn"/);
+  assert.match(app, /data-testid="top-open-gallery-btn"[\s\S]{0,200}openOnboardingStudio\(\)/);
+  assert.match(app, /data-testid="top-more-tools-btn"/);
   // 旧数据升级：uiPrefs 缺失归一化后 onboarded=false → 自动打开画廊；onboarded=true 走显眼入口卡
   assert.match(app, /if \(!st\.uiPrefs\.onboarded\) \{[\s\S]{0,140}setStudioEntry\(\{ mode: 'gallery', sceneId: '' \}\);/);
   const css = fs.readFileSync(path.join(ROOT, 'src', 'styles', 'v3.css'), 'utf8');
