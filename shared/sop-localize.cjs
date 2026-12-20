@@ -988,6 +988,7 @@ const EN_TEMPLATES = {
         outputSchema: {
           rows: 'Full ad table rows',
           aggregates: 'Full-table aggregation stats',
+          summary: 'Data summary',
           calibrationNotes: 'Aggregation summary',
           assetsSummary: 'User reference assets summary',
           talentSpec: 'Talent & style requirements',
