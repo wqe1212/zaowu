@@ -120,6 +120,7 @@
       "outputSchema": [
         { "key": "rows", "label": "全表投放数据行", "type": "array" },
         { "key": "aggregates", "label": "全表聚合统计结果", "type": "object" },
+        { "key": "summary", "label": "数据摘要", "type": "string" },
         { "key": "calibrationNotes", "label": "聚合诊断摘要", "type": "array" },
         { "key": "assetsSummary", "label": "用户参考素材摘要", "type": "string" },
         { "key": "talentSpec", "label": "人选与风格要求", "type": "string" }
