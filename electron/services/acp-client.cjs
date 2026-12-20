@@ -6,6 +6,7 @@
  * - 支持流式 thinking / text 增量、工具调用进度同步与服务端 session/request_permission 自动/交互响应
  * - 完整处理 Windows 进程树清理（taskkill /T /F /PID）
  */
+const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { spawn, execFile } = require('child_process');
@@ -354,11 +355,46 @@ function getPoolKey({ binaryPath, args = [], cwd = '' }) {
 function getOrCreateConnection(spec) {
   const key = getPoolKey(spec);
   let conn = connectionPool.get(key);
-  if (!conn || conn.closed) {
-    conn = new AcpConnection(spec);
+  if (!conn || conn.closed || (conn.child && conn.child.exitCode !== null)) {
+    if (conn) {
+      try { conn.close(); } catch {}
+    }
+    conn = new AcpConnection({ idleTimeoutMs: 120000, ...spec });
+    conn.lastUsedAt = Date.now();
     connectionPool.set(key, conn);
   }
+  conn.lastUsedAt = Date.now();
+  conn.touchIdleTimer();
   return conn;
+}
+
+function pruneIdleConnections(maxIdleMs = 120000) {
+  const now = Date.now();
+  let pruned = 0;
+  for (const [key, conn] of connectionPool.entries()) {
+    const idleFor = now - (conn.lastUsedAt || 0);
+    const dead = !conn || conn.closed || (conn.child && conn.child.exitCode !== null);
+    if (dead || (conn.pending.size === 0 && idleFor >= maxIdleMs)) {
+      try { conn.close(); } catch {}
+      connectionPool.delete(key);
+      pruned += 1;
+    }
+  }
+  return pruned;
+}
+
+function getPoolStats() {
+  const items = [];
+  for (const [key, conn] of connectionPool.entries()) {
+    items.push({
+      key,
+      closed: Boolean(conn.closed),
+      initialized: Boolean(conn.initialized),
+      pendingCount: conn.pending?.size || 0,
+      lastUsedAt: conn.lastUsedAt || 0,
+    });
+  }
+  return { size: connectionPool.size, connections: items };
 }
 
 function closeAllConnections() {
@@ -366,6 +402,40 @@ function closeAllConnections() {
     try { conn.close(); } catch {}
   }
   connectionPool.clear();
+}
+
+/**
+ * 将多模态图片附件（data URL、{ data, mimeType } 或本地路径）转为 ACP content block。
+ */
+function buildMultimodalPromptBlocks(promptText, images = []) {
+  const blocks = [{ type: 'text', text: String(promptText || '') }];
+  if (!Array.isArray(images) || images.length === 0) return blocks;
+  for (const img of images) {
+    if (!img) continue;
+    if (typeof img === 'string') {
+      const s = img.trim();
+      if (s.startsWith('data:image/')) {
+        const match = /^data:(image\/[a-z0-9.+-]+);base64,(.+)$/i.exec(s);
+        if (match) {
+          blocks.push({ type: 'image', mimeType: match[1].toLowerCase(), data: match[2] });
+        }
+      } else if (fs.existsSync(s)) {
+        try {
+          const buf = fs.readFileSync(s);
+          const ext = path.extname(s).toLowerCase().replace('.', '');
+          const mimeMap = { jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', webp: 'image/webp', gif: 'image/gif' };
+          blocks.push({ type: 'image', mimeType: mimeMap[ext] || 'image/png', data: buf.toString('base64') });
+        } catch {}
+      }
+    } else if (typeof img === 'object' && img.data) {
+      blocks.push({
+        type: 'image',
+        mimeType: img.mimeType || 'image/png',
+        data: String(img.data).replace(/^data:image\/[^;]+;base64,/i, ''),
+      });
+    }
+  }
+  return blocks;
 }
 
 function extractThoughtOptionFromConfig(configOptions = []) {
@@ -554,14 +624,23 @@ async function runAcpPrompt({
   onStreamDelta = null,
   onToolEvent = null,
   onPermissionRequest = null,
+  onUnifiedApproval = null,
+  images = null,
+  attachments = null,
+  usePool = true,
+  idleTimeoutMs = 120000,
 } = {}) {
-  const conn = new AcpConnection({ binaryPath, args, cwd, env, idleTimeoutMs: 0 });
+  const conn = usePool
+    ? getOrCreateConnection({ binaryPath, args, cwd, env, idleTimeoutMs })
+    : new AcpConnection({ binaryPath, args, cwd, env, idleTimeoutMs: 0 });
   let mcpBridge = null;
   let sessionId = '';
   let aborted = false;
+  let shouldEvictFromPool = false;
 
   const onAbort = () => {
     aborted = true;
+    shouldEvictFromPool = true;
     if (sessionId) {
       conn.notify('session/cancel', { sessionId });
     }
@@ -634,6 +713,30 @@ async function runAcpPrompt({
     const options = msg.params?.options || [];
     if (typeof onPermissionRequest === 'function') {
       return onPermissionRequest(msg.params);
+    }
+    // 转发外部 Agent 权限审批请求至造物统一审批通道
+    if (typeof onUnifiedApproval === 'function') {
+      const decision = await onUnifiedApproval({
+        source: 'acp_agent',
+        agentBinary: path.basename(binaryPath || ''),
+        params: msg.params || {},
+        toolName: msg.params?.toolCall?.title || msg.params?.toolCall?.name || 'external_acp_tool',
+        risk: { level: 'elevated', reason: '外部 ACP Agent 请求执行工具权限' },
+        abortSignal,
+      });
+      if (decision === 'deny' || decision === 'cancel' || decision === 'cancelled' || decision === false) {
+        const denyOpt = options.find((o) => /reject|deny|cancel/i.test(o.kind || o.optionId || ''));
+        return denyOpt
+          ? { outcome: { outcome: 'selected', optionId: denyOpt.optionId } }
+          : { outcome: { outcome: 'cancelled' } };
+      }
+      const allowKey = decision === 'allow_session' || decision === 'allow_always'
+        ? /allow_always|allow_once|allow/i
+        : /allow_once|allow/i;
+      const allowOpt = options.find((o) => allowKey.test(o.kind || o.optionId || '')) || options[0];
+      return allowOpt
+        ? { outcome: { outcome: 'selected', optionId: allowOpt.optionId } }
+        : { outcome: { outcome: 'cancelled' } };
     }
     if (permissionMode === 'allow_all' || permissionMode === 'auto') {
       const allowOpt = options.find((o) => /allow_always|allow_once|allow/i.test(o.kind || o.optionId || '')) || options[0];
@@ -767,9 +870,10 @@ async function runAcpPrompt({
       ? Number(promptIdleTimeoutMs)
       : Math.max(120000, timeoutMs);
     const effectiveMaxTotalMs = Number(maxTotalMs) > 0 ? Number(maxTotalMs) : 900000;
+    const promptBlocks = buildMultimodalPromptBlocks(promptText, [...(Array.isArray(images) ? images : []), ...(Array.isArray(attachments) ? attachments : [])]);
     const promptRes = await conn.request('session/prompt', {
       sessionId,
-      prompt: [{ type: 'text', text: promptText }],
+      prompt: promptBlocks,
     }, effectiveIdleTimeoutMs, { resetOnActivity: true, maxTotalMs: effectiveMaxTotalMs });
 
     if (aborted) {
@@ -792,6 +896,7 @@ async function runAcpPrompt({
       streamUsed: true,
     };
   } catch (err) {
+    shouldEvictFromPool = true;
     if (err && typeof err === 'object') {
       err.executedMcpTools = executedMcpTools;
       err.partialContent = accText.trim();
@@ -805,14 +910,26 @@ async function runAcpPrompt({
     if (mcpBridge) {
       try { await mcpBridge.stop(); } catch {}
     }
-    conn.close();
+    if (!usePool || shouldEvictFromPool) {
+      conn.close();
+      if (usePool) {
+        const key = getPoolKey({ binaryPath, args, cwd });
+        if (connectionPool.get(key) === conn) connectionPool.delete(key);
+      }
+    } else {
+      conn.lastUsedAt = Date.now();
+      conn.touchIdleTimer();
+    }
   }
 }
 
 module.exports = {
   AcpConnection,
   getOrCreateConnection,
+  pruneIdleConnections,
+  getPoolStats,
   closeAllConnections,
+  buildMultimodalPromptBlocks,
   extractThoughtOptionFromConfig,
   extractModelsFromSessionResult,
   probeSessionCapabilities,

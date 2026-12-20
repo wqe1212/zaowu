@@ -1,0 +1,216 @@
+{
+  "schemaVersion": "2.0",
+  "meta": {
+    "id": "brand-design-video-sync",
+    "name": "品牌设计与视频同源协同 · 联合交付 SOP",
+    "category": "设计协同",
+    "version": "2.0.0",
+    "author": "造物企业版官方模板",
+    "description": "读取 DESIGN.md 与 Token 证据链 -> 同步生成 Live 交互营销页/Deck 与同色板分镜视频 -> 五维设计评审 + VLM 视频质检 -> 人工终审 -> 联合交付包与品牌记忆回写。",
+    "tier": "enterprise",
+    "concurrency": 2
+  },
+  "inputs": [
+    {
+      "key": "brandName",
+      "label": "品牌名称",
+      "type": "text",
+      "placeholder": "填写本次联合交付的品牌名",
+      "required": true,
+      "defaultValue": "轻简工坊"
+    },
+    {
+      "key": "designDocFile",
+      "label": "DESIGN.md 或设计规范文件（可选）",
+      "type": "file",
+      "placeholder": "选择本地 DESIGN.md、品牌手册或 Token JSON",
+      "required": false,
+      "defaultValue": ""
+    },
+    {
+      "key": "artifactType",
+      "label": "交互设计产物类型",
+      "type": "select",
+      "options": [
+        "Live 交互营销页",
+        "高保真产品 Deck",
+        "移动端交互原型"
+      ],
+      "required": true,
+      "defaultValue": "Live 交互营销页"
+    },
+    {
+      "key": "ratio",
+      "label": "同源视频画幅",
+      "type": "select",
+      "options": [
+        "16:9 横屏主片 (1920x1080)",
+        "9:16 竖屏推广 (1080x1920)",
+        "1:1 方形社媒 (1080x1080)"
+      ],
+      "required": true,
+      "defaultValue": "16:9 横屏主片 (1920x1080)"
+    }
+  ],
+  "nodes": [
+    {
+      "id": "n1_read_design",
+      "title": "01 读取 DESIGN.md 与 Token 证据链",
+      "roleLabel": "设计系统解析师",
+      "kind": "data",
+      "slot": "none",
+      "position": { "x": 40, "y": 140 },
+      "systemPrompt": "解析品牌 DESIGN.md 与设计 Token（字体层级、间距栅格、主辅语义色角色、动效节奏），作为页面与视频的唯一真相源。",
+      "inputMapping": [
+        { "key": "dataSource", "source": "{{inputs.designDocFile}}" },
+        { "key": "brandName", "source": "{{inputs.brandName}}" }
+      ],
+      "outputSchema": [
+        { "key": "rawSummary", "label": "设计规范摘要", "type": "string" },
+        { "key": "tokens", "label": "提取的设计 Token 集合", "type": "object" }
+      ]
+    },
+    {
+      "id": "n2_script_sync",
+      "title": "02 品牌同源文案与分镜脚本",
+      "roleLabel": "创意总监",
+      "kind": "llm",
+      "slot": "llm",
+      "tier": "standard",
+      "position": { "x": 360, "y": 140 },
+      "systemPrompt": "严格基于 DESIGN.md 语气与语义 Token，同步规划交互营销页信息架构与同色板分镜视频脚本，确保字阶、节奏与核心主张一致。",
+      "inputMapping": [
+        { "key": "brandName", "source": "{{inputs.brandName}}" },
+        { "key": "designSummary", "source": "{{n1_read_design.rawSummary}}" },
+        { "key": "tokens", "source": "{{n1_read_design.tokens}}" }
+      ],
+      "outputSchema": [
+        { "key": "pageOutline", "label": "页面与 Deck 信息架构", "type": "array" },
+        { "key": "shots", "label": "同色板视频分镜表", "type": "array" },
+        { "key": "endingLine", "label": "品牌落版口号", "type": "string" }
+      ]
+    },
+    {
+      "id": "n3_design_artifact",
+      "title": "03 生成 Live 交互营销页 / Deck",
+      "roleLabel": "设计工坊引擎",
+      "kind": "design_artifact",
+      "slot": "none",
+      "position": { "x": 680, "y": 60 },
+      "systemPrompt": "依据 Token 证据链与页面架构生成可交互高保真营销页或演示 Deck，保持零硬编码散落样式。",
+      "inputMapping": [
+        { "key": "artifactType", "source": "{{inputs.artifactType}}" },
+        { "key": "designMd", "source": "{{n1_read_design.rawSummary}}" },
+        { "key": "tokens", "source": "{{n1_read_design.tokens}}" },
+        { "key": "pageOutline", "source": "{{n2_script_sync.pageOutline}}" }
+      ],
+      "outputSchema": [
+        { "key": "manifestPath", "label": "设计产物清单路径", "type": "string" },
+        { "key": "outputDir", "label": "设计产物目录", "type": "string" }
+      ]
+    },
+    {
+      "id": "n4_video_frames",
+      "title": "04 生成同色板分镜画面",
+      "roleLabel": "视觉分镜组",
+      "kind": "image",
+      "slot": "image",
+      "position": { "x": 680, "y": 240 },
+      "systemPrompt": "与交互页面同步生成严格遵循同一设计 Token 氛围的分镜视觉帧。",
+      "inputMapping": [
+        { "key": "shots", "source": "{{n2_script_sync.shots}}" },
+        { "key": "ratio", "source": "{{inputs.ratio}}" }
+      ],
+      "outputSchema": [
+        { "key": "visualFrames", "label": "同色板分镜画面", "type": "array" },
+        { "key": "shotAssets", "label": "逐镜资产记录", "type": "array" }
+      ]
+    },
+    {
+      "id": "n5_design_critique",
+      "title": "05 五维设计评审与 VLM 视频质检",
+      "roleLabel": "联合质检评审",
+      "kind": "vlm_judge",
+      "slot": "vlm",
+      "passThreshold": 0.78,
+      "retryPolicy": { "maxRetries": 2 },
+      "position": { "x": 1000, "y": 140 },
+      "systemPrompt": "从品牌一致性、信息层级、视觉细节、交互功能与创新表现五个维度联合评审交互产物与分镜视频帧。",
+      "inputMapping": [
+        { "key": "visualFrames", "source": "{{n4_video_frames.visualFrames}}" },
+        { "key": "designManifest", "source": "{{n3_design_artifact.manifestPath}}" }
+      ],
+      "outputSchema": [
+        { "key": "passed", "label": "联合质检结论", "type": "boolean" },
+        { "key": "avgScore", "label": "五维综合得分", "type": "number" },
+        { "key": "failedShotIndices", "label": "需复核镜号", "type": "array" }
+      ]
+    },
+    {
+      "id": "n6_compose_video",
+      "title": "06 同源分镜视频合成",
+      "roleLabel": "后期合成师",
+      "kind": "compose",
+      "slot": "none",
+      "position": { "x": 1320, "y": 140 },
+      "systemPrompt": "将通过质检的同色板分镜画面与配音合成对应画幅的视频文件。",
+      "inputMapping": [
+        { "key": "shots", "source": "{{n2_script_sync.shots}}" },
+        { "key": "visualFrames", "source": "{{n4_video_frames.visualFrames}}" },
+        { "key": "endingLine", "source": "{{n2_script_sync.endingLine}}" }
+      ],
+      "outputSchema": [
+        { "key": "mp4Path", "label": "成片视频路径", "type": "string" },
+        { "key": "deliveryMode", "label": "交付模式", "type": "string" }
+      ]
+    },
+    {
+      "id": "n7_joint_review",
+      "title": "07 联合交付终审签字",
+      "roleLabel": "项目总监审核",
+      "kind": "review",
+      "slot": "none",
+      "requiresReview": true,
+      "position": { "x": 1640, "y": 140 },
+      "systemPrompt": "核对交互页面、五维评审分数与成片视频风格一致性，签字后归档联合交付包并回写品牌视觉 DNA。",
+      "inputMapping": [
+        { "key": "mp4Path", "source": "{{n6_compose_video.mp4Path}}" },
+        { "key": "manifestPath", "source": "{{n3_design_artifact.manifestPath}}" },
+        { "key": "avgScore", "source": "{{n5_design_critique.avgScore}}" }
+      ],
+      "outputSchema": [
+        { "key": "mp4Path", "label": "终审成片路径", "type": "string" },
+        { "key": "manifestPath", "label": "终审设计产物路径", "type": "string" }
+      ]
+    },
+    {
+      "id": "n8_memory_sync",
+      "title": "08 沉淀品牌视觉 DNA",
+      "roleLabel": "品牌记忆回写",
+      "kind": "memory_write",
+      "slot": "none",
+      "memoryCategory": "visual_dna",
+      "position": { "x": 1960, "y": 140 },
+      "systemPrompt": "把通过五维评审的 Token 配色关系与镜头节奏回写组织品牌记忆库，供后续战役直接复用。",
+      "inputMapping": [
+        { "key": "brandName", "source": "{{inputs.brandName}}" },
+        { "key": "content", "source": "{{n7_joint_review.manifestPath}}" }
+      ],
+      "outputSchema": [
+        { "key": "writtenCount", "label": "写入记忆条数", "type": "number" },
+        { "key": "memoryFile", "label": "记忆库路径", "type": "string" }
+      ]
+    }
+  ],
+  "edges": [
+    { "id": "e1", "source": "n1_read_design", "target": "n2_script_sync", "label": "设计规范", "edgeType": "flow" },
+    { "id": "e2", "source": "n2_script_sync", "target": "n3_design_artifact", "label": "页面架构", "edgeType": "flow" },
+    { "id": "e3", "source": "n2_script_sync", "target": "n4_video_frames", "label": "同源分镜", "edgeType": "flow" },
+    { "id": "e4", "source": "n3_design_artifact", "target": "n5_design_critique", "label": "页面送检", "edgeType": "flow" },
+    { "id": "e5", "source": "n4_video_frames", "target": "n5_design_critique", "label": "分镜送检", "edgeType": "flow" },
+    { "id": "e6", "source": "n5_design_critique", "target": "n6_compose_video", "label": "质检通过", "edgeType": "flow" },
+    { "id": "e7", "source": "n6_compose_video", "target": "n7_joint_review", "label": "联合送审", "edgeType": "flow" },
+    { "id": "e_rej_critique", "source": "n7_joint_review", "target": "n2_script_sync", "label": "退回统一风格", "edgeType": "reject", "maxRetries": 2 },
+    { "id": "e8", "source": "n7_joint_review", "target": "n8_memory_sync", "label": "签字沉淀", "edgeType": "flow" }
+  ]
+}

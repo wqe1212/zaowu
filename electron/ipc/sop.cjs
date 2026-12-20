@@ -207,7 +207,7 @@ function registerSopIpc(ctx) {
   });
 
   ipcMain.handle('sop:delivery:export', async (_event, {
-    filePath, version, artifacts = [], projectTitle = '', outDir = '', demoMode = false, ffmpegMissing = false, locale = '',
+    filePath, version, artifacts = [], projectTitle = '', outDir = '', demoMode = false, ffmpegMissing = false, locale = '', runId = '', projectId = '',
   } = {}) => {
     const target = resolveSopPath(filePath);
     if (!target.ok) return target;
@@ -232,15 +232,28 @@ function registerSopIpc(ctx) {
       const diff = sopHistory.diffVersions(target.filePath, v - 1, v);
       if (diff?.ok) versionDiff = diff;
     }
+    const filterRunId = String(runId || '').trim();
+    const filterProjectId = String(projectId || '').trim();
+    const rawMergedLogs = mergeReviewLogs(
+      sopHistory.readReviewLog(target.filePath, v),
+      demoMode === true ? [] : readRunReviewLogs(artifacts),
+    );
+    // B10：按 runId / projectId 精准过滤审校日志，彻底杜绝跨项目串日志
+    const filteredReviewLog = rawMergedLogs.filter((rec) => {
+      if (!rec || typeof rec !== 'object') return false;
+      if (filterRunId && String(rec.runId || '').trim() !== filterRunId) return false;
+      if (filterProjectId) {
+        const recProj = String(rec.projectId || rec.sopId || '').trim();
+        if (recProj !== filterProjectId) return false;
+      }
+      return true;
+    });
     return deliveryPackage.exportDeliveryPackage({
       projectTitle: projectTitle || versionRes.sop?.meta?.name || (resolvedLocale === 'en-US' ? 'ZaoWu Delivery' : '造物交付包'),
       sop: versionRes.sop,
       sopVersion: v,
       manifest: versionRes.manifest,
-      reviewLog: mergeReviewLogs(
-        sopHistory.readReviewLog(target.filePath, v),
-        demoMode === true ? [] : readRunReviewLogs(artifacts),
-      ),
+      reviewLog: filteredReviewLog,
       artifacts,
       outDir: baseOut,
       allowedRoots,

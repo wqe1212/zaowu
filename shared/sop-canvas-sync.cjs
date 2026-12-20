@@ -18,6 +18,15 @@ const CARD_TYPE_BY_KIND = Object.freeze({
   tts: 'audio',
   compose: 'compose',
   review: 'note',
+  connector: 'text',
+  design_artifact: 'image',
+  vlm_judge: 'note',
+  router: 'note',
+  map_fanout: 'note',
+  reduce: 'note',
+  subflow: 'note',
+  memory_write: 'note',
+  trigger: 'note',
 });
 
 const KIND_BADGE_ZH = Object.freeze({
@@ -30,6 +39,15 @@ const KIND_BADGE_ZH = Object.freeze({
   tts: '配音字幕',
   compose: '成片合成',
   review: '人工审核',
+  connector: '数据连接器',
+  design_artifact: '设计产物',
+  vlm_judge: '多模态质检',
+  router: '条件分支',
+  map_fanout: '批量扇出',
+  reduce: '结果归约',
+  subflow: '子工作流',
+  memory_write: '品牌记忆',
+  trigger: '触发器',
 });
 
 const KIND_BADGE_EN = Object.freeze({
@@ -42,6 +60,15 @@ const KIND_BADGE_EN = Object.freeze({
   tts: 'Voice',
   compose: 'Compose',
   review: 'Review gate',
+  connector: 'Connector',
+  design_artifact: 'Design artifact',
+  vlm_judge: 'VLM judge',
+  router: 'Router',
+  map_fanout: 'Fan-out',
+  reduce: 'Reduce',
+  subflow: 'Subflow',
+  memory_write: 'Brand memory',
+  trigger: 'Trigger',
 });
 
 function isEnLocale(locale = '') {
@@ -300,8 +327,9 @@ function applySinglePatch(node, patch) {
   if (lockFlag !== undefined) {
     node.canvas = node.canvas && typeof node.canvas === 'object' ? node.canvas : {};
     const nextLocked = Boolean(lockFlag);
-    if (Boolean(node.canvas.locked) !== nextLocked) {
+    if (Boolean(node.canvas.locked) !== nextLocked || Boolean(node.locked) !== nextLocked) {
       node.canvas.locked = nextLocked;
+      node.locked = nextLocked;
       changed = true;
     }
   }

@@ -383,10 +383,53 @@ function ThinkingFold({
   );
 }
 
+/** 独立秒级耗时子组件，隔离 setInterval 重渲染，避免每秒刷新整棵 DirectorPanel。 */
+function LiveElapsedTimer({ startedAt, active }) {
+  const [elapsedSec, setElapsedSec] = useState(0);
+  const startRef = useRef(0);
+
+  useEffect(() => {
+    if (!active) {
+      startRef.current = 0;
+      setElapsedSec(0);
+      return undefined;
+    }
+    const baseMs = Number(startedAt) || startRef.current || Date.now();
+    startRef.current = baseMs;
+    const updateSec = () => {
+      setElapsedSec(Math.max(0, Math.floor((Date.now() - baseMs) / 1000)));
+    };
+    updateSec();
+    const timer = setInterval(updateSec, 1000);
+    return () => clearInterval(timer);
+  }, [active, startedAt]);
+
+  return <span className="zw-live-time">{elapsedSec}s</span>;
+}
+
+/** 独立步骤运行秒数标签，避免 ToolGroupCard 整卡每秒重渲染。 */
+function RunningElapsedText({ label, startedAt }) {
+  const [elapsedSec, setElapsedSec] = useState(() => (
+    startedAt ? Math.max(0, Math.floor((Date.now() - Number(startedAt)) / 1000)) : 0
+  ));
+
+  useEffect(() => {
+    if (!startedAt) return undefined;
+    const baseMs = Number(startedAt);
+    const updateSec = () => {
+      setElapsedSec(Math.max(0, Math.floor((Date.now() - baseMs) / 1000)));
+    };
+    updateSec();
+    const timer = setInterval(updateSec, 1000);
+    return () => clearInterval(timer);
+  }, [startedAt]);
+
+  return <>{`${label}${elapsedSec > 0 ? ` · ${elapsedSec}s` : ''}`}</>;
+}
+
 function ToolGroupCard({ steps = [], activeStreaming = false, t: tProp }) {
   const [showAllFinished, setShowAllFinished] = useState(false);
   const [expandedDetailIds, setExpandedDetailIds] = useState(() => new Set());
-  const [nowTick, setNowTick] = useState(() => Date.now());
 
   const t = typeof tProp === 'function' ? tProp : (k, vars) => {
     if (k === 'tools.running') return '执行中';
@@ -420,12 +463,6 @@ function ToolGroupCard({ steps = [], activeStreaming = false, t: tProp }) {
     (st) => st.effectiveStatus === 'running' || st.effectiveStatus === 'waiting_approval',
   );
 
-  useEffect(() => {
-    if (!hasActiveRunning) return undefined;
-    const timer = setInterval(() => setNowTick(Date.now()), 1000);
-    return () => clearInterval(timer);
-  }, [hasActiveRunning]);
-
   if (normalizedSteps.length === 0) return null;
 
   const runningSteps = normalizedSteps.filter(
@@ -456,8 +493,7 @@ function ToolGroupCard({ steps = [], activeStreaming = false, t: tProp }) {
   const renderStatusBadge = (st) => {
     if (st.effectiveStatus === 'waiting_approval') return t('tools.waitingApproval');
     if (st.effectiveStatus === 'running') {
-      const elapsed = st.startedAt ? Math.max(0, Math.floor((nowTick - Number(st.startedAt)) / 1000)) : 0;
-      return `${t('tools.running')}${elapsed > 0 ? ` · ${elapsed}s` : ''}`;
+      return <RunningElapsedText label={t('tools.running')} startedAt={st.startedAt} />;
     }
     if (st.effectiveStatus === 'aborted') {
       const dur = formatToolDuration(st.durationMs);
@@ -717,7 +753,6 @@ export default function DirectorPanel({
   const [composerExpanded, setComposerExpanded] = useState(false);
   const [infiniteCards, setInfiniteCards] = useState([]);
   const [copiedKey, setCopiedKey] = useState('');
-  const [liveElapsedSec, setLiveElapsedSec] = useState(0);
 
   const [showJumpBottom, setShowJumpBottom] = useState(false);
   const [hasUnreadStream, setHasUnreadStream] = useState(false);
@@ -731,7 +766,6 @@ export default function DirectorPanel({
   const stickToBottomRef = useRef(true);
   const dragDepthRef = useRef(0);
   const scrollRafRef = useRef(0);
-  const liveStartedAtRef = useRef(0);
   const copyTimerRef = useRef(null);
   const lastFloatMenuRef = useRef(null);
   if (floatMenu) lastFloatMenuRef.current = floatMenu;
@@ -1232,23 +1266,6 @@ export default function DirectorPanel({
   }, [atTrigger, slashTrigger]);
 
   // 切换会话时收起 @ / 斜杠菜单和浮动小菜单
-
-  // 实时运行耗时计时器（用于底部 AI IDE 实时活动状态条）
-  useEffect(() => {
-    if (!assisting) {
-      liveStartedAtRef.current = 0;
-      setLiveElapsedSec(0);
-      return undefined;
-    }
-    const baseMs = Number(agentState.startedAt) || liveStartedAtRef.current || Date.now();
-    liveStartedAtRef.current = baseMs;
-    const updateSec = () => {
-      setLiveElapsedSec(Math.max(0, Math.floor((Date.now() - baseMs) / 1000)));
-    };
-    updateSec();
-    const timer = setInterval(updateSec, 1000);
-    return () => clearInterval(timer);
-  }, [assisting, agentState.startedAt]);
 
   useEffect(() => () => {
     if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
@@ -2585,7 +2602,7 @@ export default function DirectorPanel({
                     <div className="zw-live-footer" role="status" aria-live="polite">
                       <span className="zw-live-dot" aria-hidden="true" />
                       <span className="zw-live-text">{liveStatusLabel}</span>
-                      <span className="zw-live-time">{liveElapsedSec}s</span>
+                      <LiveElapsedTimer startedAt={agentState.startedAt} active={assisting} />
                     </div>
                   )}
                 </div>

@@ -22,11 +22,67 @@ function resolveLocalThreeUrl() {
   ];
   for (const p of candidates) {
     try {
-      if (fs.existsSync(p)) return pathToFileURL(p).href;
+      if (fs.existsSync(p)) return `zaowu-asset://local/${p.replace(/\\/g, '/')}`;
     } catch {}
   }
   return '';
 }
+
+function resolveLocalGltfLoaderUrl() {
+  const candidates = [
+    path.resolve(__dirname, '../../node_modules/three/examples/jsm/loaders/GLTFLoader.js'),
+    path.resolve(process.cwd(), 'node_modules/three/examples/jsm/loaders/GLTFLoader.js'),
+  ];
+  for (const p of candidates) {
+    try {
+      if (fs.existsSync(p)) return `zaowu-asset://local/${p.replace(/\\/g, '/')}`;
+    } catch {}
+  }
+  return '';
+}
+
+const LIGHTING_PRESETS = Object.freeze({
+  studio_three_point: {
+    id: 'studio_three_point',
+    label: '影棚标准三点光',
+    keyColor: 0xF5F8FF, keyIntensity: 2.2, keyPos: [4.2, 6.5, 4.6],
+    fillColor: 0x8DB8E8, fillIntensity: 4.8, fillPos: [3.8, 1.4, -2.6],
+    rimColor: 0x5CC8FF, rimIntensity: 18, rimPos: [-4.6, 3.8, -3.6],
+    exposure: 1.20,
+  },
+  dramatic_rim: {
+    id: 'dramatic_rim',
+    label: '戏剧轮廓高反差光',
+    keyColor: 0xE6F0FF, keyIntensity: 1.7, keyPos: [3.5, 5.2, 3.0],
+    fillColor: 0x3A5B88, fillIntensity: 2.4, fillPos: [4.2, 1.0, -3.5],
+    rimColor: 0x4FE2FF, rimIntensity: 26, rimPos: [-4.8, 4.4, -3.2],
+    exposure: 1.15,
+  },
+  soft_commercial: {
+    id: 'soft_commercial',
+    label: '柔和商业主视觉光',
+    keyColor: 0xFFFFFF, keyIntensity: 2.6, keyPos: [3.8, 6.8, 5.4],
+    fillColor: 0xDCEAFF, fillIntensity: 7.5, fillPos: [-4.2, 2.8, 3.6],
+    rimColor: 0xFFE8CC, rimIntensity: 14, rimPos: [-3.8, 4.0, -4.0],
+    exposure: 1.26,
+  },
+  warm_editorial: {
+    id: 'warm_editorial',
+    label: '暖调杂志生活光',
+    keyColor: 0xFFF0DC, keyIntensity: 2.4, keyPos: [4.5, 6.0, 4.8],
+    fillColor: 0xFFD2A6, fillIntensity: 5.5, fillPos: [3.6, 1.6, 2.8],
+    rimColor: 0xFFB870, rimIntensity: 20, rimPos: [-4.4, 3.6, -3.4],
+    exposure: 1.28,
+  },
+});
+
+const CAMERA_PRESETS = Object.freeze({
+  hero_orbit: { label: '旗舰环绕推近', start: { distance: 5.2, height: 1.85, orbitDeg: -36, fov: 36 }, end: { distance: 3.6, height: 1.5, orbitDeg: 18, fov: 32 } },
+  macro_sweep: { label: '微距横移特写', start: { distance: 2.9, height: 1.15, orbitDeg: 24, fov: 28 }, end: { distance: 2.6, height: 1.42, orbitDeg: 58, fov: 27 } },
+  top_showcase: { label: '俯拍陈列展示', start: { distance: 3.8, height: 3.2, orbitDeg: -20, fov: 32 }, end: { distance: 3.3, height: 2.4, orbitDeg: 22, fov: 30 } },
+  low_hero: { label: '低机位仰拍英雄镜', start: { distance: 3.5, height: 0.72, orbitDeg: -42, fov: 30 }, end: { distance: 4.1, height: 1.22, orbitDeg: 14, fov: 32 } },
+  pull_back_reveal: { label: '拉远全景收尾', start: { distance: 3.2, height: 1.38, orbitDeg: -16, fov: 30 }, end: { distance: 5.0, height: 1.75, orbitDeg: 26, fov: 35 } },
+});
 
 function toNum(value, fallback = 0) {
   const n = Number(value);
@@ -128,6 +184,13 @@ function normalizeStageSpec(raw) {
     }));
 
   const assembly = String(spec.assembly || '').trim().toLowerCase();
+  const modelPath = String(spec.modelPath || spec.gltfPath || spec.glbPath || '').trim();
+  const modelScale = clampNum(spec.modelScale, 0.01, 100, 1);
+  const modelOffset = normalizeVec3(spec.modelOffset, [0, 0, 0]);
+  const modelRotation = normalizeVec3(spec.modelRotation, [0, 0, 0]);
+  const lightingPreset = LIGHTING_PRESETS[String(spec.lightingPreset || '')]
+    ? String(spec.lightingPreset)
+    : (spec.mood === 'warm_lifestyle' ? 'warm_editorial' : 'studio_three_point');
   const mood = ['studio_dark', 'commute_night', 'tech_xray', 'warm_lifestyle'].includes(String(spec.mood || ''))
     ? String(spec.mood)
     : 'studio_dark';
@@ -139,9 +202,9 @@ function normalizeStageSpec(raw) {
   const explodeFrom = Array.isArray(explodeRaw) ? clampNum(explodeRaw[0], 0, 1, 0) : clampNum(spec.explodeFrom, 0, 1, 0);
   const explodeTo = Array.isArray(explodeRaw) ? clampNum(explodeRaw[1], 0, 1, explodeFrom) : clampNum(spec.explodeTo !== undefined ? spec.explodeTo : explodeRaw, 0, 1, explodeFrom);
 
-  // 通用自动取景：未显式给 target 时，若使用装配体则聚焦产品中心，否则按几何体垂直包围盒居中
+  // 通用自动取景：未显式给 target 时，若使用装配体或外部 GLB/GLTF 则聚焦产品中心，否则按几何体垂直包围盒居中
   const boundsY = primitives.flatMap((p) => [p.position[1] - p.scale[1], p.position[1] + p.scale[1]]);
-  const defaultTargetY = assembly
+  const defaultTargetY = (assembly || modelPath)
     ? 1.32
     : (boundsY.length > 0 ? (Math.min(...boundsY) + Math.max(...boundsY)) / 2 : 1);
 
@@ -149,6 +212,11 @@ function normalizeStageSpec(raw) {
     background: String(spec.background || DEFAULT_BG),
     assembly,
     assemblyFinish: String(spec.assemblyFinish || 'titanium_obsidian'),
+    modelPath,
+    modelScale,
+    modelOffset,
+    modelRotation,
+    lightingPreset,
     mood,
     fx,
     explode: [explodeFrom, explodeTo],
@@ -186,7 +254,16 @@ function buildStageSceneHtml(rawSpec, options = {}) {
   const width = Math.round(clampNum(options.width, 320, 3840, 1920));
   const height = Math.round(clampNum(options.height, 240, 2160, 1080));
   const threeUrl = resolveLocalThreeUrl();
-  const payload = JSON.stringify({ spec, durationSec, width, height });
+  const gltfLoaderUrl = resolveLocalGltfLoaderUrl();
+  const modelAssetUrl = (() => {
+    const raw = String(spec.modelPath || '').trim();
+    if (!raw) return '';
+    if (/^data:|^zaowu-asset:\/\//i.test(raw)) return raw;
+    const resolved = path.resolve(raw).replace(/\\/g, '/');
+    return `zaowu-asset://local/${resolved}`;
+  })();
+  const lighting = LIGHTING_PRESETS[spec.lightingPreset] || LIGHTING_PRESETS.studio_three_point;
+  const payload = JSON.stringify({ spec: { ...spec, modelAssetUrl, lighting }, durationSec, width, height });
   const callout = spec.callout;
   const calloutHtml = callout ? `
   <div class="cinematic-hud ${callout.align === 'right' ? 'is-right' : 'is-left'}" id="cinHud">
@@ -198,7 +275,6 @@ function buildStageSceneHtml(rawSpec, options = {}) {
   </div>` : '';
 
   return `<!doctype html>
-<!-- ZAOWU_LOCAL_THREE -->
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
@@ -255,6 +331,7 @@ function buildStageSceneHtml(rawSpec, options = {}) {
 ${calloutHtml}
 <script type="module">
 import * as THREE from ${JSON.stringify(threeUrl)};
+${modelAssetUrl && gltfLoaderUrl ? `import { GLTFLoader } from ${JSON.stringify(gltfLoaderUrl)};` : ''}
 
 const DATA = ${payload};
 const SPEC = DATA.spec;
@@ -352,12 +429,14 @@ function buildStudioEnvironment(mood) {
 }
 scene.environment = buildStudioEnvironment(SPEC.mood);
 
-// 3. 电影三点布光 + 真实接触软阴影
+// 3. 电影三点布光预设 + 真实接触软阴影
+const LIGHT_CFG = SPEC.lighting || {};
 const keyLight = new THREE.DirectionalLight(
-  SPEC.mood === 'warm_lifestyle' ? 0xFFF0DC : 0xF5F8FF,
-  SPEC.mood === 'warm_lifestyle' ? 2.4 : 2.2
+  LIGHT_CFG.keyColor !== undefined ? LIGHT_CFG.keyColor : (SPEC.mood === 'warm_lifestyle' ? 0xFFF0DC : 0xF5F8FF),
+  LIGHT_CFG.keyIntensity !== undefined ? LIGHT_CFG.keyIntensity : (SPEC.mood === 'warm_lifestyle' ? 2.4 : 2.2)
 );
-keyLight.position.set(4.2, 6.5, 4.6);
+const kp = Array.isArray(LIGHT_CFG.keyPos) ? LIGHT_CFG.keyPos : [4.2, 6.5, 4.6];
+keyLight.position.set(kp[0], kp[1], kp[2]);
 keyLight.castShadow = true;
 keyLight.shadow.mapSize.set(2048, 2048);
 keyLight.shadow.camera.near = 1;
@@ -370,19 +449,23 @@ keyLight.shadow.bias = -0.0005;
 scene.add(keyLight);
 
 const rimLight = new THREE.SpotLight(
-  SPEC.mood === 'warm_lifestyle' ? 0xFFB870 : 0x5CC8FF,
-  18, 22, Math.PI / 3.8, 0.55, 1.4
+  LIGHT_CFG.rimColor !== undefined ? LIGHT_CFG.rimColor : (SPEC.mood === 'warm_lifestyle' ? 0xFFB870 : 0x5CC8FF),
+  LIGHT_CFG.rimIntensity !== undefined ? LIGHT_CFG.rimIntensity : 18,
+  22, Math.PI / 3.8, 0.55, 1.4
 );
-rimLight.position.set(-4.6, 3.8, -3.6);
+const rp = Array.isArray(LIGHT_CFG.rimPos) ? LIGHT_CFG.rimPos : [-4.6, 3.8, -3.6];
+rimLight.position.set(rp[0], rp[1], rp[2]);
 rimLight.target.position.set(0, 1.2, 0);
 scene.add(rimLight);
 scene.add(rimLight.target);
 
 const fillLight = new THREE.PointLight(
-  SPEC.mood === 'commute_night' ? 0xFFAE5E : 0x8DB8E8,
-  4.8, 16, 1.6
+  LIGHT_CFG.fillColor !== undefined ? LIGHT_CFG.fillColor : (SPEC.mood === 'commute_night' ? 0xFFAE5E : 0x8DB8E8),
+  LIGHT_CFG.fillIntensity !== undefined ? LIGHT_CFG.fillIntensity : 4.8,
+  16, 1.6
 );
-fillLight.position.set(3.8, 1.4, -2.6);
+const fp = Array.isArray(LIGHT_CFG.fillPos) ? LIGHT_CFG.fillPos : [3.8, 1.4, -2.6];
+fillLight.position.set(fp[0], fp[1], fp[2]);
 scene.add(fillLight);
 
 const underGlow = new THREE.PointLight(0x3DBBFF, 2.0, 9, 1.8);
@@ -850,9 +933,42 @@ function buildHeadphoneAssembly() {
 }
 
 let assemblyRig = null;
+let customAssetGroup = null;
 if (SPEC.assembly === 'headphone' || SPEC.assembly === 'over_ear_headphone') {
   assemblyRig = buildHeadphoneAssembly();
   scene.add(assemblyRig.root);
+}
+const __needsAsyncAsset = Boolean(SPEC.modelAssetUrl && typeof GLTFLoader !== 'undefined');
+if (__needsAsyncAsset) {
+  const loader = new GLTFLoader();
+  loader.load(SPEC.modelAssetUrl, (gltf) => {
+    const model = gltf.scene || (gltf.scenes && gltf.scenes[0]);
+    if (model) {
+      model.traverse((obj) => {
+        if (obj.isMesh) { obj.castShadow = true; obj.receiveShadow = true; }
+      });
+      const box = new THREE.Box3().setFromObject(model);
+      const size = box.getSize(new THREE.Vector3());
+      const center = box.getCenter(new THREE.Vector3());
+      const maxDim = Math.max(size.x, size.y, size.z, 0.001);
+      const autoScale = (2.1 / maxDim) * (SPEC.modelScale || 1);
+      const holder = new THREE.Group();
+      model.scale.setScalar(autoScale);
+      model.position.set(-center.x * autoScale, -box.min.y * autoScale, -center.z * autoScale);
+      holder.add(model);
+      const off = SPEC.modelOffset || [0, 0, 0];
+      holder.position.set(off[0], off[1] + 0.05, off[2]);
+      const rot = SPEC.modelRotation || [0, 0, 0];
+      holder.rotation.set(deg2rad(rot[0]), deg2rad(rot[1]), deg2rad(rot[2]));
+      scene.add(holder);
+      customAssetGroup = holder;
+    }
+    renderAt(0);
+    window.__ZAOWU_STAGE_READY = true;
+  }, undefined, () => {
+    renderAt(0);
+    window.__ZAOWU_STAGE_READY = true;
+  });
 }
 
 // 7. 自由 primitives（支持通用 PBR 材质，100% 兼容原有 stageSpec）
@@ -1145,6 +1261,14 @@ function renderAt(secInput) {
     }
   }
 
+  // 通用 GLB/GLTF 外部资产旋转与呼吸
+  if (customAssetGroup) {
+    const off = SPEC.modelOffset || [0, 0, 0];
+    const rot = SPEC.modelRotation || [0, 0, 0];
+    customAssetGroup.position.y = off[1] + 0.05 + Math.sin(sec * 1.2) * 0.025;
+    customAssetGroup.rotation.y = deg2rad(rot[1] + SPEC.spinDeg * easeInOutCubic(p));
+  }
+
   // 自由原语旋转
   for (const item of customMeshes) {
     if (item.spec.spin) {
@@ -1255,8 +1379,10 @@ window.addEventListener('zaowu:seek', function (ev) {
   if (ev && ev.detail) renderAt(ev.detail.sec);
 });
 
-renderAt(0);
-window.__ZAOWU_STAGE_READY = true;
+if (!__needsAsyncAsset) {
+  renderAt(0);
+  window.__ZAOWU_STAGE_READY = true;
+}
 </script>
 </body>
 </html>`;
@@ -1353,8 +1479,115 @@ function buildFallbackStageSpecFromShot(shot = {}, index = 0, total = 6, project
   };
 }
 
+/**
+ * 列出所有三点布光预设（供 Agent / MCP 3D 导演台使用）。
+ */
+function listLightingPresets() {
+  return Object.values(LIGHTING_PRESETS).map((p) => ({ id: p.id, label: p.label, exposure: p.exposure }));
+}
+
+/**
+ * 列出所有相机运镜预设（供 Agent / MCP 3D 导演台使用）。
+ */
+function listCameraPresets() {
+  return Object.entries(CAMERA_PRESETS).map(([id, p]) => ({ id, label: p.label, start: p.start, end: p.end }));
+}
+
+/**
+ * 校验并探测本地 .glb / .gltf 模型资产元数据。
+ */
+function inspectModelAsset(modelPath = '') {
+  const clean = String(modelPath || '').trim();
+  if (!clean) return { ok: false, exists: false, error: '未指定模型路径' };
+  const resolved = path.resolve(clean);
+  const ext = path.extname(resolved).toLowerCase();
+  if (!['.glb', '.gltf'].includes(ext)) {
+    return { ok: false, exists: fs.existsSync(resolved), ext, error: '仅支持 .glb 或 .gltf 格式的 3D 资产' };
+  }
+  if (!fs.existsSync(resolved)) {
+    return { ok: false, exists: false, path: resolved, ext, error: '模型文件不存在' };
+  }
+  const stat = fs.statSync(resolved);
+  return { ok: true, exists: true, path: resolved, ext, sizeBytes: stat.size };
+}
+
+/**
+ * 面向 Agent / MCP 的 3D 导演台 spec 构建函数：
+ * 支持任意本地 .glb/.gltf 产品模型、三点布光预设、相机运镜关键帧与兼容预设耳机模型。
+ */
+function createStageDirectorSpec({
+  modelPath = '',
+  assembly = '',
+  lightingPreset = 'studio_three_point',
+  cameraPreset = 'hero_orbit',
+  durationSec = 5,
+  spinDeg = 24,
+  modelScale = 1,
+  mood = 'studio_dark',
+  callout = null,
+  keyframes = null,
+  primitives = [],
+} = {}) {
+  const dur = clampNum(durationSec, 0.5, 120, 5);
+  const camPresetObj = CAMERA_PRESETS[cameraPreset] || CAMERA_PRESETS.hero_orbit;
+  const resolvedKeyframes = Array.isArray(keyframes) && keyframes.length > 0
+    ? keyframes
+    : [
+      { t: 0, ...camPresetObj.start, target: [0, 1.15, 0] },
+      { t: dur, ...camPresetObj.end, target: [0, 1.15, 0] },
+    ];
+  return normalizeStageSpec({
+    modelPath,
+    assembly: modelPath ? '' : assembly,
+    lightingPreset,
+    mood,
+    spinDeg,
+    modelScale,
+    camera: {
+      distance: resolvedKeyframes[0].distance,
+      height: resolvedKeyframes[0].height,
+      orbitDeg: resolvedKeyframes[0].orbitDeg,
+      fov: resolvedKeyframes[0].fov || 34,
+      target: resolvedKeyframes[0].target || [0, 1.15, 0],
+      keyframes: resolvedKeyframes,
+    },
+    primitives,
+    callout,
+  });
+}
+
+/**
+ * 面向 Agent / MCP 的 3D 资产渲染入口：
+ * 生成安全离线 HTML（无 webSecurity 降级）并返回完整渲染参数。
+ */
+function renderProductAsset3d(options = {}) {
+  const spec = createStageDirectorSpec(options);
+  const durationSec = clampNum(options.durationSec, 0.5, 120, 5);
+  const width = Math.round(clampNum(options.width, 320, 3840, 1920));
+  const height = Math.round(clampNum(options.height, 240, 2160, 1080));
+  const html = buildStageSceneHtml(spec, { durationSec, width, height });
+  return {
+    ok: true,
+    spec,
+    html,
+    durationSec,
+    width,
+    height,
+    lightingPreset: spec.lightingPreset,
+    modelPath: spec.modelPath,
+    assetInfo: spec.modelPath ? inspectModelAsset(spec.modelPath) : null,
+  };
+}
+
 module.exports = {
+  LIGHTING_PRESETS,
+  CAMERA_PRESETS,
   normalizeStageSpec,
   buildStageSceneHtml,
   buildFallbackStageSpecFromShot,
+  listLightingPresets,
+  listCameraPresets,
+  inspectModelAsset,
+  createStageDirectorSpec,
+  renderProductAsset3d,
 };

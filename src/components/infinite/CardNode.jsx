@@ -382,6 +382,93 @@ export function buildNodeModelOptions(kind, appState, currentNodeModel = '', cur
   return items;
 }
 
+/** 视口懒加载视频组件：离屏时降级 preload 并自动暂停解码，防止大画布显存暴涨。 */
+function LazyCanvasVideo({ src, poster, className, onLoadedMetadata }) {
+  const wrapRef = useRef(null);
+  const videoRef = useRef(null);
+  const [inView, setInView] = useState(true);
+
+  useEffect(() => {
+    const el = wrapRef.current;
+    if (!el || typeof IntersectionObserver === 'undefined') return undefined;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        const entry = entries[0];
+        const visible = Boolean(entry?.isIntersecting);
+        setInView(visible);
+        if (!visible && videoRef.current && !videoRef.current.paused) {
+          try { videoRef.current.pause(); } catch {}
+        }
+      },
+      { rootMargin: '180px 0px 180px 0px', threshold: 0.05 },
+    );
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+
+  return (
+    <div ref={wrapRef} className="u-w100 u-h100">
+      <video
+        ref={videoRef}
+        controls
+        loop
+        muted
+        playsInline
+        preload={inView ? 'metadata' : 'none'}
+        poster={poster || undefined}
+        className={className}
+        src={inView ? src : undefined}
+        onLoadedMetadata={onLoadedMetadata}
+      />
+    </div>
+  );
+}
+
+/** 同卡多 Take 版本栈切换条，支持快速浏览与 Pick Winner 锁定胜出版本。 */
+function TakeVersionStack({ variants = [], selectedIndex = 0, winnerIndex = -1, isEn = false, onSelectTake, onPickWinner }) {
+  if (!Array.isArray(variants) || variants.length <= 1) return null;
+  const safeIdx = Math.max(0, Math.min(selectedIndex, variants.length - 1));
+  const isWinner = winnerIndex === safeIdx;
+  return (
+    <div className="zw-take-stack nodrag" onClick={(e) => e.stopPropagation()}>
+      <div className="zw-take-pills" role="tablist" aria-label={isEn ? 'Take versions' : '多版 Take 切换'}>
+        {variants.map((v, idx) => {
+          const active = idx === safeIdx;
+          const won = idx === winnerIndex;
+          return (
+            <button
+              key={v?.path || idx}
+              type="button"
+              role="tab"
+              aria-selected={active}
+              className={`zw-take-pill${active ? ' is-active' : ''}${won ? ' is-winner' : ''}`}
+              title={v?.label || `Take ${idx + 1}`}
+              onClick={(e) => {
+                e.stopPropagation();
+                onSelectTake?.(idx, v);
+              }}
+            >
+              <span>T{idx + 1}</span>
+              {won && <ZwIcon name="check" size={10} />}
+            </button>
+          );
+        })}
+      </div>
+      <button
+        type="button"
+        className={`zw-take-winner-btn${isWinner ? ' is-active' : ''}`}
+        onClick={(e) => {
+          e.stopPropagation();
+          onPickWinner?.(safeIdx, variants[safeIdx]);
+        }}
+      >
+        <ZwIcon name="star" size={11} />
+        <span>{isWinner ? (isEn ? 'Winner' : '已胜出') : (isEn ? 'Pick Winner' : '设为胜出')}</span>
+      </button>
+    </div>
+  );
+}
+
 function CanvasCardNode({ id, data, selected }) {
   const kind = normalizeNodeKind(data.nodeType || data.kind);
   const isEn = data.uiLanguage === 'en-US';
@@ -811,12 +898,7 @@ function CanvasCardNode({ id, data, selected }) {
               </div>
             ) : vidSrc ? (
               <div className="u-rel u-w100 u-h100">
-                <video
-                  controls
-                  loop
-                  muted
-                  playsInline
-                  preload="auto"
+                <LazyCanvasVideo
                   poster={imgSrc || undefined}
                   className="nodrag u-w100 u-h100 u-block u-bg-media zw-inf-img-contain"
                   src={vidSrc}
@@ -965,6 +1047,31 @@ function CanvasCardNode({ id, data, selected }) {
       </div>
 
       <Handle type="source" position={Position.Right} style={{ borderColor: meta.portVar, background: 'var(--surface)' }} />
+
+      {Array.isArray(data.variants) && data.variants.length > 1 && (
+        <TakeVersionStack
+          variants={data.variants}
+          selectedIndex={Number(data.selectedVariantIndex) || 0}
+          winnerIndex={typeof data.winnerVariantIndex === 'number' ? data.winnerVariantIndex : -1}
+          isEn={isEn}
+          onSelectTake={(idx, v) => {
+            const patch = { selectedVariantIndex: idx };
+            if (v?.path && kind === 'video') patch.videoPath = v.path;
+            else if (v?.path) patch.imagePath = v.path;
+            data.onPatchData?.(id, patch);
+          }}
+          onPickWinner={(idx, v) => {
+            const patch = {
+              selectedVariantIndex: idx,
+              winnerVariantIndex: idx,
+              badgeText: v?.label ? `${v.label} · ${isEn ? 'Winner' : '胜出'}` : (isEn ? 'Winner' : '已定稿'),
+            };
+            if (v?.path && kind === 'video') patch.videoPath = v.path;
+            else if (v?.path) patch.imagePath = v.path;
+            data.onPatchData?.(id, patch);
+          }}
+        />
+      )}
 
       {status === 'done' && (kind === 'text' || kind === 'image' || kind === 'character' || kind === 'video' || kind === 'stage3d') && typeof data.onDeriveNextStep === 'function' && (
         <div

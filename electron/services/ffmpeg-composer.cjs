@@ -7,8 +7,93 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const crypto = require('crypto');
 const { execFile } = require('child_process');
 const { normalizeShot } = require('../../shared/shot-normalizer.cjs');
+
+const SUPPORTED_XFADE_TRANSITIONS = new Set([
+  'fade', 'wipeleft', 'wiperight', 'wipeup', 'wipedown',
+  'slideleft', 'slideright', 'slideup', 'slidedown',
+  'circlecrop', 'rectcrop', 'dissolve', 'fadeblack', 'fadewhite', 'smoothleft', 'smoothright',
+]);
+
+function fileMetaSignature(filePath) {
+  const clean = String(filePath || '').trim();
+  if (!clean) return '';
+  try {
+    const stat = fs.statSync(clean);
+    return `${path.resolve(clean)}:${stat.size}:${Math.floor(stat.mtimeMs)}`;
+  } catch {
+    return `${clean}:missing`;
+  }
+}
+
+/**
+ * 计算单镜分段内容指纹（SHA-256）：
+ * 涵盖镜号、素材文件元数据、配音文件元数据、时长、分辨率、转场与字幕文本。
+ */
+function computeSegmentFingerprint({
+  shotIndex = 0,
+  shotNo = 1,
+  visualPath = '',
+  mediaKind = 'image',
+  startOffsetSec = 0,
+  noLoop = false,
+  voicePath = '',
+  keepNativeAudio = false,
+  durationSec = 4,
+  width = 1920,
+  height = 1080,
+  subtitleText = '',
+  transition = '',
+  transitionDurationSec = 0,
+  audioMode = 'narration',
+  perShotSubtitle = false,
+} = {}) {
+  const payload = {
+    v: 1,
+    shotIndex,
+    shotNo,
+    visual: fileMetaSignature(visualPath),
+    mediaKind,
+    startOffsetSec: Number(startOffsetSec) || 0,
+    noLoop: Boolean(noLoop),
+    voice: fileMetaSignature(voicePath),
+    keepNativeAudio: Boolean(keepNativeAudio),
+    durationSec: Number(Number(durationSec).toFixed(3)),
+    width,
+    height,
+    subtitleText: perShotSubtitle ? String(subtitleText || '') : '',
+    transition: String(transition || ''),
+    transitionDurationSec: Number(transitionDurationSec) || 0,
+    audioMode: String(audioMode || ''),
+    perShotSubtitle: Boolean(perShotSubtitle),
+  };
+  return crypto.createHash('sha256').update(JSON.stringify(payload)).digest('hex');
+}
+
+function loadSegmentCacheManifest(cacheDir) {
+  const manifestPath = path.join(cacheDir, 'manifest.json');
+  try {
+    if (!fs.existsSync(manifestPath)) return {};
+    const parsed = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function saveSegmentCacheManifest(cacheDir, manifest) {
+  try {
+    fs.mkdirSync(cacheDir, { recursive: true });
+    const manifestPath = path.join(cacheDir, 'manifest.json');
+    const tmpPath = `${manifestPath}.tmp`;
+    fs.writeFileSync(tmpPath, JSON.stringify(manifest, null, 2), 'utf8');
+    try { fs.renameSync(tmpPath, manifestPath); } catch { fs.copyFileSync(tmpPath, manifestPath); try { fs.unlinkSync(tmpPath); } catch {} }
+  } catch {
+    // 缓存清单写入失败不阻断合片
+  }
+}
 
 function createAbortError(message = '用户已取消成片合成任务。') {
   const err = new Error(message);
@@ -44,6 +129,9 @@ function resolveOutputDimensions({ width = 0, height = 0, aspectRatio = '', isVe
   }
   if (raw === '1:1' || /1\s*[:：]\s*1/.test(raw) || raw === 'square' || raw.includes('方')) {
     return { width: 1080, height: 1080 };
+  }
+  if (raw === '4:5' || /4\s*[:：]\s*5/.test(raw)) {
+    return { width: 1080, height: 1350 };
   }
   if (raw === '9:16' || /9\s*[:：]\s*16/.test(raw) || raw.includes('竖') || (!raw && isVertical)) {
     return { width: 1080, height: 1920 };
@@ -413,6 +501,13 @@ async function composeFilm({
   audioMode = '',
   bgmPath = '',
   bgmVolume = null,
+  sfxTracks = [],
+  ducking = true,
+  transition = '',
+  transitionDurationSec = 0.4,
+  enableSegmentCache = true,
+  segmentCacheDir = '',
+  outputFileName = 'video-1080p.mp4',
   onProgress = null,
   abortSignal = null,
   signal = null,
@@ -509,6 +604,14 @@ async function composeFilm({
   const segSubPaths = [];
   const composeT0 = Date.now();
   const segPerf = [];
+  const cacheDir = segmentCacheDir ? path.resolve(segmentCacheDir) : path.join(outDir, '.segment-cache');
+  const cacheManifest = enableSegmentCache ? loadSegmentCacheManifest(cacheDir) : {};
+  let cacheHitCount = 0;
+  let cacheMissCount = 0;
+  const effTransition = SUPPORTED_XFADE_TRANSITIONS.has(String(transition || '').trim().toLowerCase())
+    ? String(transition).trim().toLowerCase()
+    : '';
+  const effTransitionDur = Math.max(0.1, Math.min(2.0, Number(transitionDurationSec) || 0.4));
   // 分段编码相互独立：并发池压制（编码参数/滤镜/字幕完全不变，仅并发调度；ZAOWU_COMPOSE_CONCURRENCY 可覆盖，默认 2）
   // 2026-12-18 同素材本地实测：单路并发 2 与 3 基本持平（15.36s vs 15.47s）；双路并发 2 对比 3 墙钟中位 32.3s vs 41.1s（-21%）；并发 2 对 3 成片 SSIM 0.997158 / PSNR 49.721 dB，音频解码 PCM MD5 一致。
   const encodeConcurrency = Math.max(1, Math.min(Number(process.env.ZAOWU_COMPOSE_CONCURRENCY) || 2, framePlans.length));
@@ -533,6 +636,47 @@ async function composeFilm({
     const segPath = path.join(outDir, `seg-${String(i + 1).padStart(2, '0')}.mp4`);
     const hasVoiceFile = Boolean(effectiveAudioMode === 'narration' && audio && audio.audioPath && fs.existsSync(audio.audioPath));
     const keepNativeAudio = effectiveAudioMode === 'video_native' && nativeAudio;
+    const fingerprint = computeSegmentFingerprint({
+      shotIndex: i,
+      shotNo: shot?.shotNo || i + 1,
+      visualPath: hasVisualFile ? frame.path : '',
+      mediaKind: frame?.mediaKind || 'image',
+      startOffsetSec: frame?.startOffsetSec || 0,
+      noLoop: Boolean(frame?.noLoop),
+      voicePath: hasVoiceFile ? audio.audioPath : '',
+      keepNativeAudio,
+      durationSec: dur,
+      width,
+      height,
+      subtitleText: shotSubtitleTexts[i] || '',
+      transition: effTransition,
+      transitionDurationSec: effTransitionDur,
+      audioMode: effectiveAudioMode,
+      perShotSubtitle: perShotSubtitlePlan,
+    });
+    const cachedSegPath = path.join(cacheDir, `${fingerprint}.mp4`);
+    const cacheEntry = enableSegmentCache ? cacheManifest[fingerprint] : null;
+    const isCacheHit = Boolean(
+      enableSegmentCache
+      && cacheEntry
+      && fs.existsSync(cachedSegPath)
+      && fs.statSync(cachedSegPath).size > 512,
+    );
+    if (isCacheHit) {
+      if (path.resolve(cachedSegPath) !== path.resolve(segPath)) {
+        fs.copyFileSync(cachedSegPath, segPath);
+      }
+      const cachedDur = Number(cacheEntry.durationSec) || 0;
+      if (cachedDur > 0.1) {
+        alignedShot.actualSegDurationSec = Number(cachedDur.toFixed(3));
+        alignedShot.durationSec = Number(cachedDur.toFixed(2));
+      }
+      cacheHitCount += 1;
+      segPerf[i] = { index: i + 1, elapsedMs: 0, cacheHit: true, fingerprint };
+      segPaths.push(segPath);
+      continue;
+    }
+    cacheMissCount += 1;
 
     const args = ['-y'];
     if (hasVisualFile && frame.mediaKind === 'video') {
@@ -597,10 +741,10 @@ async function composeFilm({
     );
 
     segPaths.push(segPath);
-    segTasks.push({ i, segPath, args });
+    segTasks.push({ i, segPath, args, fingerprint, cachedSegPath });
   }
   let segNext = 0;
-  let segDone = 0;
+  let segDone = cacheHitCount;
   const runSegWorker = async () => {
     while (true) {
       if (effSignal?.aborted) throw createAbortError();
@@ -616,33 +760,95 @@ async function composeFilm({
         alignedShot.actualSegDurationSec = Number(probedSegDur.toFixed(3));
         alignedShot.durationSec = Number(probedSegDur.toFixed(2));
       }
-      segPerf[task.i] = { index: task.i + 1, elapsedMs: Date.now() - tSeg };
+      if (enableSegmentCache && task.fingerprint && task.cachedSegPath) {
+        try {
+          fs.mkdirSync(cacheDir, { recursive: true });
+          fs.copyFileSync(task.segPath, task.cachedSegPath);
+          cacheManifest[task.fingerprint] = {
+            durationSec: probedSegDur > 0.1 ? Number(probedSegDur.toFixed(3)) : alignedShots[task.i].durationSec,
+            updatedAt: new Date().toISOString(),
+          };
+        } catch {}
+      }
+      segPerf[task.i] = { index: task.i + 1, elapsedMs: Date.now() - tSeg, cacheHit: false, fingerprint: task.fingerprint };
       segDone += 1;
       const segPct = Math.min(72, 35 + Math.round((segDone / framePlans.length) * 37));
       emitProgress('segment_encode', `已压制分镜片段 ${segDone} / ${framePlans.length}`, segPct);
     }
   };
-  const segSettled = await Promise.allSettled(Array.from({ length: encodeConcurrency }, () => runSegWorker()));
-  const segErr = segSettled.find((s) => s.status === 'rejected');
-  if (segErr) throw segErr.reason;
+  if (segTasks.length > 0) {
+    const segSettled = await Promise.allSettled(Array.from({ length: Math.min(encodeConcurrency, segTasks.length) }, () => runSegWorker()));
+    const segErr = segSettled.find((s) => s.status === 'rejected');
+    if (segErr) throw segErr.reason;
+  }
+  if (enableSegmentCache && cacheMissCount > 0) {
+    saveSegmentCacheManifest(cacheDir, cacheManifest);
+  }
   const segmentsTotalMs = Date.now() - composeT0;
   if (effSignal?.aborted) throw createAbortError();
 
-  // 2. 拼接所有片段为总视频
+  // 2. 拼接所有片段为总视频（支持可选 xfade 转场；默认或回退使用秒级 concat -c copy）
   emitProgress('ffmpeg_merge', '正在 FFmpeg 混流封装 1080P 成片…', 80);
-  const concatFile = path.join(outDir, 'concat.txt');
-  fs.writeFileSync(
-    concatFile,
-    segPaths.map((p) => `file '${path.basename(p).replace(/'/g, "'\\''")}'`).join('\n'),
-    'utf8',
-  );
   const rawMerged = path.join(outDir, 'merged-raw.mp4');
-  await runFfmpeg(
-    ffmpegPath,
-    ['-y', '-f', 'concat', '-safe', '0', '-i', 'concat.txt', '-c', 'copy', '-movflags', '+faststart', 'merged-raw.mp4'],
-    outDir,
-    effSignal,
-  );
+  let usedTransition = 'cut';
+  if (effTransition && segPaths.length >= 2) {
+    try {
+      const segDurs = alignedShots.map((s) => Math.max(0.6, Number(s.actualSegDurationSec || s.durationSec) || 2));
+      const minDur = Math.min(...segDurs);
+      const tDur = Math.max(0.1, Math.min(effTransitionDur, minDur * 0.4));
+      const xInputs = [];
+      for (const p of segPaths) {
+        xInputs.push('-i', path.basename(p));
+      }
+      const filterParts = [];
+      let prevV = '0:v';
+      let prevA = '0:a';
+      let offset = segDurs[0] - tDur;
+      for (let k = 1; k < segPaths.length; k++) {
+        const outV = k === segPaths.length - 1 ? 'vout' : `v${k}`;
+        const outA = k === segPaths.length - 1 ? 'aout' : `a${k}`;
+        filterParts.push(`[${prevV}][${k}:v]xfade=transition=${effTransition}:duration=${tDur.toFixed(2)}:offset=${Math.max(0, offset).toFixed(2)}[${outV}]`);
+        filterParts.push(`[${prevA}][${k}:a]acrossfade=d=${tDur.toFixed(2)}[${outA}]`);
+        prevV = outV;
+        prevA = outA;
+        offset += segDurs[k] - tDur;
+      }
+      await runFfmpeg(
+        ffmpegPath,
+        [
+          '-y',
+          ...xInputs,
+          '-filter_complex', filterParts.join(';'),
+          '-map', '[vout]',
+          '-map', '[aout]',
+          '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '18', '-pix_fmt', 'yuv420p',
+          '-c:a', 'aac', '-b:a', '128k',
+          '-movflags', '+faststart',
+          'merged-raw.mp4',
+        ],
+        outDir,
+        effSignal,
+      );
+      usedTransition = effTransition;
+    } catch (err) {
+      if (isAbortError(err, effSignal)) throw createAbortError();
+      usedTransition = 'cut';
+    }
+  }
+  if (usedTransition === 'cut') {
+    const concatFile = path.join(outDir, 'concat.txt');
+    fs.writeFileSync(
+      concatFile,
+      segPaths.map((p) => `file '${path.basename(p).replace(/'/g, "'\\''")}'`).join('\n'),
+      'utf8',
+    );
+    await runFfmpeg(
+      ffmpegPath,
+      ['-y', '-f', 'concat', '-safe', '0', '-i', 'concat.txt', '-c', 'copy', '-movflags', '+faststart', 'merged-raw.mp4'],
+      outDir,
+      effSignal,
+    );
+  }
 
   if (effSignal?.aborted) throw createAbortError();
 
@@ -654,28 +860,101 @@ async function composeFilm({
   fs.writeFileSync(vttPath, subs.vttText, 'utf8');
   fs.writeFileSync(srtPath, subs.srtText, 'utf8');
 
-  const finalMp4 = path.join(outDir, 'video-1080p.mp4');
+  const finalMp4 = path.join(outDir, outputFileName || 'video-1080p.mp4');
   const shouldBurnSub = Boolean(effectiveBurnSub && subs.srtText.trim());
   const totalDur = Math.max(2, subs.totalDurationSec || 10);
 
+  // 收集独立 SFX 音效轨（支持外部传入 sfxTracks 与各镜自带 shot.sfxPath）
+  const collectedSfx = [];
+  let shotCursorSec = 0;
+  for (let i = 0; i < alignedShots.length; i++) {
+    const s = alignedShots[i];
+    if (s?.sfxPath && fs.existsSync(s.sfxPath) && fs.statSync(s.sfxPath).size > 0) {
+      collectedSfx.push({ path: s.sfxPath, startSec: shotCursorSec, volume: Number(s.sfxVolume ?? 0.75) });
+    }
+    shotCursorSec += Number(s?.actualSegDurationSec || s?.durationSec) || 0;
+  }
+  if (Array.isArray(sfxTracks)) {
+    for (const sfx of sfxTracks) {
+      const sp = String(sfx?.path || sfx?.audioPath || '').trim();
+      if (sp && fs.existsSync(sp) && fs.statSync(sp).size > 0) {
+        collectedSfx.push({
+          path: sp,
+          startSec: Math.max(0, Number(sfx.startSec) || 0),
+          volume: Math.max(0.05, Math.min(2.0, Number(sfx.volume ?? 0.75))),
+        });
+      }
+    }
+  }
+  const hasSfxTracks = collectedSfx.length > 0;
   const shouldApplyBgm = willApplyBgm;
+  const wantsDucking = Boolean(ducking && effectiveAudioMode === 'narration' && shouldApplyBgm);
+  let duckingApplied = false;
   const defaultVol = effectiveAudioMode === 'bgm_only' ? 0.92 : (effectiveAudioMode === 'video_native' ? 0.35 : 0.28);
   const resolvedBgmVol = Math.max(0.05, Math.min(1.5, Number(bgmVolume) || defaultVol));
 
-  if (shouldApplyBgm) {
+  if (shouldApplyBgm || hasSfxTracks) {
     try {
-      const bgmExpr = `0.065*sin(2*PI*110*t)*(0.5+0.5*sin(2*PI*0.5*t))+0.035*sin(2*PI*164.81*t)+0.025*sin(2*PI*220*t)*exp(-3.5*mod(t,0.75))`;
-      const bgmInputArgs = hasExternalBgm
-        ? ['-stream_loop', '-1', '-i', cleanBgmPath]
-        : ['-f', 'lavfi', '-i', `aevalsrc=${bgmExpr}:s=44100:d=${totalDur.toFixed(2)}:c=stereo`];
-      const audioGraph = effectiveAudioMode === 'bgm_only'
-        ? `[1:a]aformat=sample_rates=44100:channel_layouts=stereo,volume=${resolvedBgmVol.toFixed(2)},afade=t=in:ss=0:d=0.15,afade=t=out:st=${Math.max(0.4, totalDur - 0.8).toFixed(2)}:d=0.7[aout]`
-        : `[0:a]aformat=sample_rates=44100:channel_layouts=stereo[v0];[1:a]aformat=sample_rates=44100:channel_layouts=stereo,volume=${resolvedBgmVol.toFixed(2)},afade=t=in:ss=0:d=0.4,afade=t=out:st=${Math.max(0.4, totalDur - 0.9).toFixed(2)}:d=0.8[bgm];[v0][bgm]amix=inputs=2:duration=first:normalize=0[aout]`;
+      const extraInputs = [];
+      const mixParts = [];
+      let nextInputIdx = 1;
+      let bgmInputIdx = -1;
+      if (shouldApplyBgm) {
+        const bgmExpr = `0.065*sin(2*PI*110*t)*(0.5+0.5*sin(2*PI*0.5*t))+0.035*sin(2*PI*164.81*t)+0.025*sin(2*PI*220*t)*exp(-3.5*mod(t,0.75))`;
+        if (hasExternalBgm) {
+          extraInputs.push('-stream_loop', '-1', '-i', cleanBgmPath);
+        } else {
+          extraInputs.push('-f', 'lavfi', '-i', `aevalsrc=${bgmExpr}:s=44100:d=${totalDur.toFixed(2)}:c=stereo`);
+        }
+        bgmInputIdx = nextInputIdx++;
+      }
+      const sfxInputMeta = [];
+      for (const sfx of collectedSfx) {
+        extraInputs.push('-i', sfx.path);
+        sfxInputMeta.push({ idx: nextInputIdx++, startSec: sfx.startSec, volume: sfx.volume });
+      }
+
+      const mixLabels = [];
+      if (shouldApplyBgm && effectiveAudioMode === 'bgm_only' && !hasSfxTracks) {
+        mixParts.push(`[${bgmInputIdx}:a]aformat=sample_rates=44100:channel_layouts=stereo,volume=${resolvedBgmVol.toFixed(2)},afade=t=in:ss=0:d=0.15,afade=t=out:st=${Math.max(0.4, totalDur - 0.8).toFixed(2)}:d=0.7[aout]`);
+      } else {
+        if (effectiveAudioMode !== 'bgm_only') {
+          if (wantsDucking && bgmInputIdx >= 0) {
+            mixParts.push('[0:a]aformat=sample_rates=44100:channel_layouts=stereo,asplit=2[vo_main][vo_sc]');
+            mixParts.push(`[${bgmInputIdx}:a]aformat=sample_rates=44100:channel_layouts=stereo,volume=${resolvedBgmVol.toFixed(2)},afade=t=in:ss=0:d=0.4,afade=t=out:st=${Math.max(0.4, totalDur - 0.9).toFixed(2)}:d=0.8[bgm_raw]`);
+            mixParts.push('[bgm_raw][vo_sc]sidechaincompress=threshold=0.04:ratio=6:attack=40:release=320[bgm_duck]');
+            mixLabels.push('[vo_main]', '[bgm_duck]');
+            duckingApplied = true;
+          } else {
+            mixParts.push('[0:a]aformat=sample_rates=44100:channel_layouts=stereo[v0]');
+            mixLabels.push('[v0]');
+            if (bgmInputIdx >= 0) {
+              mixParts.push(`[${bgmInputIdx}:a]aformat=sample_rates=44100:channel_layouts=stereo,volume=${resolvedBgmVol.toFixed(2)},afade=t=in:ss=0:d=0.4,afade=t=out:st=${Math.max(0.4, totalDur - 0.9).toFixed(2)}:d=0.8[bgm]`);
+              mixLabels.push('[bgm]');
+            }
+          }
+        } else if (bgmInputIdx >= 0) {
+          mixParts.push(`[${bgmInputIdx}:a]aformat=sample_rates=44100:channel_layouts=stereo,volume=${resolvedBgmVol.toFixed(2)},afade=t=in:ss=0:d=0.15,afade=t=out:st=${Math.max(0.4, totalDur - 0.8).toFixed(2)}:d=0.7[bgm]`);
+          mixLabels.push('[bgm]');
+        }
+        sfxInputMeta.forEach((meta, sIdx) => {
+          const delayMs = Math.max(0, Math.round(meta.startSec * 1000));
+          const lbl = `sfx${sIdx}`;
+          mixParts.push(`[${meta.idx}:a]aformat=sample_rates=44100:channel_layouts=stereo,volume=${meta.volume.toFixed(2)},adelay=${delayMs}|${delayMs}[${lbl}]`);
+          mixLabels.push(`[${lbl}]`);
+        });
+        if (mixLabels.length === 1) {
+          mixParts.push(`${mixLabels[0]}anull[aout]`);
+        } else {
+          mixParts.push(`${mixLabels.join('')}amix=inputs=${mixLabels.length}:duration=first:normalize=0[aout]`);
+        }
+      }
+      const audioGraph = mixParts.join(';');
 
       const bgmArgs = [
         '-y',
         '-i', 'merged-raw.mp4',
-        ...bgmInputArgs,
+        ...extraInputs,
         '-t', totalDur.toFixed(2),
         '-filter_complex', audioGraph,
         '-map', '0:v',
@@ -692,6 +971,7 @@ async function composeFilm({
       try { fs.unlinkSync(rawMerged); } catch {}
     } catch (err) {
       if (isAbortError(err, effSignal)) throw createAbortError();
+      duckingApplied = false;
       if (shouldBurnSub) {
         await runFfmpeg(
           ffmpegPath,
@@ -771,6 +1051,15 @@ async function composeFilm({
     fastLane: perShotSubtitlePlan,
     subtitleMode: perShotSubtitlePlan ? 'per_shot_burn' : (shouldBurnSub ? 'full_burn' : 'none'),
     motionMode: (perShotSubtitlePlan && framePlans.every((p) => p.frame?.mediaKind !== 'video')) ? 'kenburns_push_1.04_bottom_anchor' : 'none',
+    transition: usedTransition,
+    duckingApplied,
+    sfxCount: collectedSfx.length,
+    cacheStats: {
+      enabled: Boolean(enableSegmentCache),
+      hitCount: cacheHitCount,
+      missCount: cacheMissCount,
+      totalSegments: framePlans.length,
+    },
     perf: { concurrency: encodeConcurrency, segmentsTotalMs, segments: segPerf.filter(Boolean), totalMs: Date.now() - composeT0 },
   };
 }
@@ -782,6 +1071,7 @@ module.exports = {
   buildAlignedSubtitles,
   wrapSubtitleText,
   buildCallSheetHtml,
+  computeSegmentFingerprint,
   probeDurationSec,
   composeFilm,
 };

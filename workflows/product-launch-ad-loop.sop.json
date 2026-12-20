@@ -454,6 +454,11 @@
           "type": "string"
         },
         {
+          "key": "diagnosis",
+          "label": "审定归因",
+          "type": "array"
+        },
+        {
           "key": "actions",
           "label": "批准动作",
           "type": "array"
@@ -504,7 +509,7 @@
         },
         {
           "key": "diagnosis",
-          "source": "{{n8_ad_diagnosis_plan.diagnosis}}"
+          "source": "{{n9_ad_approval_review.diagnosis}}"
         }
       ],
       "outputSchema": [

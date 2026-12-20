@@ -74,6 +74,18 @@
       {
         "from": "workflows",
         "to": "workflows"
+      },
+      {
+        "from": "bin",
+        "to": "bin"
+      },
+      {
+        "from": "skills",
+        "to": "skills"
+      },
+      {
+        "from": "shared/design-systems",
+        "to": "shared/design-systems"
       }
     ],
     "win": {

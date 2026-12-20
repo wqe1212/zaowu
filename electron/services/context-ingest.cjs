@@ -598,16 +598,26 @@ function extractAsciiUtfTextFromPdfBuffer(buf) {
 }
 
 const DEFAULT_PAGE_LIMIT = 8000;
+const RECOMMENDED_AGENT_PAGE_LIMIT = 4000;
 
-/** 统一字符分页包装器（U501）：默认 offset=0, limit=8000，返回 totalChars / hasMore / nextOffset 并兼容旧调用 */
-function applyTextPaging(result, { offset, limit } = {}) {
+/** 根据序列化预算对齐分页步长，确保单页正文加元数据不超过序列化上限且不跳过字符 */
+function alignPageLimitForBudget(budgetChars = 10000, overheadChars = 1200) {
+  const safeBudget = Math.max(1600, Math.floor(Number(budgetChars) || 10000));
+  const safeOverhead = Math.max(400, Math.floor(Number(overheadChars) || 1200));
+  return Math.max(400, safeBudget - safeOverhead);
+}
+
+/** 统一字符分页包装器（U501）：默认 offset=0, limit=8000，支持 maxLimit 预算对齐并返回 totalChars / hasMore / nextOffset */
+function applyTextPaging(result, { offset, limit, budgetChars } = {}) {
   if (!result || typeof result !== 'object') return result;
   const fullText = String(result.text ?? '');
   const totalChars = fullText.length;
   const safeOffset = Math.max(0, Math.floor(Number(offset) || 0));
-  const safeLimit = limit !== undefined && limit !== null && limit !== ''
+  const requestedLimit = limit !== undefined && limit !== null && limit !== ''
     ? Math.max(1, Math.floor(Number(limit) || DEFAULT_PAGE_LIMIT))
     : DEFAULT_PAGE_LIMIT;
+  const budgetLimit = budgetChars ? alignPageLimitForBudget(budgetChars) : requestedLimit;
+  const safeLimit = Math.max(1, Math.min(requestedLimit, budgetLimit));
   const paged = fullText.slice(safeOffset, safeOffset + safeLimit);
   const nextOffset = Math.min(totalChars, safeOffset + paged.length);
   const hasMore = nextOffset < totalChars;
@@ -1113,6 +1123,8 @@ async function ingestContextSourceCore({
 module.exports = {
   SCANNED_PDF_WARNING,
   DEFAULT_PAGE_LIMIT,
+  RECOMMENDED_AGENT_PAGE_LIMIT,
+  alignPageLimitForBudget,
   registerIngestAdapter,
   parseDocxBuffer,
   parsePptxBuffer,

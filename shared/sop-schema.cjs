@@ -4,7 +4,27 @@
  * 所有错误均以清晰的中文列表返回，方便创作者在界面或文本编辑器中直接排查与魔改。
  */
 
-const NODE_KINDS = ['input', 'data', 'llm', 'image', 'video', 'motion', 'tts', 'compose', 'review'];
+const NODE_KINDS = [
+  'input',
+  'data',
+  'llm',
+  'image',
+  'video',
+  'motion',
+  'tts',
+  'compose',
+  'review',
+  // v2.0 企业级与多模态扩展节点类型
+  'connector',
+  'design_artifact',
+  'vlm_judge',
+  'router',
+  'map_fanout',
+  'reduce',
+  'subflow',
+  'memory_write',
+  'trigger',
+];
 
 const NODE_KIND_LABELS = {
   input: '需求输入',
@@ -16,9 +36,20 @@ const NODE_KIND_LABELS = {
   tts: '中文配音与字幕',
   compose: '本地成片合成',
   review: '人工审核卡点',
+  connector: '企业数据连接器',
+  design_artifact: '设计稿 / 交互页生成',
+  vlm_judge: '视觉多模态质检',
+  router: '条件路由分支',
+  map_fanout: '批量并发扇出',
+  reduce: '分支结果归约',
+  subflow: '子工作流调用',
+  memory_write: '品牌记忆回写',
+  trigger: '事件与定时触发',
 };
 
-const VALID_SLOTS = ['none', 'llm', 'image', 'video', 'tts'];
+const VALID_SLOTS = ['none', 'llm', 'image', 'video', 'tts', 'vlm'];
+const VALID_TIERS = ['draft', 'standard', 'hero'];
+const VALID_FALLBACK_POLICIES = ['stop', 'skip', 'local', 'fallback_model'];
 
 function isNonEmptyString(v) {
   return typeof v === 'string' && v.trim().length > 0;
@@ -87,6 +118,31 @@ function validateSop(sop) {
       if (node.slot !== undefined && !VALID_SLOTS.includes(node.slot)) {
         errors.push(`节点 "${node.id || `#${idx + 1}`}" 的模型槽位 slot="${node.slot}" 不受支持，可选：${VALID_SLOTS.join(' / ')}。`);
       }
+      if (node.tier !== undefined && !VALID_TIERS.includes(node.tier)) {
+        errors.push(`节点 "${node.id || `#${idx + 1}`}" 的质量档位 tier="${node.tier}" 不受支持，可选：${VALID_TIERS.join(' / ')}。`);
+      }
+      if (node.fallbackPolicy !== undefined) {
+        const fpStr = typeof node.fallbackPolicy === 'string'
+          ? node.fallbackPolicy
+          : (node.fallbackPolicy && typeof node.fallbackPolicy === 'object' ? node.fallbackPolicy.mode : '');
+        if (fpStr && !VALID_FALLBACK_POLICIES.includes(fpStr)) {
+          errors.push(`节点 "${node.id || `#${idx + 1}`}" 的降级策略 fallbackPolicy="${fpStr}" 不受支持，可选：${VALID_FALLBACK_POLICIES.join(' / ')}。`);
+        }
+      }
+      if (node.retryPolicy !== undefined && (typeof node.retryPolicy !== 'object' || node.retryPolicy === null || Array.isArray(node.retryPolicy))) {
+        errors.push(`节点 "${node.id || `#${idx + 1}`}" 的重试策略 retryPolicy 必须是对象。`);
+      }
+      if (node.budgetCap !== undefined) {
+        const capNum = Number(node.budgetCap);
+        if (!Number.isFinite(capNum) || capNum < 0) {
+          errors.push(`节点 "${node.id || `#${idx + 1}`}" 的预算上限 budgetCap 必须是非负数字。`);
+        }
+      }
+      for (const modelKey of ['llmModel', 'imageModel', 'videoModel']) {
+        if (node[modelKey] !== undefined && typeof node[modelKey] !== 'string') {
+          errors.push(`节点 "${node.id || `#${idx + 1}`}" 的 ${modelKey} 必须是字符串。`);
+        }
+      }
       if (node.position !== undefined) {
         const posOk = node.position && typeof node.position.x === 'number' && Number.isFinite(node.position.x)
           && typeof node.position.y === 'number' && Number.isFinite(node.position.y);
@@ -141,12 +197,21 @@ function normalizeSop(sop) {
     const row = Math.floor(idx / 3);
     const defaultPos = { x: 40 + col * 320, y: 40 + row * 210 };
     return Object.assign({
-      slot: node.kind === 'llm' || node.kind === 'image' || node.kind === 'video' || node.kind === 'tts' ? node.kind : 'none',
+      slot: node.kind === 'llm' || node.kind === 'image' || node.kind === 'video' || node.kind === 'tts'
+        ? node.kind
+        : (node.kind === 'vlm_judge' ? 'vlm' : 'none'),
       roleLabel: node.roleLabel || NODE_KIND_LABELS[node.kind] || '自定义环节',
       systemPrompt: '',
       inputMapping: [],
       outputSchema: [],
       requiresReview: node.kind === 'review',
+      ...(node.llmModel !== undefined ? { llmModel: node.llmModel } : {}),
+      ...(node.imageModel !== undefined ? { imageModel: node.imageModel } : {}),
+      ...(node.videoModel !== undefined ? { videoModel: node.videoModel } : {}),
+      ...(node.tier !== undefined ? { tier: node.tier } : {}),
+      ...(node.fallbackPolicy !== undefined ? { fallbackPolicy: node.fallbackPolicy } : {}),
+      ...(node.retryPolicy !== undefined ? { retryPolicy: node.retryPolicy } : {}),
+      ...(node.budgetCap !== undefined ? { budgetCap: node.budgetCap } : {}),
     }, node, {
       position: node.position && typeof node.position.x === 'number' ? node.position : defaultPos,
     });
@@ -182,11 +247,162 @@ function parseSopJson(jsonText) {
   return { ok: true, sop: normalizeSop(parsed), errors: [] };
 }
 
+/**
+ * 静态数据流检查器：
+ * 1) 检出 inputMapping / systemPrompt 中引用不存在节点或未声明 inputs 字段的悬空引用；
+ * 2) 检出审校旁路：审校门下游节点绕过审校门直接消费被审校上游节点的输出字段。
+ */
+function validateSopDataflow(sop) {
+  const errors = [];
+  const warnings = [];
+  const bypasses = [];
+  const danglingRefs = [];
+
+  if (!sop || typeof sop !== 'object' || !Array.isArray(sop.nodes)) {
+    return { ok: false, errors: ['无效的 SOP 对象：缺少 nodes 数组。'], warnings, bypasses, danglingRefs };
+  }
+
+  const nodes = sop.nodes;
+  const edges = Array.isArray(sop.edges) ? sop.edges : [];
+  const nodeById = new Map(nodes.map((n) => [String(n.id), n]));
+  const inputKeys = new Set((Array.isArray(sop.inputs) ? sop.inputs : []).map((i) => String(i?.key || '')).filter(Boolean));
+  const hasDeclaredInputs = Array.isArray(sop.inputs) && sop.inputs.length > 0;
+
+  // 构建主干流向邻接表（排除 reject 边）
+  const outAdj = new Map(nodes.map((n) => [String(n.id), []]));
+  const inAdj = new Map(nodes.map((n) => [String(n.id), []]));
+  for (const e of edges) {
+    if (!e || e.edgeType === 'reject') continue;
+    const src = String(e.source || '');
+    const tgt = String(e.target || '');
+    if (!nodeById.has(src) || !nodeById.has(tgt) || src === tgt) continue;
+    outAdj.get(src).push(tgt);
+    inAdj.get(tgt).push(src);
+  }
+
+  const collectDownstream = (startId) => {
+    const visited = new Set();
+    const stack = [...(outAdj.get(startId) || [])];
+    while (stack.length > 0) {
+      const cur = stack.pop();
+      if (visited.has(cur) || cur === startId) continue;
+      visited.add(cur);
+      for (const nxt of outAdj.get(cur) || []) {
+        if (!visited.has(nxt)) stack.push(nxt);
+      }
+    }
+    return visited;
+  };
+
+  const extractTemplateRefs = (text) => {
+    const refs = [];
+    const re = /\{\{\s*([a-zA-Z0-9_.-]+)\s*\}\}/g;
+    let m;
+    while ((m = re.exec(String(text || ''))) !== null) {
+      refs.push(m[1]);
+    }
+    return refs;
+  };
+
+  // 1) 检查悬空引用
+  const builtinCtxKeys = new Set(['inputs', 'env', 'memory', 'brandMemory', 'item', 'index', 'loop']);
+  for (const node of nodes) {
+    const nId = String(node.id);
+    const items = Array.isArray(node.inputMapping) ? node.inputMapping : [];
+    for (const item of items) {
+      const refs = extractTemplateRefs(item?.source);
+      for (const expr of refs) {
+        const parts = expr.split('.');
+        const root = parts[0];
+        if (!root) continue;
+        if (root === 'inputs') {
+          const inputField = parts[1];
+          if (hasDeclaredInputs && inputField && !inputKeys.has(inputField) && !inputField.startsWith('_')) {
+            const msg = `节点 "${nId}" 的 inputMapping.${item.key} 引用了未在 inputs 中声明的字段：{{${expr}}}`;
+            danglingRefs.push({ nodeId: nId, key: item.key, expr, reason: 'missing_input', message: msg });
+            warnings.push(msg);
+          }
+          continue;
+        }
+        if (builtinCtxKeys.has(root)) continue;
+        if (!nodeById.has(root)) {
+          const msg = `节点 "${nId}" 的 inputMapping.${item.key} 引用了不存在的上游节点：{{${expr}}}`;
+          danglingRefs.push({ nodeId: nId, key: item.key, expr, reason: 'missing_node', message: msg });
+          errors.push(msg);
+        }
+      }
+    }
+  }
+
+  // 2) 检查审校旁路：仅检查具有显式 review 门性质且 downstream 引用了被审校节点所覆盖的字段
+  const reviewNodes = nodes.filter((n) => n.kind === 'review' || n.requiresReview === true);
+  for (const rNode of reviewNodes) {
+    const rId = String(rNode.id);
+    const directUpstreamIds = new Set(inAdj.get(rId) || []);
+    if (directUpstreamIds.size === 0) continue;
+
+    // 收集审校节点承接的字段名集合：
+    // - 纯审校门（kind === 'review'）会透传上游对象，覆盖 outputSchema 与 inputMapping 的 key；
+    // - 生产兼审校节点（如 image/llm 设 requiresReview: true）仅覆盖自身 outputSchema 声明的产出字段，避免误报。
+    const coveredFields = new Set();
+    for (const f of Array.isArray(rNode.outputSchema) ? rNode.outputSchema : []) {
+      if (f && f.key) coveredFields.add(String(f.key));
+    }
+    if (rNode.kind === 'review') {
+      for (const m of Array.isArray(rNode.inputMapping) ? rNode.inputMapping : []) {
+        if (m && m.key) coveredFields.add(String(m.key));
+      }
+    }
+
+    const downstreamIds = collectDownstream(rId);
+    for (const dId of downstreamIds) {
+      const dNode = nodeById.get(dId);
+      if (!dNode) continue;
+      // 跳过另一个仅做聚合或回写的后续审校自身引用前一个节点以外的情况：
+      // 凡是 downstream 在 inputMapping 直接引用了 directUpstream 的某个被审校覆盖的字段，即构成审校旁路。
+      const mappings = Array.isArray(dNode.inputMapping) ? dNode.inputMapping : [];
+      for (const m of mappings) {
+        const refs = extractTemplateRefs(m?.source);
+        for (const expr of refs) {
+          const [refNodeId, refField] = expr.split('.');
+          if (!directUpstreamIds.has(refNodeId)) continue;
+          if (!refField) continue;
+          // 仅当审校门确实承接该字段（或审校门与被审校节点共用该字段）时判定为旁路
+          if (coveredFields.has(refField)) {
+            const msg = `审校旁路：下游节点 "${dId}" (${dNode.title}) 的 inputMapping.${m.key} 绕过审校门 "${rId}" (${rNode.title}) 直接引用了 {{${expr}}}，请改为 {{${rId}.${refField}}}。`;
+            bypasses.push({
+              reviewNodeId: rId,
+              upstreamNodeId: refNodeId,
+              downstreamNodeId: dId,
+              field: refField,
+              mappingKey: m.key,
+              expr,
+              message: msg,
+            });
+            errors.push(msg);
+          }
+        }
+      }
+    }
+  }
+
+  return {
+    ok: errors.length === 0,
+    errors,
+    warnings,
+    bypasses,
+    danglingRefs,
+  };
+}
+
 module.exports = {
   NODE_KINDS,
   NODE_KIND_LABELS,
   VALID_SLOTS,
+  VALID_TIERS,
+  VALID_FALLBACK_POLICIES,
   validateSop,
+  validateSopDataflow,
   normalizeSop,
   parseSopJson,
 };

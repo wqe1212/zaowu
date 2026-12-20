@@ -143,7 +143,7 @@
       "position": { "x": 160, "y": 330 },
       "systemPrompt": "根据导演脚本生成核心人物与情感道具的统一视觉设定，并给出关键画面提示词。若当前没有可用的图像模型，明确产出本地占位图与提示词清单，不得假装已生成正式画面。",
       "inputMapping": [
-        { "key": "acts", "source": "{{n3_director.acts}}" },
+        { "key": "acts", "source": "{{n3b_review.acts}}" },
         { "key": "propAnchor", "source": "{{n2_beat.propAnchor}}" }
       ],
       "outputSchema": [
@@ -160,7 +160,7 @@
       "position": { "x": 500, "y": 330 },
       "systemPrompt": "把导演脚本拆成逐镜分镜表：每镜输出景别、时长（秒）、运镜方式、画面提示词、同期环境音与旁白台词（narration），并整理一份 WebVTT 字幕草稿。每镜必须写 1 句简短克制的中文口语旁白（narration，10–24 字，不得留空），末镜用结尾留白文案收束；控制总时长贴合目标成片时长。没有视频生成模型时，仍完整产出分镜表与字幕，供后续手工拍摄或接入视频模型。",
       "inputMapping": [
-        { "key": "acts", "source": "{{n3_director.acts}}" },
+        { "key": "acts", "source": "{{n3b_review.acts}}" },
         { "key": "characterBible", "source": "{{n4_visual.characterBible}}" }
       ],
       "outputSchema": [
@@ -178,7 +178,7 @@
       "systemPrompt": "将分镜旁白整理为自然的口语断句与时间轴，默认采用温和不煽情的中文语音节奏，输出音频切片与标准 WebVTT 中文字幕轨。若未配置 TTS，仅输出字幕轨并明确标注「未生成配音」，不得静默跳过。",
       "inputMapping": [
         { "key": "shots", "source": "{{n5_storyboard.shots}}" },
-        { "key": "endingLine", "source": "{{n3_director.endingLine}}" }
+        { "key": "endingLine", "source": "{{n3b_review.endingLine}}" }
       ],
       "outputSchema": [
         { "key": "voiceTracks", "label": "音频切片列表", "type": "array" },

@@ -278,8 +278,168 @@ function resolveAbAsset({ outDir, shotNo = 1, version = '' } = {}) {
   return { ok: true, shotNo: Number(shotNo), version: wanted, assetPath: v.file, sha256: actual, selected: shot.selected || '', promptId: v.promptId || '', seed: v.seed || 0 };
 }
 
+/**
+ * 识别自定义 ComfyUI Workflow JSON（API 格式）中的节点类型与可映射参数槽位。
+ * 支持自动识别：prompt / negative / seed / image_input / width / height / steps / denoise。
+ */
+function inspectCustomWorkflow(rawWorkflow) {
+  const wf = typeof rawWorkflow === 'string' ? JSON.parse(rawWorkflow) : rawWorkflow;
+  if (!wf || typeof wf !== 'object' || Array.isArray(wf)) {
+    throw makeComfyError('无效的 ComfyUI API Workflow JSON（必须是以节点 ID 为键的对象）', 'COMFY_INVALID_WORKFLOW');
+  }
+  const nodes = [];
+  const slots = {
+    prompt: [],
+    negative: [],
+    seed: [],
+    image_input: [],
+    width: [],
+    height: [],
+    steps: [],
+    denoise: [],
+  };
+
+  // 先建立正向/负向 CLIP 引用关系
+  const positiveRefs = new Set();
+  const negativeRefs = new Set();
+  for (const [nodeId, node] of Object.entries(wf)) {
+    if (!node || typeof node !== 'object') continue;
+    const inputs = node.inputs && typeof node.inputs === 'object' ? node.inputs : {};
+    if (Array.isArray(inputs.positive) && inputs.positive[0] !== undefined) positiveRefs.add(String(inputs.positive[0]));
+    if (Array.isArray(inputs.negative) && inputs.negative[0] !== undefined) negativeRefs.add(String(inputs.negative[0]));
+    nodes.push({ id: String(nodeId), classType: String(node.class_type || '') });
+  }
+
+  for (const [nodeId, node] of Object.entries(wf)) {
+    if (!node || typeof node !== 'object') continue;
+    const id = String(nodeId);
+    const classType = String(node.class_type || '');
+    const lowerType = classType.toLowerCase();
+    const inputs = node.inputs && typeof node.inputs === 'object' ? node.inputs : {};
+
+    // 正/负提示词槽位识别
+    if (/cliptextencode|prompt|textencode/.test(lowerType)) {
+      const textField = ['text', 'prompt', 'string', 'text_g', 'text_l'].find((k) => k in inputs) || 'text';
+      if (negativeRefs.has(id) || /negative|neg/.test(String(node._meta?.title || '').toLowerCase())) {
+        slots.negative.push({ nodeId: id, classType, field: textField });
+      } else if (positiveRefs.has(id) || /positive|pos/.test(String(node._meta?.title || '').toLowerCase())) {
+        slots.prompt.push({ nodeId: id, classType, field: textField });
+      } else if (slots.prompt.length === 0) {
+        slots.prompt.push({ nodeId: id, classType, field: textField });
+      } else {
+        slots.negative.push({ nodeId: id, classType, field: textField });
+      }
+    }
+
+    // 采样器参数：seed / steps / denoise
+    if (/ksampler|sampler/.test(lowerType)) {
+      if ('seed' in inputs) slots.seed.push({ nodeId: id, classType, field: 'seed' });
+      else if ('noise_seed' in inputs) slots.seed.push({ nodeId: id, classType, field: 'noise_seed' });
+      if ('steps' in inputs) slots.steps.push({ nodeId: id, classType, field: 'steps' });
+      if ('denoise' in inputs) slots.denoise.push({ nodeId: id, classType, field: 'denoise' });
+    }
+
+    // 图片输入槽位
+    if (/loadimage/.test(lowerType) && 'image' in inputs) {
+      slots.image_input.push({ nodeId: id, classType, field: 'image' });
+    }
+
+    // 分辨率槽位
+    if (/emptylatent|latentimage|imagescale|resize/.test(lowerType)) {
+      if ('width' in inputs && typeof inputs.width !== 'object') slots.width.push({ nodeId: id, classType, field: 'width' });
+      if ('height' in inputs && typeof inputs.height !== 'object') slots.height.push({ nodeId: id, classType, field: 'height' });
+    }
+  }
+
+  return { ok: true, nodeCount: nodes.length, nodes, slots };
+}
+
+/**
+ * 深拷贝自定义工作流并按自动识别槽位（或自定义 slotMap）动态注入参数。
+ */
+function injectWorkflowParams(rawWorkflow, params = {}, slotMap = null) {
+  const wf = JSON.parse(JSON.stringify(typeof rawWorkflow === 'string' ? JSON.parse(rawWorkflow) : rawWorkflow));
+  const inspected = inspectCustomWorkflow(wf);
+  const applied = {};
+
+  const applySlot = (slotKey, value, transform = (v) => v) => {
+    if (value === undefined || value === null || value === '') return;
+    const explicitTarget = slotMap && slotMap[slotKey];
+    const targets = explicitTarget
+      ? (Array.isArray(explicitTarget) ? explicitTarget : [explicitTarget])
+      : inspected.slots[slotKey];
+    if (!Array.isArray(targets) || targets.length === 0) return;
+    const target = targets[0];
+    const node = wf[String(target.nodeId)];
+    if (!node || !node.inputs) return;
+    node.inputs[target.field] = transform(value);
+    applied[slotKey] = { nodeId: String(target.nodeId), field: target.field, value: node.inputs[target.field] };
+  };
+
+  applySlot('prompt', params.prompt !== undefined ? params.prompt : params.positive, String);
+  applySlot('negative', params.negative !== undefined ? params.negative : params.negativePrompt, String);
+  applySlot('seed', params.seed, (v) => Number(v));
+  applySlot('image_input', params.image_input !== undefined ? params.image_input : params.imageInput, String);
+  applySlot('width', params.width, (v) => Math.max(64, Math.round(Number(v))));
+  applySlot('height', params.height, (v) => Math.max(64, Math.round(Number(v))));
+  applySlot('steps', params.steps, (v) => Math.max(1, Math.round(Number(v))));
+  applySlot('denoise', params.denoise, (v) => Math.max(0, Math.min(1, Number(v))));
+
+  return { workflow: wf, applied, slots: inspected.slots };
+}
+
+function loadCustomWorkflow(filePath) {
+  if (!filePath || !fs.existsSync(filePath)) {
+    throw makeComfyError(`未找到自定义 ComfyUI 工作流文件：${filePath || '(空)'}`, 'COMFY_WORKFLOW_NOT_FOUND');
+  }
+  const raw = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+  return { workflow: raw, ...inspectCustomWorkflow(raw) };
+}
+
+/**
+ * 执行任意自定义 ComfyUI API Workflow 并落盘结果图片，便于主媒体网关调用。
+ */
+async function runCustomWorkflow({
+  baseUrl,
+  workflow,
+  workflowPath = '',
+  params = {},
+  slotMap = null,
+  outPngPath = '',
+  fetchImpl,
+  client,
+  pollMs = 80,
+  timeoutMs = 60000,
+} = {}) {
+  const sourceWorkflow = workflow || (workflowPath ? loadCustomWorkflow(workflowPath).workflow : null);
+  if (!sourceWorkflow) {
+    throw makeComfyError('缺少 workflow 或 workflowPath 参数', 'COMFY_INVALID_WORKFLOW');
+  }
+  const injected = injectWorkflowParams(sourceWorkflow, params, slotMap);
+  const cli = client || createComfyClient({ baseUrl, fetchImpl, pollMs, timeoutMs });
+  const res = await cli.runPrompt(injected.workflow, { timeoutMs });
+  const firstImage = res.images[0];
+  let savedPath = '';
+  if (outPngPath && firstImage?.buffer) {
+    fs.mkdirSync(path.dirname(outPngPath), { recursive: true });
+    fs.writeFileSync(outPngPath, firstImage.buffer);
+    savedPath = outPngPath;
+  }
+  return {
+    ok: true,
+    promptId: res.promptId,
+    filePath: savedPath,
+    path: savedPath,
+    images: res.images,
+    applied: injected.applied,
+    slots: injected.slots,
+    protocolFamily: 'comfyui_custom_workflow',
+  };
+}
+
 module.exports = {
   buildComfyWorkflow, buildShotWorkflow, promptForShot, createComfyClient, makeComfyError,
   runComfyShots, comfyLedgerPath, othersFingerprint,
   abGenerate, abSelect, abUndo, abLedgerPath, writeAbCompareHtml, resolveAbAsset,
+  inspectCustomWorkflow, injectWorkflowParams, loadCustomWorkflow, runCustomWorkflow,
 };

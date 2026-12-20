@@ -662,8 +662,84 @@ async function detectAllAcpRuntimes({ userDataDir = '', customAcpAgents = [], sk
   return results;
 }
 
+/**
+ * 20+ 主流本地 Coding Agent / CLI 生态目录（BYOA）：
+ * 用于本机安装探测、ACP 连接与一键 MCP 配置写入。
+ */
+const BYOA_AGENT_CATALOG = Object.freeze([
+  { id: 'claude', name: 'Claude Code', acpAgentId: 'claude-acp', candidates: [['claude-agent-acp', []], ['claude', []]], mcpFormat: 'json', mcpTarget: '.mcp.json', supportsHttpMcp: true },
+  { id: 'codex', name: 'Codex CLI', acpAgentId: 'codex-acp', candidates: [['codex-acp', []], ['codex', []]], mcpFormat: 'toml', mcpTarget: '~/.codex/config.toml', supportsHttpMcp: true },
+  { id: 'gemini', name: 'Gemini CLI', acpAgentId: 'antigravity-acp', candidates: [['agy', ['acp']], ['gemini', ['--acp']]], mcpFormat: 'json', mcpTarget: '.gemini/settings.json', supportsHttpMcp: true },
+  { id: 'cursor', name: 'Cursor', acpAgentId: 'cursor-acp', candidates: [['cursor-agent', []], ['cursor', []]], mcpFormat: 'json', mcpTarget: '.cursor/mcp.json', supportsHttpMcp: true },
+  { id: 'windsurf', name: 'Windsurf', acpAgentId: 'windsurf-acp', candidates: [['windsurf', []]], mcpFormat: 'json', mcpTarget: '~/.codeium/windsurf/mcp_config.json', supportsHttpMcp: true },
+  { id: 'cline', name: 'Cline', acpAgentId: 'cline-acp', candidates: [['cline', []]], mcpFormat: 'json', mcpTarget: '.cline/mcp.json', supportsHttpMcp: true },
+  { id: 'roo', name: 'Roo Code', acpAgentId: 'roo-acp', candidates: [['roo', []], ['roo-code', []]], mcpFormat: 'json', mcpTarget: '.roo/mcp.json', supportsHttpMcp: true },
+  { id: 'aider', name: 'Aider', acpAgentId: 'aider-acp', candidates: [['aider', []]], mcpFormat: 'json', mcpTarget: '.aider.mcp.json', supportsHttpMcp: false },
+  { id: 'opencode', name: 'OpenCode', acpAgentId: 'opencode', candidates: [['opencode', ['acp']]], mcpFormat: 'json', mcpTarget: 'opencode.json', supportsHttpMcp: true },
+  { id: 'goose', name: 'Goose', acpAgentId: 'goose-acp', candidates: [['goose', ['acp']]], mcpFormat: 'json', mcpTarget: '~/.config/goose/mcp.json', supportsHttpMcp: true },
+  { id: 'qwen', name: 'Qwen Code', acpAgentId: 'qwen-acp', candidates: [['qwen', ['--acp']], ['qwen-code', []]], mcpFormat: 'json', mcpTarget: '.qwen/settings.json', supportsHttpMcp: true },
+  { id: 'kimi', name: 'Kimi CLI', acpAgentId: 'kimi-acp', candidates: [['kimi', ['--acp']], ['kimi-cli', []]], mcpFormat: 'json', mcpTarget: '.kimi/mcp.json', supportsHttpMcp: true },
+  { id: 'trae', name: 'Trae', acpAgentId: 'trae-acp', candidates: [['trae', []]], mcpFormat: 'json', mcpTarget: '.trae/mcp.json', supportsHttpMcp: true },
+  { id: 'augment', name: 'Augment', acpAgentId: 'augment-acp', candidates: [['auggie', []], ['augment', []]], mcpFormat: 'json', mcpTarget: '.augment/mcp.json', supportsHttpMcp: true },
+  { id: 'amp', name: 'Amp', acpAgentId: 'amp-acp', candidates: [['amp', []]], mcpFormat: 'json', mcpTarget: '.amp/mcp.json', supportsHttpMcp: true },
+  { id: 'droid', name: 'Droid', acpAgentId: 'droid-acp', candidates: [['droid', []]], mcpFormat: 'json', mcpTarget: '.factory/mcp.json', supportsHttpMcp: true },
+  { id: 'continue', name: 'Continue', acpAgentId: 'continue-acp', candidates: [['cn', []], ['continue', []]], mcpFormat: 'json', mcpTarget: '.continue/mcpServers/zaowu.json', supportsHttpMcp: true },
+  { id: 'copilot', name: 'Copilot CLI', acpAgentId: 'copilot-acp', candidates: [['copilot', ['--acp']], ['gh', ['copilot']]], mcpFormat: 'json', mcpTarget: '.vscode/mcp.json', supportsHttpMcp: true },
+  { id: 'zed', name: 'Zed ACP', acpAgentId: 'zed-acp', candidates: [['zed', []]], mcpFormat: 'json', mcpTarget: '~/.config/zed/settings.json', supportsHttpMcp: true },
+  { id: 'kiro', name: 'Kiro', acpAgentId: 'kiro-acp', candidates: [['kiro-cli', []], ['kiro', []]], mcpFormat: 'json', mcpTarget: '.kiro/settings/mcp.json', supportsHttpMcp: true },
+  { id: 'antigravity', name: 'Antigravity', acpAgentId: 'antigravity-acp', candidates: [['agy', ['acp']]], mcpFormat: 'json', mcpTarget: '.mcp.json', supportsHttpMcp: true },
+]);
+
+function listByoaCatalog() {
+  return BYOA_AGENT_CATALOG.map((item) => ({ ...item, candidates: item.candidates.map(([b, a]) => [b, [...a]]) }));
+}
+
+async function detectByoaAgents({ userDataDir = '', skipVersionProbe = true } = {}) {
+  const results = await Promise.all(BYOA_AGENT_CATALOG.map(async (entry) => {
+    let binaryPath = '';
+    let args = [];
+    let source = '';
+    for (const [binName, binArgs] of entry.candidates) {
+      const hit = resolveCommandBinary(binName);
+      if (hit) {
+        binaryPath = hit;
+        args = [...binArgs];
+        source = 'local';
+        break;
+      }
+    }
+    const managed = getManagedRuntime(entry.acpAgentId, userDataDir);
+    if (!binaryPath && managed?.binaryPath) {
+      binaryPath = managed.binaryPath;
+      args = Array.isArray(managed.args) ? managed.args : [];
+      source = 'managed';
+    }
+    const installed = Boolean(binaryPath);
+    const version = installed && !skipVersionProbe ? await probeBinaryVersion(binaryPath) : (managed?.version || '');
+    const creds = inspectAcpCredentials(entry.id);
+    return {
+      id: entry.id,
+      name: entry.name,
+      acpAgentId: entry.acpAgentId,
+      mcpFormat: entry.mcpFormat,
+      mcpTarget: entry.mcpTarget,
+      supportsHttpMcp: entry.supportsHttpMcp,
+      installed,
+      source,
+      binaryPath,
+      args,
+      version,
+      ...creds,
+    };
+  }));
+  return results;
+}
+
 module.exports = {
   REGISTRY_URL,
+  BYOA_AGENT_CATALOG,
+  listByoaCatalog,
+  detectByoaAgents,
   getPlatformKey,
   getCandidateBinDirs,
   getManagedRuntimesRoot,

@@ -129,7 +129,7 @@
       "systemPrompt": "提炼统一的摄影机位、光线色彩 LUT 描述与产品外观一致性提示词，输出主视觉海报及材质特写生图提示词。",
       "inputMapping": [
         { "key": "visualMood", "source": "{{n1_brief.visualMood}}" },
-        { "key": "acts", "source": "{{n3_narrative.acts}}" }
+        { "key": "acts", "source": "{{n3b_script_review.acts}}" }
       ],
       "outputSchema": [
         { "key": "styleBible", "label": "摄影风格一致性设定", "type": "string" },
@@ -145,7 +145,7 @@
       "position": { "x": 500, "y": 330 },
       "systemPrompt": "基于三幕脚本与视觉一致性设定，拆解为 6 镜电影感分镜卡片，逐镜写出景别、秒数、运镜、生图与视频提示词、质感环境音效与旁白词。",
       "inputMapping": [
-        { "key": "acts", "source": "{{n3_narrative.acts}}" },
+        { "key": "acts", "source": "{{n3b_script_review.acts}}" },
         { "key": "styleBible", "source": "{{n4_look.styleBible}}" }
       ],
       "outputSchema": [
@@ -162,7 +162,7 @@
       "systemPrompt": "生成全片配音时间轴文本、WebVTT 字幕文件以及本地 FFmpeg 合成所需工程描述。",
       "inputMapping": [
         { "key": "shots", "source": "{{n5_shots.shots}}" },
-        { "key": "sloganLine", "source": "{{n3_narrative.sloganLine}}" }
+        { "key": "sloganLine", "source": "{{n3b_script_review.sloganLine}}" }
       ],
       "outputSchema": [
         { "key": "vttText", "label": "WebVTT 字幕稿", "type": "string" },

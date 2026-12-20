@@ -1,9 +1,9 @@
 'use strict';
 /**
- * 造物团队协同客户端连接器（M4.4）：
- * 无论连向「局域网主机」还是「私有服务器 zaowu-server」，均复用同一套协议：
- * - 实时 WebSocket 接收团队待办卡、角色变更、其他同事进度
- * - 支持流程走到自定义岗位节点时向团队派发待办卡点，并异步等待对应同事确认交棒
+ * 造物团队协同客户端连接器（M4.4 · 安全加固版）：
+ * - HTTP 请求凭证统一放 Header（X-ZaoWu-Room-Code / X-ZaoWu-Member-Id / X-ZaoWu-Session-Token）；
+ * - WebSocket 连接严禁在 URL Query 中携带 roomCode 或凭证，改用首帧认证消息完成握手；
+ * - 实时 WebSocket 接收团队待办卡、角色变更、其他同事进度。
  */
 const fs = require('fs');
 const path = require('path');
@@ -19,13 +19,15 @@ function createCollabClient({ onEvent }) {
   function headers() {
     const h = { 'Content-Type': 'application/json' };
     if (connInfo?.roomCode) h['X-ZaoWu-Room-Code'] = connInfo.roomCode;
+    if (connInfo?.memberId) h['X-ZaoWu-Member-Id'] = connInfo.memberId;
+    if (connInfo?.sessionToken) h['X-ZaoWu-Session-Token'] = connInfo.sessionToken;
     return h;
   }
 
   async function apiJson(apiPath, method = 'GET', body = null) {
     if (!connInfo?.baseUrl) throw new Error('尚未连接到团队房间或协同服务器。');
     const url = `${connInfo.baseUrl.replace(/\/+$/, '')}${apiPath}`;
-    const secrets = connInfo?.roomCode ? [connInfo.roomCode] : [];
+    const secrets = [connInfo?.roomCode, connInfo?.sessionToken].filter(Boolean);
     const res = await fetch(url, {
       method,
       headers: headers(),
@@ -47,14 +49,22 @@ function createCollabClient({ onEvent }) {
       ws = null;
     }
     const wsBase = connInfo.baseUrl.replace(/\/+$/, '').replace(/^http:/i, 'ws:').replace(/^https:/i, 'wss:');
-    const qs = new URLSearchParams({
-      roomCode: connInfo.roomCode || '',
-      memberId: connInfo.memberId,
-      name: connInfo.memberName,
-      roleLabel: connInfo.memberRole,
-    });
-    const socket = new globalThis.WebSocket(`${wsBase}/ws?${qs.toString()}`);
+    // 禁止把 roomCode 或 token 放进 URL Query，统一在 WS open 后通过首帧认证消息发送
+    const socket = new globalThis.WebSocket(`${wsBase}/ws`);
     ws = socket;
+
+    socket.addEventListener('open', () => {
+      if (ws !== socket || !connInfo) return;
+      try {
+        socket.send(JSON.stringify({
+          type: 'auth',
+          roomCode: connInfo.roomCode || '',
+          memberId: connInfo.memberId,
+          name: connInfo.memberName,
+          roleLabel: connInfo.memberRole,
+        }));
+      } catch {}
+    });
 
     socket.addEventListener('message', (ev) => {
       try {
@@ -83,23 +93,27 @@ function createCollabClient({ onEvent }) {
     });
   }
 
-  async function connect({ baseUrl, roomCode = '', memberName = '同事', memberRole = '总编导 / 流程负责人' }) {
+  async function connect({ baseUrl, roomCode = '', memberName = '同事', memberRole = '总编导 / 流程负责人', rbacRole = '', adminToken = '' }) {
     const cleanUrl = String(baseUrl || '').trim().replace(/\/+$/, '');
     if (!cleanUrl) throw new Error('请先输入局域网主机或团队服务器地址。');
     const cleanCode = String(roomCode || '').trim();
     if (!cleanCode) throw new Error('请填写协作房间口令后再加入。');
 
     const memberId = `m_${crypto.randomBytes(4).toString('hex')}`;
-    connInfo = { baseUrl: cleanUrl, roomCode: cleanCode, memberId, memberName, memberRole };
+    connInfo = { baseUrl: cleanUrl, roomCode: cleanCode, memberId, memberName, memberRole, sessionToken: '' };
 
     const joined = await apiJson('/api/collab/join', 'POST', {
       memberId,
       name: memberName,
       roleLabel: memberRole,
+      ...(rbacRole ? { rbacRole } : {}),
+      ...(adminToken ? { adminToken } : {}),
     });
+    if (joined.sessionToken) connInfo.sessionToken = joined.sessionToken;
+    if (joined.member?.rbacRole) connInfo.rbacRole = joined.member.rbacRole;
     connectWebSocket();
     onEvent?.({ type: 'collab:sync', snapshot: joined.snapshot, connected: true, connInfo });
-    return { connected: true, connInfo, snapshot: joined.snapshot };
+    return { connected: true, connInfo, member: joined.member, snapshot: joined.snapshot };
   }
 
   function disconnect() {

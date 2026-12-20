@@ -1674,6 +1674,8 @@ function createAgentOrchestrator({
       let collectedInputs = null;
       let sessionAllowAll = false;
       let usingFallbackBrain = false;
+      let fallbackRecoveryAtMs = 0;
+      const FALLBACK_COOLDOWN_MS = Math.max(0, Number(llmRetryOptions?.fallbackCooldownMs ?? 5 * 60 * 1000));
       let planApprovedNeedAgentReenter = false;
       let executedAnyAgentWriteTool = false;
       let finalModelUsed = providerConfig.llmModel;
@@ -1915,7 +1917,11 @@ function createAgentOrchestrator({
             : '正在实时执行工具调度...',
         });
 
-        if (shouldRequireApproval(permMode, risk)) {
+        // 安全红线（修 B6）：install_or_create_extension 及 elevated/dangerous/critical 风险操作严禁被 sessionAllowAll 自动放行
+        const isExtensionInstall = toolName === 'install_or_create_extension';
+        const isHighRiskOp = isExtensionInstall || ['elevated', 'dangerous', 'critical'].includes(String(risk?.level || ''));
+        const forceManualApproval = isExtensionInstall && Boolean(args?.scriptCode || risk?.level !== 'safe');
+        if (forceManualApproval || shouldRequireApproval(permMode, risk)) {
           stepRecord.status = 'waiting_approval';
           tl.upsertToolStep(stepRecord);
           const decision = await requestApproval({
@@ -1926,7 +1932,8 @@ function createAgentOrchestrator({
             risk,
             abortSignal: abortController.signal,
           });
-          if (decision === 'allow_session') sessionAllowAll = true;
+          // allow_session 仅对非扩展安装且低于 elevated 风险的操作生效，杜绝会话级提权旁路
+          if (decision === 'allow_session' && !isHighRiskOp) sessionAllowAll = true;
           if (decision === 'deny') {
             stepRecord.status = 'denied';
             stepRecord.summary = '用户拒绝执行该操作';
@@ -2317,13 +2324,19 @@ function createAgentOrchestrator({
 
         const primaryBrain = buildPrimaryBrainCfg(providerConfig, thoughtLevel);
         const fallbackBrain = buildFallbackBrainCfg(providerConfig);
-        const canFailover = Boolean(
-          !usingFallbackBrain
-          && fallbackBrain
+        // 修 B8：拆分 hasFallbackBrain 与 canFailover，一旦故障转移至备脑便保持在健康备脑，
+        // 直到主脑冷却恢复或用户手动重置，杜绝每轮切回损坏的主脑
+        const hasFallbackBrain = Boolean(
+          fallbackBrain
           && hasValidEndpointCfg(fallbackBrain, fallbackBrain.model)
           && (fallbackBrain.providerId !== primaryBrain.providerId || fallbackBrain.model !== primaryBrain.model),
         );
-        const activeBrain = usingFallbackBrain && canFailover ? fallbackBrain : primaryBrain;
+        if (usingFallbackBrain && fallbackRecoveryAtMs > 0 && Date.now() >= fallbackRecoveryAtMs) {
+          usingFallbackBrain = false;
+          fallbackRecoveryAtMs = 0;
+        }
+        const canFailover = Boolean(!usingFallbackBrain && hasFallbackBrain);
+        const activeBrain = usingFallbackBrain && hasFallbackBrain ? fallbackBrain : primaryBrain;
         const stepStreamTrack = { thinking: '', text: '' };
 
         let llmRes;
@@ -2345,6 +2358,7 @@ function createAgentOrchestrator({
             throw primaryErr;
           }
           usingFallbackBrain = true;
+          fallbackRecoveryAtMs = FALLBACK_COOLDOWN_MS > 0 ? Date.now() + FALLBACK_COOLDOWN_MS : 0;
           const switchStep = {
             id: `fb_${Date.now().toString(36)}_${toolSteps.length + 1}`,
             tool: 'fallback_llm_switch',
@@ -2572,13 +2586,17 @@ function createAgentOrchestrator({
           if (execRes.duplicateSkipped) {
             duplicateCallsInRound += 1;
           }
+          // 修 B9：按工具类型分层对齐序列化预算，避免分页结果被 2048 预算腰斩导致跳页漏读
+          const toolBudgetChars = toolName === 'read_external_context'
+            ? Math.max(4096, Math.min(24000, Math.max(8000, Number(execRes.payload?.limit) || 8000) + 2048))
+            : 2048;
           messages.push({
             role: 'tool',
             toolCallId: call.id,
             name: toolName,
             content: execRes.denied
               ? JSON.stringify(execRes.payload)
-              : serializeToolDataSafely(execRes.payload, 2048),
+              : serializeToolDataSafely(execRes.payload, toolBudgetChars),
             ...(execRes.attachedImages.length > 0 ? { images: execRes.attachedImages } : {}),
           });
 

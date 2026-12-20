@@ -901,7 +901,7 @@ test('连续驳回与旧账多条：同闸门未闭环时拒绝新驳回且不�
 test('内网协同服务默认只监听本机回环地址且强制口令', () => {
   const serverSrc = fs.readFileSync(path.join(REPO, 'zaowu-server', 'server.js'), 'utf8');
   assert.match(serverSrc, /process\.env\.HOST \|\| '127\.0\.0\.1'/);
-  assert.match(serverSrc, /ROOM_CODE\.length < 10/);
+  assert.match(serverSrc, /ROOM_CODE\.length < (10|12)/);
   assert.doesNotMatch(serverSrc, /https?:\/\/(?!\$\{bound\.host\})/);
   assert.equal(complianceGuard.COMPLIANCE_DISCLAIMER.includes('未命中不代表合规'), true);
 });

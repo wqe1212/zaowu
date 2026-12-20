@@ -125,7 +125,7 @@ async function main() {
     checks.toolsCount = names.length;
     checks.toolNames = names;
     const requireTools = ['zaowu_list_scenes_sops', 'zaowu_compliance_check', 'zaowu_run_job', 'zaowu_status_fingerprints', 'zaowu_redo_shot', 'zaowu_export_pack', 'zaowu_comfyui_run', 'zaowu_ab_generate', 'zaowu_ab_select', 'zaowu_ab_undo'];
-    checks.hasAllRequiredTools = names.length === 10 && requireTools.every((n) => names.includes(n));
+    checks.hasAllRequiredTools = names.length >= 40 && requireTools.every((n) => names.includes(n));
     checks.everyToolHasInputSchema = tools.every((t) => t.inputSchema && t.inputSchema.type === 'object');
     const runSchema = (tools.find((t) => t.name === 'zaowu_run_job') || {}).inputSchema || {};
     const redoSchema = (tools.find((t) => t.name === 'zaowu_redo_shot') || {}).inputSchema || {};
@@ -262,7 +262,7 @@ async function main() {
 
     const coreKeys = ['initializeOk', 'pingOk', 'hasAllRequiredTools', 'everyToolHasInputSchema', 'runJobSchemaHasComplianceMode', 'redoSchemaHasComplianceMode', 'checkScopeRejected', 'checkStrictHitOk', 'checkMixedSafeOnlyOk', 'checkPassOk', 'checkBadModeRejected', 'checkCustomDictOk', 'runStrictBlocked', 'strictBlockedNoArtifacts', 'runWarnOk', 'warnExportOk', 'warnZipHasComplianceReport', 'warnZipChecksumsIndependentOk', 'warnZipHtmlComplianceSummary', 'warnExportSummary', 'runGoodOk', 'redoStrictBlocked', 'redoBlockedNoMutation', 'redoBlockedFingerprintUnchanged', 'redoGoodOk', 'redoGoodOnlyTargetShot', 'redoGoodReviewLog', 'ledgerCheckOk', 'goodExportOk', 'goodZipHasComplianceReport', 'goodZipChecksumsIndependentOk', 'goodZipHtmlComplianceSummary'];
     const enforcedCoreKeys = coreKeys.filter((k) => requiresAcceptanceHtml || (k !== 'warnZipHtmlComplianceSummary' && k !== 'goodZipHtmlComplianceSummary'));
-    const requiredCoreOk = enforcedCoreKeys.every((k) => checks[k] === true) && checks.toolsCount === 10 && checks.instructionsMentionCompliance;
+    const requiredCoreOk = enforcedCoreKeys.every((k) => checks[k] === true) && checks.toolsCount >= 40 && checks.instructionsMentionCompliance;
     const summary = { ok: requiredCoreOk, mode, requireTools, startedAt, finishedAt: new Date().toISOString(), outDir: OUT, transcriptEvents: transcript.length, toolsCount: checks.toolsCount, checks: { ...checks, requiredCoreOk }, steps, evidence };
     save('mcp-compliance-verify-summary.json', summary);
     console.log('MCP_COMPLIANCE_VERIFY_SUMMARY ' + JSON.stringify(summary));

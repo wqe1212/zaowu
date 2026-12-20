@@ -4,7 +4,9 @@
  */
 const fs = require('fs');
 const path = require('path');
-const { topoSortNodes, sliceSubgraphFrom } = require('../../shared/template-engine.cjs');
+const { topoSortNodes, topoSortLevels, sliceSubgraphFrom } = require('../../shared/template-engine.cjs');
+const connectorHub = require('./connector-hub.cjs');
+const brandMemoryStore = require('./brand-memory-store.cjs');
 const {
   computeRejectImpact,
   hasReusableNonPlaceholderOutput,
@@ -196,6 +198,63 @@ function buildSkippedNodeOutput(node, reason = '已跳过该节点继续执行',
   return base;
 }
 
+function isNodeLocked(node) {
+  return Boolean(node && (node.locked === true || node.canvas?.locked === true));
+}
+
+function getCheckpointPath(projectOutDir, runId) {
+  return path.join(projectOutDir, 'checkpoints', `${String(runId || 'default').replace(/[^a-zA-Z0-9_-]/g, '_')}.json`);
+}
+
+function saveRunCheckpoint(projectOutDir, payload = {}) {
+  try {
+    const filePath = getCheckpointPath(projectOutDir, payload.runId);
+    sopHistory.writeJsonAtomic(filePath, {
+      ...payload,
+      updatedAt: new Date().toISOString(),
+    });
+    return { ok: true, filePath };
+  } catch (err) {
+    return { ok: false, error: err?.message || String(err) };
+  }
+}
+
+function loadRunCheckpoint(baseDirOrFile, runId = '') {
+  try {
+    let target = String(baseDirOrFile || '').trim();
+    if (!target) return { ok: false, error: '未提供 checkpoint 路径或目录。' };
+    if (fs.existsSync(target) && fs.statSync(target).isDirectory()) {
+      const direct = path.join(target, 'checkpoints', `${String(runId).replace(/[^a-zA-Z0-9_-]/g, '_')}.json`);
+      if (runId && fs.existsSync(direct)) {
+        target = direct;
+      } else {
+        // 扫描目录及一层子项目目录寻找匹配 runId 的 checkpoint
+        const candidates = [];
+        for (const entry of fs.readdirSync(target, { withFileTypes: true })) {
+          if (!entry.isDirectory()) continue;
+          if (entry.name === 'checkpoints') {
+            for (const f of fs.readdirSync(path.join(target, 'checkpoints'))) {
+              if (f.endsWith('.json') && (!runId || f === `${runId}.json`)) {
+                candidates.push(path.join(target, 'checkpoints', f));
+              }
+            }
+          } else {
+            const sub = path.join(target, entry.name, 'checkpoints', `${String(runId).replace(/[^a-zA-Z0-9_-]/g, '_')}.json`);
+            if (runId && fs.existsSync(sub)) candidates.push(sub);
+          }
+        }
+        if (candidates.length === 0) return { ok: false, error: `未找到 runId=${runId} 的检查点文件。` };
+        target = candidates[0];
+      }
+    }
+    if (!fs.existsSync(target)) return { ok: false, error: `检查点文件不存在：${target}` };
+    const data = JSON.parse(fs.readFileSync(target, 'utf8'));
+    return { ok: true, filePath: target, checkpoint: data };
+  } catch (err) {
+    return { ok: false, error: `读取检查点失败：${err?.message || err}` };
+  }
+}
+
 function startWorkflowRun({
   runId,
   sessionId = '',
@@ -232,6 +291,8 @@ function startWorkflowRun({
   sopVersion = 0,
   reviewer = '',
   reviewerRole = '',
+  concurrency = 0,
+  enableCheckpoint = true,
   onEvent = () => {},
   fetchImpl = globalThis.fetch,
 }) {
@@ -417,6 +478,225 @@ function startWorkflowRun({
     }
   };
 
+  const hasLiveLlmForNode = (n) => Boolean(
+    (n?.llmModel || providerConfig.llmModel)
+    && (providerConfig.baseUrl || cliBridge.parseCliTarget(providerConfig.baseUrl, n?.llmModel || providerConfig.llmModel, providerConfig.apiProtocol))
+  );
+  const maxConcurrency = Math.max(1, Math.min(8, Number(concurrency) || Number(sop?.meta?.concurrency) || 2));
+  const completedNodeIds = new Set(Object.keys(rawInitCtx).filter((k) => k !== 'inputs' && !k.startsWith('_')));
+  const checkpointFile = getCheckpointPath(projectOutDir, finalRunId);
+  const persistCheckpoint = (status, extra = {}) => {
+    if (!enableCheckpoint) return;
+    saveRunCheckpoint(projectOutDir, {
+      runId: finalRunId,
+      sessionId,
+      projectId,
+      sopId,
+      sopName,
+      sop,
+      inputs: context.inputs || {},
+      context: stripInternalFields(context),
+      completedNodeIds: Array.from(completedNodeIds),
+      pendingReviewNodeId,
+      status,
+      projectOutDir,
+      ...extra,
+    });
+  };
+  const routedSkippedNodeIds = new Set();
+
+  // 计算 router 节点未选中的独占下游分支
+  const markUnselectedRouterBranches = (routerNode, routerOutput) => {
+    const outEdges = (sop.edges || []).filter((e) => e && e.edgeType !== 'reject' && e.source === routerNode.id);
+    if (outEdges.length <= 1) return;
+    const matchedTarget = String(routerOutput?.matchedTarget || '').trim();
+    const selectedBranch = String(routerOutput?.selectedBranch || '').trim();
+    if (!matchedTarget && !selectedBranch) return;
+    const activeTargets = new Set();
+    for (const e of outEdges) {
+      if (matchedTarget && e.target === matchedTarget) {
+        activeTargets.add(e.target);
+      } else if (selectedBranch && (String(e.branch || '').trim() === selectedBranch || String(e.label || '').trim() === selectedBranch)) {
+        activeTargets.add(e.target);
+      }
+    }
+    if (activeTargets.size === 0) return;
+    const skipQueue = outEdges.filter((e) => !activeTargets.has(e.target)).map((e) => e.target);
+    const activeReach = new Set();
+    const reachStack = Array.from(activeTargets);
+    while (reachStack.length > 0) {
+      const cur = reachStack.pop();
+      if (activeReach.has(cur)) continue;
+      activeReach.add(cur);
+      for (const e of sop.edges || []) {
+        if (e && e.edgeType !== 'reject' && e.source === cur && !activeReach.has(e.target)) {
+          reachStack.push(e.target);
+        }
+      }
+    }
+    while (skipQueue.length > 0) {
+      const cur = skipQueue.shift();
+      if (activeReach.has(cur) || routedSkippedNodeIds.has(cur)) continue;
+      routedSkippedNodeIds.add(cur);
+      for (const e of sop.edges || []) {
+        if (e && e.edgeType !== 'reject' && e.source === cur) {
+          skipQueue.push(e.target);
+        }
+      }
+    }
+  };
+
+  // 构建目标子图的拓扑层表（用于判断同层可并发的独立节点）
+  const levelRes = topoSortLevels(targetNodes, sop.edges);
+  const nodeLevelMap = new Map();
+  if (levelRes.ok) {
+    levelRes.levels.forEach((lvlNodes, lvlIdx) => {
+      lvlNodes.forEach((n) => nodeLevelMap.set(n.id, lvlIdx));
+    });
+  }
+
+  const isTextNode = (n) => n.kind === 'llm' || ((n.kind === 'review' || n.kind === 'input') && n.slot === 'llm');
+  const localTextNodeTitles = new Set();
+  // 非空表示「上一次打回没打成」：带着这句提示回到同一个审核卡点
+  let reviewNotice = '';
+
+  // 执行单节点（不含审核暂停逻辑，方便同层真并发调度）
+  const executeSingleNodeWithRetry = async (node, stepIndex) => {
+    emitEvent({
+      type: 'node:running',
+      nodeId: node.id,
+      nodeTitle: node.title,
+      stepIndex,
+      totalSteps: targetNodes.length,
+    });
+
+    if (isTextNode(node) && (!hasLiveLlmForNode(node) || offlineRender || (Array.isArray(forceLocalNodeIds) && forceLocalNodeIds.includes(node.id)))) {
+      localTextNodeTitles.add(node.title || node.id);
+    }
+
+    const failurePolicy = node.failurePolicy && typeof node.failurePolicy === 'object' ? node.failurePolicy : {};
+    const retryPolicy = node.retryPolicy && typeof node.retryPolicy === 'object' ? node.retryPolicy : {};
+    const maxRetries = Math.max(0, Math.min(10, Number(failurePolicy.retryCount !== undefined ? failurePolicy.retryCount : retryPolicy.maxRetries) || 0));
+    const onFailure = (failurePolicy.onFailure === 'skip' || node.fallbackPolicy === 'skip') ? 'skip' : 'stop';
+
+    let output;
+    let nodeSkipped = false;
+    let attempt = 0;
+
+    while (true) {
+      try {
+        output = reviewNotice ? context[node.id] : await runNodeStep({
+          node,
+          sop,
+          context,
+          projectOutDir,
+          providerConfig,
+          ffmpegInfo,
+          renderHtmlToPng,
+          captureWebPage,
+          captureAnimationFrames,
+          captureAppScreenshot,
+          feishuConfig,
+          forceLocalNodeIds,
+          skipVideoFallback: effectiveSkipVideoFallback,
+          offlineRender: Boolean(offlineRender),
+          localTtsOnly: Boolean(localTtsOnly),
+          nodePromptOverrides,
+          approvedShotAssets: context.__approvedShotAssets || approvedShotAssets,
+          redoShots: context.__redoShots || redoShots,
+          sessionObj,
+          BrowserWindow,
+          videoGenerator,
+          imageGenerator,
+          onProgress: (prog) => {
+            if (cancelled || runAbort.signal.aborted) return;
+            const safeTotal = Math.max(1, Number(prog?.total) || 1);
+            const safeCurrent = Math.max(0, Math.min(safeTotal, Number(prog?.current) || 0));
+            const percent = Number.isFinite(Number(prog?.percent))
+              ? Number(prog.percent)
+              : Math.round((safeCurrent / safeTotal) * 100);
+            emitEvent({
+              type: 'node:progress',
+              nodeId: node.id,
+              nodeTitle: node.title,
+              current: safeCurrent,
+              total: safeTotal,
+              percent,
+              stage: prog?.stage || node.kind || 'step',
+              label: String(prog?.label || ''),
+            });
+          },
+          fetchImpl,
+          abortSignal: runAbort.signal,
+          signal: runAbort.signal,
+        });
+        return { ok: true, output, nodeSkipped: false };
+      } catch (err) {
+        if (cancelled || isAbortLikeError(err, runAbort.signal)) {
+          return { ok: false, cancelled: true };
+        }
+        const classified = classifyWorkflowError(err, node, failurePolicy);
+        const message = classified.message;
+        const errorCode = classified.errorCode;
+        const errorCategory = classified.errorCategory;
+        if (!classified.fatalNoRetry && attempt < maxRetries) {
+          attempt += 1;
+          emitEvent({
+            type: 'node_retrying',
+            nodeId: node.id,
+            nodeTitle: node.title,
+            attempt,
+            maxRetries,
+            error: message,
+            code: errorCode,
+            errorCode,
+            errorCategory,
+          });
+          await new Promise((r) => setTimeout(r, 10));
+          if (cancelled || runAbort.signal.aborted) {
+            return { ok: false, cancelled: true };
+          }
+          continue;
+        }
+        if (onFailure === 'skip') {
+          output = buildSkippedNodeOutput(node, message, errorCode, false);
+          context[node.id] = output;
+          nodeSkipped = true;
+          emitEvent({
+            type: 'node:skipped',
+            nodeId: node.id,
+            nodeTitle: node.title,
+            error: message,
+            code: errorCode,
+            errorCode,
+            errorCategory,
+            output,
+          });
+          emitEvent({
+            type: 'node:done',
+            nodeId: node.id,
+            nodeTitle: node.title,
+            skipped: true,
+            output,
+          });
+          completedNodeIds.add(node.id);
+          persistCheckpoint('running');
+          return { ok: true, output, nodeSkipped: true };
+        }
+        return {
+          ok: false,
+          cancelled: false,
+          nodeId: node.id,
+          nodeTitle: node.title,
+          error: message,
+          errorCode,
+          errorCategory,
+          fatalNoRetry: Boolean(classified.fatalNoRetry),
+        };
+      }
+    }
+  };
+
   const promise = (async () => {
     try {
       await new Promise((r) => setTimeout(r, 20));
@@ -424,30 +704,51 @@ function startWorkflowRun({
         emitEvent({ type: 'run:cancelled' });
         return { ok: false, cancelled: true, context, projectOutDir };
       }
-      // 文本环节：要调用文本模型才能产出真内容的环节。没接模型、或被用户点了“用本地引擎保底”时，它们产出的是模板占位内容
-      const isTextNode = (n) => n.kind === 'llm' || ((n.kind === 'review' || n.kind === 'input') && n.slot === 'llm');
-      const localTextNodeTitles = new Set();
       emitEvent({
         type: 'run:started',
         modeUsed: effectiveModeUsed,
+        concurrency: maxConcurrency,
+        checkpointPath: checkpointFile,
         textNodeCount: targetNodes.filter(isTextNode).length,
         projectOutDir,
         totalSteps: targetNodes.length,
         totalNodes: Array.isArray(sop.nodes) ? sop.nodes.length : targetNodes.length,
         nodeIds: targetNodes.map((n) => n.id),
       });
+      persistCheckpoint('running');
 
       const rejectCountMap = new Map();
-      // 非空表示「上一次打回没打成」：带着这句提示回到同一个审核卡点
-      let reviewNotice = '';
       let i = 0;
+      const canBatchParallel = (n) => Boolean(
+        n
+        && !n.requiresReview
+        && n.kind !== 'review'
+        && n.kind !== 'router'
+        && !effectiveSkipNodeSet.has(n.id)
+        && !routedSkippedNodeIds.has(n.id)
+        && !(activeReuseNodeIds.size > 0 && activeReuseNodeIds.has(n.id))
+        && !(isNodeLocked(n) && hasReusableNonPlaceholderOutput(context[n.id]))
+      );
       while (i < targetNodes.length) {
         if (cancelled || runAbort.signal.aborted) {
+          persistCheckpoint('cancelled');
           emitEvent({ type: 'run:cancelled' });
           return { ok: false, cancelled: true, context, projectOutDir };
         }
 
         const node = targetNodes[i];
+
+        // v2.0: 路由未选中的独占分支自动跳过
+        if (routedSkippedNodeIds.has(node.id)) {
+          const branchSkippedOut = buildSkippedNodeOutput(node, '条件路由未选中该分支，已跳过执行', 'BRANCH_SKIPPED', false);
+          context[node.id] = branchSkippedOut;
+          emitEvent({ type: 'node:skipped', nodeId: node.id, nodeTitle: node.title, code: 'BRANCH_SKIPPED', errorCode: 'BRANCH_SKIPPED', output: branchSkippedOut });
+          emitEvent({ type: 'node:done', nodeId: node.id, nodeTitle: node.title, skipped: true, output: branchSkippedOut });
+          completedNodeIds.add(node.id);
+          persistCheckpoint('running');
+          i++;
+          continue;
+        }
 
         // 跳过当前失败节点继续后续节点：消费一次跳过指令，写入下游安全占位产出并继续
         if (effectiveSkipNodeSet.has(node.id)) {
@@ -476,6 +777,8 @@ function startWorkflowRun({
             skippedByUser: true,
             output: skippedOut,
           });
+          completedNodeIds.add(node.id);
+          persistCheckpoint('running');
           i++;
           continue;
         }
@@ -488,7 +791,7 @@ function startWorkflowRun({
           && hasReusableNonPlaceholderOutput(context[node.id])
         ) {
           const reusedOut = context[node.id];
-          const isLockedReuse = node.locked === true;
+          const isLockedReuse = isNodeLocked(node);
           emitEvent({
             type: 'node:done',
             nodeId: node.id,
@@ -498,12 +801,14 @@ function startWorkflowRun({
             skipped: true,
           });
           activeReuseNodeIds.delete(node.id);
+          completedNodeIds.add(node.id);
+          persistCheckpoint('running');
           i++;
           continue;
         }
 
-        // CV12: 节点被锁定且已有非占位输出时，直接跳过重跑并复用既有输出
-        if (node.locked === true && !reviewNotice && hasReusableNonPlaceholderOutput(context[node.id])) {
+        // B10 / CV12: 节点被锁定（同时识别 node.locked 与 node.canvas.locked）且已有非占位输出时，跳过重跑并复用既有输出
+        if (isNodeLocked(node) && !reviewNotice && hasReusableNonPlaceholderOutput(context[node.id])) {
           const lockedOut = context[node.id];
           emitEvent({
             type: 'node:done',
@@ -513,176 +818,145 @@ function startWorkflowRun({
             reusedLocked: true,
             skipped: true,
           });
+          completedNodeIds.add(node.id);
+          persistCheckpoint('running');
           i++;
           continue;
         }
 
-        emitEvent({
-          type: 'node:running',
-          nodeId: node.id,
-          nodeTitle: node.title,
-          stepIndex: i + 1,
-          totalSteps: targetNodes.length,
-        });
-
-        if (isTextNode(node) && (!hasLiveLlm || offlineRender || (Array.isArray(forceLocalNodeIds) && forceLocalNodeIds.includes(node.id)))) {
-          localTextNodeTitles.add(node.title || node.id);
-        }
-
-        const failurePolicy = node.failurePolicy && typeof node.failurePolicy === 'object' ? node.failurePolicy : {};
-        const maxRetries = Math.max(0, Math.min(10, Number(failurePolicy.retryCount) || 0));
-        const onFailure = failurePolicy.onFailure === 'skip' ? 'skip' : 'stop';
-
-        let output;
-        let nodeSkipped = false;
-        let attempt = 0;
-
-        while (true) {
-          try {
-            // 打回没打成、回到同一审核卡点时直接复用已有产出，不重跑该环节
-            output = reviewNotice ? context[node.id] : await runNodeStep({
-              node,
-              sop,
-              context,
-              projectOutDir,
-              providerConfig,
-              ffmpegInfo,
-              renderHtmlToPng,
-              captureWebPage,
-              captureAnimationFrames,
-              captureAppScreenshot,
-              feishuConfig,
-              forceLocalNodeIds,
-              skipVideoFallback: effectiveSkipVideoFallback,
-              offlineRender: Boolean(offlineRender),
-              localTtsOnly: Boolean(localTtsOnly),
-              nodePromptOverrides,
-              approvedShotAssets: context.__approvedShotAssets || approvedShotAssets,
-              redoShots: context.__redoShots || redoShots,
-              sessionObj,
-              BrowserWindow,
-              videoGenerator,
-              imageGenerator,
-              onProgress: (prog) => {
-                if (cancelled || runAbort.signal.aborted) return;
-                const safeTotal = Math.max(1, Number(prog?.total) || 1);
-                const safeCurrent = Math.max(0, Math.min(safeTotal, Number(prog?.current) || 0));
-                const percent = Number.isFinite(Number(prog?.percent))
-                  ? Number(prog.percent)
-                  : Math.round((safeCurrent / safeTotal) * 100);
-                emitEvent({
-                  type: 'node:progress',
-                  nodeId: node.id,
-                  nodeTitle: node.title,
-                  current: safeCurrent,
-                  total: safeTotal,
-                  percent,
-                  stage: prog?.stage || node.kind || 'step',
-                  label: String(prog?.label || ''),
-                });
-              },
-              fetchImpl,
-              abortSignal: runAbort.signal,
-              signal: runAbort.signal,
+        // 真 DAG 拓扑分层并发调度：仅在非驳回重跑、无 reviewNotice 且同层存在 ≥2 个独立非审校节点时并发启动
+        const curLevel = nodeLevelMap.get(node.id);
+        if (maxConcurrency > 1 && !reviewNotice && !activeRejectReviewNodeId && curLevel !== undefined && canBatchParallel(node)) {
+          const batch = [node];
+          let j = i + 1;
+          while (j < targetNodes.length && nodeLevelMap.get(targetNodes[j].id) === curLevel && canBatchParallel(targetNodes[j])) {
+            batch.push(targetNodes[j]);
+            j++;
+          }
+          if (batch.length > 1) {
+            const batchResults = new Array(batch.length);
+            let cursor = 0;
+            const workers = Array.from({ length: Math.min(maxConcurrency, batch.length) }, async () => {
+              while (cursor < batch.length) {
+                const bIdx = cursor++;
+                const bNode = batch[bIdx];
+                batchResults[bIdx] = await executeSingleNodeWithRetry(bNode, i + bIdx + 1);
+              }
             });
-            break;
-          } catch (err) {
-            if (cancelled || isAbortLikeError(err, runAbort.signal)) {
+            await Promise.all(workers);
+            const cancelledRes = batchResults.find((r) => r && !r.ok && r.cancelled);
+            if (cancelledRes) {
+              persistCheckpoint('cancelled');
               emitEvent({ type: 'run:cancelled' });
               return { ok: false, cancelled: true, context, projectOutDir };
             }
-            const classified = classifyWorkflowError(err, node, failurePolicy);
-            const message = classified.message;
-            const errorCode = classified.errorCode;
-            const errorCategory = classified.errorCategory;
-            if (!classified.fatalNoRetry && attempt < maxRetries) {
-              attempt += 1;
+            const failedRes = batchResults.find((r) => r && !r.ok);
+            if (failedRes) {
+              persistCheckpoint('failed', { failedNodeId: failedRes.nodeId, error: failedRes.error });
               emitEvent({
-                type: 'node_retrying',
-                nodeId: node.id,
-                nodeTitle: node.title,
-                attempt,
-                maxRetries,
-                error: message,
-                code: errorCode,
-                errorCode,
-                errorCategory,
+                type: 'node:error',
+                nodeId: failedRes.nodeId,
+                nodeTitle: failedRes.nodeTitle,
+                error: failedRes.error,
+                code: failedRes.errorCode,
+                errorCode: failedRes.errorCode,
+                errorCategory: failedRes.errorCategory,
+                fastStopped: failedRes.fatalNoRetry,
               });
-              await new Promise((r) => setTimeout(r, 10));
-              if (cancelled || runAbort.signal.aborted) {
-                emitEvent({ type: 'run:cancelled' });
-                return { ok: false, cancelled: true, context, projectOutDir };
-              }
-              continue;
+              emitEvent({
+                type: 'run:failed',
+                nodeId: failedRes.nodeId,
+                nodeTitle: failedRes.nodeTitle,
+                error: failedRes.error,
+                code: failedRes.errorCode,
+                errorCode: failedRes.errorCode,
+                errorCategory: failedRes.errorCategory,
+                fastStopped: failedRes.fatalNoRetry,
+              });
+              return {
+                ok: false,
+                error: failedRes.error,
+                code: failedRes.errorCode,
+                errorCode: failedRes.errorCode,
+                errorCategory: failedRes.errorCategory,
+                fastStopped: failedRes.fatalNoRetry,
+                failedNodeId: failedRes.nodeId,
+                context,
+                projectOutDir,
+              };
             }
-            if (onFailure === 'skip') {
-              output = buildSkippedNodeOutput(node, message, errorCode, false);
-              context[node.id] = output;
-              nodeSkipped = true;
-              emitEvent({
-                type: 'node:skipped',
-                nodeId: node.id,
-                nodeTitle: node.title,
-                error: message,
-                code: errorCode,
-                errorCode,
-                errorCategory,
-                output,
-              });
-              emitEvent({
-                type: 'node:done',
-                nodeId: node.id,
-                nodeTitle: node.title,
-                skipped: true,
-                output,
-              });
-              break;
+            for (let bIdx = 0; bIdx < batch.length; bIdx++) {
+              const bNode = batch[bIdx];
+              const bRes = batchResults[bIdx];
+              if (bRes.nodeSkipped) continue;
+              context[bNode.id] = bRes.output;
+              completedNodeIds.add(bNode.id);
+              emitEvent({ type: 'node:done', nodeId: bNode.id, nodeTitle: bNode.title, output: bRes.output });
             }
-            emitEvent({
-              type: 'node:error',
-              nodeId: node.id,
-              nodeTitle: node.title,
-              error: message,
-              code: errorCode,
-              errorCode,
-              errorCategory,
-              fastStopped: Boolean(classified.fatalNoRetry),
-            });
-            emitEvent({
-              type: 'run:failed',
-              nodeId: node.id,
-              nodeTitle: node.title,
-              error: message,
-              code: errorCode,
-              errorCode,
-              errorCategory,
-              fastStopped: Boolean(classified.fatalNoRetry),
-            });
-            return {
-              ok: false,
-              error: message,
-              code: errorCode,
-              errorCode,
-              errorCategory,
-              fastStopped: Boolean(classified.fatalNoRetry),
-              failedNodeId: node.id,
-              context,
-              projectOutDir,
-            };
+            persistCheckpoint('running');
+            i += batch.length;
+            continue;
           }
         }
 
-        if (nodeSkipped) {
+        const singleRes = await executeSingleNodeWithRetry(node, i + 1);
+        if (!singleRes.ok) {
+          if (singleRes.cancelled) {
+            persistCheckpoint('cancelled');
+            emitEvent({ type: 'run:cancelled' });
+            return { ok: false, cancelled: true, context, projectOutDir };
+          }
+          persistCheckpoint('failed', { failedNodeId: singleRes.nodeId, error: singleRes.error });
+          emitEvent({
+            type: 'node:error',
+            nodeId: singleRes.nodeId,
+            nodeTitle: singleRes.nodeTitle,
+            error: singleRes.error,
+            code: singleRes.errorCode,
+            errorCode: singleRes.errorCode,
+            errorCategory: singleRes.errorCategory,
+            fastStopped: singleRes.fatalNoRetry,
+          });
+          emitEvent({
+            type: 'run:failed',
+            nodeId: singleRes.nodeId,
+            nodeTitle: singleRes.nodeTitle,
+            error: singleRes.error,
+            code: singleRes.errorCode,
+            errorCode: singleRes.errorCode,
+            errorCategory: singleRes.errorCategory,
+            fastStopped: singleRes.fatalNoRetry,
+          });
+          return {
+            ok: false,
+            error: singleRes.error,
+            code: singleRes.errorCode,
+            errorCode: singleRes.errorCode,
+            errorCategory: singleRes.errorCategory,
+            fastStopped: singleRes.fatalNoRetry,
+            failedNodeId: singleRes.nodeId,
+            context,
+            projectOutDir,
+          };
+        }
+        if (singleRes.nodeSkipped) {
           i++;
           continue;
         }
+        let output = singleRes.output;
 
         if (cancelled || runAbort.signal.aborted) {
+          persistCheckpoint('cancelled');
           emitEvent({ type: 'run:cancelled' });
           return { ok: false, cancelled: true, context, projectOutDir };
         }
 
         context[node.id] = output;
+        completedNodeIds.add(node.id);
+        if (node.kind === 'router') {
+          markUnselectedRouterBranches(node, output);
+        }
+        persistCheckpoint('running');
 
         // 已抵达本次驳回的审核汇聚节点，回跳区间执行完毕，复用白名单完成使命。
         if (activeRejectReviewNodeId && node.id === activeRejectReviewNodeId) {
@@ -694,6 +968,7 @@ function startWorkflowRun({
           const rejectEdges = (sop.edges || []).filter((e) => e.source === node.id && e.edgeType === 'reject');
           const reviewOutputHash = hashOutput(output);
           const reviewPromise = waitReview(node.id);
+          persistCheckpoint('waiting_review', { pendingReviewNodeId: node.id });
           emitEvent({
             type: 'node:waiting_review',
             nodeId: node.id,
@@ -866,20 +1141,51 @@ function startWorkflowRun({
         i++;
       }
 
+      persistCheckpoint('completed');
       emitEvent({
         type: 'run:completed',
         modeUsed: effectiveModeUsed,
         localTextNodes: [...localTextNodeTitles],
         context,
         projectOutDir,
+        checkpointPath: checkpointFile,
       });
-      return { ok: true, modeUsed: effectiveModeUsed, context, projectOutDir };
+      return { ok: true, modeUsed: effectiveModeUsed, context, projectOutDir, checkpointPath: checkpointFile };
     } finally {
       cleanupExternalAbort();
     }
   })();
 
-  return { runId: finalRunId, sessionId, projectId, projectOutDir, promise, resumeReview, cancel, context };
+  return { runId: finalRunId, sessionId, projectId, projectOutDir, checkpointPath: checkpointFile, promise, resumeReview, cancel, context };
+}
+
+/**
+ * 从持久化 Checkpoint 恢复工作流执行（秒级跳过已完成节点，从等待审校或失败节点续跑）。
+ */
+function resumeRun(runId, options = {}) {
+  const searchBase = options.checkpointPath || options.existingProjectOutDir || options.outputBaseDir || process.cwd();
+  const loaded = loadRunCheckpoint(searchBase, runId);
+  if (!loaded.ok) {
+    throw new Error(loaded.error || `无法恢复运行 ${runId}`);
+  }
+  const cp = loaded.checkpoint;
+  const sop = options.sop || cp.sop;
+  if (!sop || !Array.isArray(sop.nodes)) {
+    throw new Error(`检查点 ${runId} 缺少有效 SOP 定义，无法恢复。`);
+  }
+  const startNode = options.startFromNodeId || cp.pendingReviewNodeId || cp.failedNodeId || '';
+  return startWorkflowRun({
+    ...options,
+    runId: options.newRunId || cp.runId || runId,
+    sessionId: options.sessionId || cp.sessionId || '',
+    projectId: options.projectId || cp.projectId || '',
+    sop,
+    inputs: options.inputs || cp.inputs || {},
+    initialContext: { ...(cp.context || {}), ...(options.initialContext || {}) },
+    startFromNodeId: startNode,
+    existingProjectOutDir: options.existingProjectOutDir || cp.projectOutDir || '',
+    outputBaseDir: options.outputBaseDir || (cp.projectOutDir ? path.dirname(cp.projectOutDir) : process.cwd()),
+  });
 }
 
 
@@ -909,5 +1215,12 @@ module.exports = {
   wrapFastStopFetch,
   classifyWorkflowError,
   buildSkippedNodeOutput,
+  isNodeLocked,
+  getCheckpointPath,
+  saveRunCheckpoint,
+  loadRunCheckpoint,
   startWorkflowRun,
+  resumeRun,
+  connectorHub,
+  brandMemoryStore,
 };

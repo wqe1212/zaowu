@@ -112,7 +112,7 @@
       "position": { "x": 1320, "y": 140 },
       "systemPrompt": "调用本机 FFmpeg 合成竖屏 9:16 或横屏 16:9 成片，并生成带时间戳的字幕轨。",
       "inputMapping": [
-        { "key": "shots", "source": "{{n3_shots.shots}}" }
+        { "key": "shots", "source": "{{n3b_script_review.shots}}" }
       ],
       "outputSchema": [
         { "key": "mp4Path", "label": "导出视频路径", "type": "string" }

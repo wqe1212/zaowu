@@ -462,6 +462,7 @@ const EN_TEMPLATES = {
         outputSchema: {
           title: 'Approved title',
           shots: 'Approved storyboard',
+          ctaLine: 'Approved call to action',
         },
       },
       n4_visuals: {
@@ -887,6 +888,7 @@ const EN_TEMPLATES = {
         systemPrompt: 'Approve the second-wave budget and creative changes. On rejection, write the reason and send the plan back; the review record is written to the local review ledger. The platform is only written after approval.',
         outputSchema: {
           approved: 'Approval decision',
+          diagnosis: 'Approved diagnosis',
           actions: 'Approved actions',
           budgetShift: 'Approved budget',
           summary: 'Approval note',
@@ -916,6 +918,304 @@ const EN_TEMPLATES = {
       e8: 'Second-wave plan to review',
       e_reject_plan: 'Rejected · send back to redo the second-wave plan',
       e9: 'Approved · allow write-back',
+    },
+  },
+  'enterprise-data-video-loop': {
+    meta: {
+      name: 'Enterprise Data-Driven Video & Ad Optimization Loop',
+      category: 'Enterprise Loop',
+      description: 'Ingest full ad and business tables -> full-table aggregation & attribution -> Gate1 multi-proposal review -> Gate2 style direction -> concurrent batch rendering with VLM auto-QA retry -> Gate3 exception review -> Gate4 compliance sign-off -> ad write-back with shot-level recompute & brand memory persistence.',
+    },
+    inputs: {
+      brandName: {
+        label: 'Brand and product name',
+        placeholder: 'Enter the brand and hero product for this campaign',
+        defaultValue: 'Example Flagship Brand · New Series',
+      },
+      dataSource: {
+        label: 'Business or ad table (CSV/JSON or connector config)',
+        placeholder: 'Select exported campaign performance table',
+        defaultValue: '',
+      },
+      adPlatformUrl: {
+        label: 'Ad platform API or mock ad lab URL',
+        placeholder: 'e.g. http://127.0.0.1:19850',
+        defaultValue: '',
+      },
+      campaignId: {
+        label: 'Campaign ID',
+        placeholder: 'Enter active campaign ID',
+        defaultValue: 'ent-campaign-01',
+      },
+      ratio: {
+        label: 'Target aspect ratio',
+        options: [
+          '9:16 Vertical Feed (1080x1920)',
+          '1:1 Square Feed (1080x1080)',
+          '4:5 Social Portrait (1080x1350)',
+          '16:9 Landscape Hero (1920x1080)',
+        ],
+        defaultValue: '9:16 Vertical Feed (1080x1920)',
+      },
+      complianceNote: {
+        label: 'Compliance and brand taboos',
+        placeholder: 'Banned claims, mandatory disclosures or brand rules',
+        defaultValue: 'Avoid absolute claims and unverified comparisons; preserve AI-generated labeling.',
+      },
+    },
+    nodes: {
+      n1_trigger: {
+        title: '01 Trigger Intake & Kickoff',
+        roleLabel: 'Workflow Trigger',
+        outputSchema: {
+          triggered: 'Triggered status',
+          triggerType: 'Trigger mode',
+        },
+      },
+      n2_fetch_data: {
+        title: '02 Fetch Full Ad & Business Data',
+        roleLabel: 'Data Connector',
+        outputSchema: {
+          rows: 'Full ad table rows',
+          aggregates: 'Full-table aggregation stats',
+          calibrationNotes: 'Aggregation summary',
+        },
+      },
+      n3_attribution: {
+        title: '03 Attribution & Multi-Proposal Compare',
+        roleLabel: 'Senior Media Strategist',
+        outputSchema: {
+          diagnosis: 'Data attribution findings',
+          proposals: 'Multi-proposal comparison list',
+          shots: 'Recommended storyboard',
+        },
+      },
+      n4_gate1_proposal: {
+        title: '04 Gate1 Proposal Review',
+        roleLabel: 'Marketing Lead Review',
+        outputSchema: {
+          diagnosis: 'Approved attribution findings',
+          proposals: 'Approved primary proposal',
+          shots: 'Approved storyboard',
+        },
+      },
+      n5_style_plan: {
+        title: '05 Style Direction & Options',
+        roleLabel: 'Art Director',
+        outputSchema: {
+          styleOptions: 'Visual style options',
+          shots: 'Styled storyboard',
+        },
+      },
+      n6_gate2_style: {
+        title: '06 Gate2 Style Approval',
+        roleLabel: 'Brand Visual Director',
+        outputSchema: {
+          styleOptions: 'Approved visual style',
+          shots: 'Style-locked storyboard',
+        },
+      },
+      n7_batch_visuals: {
+        title: '07 Concurrent Batch Visual Generation',
+        roleLabel: 'Visual Production Cluster',
+        outputSchema: {
+          visualFrames: 'Per-shot visual frames',
+          shotAssets: 'Per-shot asset records',
+        },
+      },
+      n8_batch_voice: {
+        title: '08 Parallel Voice-Over & Subtitles',
+        roleLabel: 'Voice & Subtitle Team',
+        outputSchema: {
+          voiceTracks: 'Per-shot audio tracks',
+          vttText: 'WebVTT subtitle text',
+        },
+      },
+      n9_vlm_qa: {
+        title: '09 VLM Auto-QA & Selective Retry',
+        roleLabel: 'Multimodal QA Judge',
+        outputSchema: {
+          passed: 'Auto-QA verdict',
+          avgScore: 'Average QA score',
+          failedShotIndices: 'Failed shot indices',
+        },
+      },
+      n10_gate3_exception: {
+        title: '10 Gate3 Exception Review',
+        roleLabel: 'Exception Editor',
+        outputSchema: {
+          passed: 'Review release status',
+          failedShotIndices: 'Shots to rework',
+        },
+      },
+      n11_compose: {
+        title: '11 Multi-Ratio Film Compose',
+        roleLabel: 'Post-Production Center',
+        outputSchema: {
+          mp4Path: 'Final MP4 path',
+          partialPlaceholder: 'Partial placeholder flag',
+          placeholderShots: 'Placeholder shot indices',
+        },
+      },
+      n12_gate4_compliance: {
+        title: '12 Gate4 Compliance Sign-Off',
+        roleLabel: 'Legal & Brand Final Review',
+        outputSchema: {
+          mp4Path: 'Approved MP4 path',
+          approved: 'Final sign-off status',
+        },
+      },
+      n13_writeback_ad: {
+        title: '13 Ad Feedback Write-Back & Recompute',
+        roleLabel: 'Ad Write-Back Connector',
+        outputSchema: {
+          optimizationResult: 'Write-back result',
+          calibrationNotes: 'Drop-off recompute notes',
+        },
+      },
+      n14_memory_write: {
+        title: '14 Brand Memory Persistence',
+        roleLabel: 'Knowledge Engine',
+        outputSchema: {
+          writtenCount: 'Written memory count',
+          memoryFile: 'Brand memory file path',
+        },
+      },
+    },
+    edges: {
+      e1: 'Start data pull',
+      e2: 'Aggregated stats',
+      e3: 'Proposals to review',
+      e_rej_g1: 'Send back to refine proposals',
+      e4: 'Selected proposal',
+      e5: 'Style options to review',
+      e_rej_g2: 'Send back to adjust style',
+      e6: 'Batch visuals',
+      e7: 'Parallel voice-over',
+      e8: 'Frames to QA',
+      e9: 'Exceptions to review',
+      e_rej_g3: 'Re-render flagged shots',
+      e10: 'QA released',
+      e11: 'Audio & subtitles',
+      e12: 'Final cut review',
+      e13: 'Signed write-back',
+      e14: 'Persist memory',
+    },
+  },
+  'brand-design-video-sync': {
+    meta: {
+      name: 'Brand Design & Video Sync · Joint Delivery SOP',
+      category: 'Design Sync',
+      description: 'Read DESIGN.md & token evidence -> generate live interactive marketing page/deck and palette-synced storyboard video in parallel -> 5D design critique + VLM video QA -> human sign-off -> joint delivery & brand visual DNA persistence.',
+    },
+    inputs: {
+      brandName: {
+        label: 'Brand name',
+        placeholder: 'Enter the brand name for joint delivery',
+        defaultValue: 'Simple Craft Studio',
+      },
+      designDocFile: {
+        label: 'DESIGN.md or design guide file (optional)',
+        placeholder: 'Select local DESIGN.md, brand book or token JSON',
+        defaultValue: '',
+      },
+      artifactType: {
+        label: 'Interactive design artifact type',
+        options: [
+          'Live Interactive Marketing Page',
+          'Hi-Fi Product Deck',
+          'Mobile Interactive Prototype',
+        ],
+        defaultValue: 'Live Interactive Marketing Page',
+      },
+      ratio: {
+        label: 'Synced video aspect ratio',
+        options: [
+          '16:9 Landscape Hero (1920x1080)',
+          '9:16 Vertical Promo (1080x1920)',
+          '1:1 Square Social (1080x1080)',
+        ],
+        defaultValue: '16:9 Landscape Hero (1920x1080)',
+      },
+    },
+    nodes: {
+      n1_read_design: {
+        title: '01 Read DESIGN.md & Token Evidence',
+        roleLabel: 'Design System Analyst',
+        outputSchema: {
+          rawSummary: 'Design guide summary',
+          tokens: 'Extracted design tokens',
+        },
+      },
+      n2_script_sync: {
+        title: '02 Synced Brand Copy & Storyboard',
+        roleLabel: 'Creative Director',
+        outputSchema: {
+          pageOutline: 'Page and deck architecture',
+          shots: 'Palette-synced video storyboard',
+          endingLine: 'Brand closing slogan',
+        },
+      },
+      n3_design_artifact: {
+        title: '03 Generate Live Marketing Page / Deck',
+        roleLabel: 'Design Studio Engine',
+        outputSchema: {
+          manifestPath: 'Design artifact manifest path',
+          outputDir: 'Design artifact directory',
+        },
+      },
+      n4_video_frames: {
+        title: '04 Generate Palette-Synced Storyboard Frames',
+        roleLabel: 'Visual Storyboard Team',
+        outputSchema: {
+          visualFrames: 'Palette-synced storyboard frames',
+          shotAssets: 'Per-shot asset records',
+        },
+      },
+      n5_design_critique: {
+        title: '05 5D Design Critique & VLM Video QA',
+        roleLabel: 'Joint QA Reviewer',
+        outputSchema: {
+          passed: 'Joint QA verdict',
+          avgScore: 'Composite 5D score',
+          failedShotIndices: 'Shots needing review',
+        },
+      },
+      n6_compose_video: {
+        title: '06 Compose Synced Brand Video',
+        roleLabel: 'Post-Production Editor',
+        outputSchema: {
+          mp4Path: 'Final video path',
+          deliveryMode: 'Delivery mode',
+        },
+      },
+      n7_joint_review: {
+        title: '07 Joint Delivery Sign-Off',
+        roleLabel: 'Project Director Review',
+        outputSchema: {
+          mp4Path: 'Approved video path',
+          manifestPath: 'Approved design artifact path',
+        },
+      },
+      n8_memory_sync: {
+        title: '08 Persist Brand Visual DNA',
+        roleLabel: 'Brand Memory Writer',
+        outputSchema: {
+          writtenCount: 'Written memory count',
+          memoryFile: 'Brand memory path',
+        },
+      },
+    },
+    edges: {
+      e1: 'Design tokens',
+      e2: 'Page architecture',
+      e3: 'Synced storyboard',
+      e4: 'Page to critique',
+      e5: 'Frames to QA',
+      e6: 'QA passed',
+      e7: 'Joint review',
+      e_rej_critique: 'Send back to align style',
+      e8: 'Persist visual DNA',
     },
   },
 };
@@ -968,6 +1268,15 @@ const ROLE_LABEL_EN = {
   'AI 摄影与动态生成': 'AI Cinematography & Motion',
   '声音指导': 'Sound Director',
   '总编剧审核': 'Head Writer Review',
+  '企业数据连接器': 'Enterprise Data Connector',
+  '设计稿 / 交互页生成': 'Design Artifact / Live Page',
+  '视觉多模态质检': 'VLM Multimodal QA',
+  '条件路由分支': 'Conditional Router',
+  '批量并发扇出': 'Batch Fan-Out',
+  '分支结果归约': 'Branch Reduce',
+  '子工作流调用': 'Subflow Call',
+  '品牌记忆回写': 'Brand Memory Write',
+  '事件与定时触发': 'Event / Schedule Trigger',
 };
 
 function isEnglish(locale) {

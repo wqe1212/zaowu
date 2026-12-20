@@ -1,0 +1,244 @@
+'use strict';
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const JSZip = require('jszip');
+
+const {
+  TOKEN_SCHEMA,
+  normalizeTokens,
+  validateTokenContrast,
+  serializeDesignMarkdown,
+  parseDesignMarkdown,
+} = require('../shared/design-token-contract.cjs');
+const { extractTokens } = require('../shared/design-token-evidence.cjs');
+const {
+  createDesignStudioService,
+  TEMPLATE_CATALOG,
+} = require('../electron/services/design-studio-service.cjs');
+const { registerDesignIpc } = require('../electron/ipc/design.cjs');
+
+const ROOT = path.resolve(__dirname, '..');
+const PRESETS_PATH = path.join(ROOT, 'shared/design-systems/presets.json');
+
+test('Design Studio：6 套内置预设完整性与 DESIGN.md 往返序列化一致', () => {
+  const raw = JSON.parse(fs.readFileSync(PRESETS_PATH, 'utf8'));
+  assert.ok(Array.isArray(raw.presets), 'presets.json 必须包含 presets 数组');
+  assert.ok(raw.presets.length >= 6, `至少内置 6 套设计系统预设，实际=${raw.presets.length}`);
+  assert.ok(TOKEN_SCHEMA.colors && TOKEN_SCHEMA.typography && TOKEN_SCHEMA.videoSpec);
+
+  for (const preset of raw.presets) {
+    assert.ok(preset.id && preset.name, '预设必须包含 id 与 name');
+    const normalized = normalizeTokens(preset.tokens);
+    const md = serializeDesignMarkdown({ name: preset.name, id: preset.id, tokens: normalized });
+    assert.match(md, /# /);
+    const parsed = parseDesignMarkdown(md);
+    assert.equal(parsed.tokens.colors.primary, normalized.colors.primary, `${preset.id} primary 往返应一致`);
+    assert.equal(parsed.tokens.colors.bg, normalized.colors.bg, `${preset.id} bg 往返应一致`);
+    assert.equal(parsed.tokens.colors.text, normalized.colors.text, `${preset.id} text 往返应一致`);
+    const contrast = validateTokenContrast(normalized);
+    assert.equal(typeof contrast.score, 'number');
+  }
+});
+
+test('Design Studio：Token 证据链支持本地目录、截图色板提取并拦截非法 URL', async () => {
+  const dirRes = await extractTokens({
+    mode: 'directory',
+    dirPath: path.join(ROOT, 'src/styles'),
+  });
+  assert.equal(dirRes.ok, true, dirRes.error);
+  assert.ok(Array.isArray(dirRes.evidences) && dirRes.evidences.length > 0, '应提取出 CSS 变量证据');
+  assert.ok(dirRes.evidenceCount > 0, 'evidenceCount 应大于 0');
+  assert.ok(dirRes.coveragePct > 0, '覆盖率应大于 0');
+  assert.ok(typeof dirRes.complianceScore === 'number', '应给出合规分');
+  assert.ok(dirRes.evidences.some((e) => e.sourceFile && e.line > 0), '每条证据应包含文件来源与行号');
+
+  const paletteRes = await extractTokens({
+    mode: 'palette',
+    palette: [
+      { hex: '#18181B', ratio: 0.4, role: 'text' },
+      { hex: '#F6F6F4', ratio: 0.4, role: 'bg' },
+      { hex: '#2C6E69', ratio: 0.15, role: 'primary' },
+      { hex: '#D9774F', ratio: 0.05, role: 'accent' },
+    ],
+  });
+  assert.equal(paletteRes.ok, true, paletteRes.error);
+  assert.equal(paletteRes.tokens.colors.primary, '#2C6E69');
+
+  await assert.rejects(
+    () => extractTokens({ mode: 'url', url: 'http://169.254.169.254/latest/meta-data/' }),
+    /内网|安全策略|不支持|拦截|私网/,
+    '应拦截云元数据地址提取'
+  );
+  await assert.rejects(
+    () => extractTokens({ mode: 'url', url: 'http://127.0.0.1:8080/secret' }),
+    /内网|回环|安全策略/,
+    '应拦截本机回环地址提取'
+  );
+});
+
+test('Design Studio：5 类活产物创建、DOM 定点 Patch、Tweaks 与五维评审一键修复', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'zaowu-ds-test-'));
+  try {
+    const svc = createDesignStudioService({ baseDir: tmpDir });
+    const systems = await svc.listSystems();
+    assert.equal(systems.ok, true);
+    assert.ok(systems.systems.length >= 6);
+    assert.equal(TEMPLATE_CATALOG.length, 5);
+
+    for (const tpl of TEMPLATE_CATALOG) {
+      const created = await svc.createArtifact({
+        title: `测试产物-${tpl.id}`,
+        brief: '面向企业高管的新品发布视觉演示',
+        templateId: tpl.id,
+        designSystemId: systems.systems[0].id,
+      });
+      assert.equal(created.ok, true, `${tpl.id} 创建失败: ${created.error}`);
+      const art = created.artifact;
+      assert.ok(fs.existsSync(path.join(art.dir, 'index.html')));
+      assert.ok(fs.existsSync(path.join(art.dir, 'DESIGN.md')));
+      assert.ok(fs.existsSync(path.join(art.dir, 'tokens.json')));
+      assert.ok(fs.existsSync(path.join(art.dir, 'tweaks.manifest.json')));
+    }
+
+    const deckRes = await svc.createArtifact({
+      title: '季度经营复盘演示',
+      brief: '聚焦数据增长与品牌色板一致性的管理层汇报',
+      templateId: 'deck',
+      designSystemId: systems.systems[0].id,
+    });
+    const deckId = deckRes.artifact.id;
+    const origHtml = deckRes.artifact.html;
+    const anchorMatch = origHtml.match(/data-zw-id="([^"]+)"/);
+    assert.ok(anchorMatch, '产物 HTML 必须包含 data-zw-id 锚点');
+    const anchorId = anchorMatch[1];
+
+    const patched = await svc.patchElement({
+      artifactId: deckId,
+      dataZwId: anchorId,
+      instruction: '将主标题修改为「2026 年度增长复盘」',
+      textPatch: '2026 年度增长复盘',
+    });
+    assert.equal(patched.ok, true, patched.error);
+    assert.match(patched.artifact.html, /2026 年度增长复盘/);
+    assert.ok(patched.artifact.pins.length >= 1, '应记录定点批注 pin');
+    assert.ok(patched.patch.preservedPct > 80, `局部 patch 应保留绝大多数结构，实际=${patched.patch.preservedPct}`);
+
+    const tweaked = await svc.applyTweaks({
+      artifactId: deckId,
+      vars: {
+        '--zw-ds-primary': '#1F5F5B',
+        '--zw-ds-r-lg': '14px',
+        '--zw-ds-density': '1.15',
+      },
+    });
+    assert.equal(tweaked.ok, true, tweaked.error);
+    assert.equal(tweaked.artifact.tokens.colors.primary, '#1F5F5B');
+    assert.ok(fs.existsSync(tweaked.artifact.htmlPath));
+
+    const review = await svc.selfReview({ artifactId: deckId, autoFix: true });
+    assert.equal(review.ok, true, review.error);
+    assert.equal(review.review.dimensions.length, 5, '必须包含 5 维评审结果');
+    assert.equal(review.review.maxScore, 50);
+    assert.ok(review.review.totalScore > 0 && review.review.totalScore <= 50);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('Design Studio：Handoff 导出真实可编辑 OpenXML PPTX、React/Vue 与 MCP Payload', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'zaowu-ds-export-'));
+  try {
+    const svc = createDesignStudioService({ baseDir: tmpDir });
+    const created = await svc.createArtifact({
+      title: '品牌焕新发布会汇报',
+      brief: '全渠道视觉规范与投放复盘',
+      templateId: 'deck',
+    });
+    const artifactId = created.artifact.id;
+
+    // 真实 PPTX OpenXML ZIP 校验
+    const pptxRes = await svc.exportHandoff({ artifactId, format: 'pptx' });
+    assert.equal(pptxRes.ok, true, pptxRes.error);
+    assert.ok(fs.existsSync(pptxRes.outputPath));
+    const pptxBuf = fs.readFileSync(pptxRes.outputPath);
+    assert.ok(pptxBuf.length > 2000, 'PPTX 文件体积应大于 2KB');
+    const zip = await JSZip.loadAsync(pptxBuf);
+    const names = Object.keys(zip.files);
+    assert.ok(names.includes('[Content_Types].xml'), 'PPTX 缺少 [Content_Types].xml');
+    assert.ok(names.includes('_rels/.rels'), 'PPTX 缺少 _rels/.rels');
+    assert.ok(names.includes('ppt/presentation.xml'), 'PPTX 缺少 ppt/presentation.xml');
+    const slides = names.filter((n) => /^ppt\/slides\/slide\d+\.xml$/.test(n));
+    assert.ok(slides.length >= 3, `PPTX 应包含多页幻灯片，实际=${slides.length}`);
+    assert.ok(names.some((n) => n.startsWith('ppt/theme/')), 'PPTX 缺少 theme 定义');
+    const slide1Xml = await zip.file(slides.sort()[0]).async('string');
+    assert.match(slide1Xml, /<a:t>.*品牌焕新发布会汇报.*<\/a:t>/, 'slide1 应包含真实可编辑文本');
+    assert.match(slide1Xml, /<a:srgbClr val="[0-9A-F]{6}"\/>/, 'slide1 应包含主题色板定义');
+
+    // 其他导出格式
+    for (const format of ['html', 'pdf-pack', 'react-tailwind', 'vue3', 'mcp-handoff']) {
+      const r = await svc.exportHandoff({ artifactId, format });
+      assert.equal(r.ok, true, `${format} 导出失败: ${r.error}`);
+      assert.ok(fs.existsSync(r.outputPath), `${format} 输出文件应存在`);
+    }
+    const mcpRes = await svc.exportHandoff({ artifactId, format: 'mcp-handoff' });
+    assert.equal(mcpRes.payload.protocol, 'zaowu.design.mcp-handoff/v1');
+    assert.ok(Array.isArray(mcpRes.payload.domAnchors) && mcpRes.payload.domAnchors.length > 0);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('Design Studio：9 个 IPC 通道完整注册并可端到端调用', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'zaowu-ds-ipc-'));
+  try {
+    const handlers = new Map();
+    const mockIpcMain = {
+      removeHandler: (ch) => handlers.delete(ch),
+      handle: (ch, fn) => handlers.set(ch, fn),
+    };
+    const service = createDesignStudioService({ baseDir: tmpDir });
+    registerDesignIpc({ ipcMain: mockIpcMain, service });
+
+    const expectedChannels = [
+      'design:listSystems',
+      'design:extractTokens',
+      'design:listArtifacts',
+      'design:createArtifact',
+      'design:getArtifact',
+      'design:patchElement',
+      'design:applyTweaks',
+      'design:selfReview',
+      'design:exportHandoff',
+    ];
+    for (const ch of expectedChannels) {
+      assert.ok(handlers.has(ch), `缺少 IPC 通道 ${ch}`);
+    }
+    const sysRes = await handlers.get('design:listSystems')({}, {});
+    assert.equal(sysRes.ok, true);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('Design Studio 前端红线：零硬编码色值与零 Emoji', () => {
+  const files = [
+    'src/components/DesignStudioPanel.jsx',
+    'src/components/ArtifactPreviewModal.jsx',
+  ];
+  const hexRe = /#[0-9a-fA-F]{3,8}\b/g;
+  const rgbRe = /\brgba?\s*\(/gi;
+  const emojiRe = /[\u2600-\u27BF\u2B00-\u2BFF\u{1F000}-\u{1FAFF}]/gu;
+
+  for (const rel of files) {
+    const content = fs.readFileSync(path.join(ROOT, rel), 'utf8');
+    const hexHits = content.match(hexRe) || [];
+    const rgbHits = content.match(rgbRe) || [];
+    const emojiHits = content.match(emojiRe) || [];
+    assert.equal(hexHits.length, 0, `${rel} 含硬编码色值: ${hexHits.join(', ')}`);
+    assert.equal(rgbHits.length, 0, `${rel} 含硬编码 rgb/rgba: ${rgbHits.join(', ')}`);
+    assert.equal(emojiHits.length, 0, `${rel} 含禁止的 Emoji/装饰字符: ${emojiHits.join(', ')}`);
+  }
+});

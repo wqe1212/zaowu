@@ -171,11 +171,13 @@
       "inputMapping": [
         { "key": "title", "source": "{{n3_script.title}}" },
         { "key": "openingHook", "source": "{{n2_hook.openingHook}}" },
-        { "key": "shots", "source": "{{n3_script.shots}}" }
+        { "key": "shots", "source": "{{n3_script.shots}}" },
+        { "key": "ctaLine", "source": "{{n3_script.ctaLine}}" }
       ],
       "outputSchema": [
         { "key": "title", "label": "审核定稿标题", "type": "string" },
-        { "key": "shots", "label": "审核通过分镜表", "type": "array" }
+        { "key": "shots", "label": "审核通过分镜表", "type": "array" },
+        { "key": "ctaLine", "label": "审核通过行动引导语", "type": "string" }
       ],
       "requiresReview": true
     },
@@ -188,7 +190,7 @@
       "position": { "x": 200, "y": 330 },
       "systemPrompt": "结合商品视觉呈现规范与用户提供的商品参考图，按设定画幅逐镜生成画面，保持商品外观与场景光线自然一致。",
       "inputMapping": [
-        { "key": "shots", "source": "{{n3_script.shots}}" },
+        { "key": "shots", "source": "{{n3b_review.shots}}" },
         { "key": "visualBrief", "source": "{{n1_angle.visualBrief}}" },
         { "key": "productImage", "source": "{{inputs.productImage}}" }
       ],
@@ -207,8 +209,8 @@
       "position": { "x": 540, "y": 330 },
       "systemPrompt": "逐镜合成节奏利落、口语自然的中文信息流配音音频，并生成对齐的 WebVTT 字幕文件。",
       "inputMapping": [
-        { "key": "shots", "source": "{{n3_script.shots}}" },
-        { "key": "ctaLine", "source": "{{n3_script.ctaLine}}" }
+        { "key": "shots", "source": "{{n3b_review.shots}}" },
+        { "key": "ctaLine", "source": "{{n3b_review.ctaLine}}" }
       ],
       "outputSchema": [
         { "key": "voiceTracks", "label": "逐镜配音轨", "type": "array" },
@@ -225,7 +227,7 @@
       "position": { "x": 880, "y": 330 },
       "systemPrompt": "调用本机 FFmpeg 按设定画幅（默认 9:16 竖屏）将逐镜画面、口播配音与中文字幕合成为可直接投放的 MP4 成片。",
       "inputMapping": [
-        { "key": "shots", "source": "{{n3_script.shots}}" },
+        { "key": "shots", "source": "{{n3b_review.shots}}" },
         { "key": "visualFrames", "source": "{{n4_visuals.visualFrames}}" },
         { "key": "voiceTracks", "source": "{{n5_voice.voiceTracks}}" },
         { "key": "vttText", "source": "{{n5_voice.vttText}}" }

@@ -99,6 +99,60 @@ function topoSortNodes(nodes, edges) {
   return { ok: true, orderedNodes: ordered, error: '' };
 }
 
+/**
+ * DAG 拓扑分级（按层返回二维数组 levels），同层节点之间无依赖，可并发调度。
+ * 排除 edgeType === 'reject' 边。
+ */
+function topoSortLevels(nodes, edges) {
+  const list = Array.isArray(nodes) ? nodes : [];
+  const edgeList = Array.isArray(edges) ? edges : [];
+  const nodeMap = new Map(list.map((n, idx) => [n.id, { node: n, order: idx }]));
+  const inDegree = new Map(list.map((n) => [n.id, 0]));
+  const adj = new Map(list.map((n) => [n.id, []]));
+
+  for (const e of edgeList) {
+    if (!e || e.edgeType === 'reject' || !nodeMap.has(e.source) || !nodeMap.has(e.target) || e.source === e.target) continue;
+    adj.get(e.source).push(e.target);
+    inDegree.set(e.target, (inDegree.get(e.target) || 0) + 1);
+  }
+
+  let current = list.filter((n) => inDegree.get(n.id) === 0).map((n) => n.id);
+  const levels = [];
+  let visitedCount = 0;
+
+  while (current.length > 0) {
+    current.sort((a, b) => nodeMap.get(a).order - nodeMap.get(b).order);
+    levels.push(current.map((id) => nodeMap.get(id).node));
+    visitedCount += current.length;
+    const next = [];
+    for (const id of current) {
+      for (const nextId of adj.get(id)) {
+        const deg = inDegree.get(nextId) - 1;
+        inDegree.set(nextId, deg);
+        if (deg === 0) next.push(nextId);
+      }
+    }
+    current = next;
+  }
+
+  if (visitedCount !== list.length) {
+    const seen = new Set(levels.flat().map((n) => n.id));
+    const stuck = list.filter((n) => !seen.has(n.id)).map((n) => n.title || n.id);
+    return {
+      ok: false,
+      levels: [],
+      orderedNodes: [],
+      error: `工作流主干连线存在循环依赖，无法确定分层执行顺序，涉及节点：${stuck.join('、')}`,
+    };
+  }
+  return {
+    ok: true,
+    levels,
+    orderedNodes: levels.flat(),
+    error: '',
+  };
+}
+
 /** 计算从 startNodeId 出发可达的所有下游节点集合（含自身），仅沿主干流向，保持拓扑顺序。 */
 function sliceSubgraphFrom(orderedNodes, edges, startNodeId) {
   if (!startNodeId) return orderedNodes;
@@ -173,6 +227,7 @@ module.exports = {
   interpolate,
   resolveNodeInputs,
   topoSortNodes,
+  topoSortLevels,
   sliceSubgraphFrom,
   parseCsvRows,
 };

@@ -16,7 +16,7 @@ const os = require('os');
 const path = require('path');
 const fs = require('fs');
 const { pathToFileURL } = require('url');
-const { toSizedPng, renderHtmlToPngWithWindow, captureHtmlAnimationFrames } = require('./services/html-renderer.cjs');
+const { toSizedPng, renderHtmlToPngWithWindow, captureHtmlAnimationFrames, registerLocalAssetProtocol } = require('./services/html-renderer.cjs');
 const { buildSplashHtml } = require('./splash-html.cjs');
 const { createSplashFailureRelay } = require('./splash-failure-relay.cjs');
 
@@ -68,6 +68,13 @@ const { registerOnboardingIpc } = require('./services/onboarding.cjs');
 const { createLongformWorkbenchService } = require('./services/longform-workbench-service.cjs');
 const { registerLongformIpc } = require('./ipc/longform.cjs');
 const { createUpdateService } = require('./services/updater.cjs');
+const netGuard = require('./services/net-guard.cjs');
+const { createDesignStudioService } = require('./services/design-studio-service.cjs');
+const { registerDesignIpc } = require('./ipc/design.cjs');
+const { createSqliteStore } = require('./services/sqlite-store.cjs');
+const { startZaowuDaemon, stopZaowuDaemon, getDaemonStatus } = require('./services/zaowu-daemon.cjs');
+const { runVisualQaCheck } = require('./services/vlm-qa-service.cjs');
+const { exportJianyingDraft, exportFcpxml } = require('./services/nle-exporter.cjs');
 __zwStartupTrace('main-requires-done', { rssMb: Math.round(process.memoryUsage().rss / 1048576) });
 
 // U203 便携模式：必须在任何 app.getPath('userData') 与单实例锁之前重定向用户数据目录
@@ -109,11 +116,17 @@ protocol.registerSchemesAsPrivileged([
     scheme: 'zaowu-media',
     privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true },
   },
+  {
+    scheme: 'zaowu-asset',
+    privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true },
+  },
 ]);
 
 let mainWindow = null;
 let localTranslatorEngine = null;
 let ffmpegInstaller = null;
+let sqliteStore = null;
+let daemonInstance = null;
 
 // 同一份用户数据目录只允许开一个实例：两个实例同时写配置与会话文件会互相覆盖。
 // 这段必须放在上面处理 --user-data-dir 之后，这样指定了不同数据目录的实例（开发调试、自动化验收）仍然可以并行。
@@ -566,6 +579,7 @@ async function captureWebPage(url, outDir = '') {
       offscreen: true,
       nodeIntegration: false,
       contextIsolation: true,
+      sandbox: true,
     },
   });
   try {
@@ -594,9 +608,16 @@ async function captureWebPage(url, outDir = '') {
   }
 }
 
-/** 离屏逐帧推进文本大模型编写的 HTML5/CSS/SVG 动画，导出连续 PNG 序列喂给 FFmpeg 压制 1080P MP4 */
-async function captureAnimationFrames(html, { width = 1920, height = 1080, durationSec = 6, fps = 24, outDir, onProgress = null }) {
-  const result = await captureHtmlAnimationFrames(html, { width, height, durationSec, fps, outDir }, {
+/** 离屏逐帧推进文本大模型编写的 HTML5/CSS/SVG 动画，导出连续 PNG/JPEG 序列喂给 FFmpeg 压制 1080P MP4 */
+async function captureAnimationFrames(html, options = {}) {
+  const { onProgress = null, ...frameOptions } = options && typeof options === 'object' ? options : {};
+  const result = await captureHtmlAnimationFrames(html, {
+    width: 1920,
+    height: 1080,
+    durationSec: 6,
+    fps: 24,
+    ...frameOptions,
+  }, {
     BrowserWindow,
     fs,
     path,
@@ -628,6 +649,7 @@ async function captureWebMotionFrames(url, { width = 1440, height = 810, duratio
       offscreen: true,
       nodeIntegration: false,
       contextIsolation: true,
+      sandbox: true,
     },
   });
   try {
@@ -902,16 +924,58 @@ function registerIpc() {
     outputRoot: path.join(getOutputBaseDir(), 'longform-workbench'),
   });
   registerLongformIpc({ ipcMain, workbench: longformWorkbenchService });
+  const designStudioService = createDesignStudioService({
+    baseDir: path.join(app.getPath('userData'), 'design-studio'),
+  });
+  registerDesignIpc({ ipcMain, service: designStudioService });
   __zwStartupTrace('ipc-handlers-registered', { sinceIpcStartMs: Date.now() - __zwIpcT0 });
 
   updateService = createUpdateService({ app, getWindow: () => mainWindow });
-  for (const channel of ['update:check', 'update:download', 'update:install', 'update:getState']) {
+  for (const channel of [
+    'update:check', 'update:download', 'update:install', 'update:getState',
+    'netGuard:get', 'netGuard:set', 'costLedger:summary',
+    'daemon:status', 'vlm:qaRun', 'nle:exportJianying', 'nle:exportFcpxml',
+  ]) {
     ipcMain.removeHandler(channel);
   }
   ipcMain.handle('update:check', () => updateService.check());
   ipcMain.handle('update:download', () => updateService.download());
   ipcMain.handle('update:install', () => updateService.install());
   ipcMain.handle('update:getState', () => updateService.getState());
+  ipcMain.handle('netGuard:get', () => ({ ok: true, policy: netGuard.getPolicy() }));
+  ipcMain.handle('netGuard:set', (_event, patch = {}) => ({ ok: true, policy: netGuard.setPolicy(patch || {}) }));
+  ipcMain.handle('costLedger:summary', (_event, opts = {}) => (
+    usageLedger.getUsageSummary(app.getPath('userData'), opts && typeof opts === 'object' ? opts : {})
+  ));
+  ipcMain.handle('daemon:status', () => getDaemonStatus({ userDataDir: app.getPath('userData') }));
+  ipcMain.handle('vlm:qaRun', async (_event, payload = {}) => {
+    try {
+      const ff = getFfmpegInfo();
+      return await runVisualQaCheck({
+        ...(payload && typeof payload === 'object' ? payload : {}),
+        ffmpegPath: payload?.ffmpegPath || ff?.ffmpegPath || '',
+        ffprobePath: payload?.ffprobePath || ff?.ffprobePath || '',
+      });
+    } catch (err) {
+      return { ok: false, error: String(err?.message || err || 'VLM 质检失败') };
+    }
+  });
+  ipcMain.handle('nle:exportJianying', (_event, payload = {}) => {
+    try {
+      const outDir = payload?.outDir || path.join(getOutputBaseDir(), 'nle-exports', `jianying-${Date.now().toString(36)}`);
+      return exportJianyingDraft({ ...(payload && typeof payload === 'object' ? payload : {}), outDir });
+    } catch (err) {
+      return { ok: false, error: String(err?.message || err || '剪映草稿导出失败') };
+    }
+  });
+  ipcMain.handle('nle:exportFcpxml', (_event, payload = {}) => {
+    try {
+      const outPath = payload?.outPath || path.join(getOutputBaseDir(), 'nle-exports', `timeline-${Date.now().toString(36)}.fcpxml`);
+      return exportFcpxml({ ...(payload && typeof payload === 'object' ? payload : {}), outPath });
+    } catch (err) {
+      return { ok: false, error: String(err?.message || err || 'FCPXML 导出失败') };
+    }
+  });
   updateService.startAutoCheck();
   __zwStartupTrace('ipc-registered', { sinceIpcStartMs: Date.now() - __zwIpcT0 });
 }
@@ -980,6 +1044,44 @@ function createWindow() {
     mainSession.setPermissionCheckHandler((_webContents, permission) => (
       ALLOWED_MAIN_PERMISSIONS.has(permission)
     ));
+  }
+
+  // 主窗口严格 CSP 响应头（兼容本地 file/zaowu-media/zaowu-asset/data/blob/inline style 与必要本地开发源）
+  if (mainSession.webRequest && typeof mainSession.webRequest.onHeadersReceived === 'function') {
+    const devOrigin = (() => {
+      try {
+        if (!process.env.VITE_DEV_SERVER_URL) return '';
+        const u = new URL(process.env.VITE_DEV_SERVER_URL);
+        return `${u.origin} ws://${u.host} wss://${u.host}`;
+      } catch {
+        return '';
+      }
+    })();
+    const scriptSrc = devOrigin
+      ? `script-src 'self' 'unsafe-inline' 'unsafe-eval' file: blob: ${devOrigin}`
+      : "script-src 'self' file: blob:";
+    const connectSrc = devOrigin
+      ? `connect-src 'self' file: zaowu-media: zaowu-asset: data: blob: http://127.0.0.1:* http://localhost:* ws://127.0.0.1:* ws://localhost:* ${devOrigin}`
+      : "connect-src 'self' file: zaowu-media: zaowu-asset: data: blob: http://127.0.0.1:* http://localhost:* ws://127.0.0.1:* ws://localhost:*";
+    const mainCsp = [
+      "default-src 'self' file: zaowu-media: zaowu-asset: data: blob:",
+      scriptSrc,
+      "style-src 'self' 'unsafe-inline' file: data:",
+      "img-src 'self' file: zaowu-media: zaowu-asset: data: blob:",
+      "media-src 'self' file: zaowu-media: zaowu-asset: data: blob:",
+      "font-src 'self' file: data:",
+      connectSrc,
+      "frame-src 'self' blob: data:",
+      "object-src 'none'",
+      "base-uri 'self'",
+    ].join('; ');
+    mainSession.webRequest.onHeadersReceived((details, callback) => {
+      const responseHeaders = { ...(details.responseHeaders || {}) };
+      if (!details.url || /^(?:file:|http:\/\/(?:127\.0\.0\.1|localhost))/i.test(details.url)) {
+        responseHeaders['Content-Security-Policy'] = [mainCsp];
+      }
+      callback({ responseHeaders });
+    });
   }
 
   const splash = hideWindow ? null : createSplashWindow({ dark: isDarkInit });
@@ -1151,6 +1253,22 @@ app.whenReady().then(() => {
     }
   });
 
+  registerLocalAssetProtocol(protocol, [
+    path.resolve(__dirname, '../node_modules/three'),
+    path.resolve(__dirname, '..'),
+    app.getPath('userData'),
+    getOutputBaseDir(),
+  ]);
+
+  // 初始化本地持久化 SQLite/WAL 存储并按需拉起常驻 Daemon（失败不阻断桌面端启动）
+  try {
+    sqliteStore = createSqliteStore({ userDataDir: app.getPath('userData') });
+    Promise.resolve(startZaowuDaemon({
+      userDataDir: app.getPath('userData'),
+      store: sqliteStore,
+    })).then((d) => { daemonInstance = d; }).catch(() => {});
+  } catch {}
+
   sopRepo.syncSeedWorkflows(getSeedWorkflowsDir(), getUserWorkflowsDir());
   // 老版本安装可能把旧模板留在用户工作流目录；启动时静默清理，先备份再移除并防止种子同步复活。
   try { sopRepo.cleanupLegacyWorkflows(getUserWorkflowsDir()); } catch {}
@@ -1196,6 +1314,11 @@ app.on('window-all-closed', async () => {
     batchManager.cancelAll();
     acpClient.closeAllConnections();
     collabClient.disconnect();
+    await Promise.race([
+      Promise.resolve(daemonInstance?.stop ? daemonInstance.stop() : stopZaowuDaemon()).catch(() => {}),
+      new Promise((resolve) => setTimeout(resolve, 1500)),
+    ]);
+    try { sqliteStore?.close?.(); } catch {}
     await Promise.race([lanHost.stopHost(), new Promise((resolve) => setTimeout(resolve, 2000))]);
   } catch {}
   if (process.platform !== 'darwin') app.quit();

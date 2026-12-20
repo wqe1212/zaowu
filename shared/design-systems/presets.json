@@ -1,0 +1,443 @@
+{
+  "version": "1.0.0",
+  "presets": [
+    {
+      "id": "editorial-new-consumer",
+      "name": "极简新消费编辑风",
+      "englishName": "Editorial New Consumer",
+      "category": "新消费 / 生活方式",
+      "brandTone": "温润纸感、克制留白、杂志级排版呼吸感",
+      "description": "面向精品咖啡、香氛家居与新锐消费品牌，以暖米白画布、炭墨文字与低饱和陶土暖棕构建高级编辑质感。",
+      "audience": "品牌官网、新品画册、小红书图文矩阵、口播杂志卡",
+      "rules": [
+        "大标题优先使用衬线字体栈并适当收紧字距，营造独立刊物张力。",
+        "画布保留充足留白，单卡信息层级不超过三层，避免喧宾夺主。",
+        "陶土暖棕仅用于主行动点与核心数据高亮，占比控制在画面 10% 以内。",
+        "视频字幕使用纯净白字配合半透明深暖灰底条，底部留出 14% 安全区。"
+      ],
+      "tokens": {
+        "colors": {
+          "bg": "#F6F4EF",
+          "surface": "#FFFFFF",
+          "surfaceMuted": "#ECE8E0",
+          "border": "#DDD7CC",
+          "text": "#1D1B18",
+          "textMuted": "#5C564D",
+          "textSubtle": "#8B8378",
+          "primary": "#262320",
+          "primaryHover": "#3B3632",
+          "onPrimary": "#FBF9F5",
+          "accent": "#C86A42",
+          "success": "#2F7D5B",
+          "warning": "#B37C24",
+          "danger": "#B84A3C"
+        },
+        "typography": {
+          "fontSans": "\"Inter\", \"Noto Sans CJK SC\", \"PingFang SC\", \"Microsoft YaHei\", sans-serif",
+          "fontDisplay": "\"Noto Serif CJK SC\", \"Source Han Serif SC\", \"Songti SC\", Georgia, serif",
+          "fontMono": "\"Geist Mono\", \"JetBrains Mono\", Consolas, monospace",
+          "baseSize": 14,
+          "scaleRatio": 1.28,
+          "lineHeightBody": 1.72,
+          "lineHeightHeading": 1.18
+        },
+        "spacing": { "unit": 4, "density": 1.12, "sectionGap": 56, "cardPadding": 28 },
+        "radius": { "sm": 4, "md": 8, "lg": 14, "xl": 22, "pill": 999 },
+        "shadows": {
+          "sm": "0 1px 2px rgba(29, 27, 24, 0.04)",
+          "md": "0 10px 30px rgba(29, 27, 24, 0.06)",
+          "lg": "0 22px 56px rgba(29, 27, 24, 0.10)"
+        },
+        "motion": {
+          "easeStandard": "cubic-bezier(0.22, 1, 0.36, 1)",
+          "easeSpring": "cubic-bezier(0.32, 0.72, 0, 1)",
+          "durationFast": 160,
+          "durationBase": 300,
+          "durationPanel": 520
+        },
+        "videoSpec": {
+          "safeMarginTopPct": 10,
+          "safeMarginBottomPct": 14,
+          "safeMarginSidePct": 7,
+          "subtitleFont": "\"Noto Sans CJK SC\", \"PingFang SC\", sans-serif",
+          "subtitleSizePx": 40,
+          "subtitleColor": "#FFFFFF",
+          "subtitleBg": "#262320",
+          "subtitleBgOpacity": 0.74,
+          "maxCharsPerLine": 18,
+          "maxLines": 2
+        }
+      },
+      "paletteOptions": [
+        { "id": "ink-terra", "label": "墨炭 · 陶土", "primary": "#262320", "accent": "#C86A42" },
+        { "id": "olive-sand", "label": "苔绿 · 暖砂", "primary": "#2E473B", "accent": "#B88B5A" },
+        { "id": "espresso-cream", "label": "深焙 · 琥珀", "primary": "#3D2B22", "accent": "#D4884E" }
+      ]
+    },
+    {
+      "id": "fintech-rational-deep",
+      "name": "金融科技理性深邃",
+      "englishName": "Fintech Rational Deep",
+      "category": "金融科技 / 投研分析",
+      "brandTone": "严谨可信、高信息密度不显拥挤、数字等宽对齐",
+      "description": "面向银行、券商、资产管理与数据风控平台，深海曜石基调结合冷静靛蓝与清晰语义状态色，凸显专业与可信赖感。",
+      "audience": "实时数据看板、投研演示文稿、机构报告落地页",
+      "rules": [
+        "所有金额、涨跌幅、KPI 数值统一启用等宽表格数字（tabular-nums）。",
+        "深色背景下降低线框对比，仅通过层级表面与精细 1px 描边建立秩序。",
+        "状态语义色仅表达真实业务状态（正向/预警/风险），严禁用于装饰。",
+        "视频解说配合清晰数据角标，字幕高对比度白字配深海色底框。"
+      ],
+      "tokens": {
+        "colors": {
+          "bg": "#0B111B",
+          "surface": "#121A28",
+          "surfaceMuted": "#1A2538",
+          "border": "#26354D",
+          "text": "#EDF2F9",
+          "textMuted": "#A5B4CB",
+          "textSubtle": "#6F819B",
+          "primary": "#3B82F6",
+          "primaryHover": "#60A5FA",
+          "onPrimary": "#FFFFFF",
+          "accent": "#2DD4BF",
+          "success": "#22C55E",
+          "warning": "#F59E0B",
+          "danger": "#EF4444"
+        },
+        "typography": {
+          "fontSans": "\"Inter\", \"Noto Sans CJK SC\", \"PingFang SC\", \"Microsoft YaHei\", sans-serif",
+          "fontDisplay": "\"Inter\", \"Noto Sans CJK SC\", sans-serif",
+          "fontMono": "\"Geist Mono\", \"JetBrains Mono\", Consolas, monospace",
+          "baseSize": 14,
+          "scaleRatio": 1.24,
+          "lineHeightBody": 1.56,
+          "lineHeightHeading": 1.2
+        },
+        "spacing": { "unit": 4, "density": 0.96, "sectionGap": 40, "cardPadding": 20 },
+        "radius": { "sm": 6, "md": 10, "lg": 14, "xl": 18, "pill": 999 },
+        "shadows": {
+          "sm": "0 1px 2px rgba(0, 0, 0, 0.35)",
+          "md": "0 10px 28px rgba(0, 0, 0, 0.42)",
+          "lg": "0 24px 60px rgba(0, 0, 0, 0.55)"
+        },
+        "motion": {
+          "easeStandard": "cubic-bezier(0.2, 0.8, 0.2, 1)",
+          "easeSpring": "cubic-bezier(0.32, 0.72, 0, 1)",
+          "durationFast": 140,
+          "durationBase": 240,
+          "durationPanel": 420
+        },
+        "videoSpec": {
+          "safeMarginTopPct": 9,
+          "safeMarginBottomPct": 14,
+          "safeMarginSidePct": 6,
+          "subtitleFont": "\"Noto Sans CJK SC\", \"PingFang SC\", sans-serif",
+          "subtitleSizePx": 42,
+          "subtitleColor": "#EDF2F9",
+          "subtitleBg": "#0B111B",
+          "subtitleBgOpacity": 0.84,
+          "maxCharsPerLine": 19,
+          "maxLines": 2
+        }
+      },
+      "paletteOptions": [
+        { "id": "cobalt-teal", "label": "钴蓝 · 青碧", "primary": "#3B82F6", "accent": "#2DD4BF" },
+        { "id": "steel-amber", "label": "钢蓝 · 琥珀", "primary": "#4F83CC", "accent": "#E6A23C" },
+        { "id": "slate-emerald", "label": "深靛 · 翠绿", "primary": "#6366F1", "accent": "#10B981" }
+      ]
+    },
+    {
+      "id": "hardware-industrial-geek",
+      "name": "消费电子工业极客",
+      "englishName": "Hardware Industrial Geek",
+      "category": "消费电子 / 智能硬件",
+      "brandTone": "精密机械感、锐利网格、高对比信号橙点睛",
+      "description": "面向新能源汽车、无人机、音频与旗舰数码产品发布，采用冷钛灰金属层次与精准工程参数排版。",
+      "audience": "新品发布会 Web Deck、硬件参数页、电商详情主图矩阵",
+      "rules": [
+        "关键规格参数与型号代码采用等宽字体强化精密工业质感。",
+        "圆角克制偏锐利，突出金属倒角与结构秩序。",
+        "信号橙仅作为关键性能突破与行动按钮的视觉焦点。",
+        "视频安全区预留顶部规格角标位与底部清晰无锯齿字幕。"
+      ],
+      "tokens": {
+        "colors": {
+          "bg": "#F2F2F0",
+          "surface": "#FFFFFF",
+          "surfaceMuted": "#E5E5E2",
+          "border": "#CFCFC9",
+          "text": "#111214",
+          "textMuted": "#4B4E54",
+          "textSubtle": "#7D8188",
+          "primary": "#141517",
+          "primaryHover": "#2A2C30",
+          "onPrimary": "#FFFFFF",
+          "accent": "#E8541A",
+          "success": "#1F8A56",
+          "warning": "#C27D14",
+          "danger": "#C83E32"
+        },
+        "typography": {
+          "fontSans": "\"Inter\", \"HarmonyOS Sans SC\", \"MiSans\", \"Noto Sans CJK SC\", sans-serif",
+          "fontDisplay": "\"Inter\", \"MiSans\", \"Noto Sans CJK SC\", sans-serif",
+          "fontMono": "\"Geist Mono\", \"JetBrains Mono\", Consolas, monospace",
+          "baseSize": 14,
+          "scaleRatio": 1.3,
+          "lineHeightBody": 1.58,
+          "lineHeightHeading": 1.12
+        },
+        "spacing": { "unit": 4, "density": 1.0, "sectionGap": 48, "cardPadding": 22 },
+        "radius": { "sm": 4, "md": 6, "lg": 10, "xl": 14, "pill": 999 },
+        "shadows": {
+          "sm": "0 1px 2px rgba(17, 18, 20, 0.06)",
+          "md": "0 8px 20px rgba(17, 18, 20, 0.09)",
+          "lg": "0 20px 44px rgba(17, 18, 20, 0.14)"
+        },
+        "motion": {
+          "easeStandard": "cubic-bezier(0.22, 1, 0.36, 1)",
+          "easeSpring": "cubic-bezier(0.28, 0.78, 0, 1)",
+          "durationFast": 120,
+          "durationBase": 220,
+          "durationPanel": 400
+        },
+        "videoSpec": {
+          "safeMarginTopPct": 8,
+          "safeMarginBottomPct": 13,
+          "safeMarginSidePct": 6,
+          "subtitleFont": "\"HarmonyOS Sans SC\", \"Noto Sans CJK SC\", sans-serif",
+          "subtitleSizePx": 44,
+          "subtitleColor": "#FFFFFF",
+          "subtitleBg": "#141517",
+          "subtitleBgOpacity": 0.78,
+          "maxCharsPerLine": 16,
+          "maxLines": 2
+        }
+      },
+      "paletteOptions": [
+        { "id": "titanium-orange", "label": "钛黑 · 信号橙", "primary": "#141517", "accent": "#E8541A" },
+        { "id": "graphite-lime", "label": "石墨 · 电光绿", "primary": "#1E2226", "accent": "#4FA84C" },
+        { "id": "gunmetal-cyan", "label": "枪灰 · 冰青", "primary": "#262B31", "accent": "#189AB4" }
+      ]
+    },
+    {
+      "id": "oriental-ceramic-tea",
+      "name": "东方美学茶器瓷白",
+      "englishName": "Oriental Ceramic Tea",
+      "category": "东方美学 / 文旅茶饮",
+      "brandTone": "影青素雅、松烟淡墨、留白见意境",
+      "description": "面向高端茶饮、器物文创、文旅博物馆与非遗品牌，凝练宋式瓷白、青瓷釉色与印章朱砂的点睛秩序。",
+      "audience": "品牌故事页、节气视觉矩阵、文化纪录片与宣发 PPT",
+      "rules": [
+        "标题与引言优先使用宋体/明体等高雅中文衬线，正文保持温润可读。",
+        "朱砂红仅如印章落款般小面积点缀，传递东方克制美感。",
+        "区块过渡采用柔和淡雅的阴影与细线，避免生硬工业框。",
+        "视频画面保留大量景深留白，字幕居中且字间距适度舒展。"
+      ],
+      "tokens": {
+        "colors": {
+          "bg": "#F4F6F4",
+          "surface": "#FCFDFC",
+          "surfaceMuted": "#E9EFEA",
+          "border": "#D2DCD5",
+          "text": "#1F2622",
+          "textMuted": "#52615A",
+          "textSubtle": "#7F8E86",
+          "primary": "#2C6E69",
+          "primaryHover": "#225753",
+          "onPrimary": "#F7FAF8",
+          "accent": "#B34B3E",
+          "success": "#3D7A5E",
+          "warning": "#A87B2D",
+          "danger": "#B34B3E"
+        },
+        "typography": {
+          "fontSans": "\"Inter\", \"Noto Sans CJK SC\", \"PingFang SC\", \"Microsoft YaHei\", sans-serif",
+          "fontDisplay": "\"Noto Serif CJK SC\", \"Source Han Serif SC\", \"Songti SC\", serif",
+          "fontMono": "\"Geist Mono\", Consolas, monospace",
+          "baseSize": 14,
+          "scaleRatio": 1.25,
+          "lineHeightBody": 1.78,
+          "lineHeightHeading": 1.26
+        },
+        "spacing": { "unit": 4, "density": 1.18, "sectionGap": 60, "cardPadding": 28 },
+        "radius": { "sm": 6, "md": 12, "lg": 18, "xl": 26, "pill": 999 },
+        "shadows": {
+          "sm": "0 1px 3px rgba(31, 38, 34, 0.04)",
+          "md": "0 10px 28px rgba(31, 38, 34, 0.06)",
+          "lg": "0 20px 52px rgba(31, 38, 34, 0.09)"
+        },
+        "motion": {
+          "easeStandard": "cubic-bezier(0.25, 0.9, 0.32, 1)",
+          "easeSpring": "cubic-bezier(0.32, 0.72, 0, 1)",
+          "durationFast": 180,
+          "durationBase": 340,
+          "durationPanel": 580
+        },
+        "videoSpec": {
+          "safeMarginTopPct": 11,
+          "safeMarginBottomPct": 15,
+          "safeMarginSidePct": 8,
+          "subtitleFont": "\"Noto Serif CJK SC\", \"Songti SC\", serif",
+          "subtitleSizePx": 38,
+          "subtitleColor": "#F7FAF8",
+          "subtitleBg": "#1F2622",
+          "subtitleBgOpacity": 0.68,
+          "maxCharsPerLine": 16,
+          "maxLines": 2
+        }
+      },
+      "paletteOptions": [
+        { "id": "celadon-cinnabar", "label": "釉青 · 朱砂", "primary": "#2C6E69", "accent": "#B34B3E" },
+        { "id": "pine-gold", "label": "松烟 · 泥金", "primary": "#2F3E36", "accent": "#B08D4F" },
+        { "id": "indigo-persimmon", "label": "靛蓝 · 柿红", "primary": "#2B4A62", "accent": "#C46346" }
+      ]
+    },
+    {
+      "id": "saas-data-hub",
+      "name": "SaaS 企业数据中台",
+      "englishName": "SaaS Enterprise Data Hub",
+      "category": "企业服务 / B2B SaaS",
+      "brandTone": "明澈高效、结构严谨、可扩展组件秩序",
+      "description": "面向企业协作、ERP、BI 数据中台与 AI Agent 工作台，以清爽云白与冷静石板蓝呈现清晰的任务与数据路径。",
+      "audience": "Web/App 交互原型、后台数据看板、方案演示 Deck",
+      "rules": [
+        "严格遵循 4px 间距网格，保障复杂表单与数据表格的对齐秩序。",
+        "图标、标签与主操作按钮保持统一 1.6px 线宽与胶囊/圆角语义。",
+        "重点指标与异常告警分明，避免满屏彩虹色图表。",
+        "产品演示录屏字幕清晰干练，突出操作路径与价值收益。"
+      ],
+      "tokens": {
+        "colors": {
+          "bg": "#F5F7FA",
+          "surface": "#FFFFFF",
+          "surfaceMuted": "#ECF0F5",
+          "border": "#D7E0EA",
+          "text": "#16202E",
+          "textMuted": "#4E5F73",
+          "textSubtle": "#7B8C9F",
+          "primary": "#1E5AA8",
+          "primaryHover": "#184888",
+          "onPrimary": "#FFFFFF",
+          "accent": "#0F8A7E",
+          "success": "#1E8758",
+          "warning": "#C17F18",
+          "danger": "#C9443A"
+        },
+        "typography": {
+          "fontSans": "\"Inter\", \"Noto Sans CJK SC\", \"PingFang SC\", \"Microsoft YaHei\", sans-serif",
+          "fontDisplay": "\"Inter\", \"Noto Sans CJK SC\", sans-serif",
+          "fontMono": "\"Geist Mono\", \"JetBrains Mono\", Consolas, monospace",
+          "baseSize": 14,
+          "scaleRatio": 1.22,
+          "lineHeightBody": 1.6,
+          "lineHeightHeading": 1.24
+        },
+        "spacing": { "unit": 4, "density": 1.0, "sectionGap": 44, "cardPadding": 20 },
+        "radius": { "sm": 6, "md": 10, "lg": 14, "xl": 20, "pill": 999 },
+        "shadows": {
+          "sm": "0 1px 2px rgba(22, 32, 46, 0.05)",
+          "md": "0 6px 20px rgba(22, 32, 46, 0.07)",
+          "lg": "0 18px 46px rgba(22, 32, 46, 0.12)"
+        },
+        "motion": {
+          "easeStandard": "cubic-bezier(0.22, 1, 0.36, 1)",
+          "easeSpring": "cubic-bezier(0.32, 0.72, 0, 1)",
+          "durationFast": 150,
+          "durationBase": 250,
+          "durationPanel": 440
+        },
+        "videoSpec": {
+          "safeMarginTopPct": 9,
+          "safeMarginBottomPct": 13,
+          "safeMarginSidePct": 6,
+          "subtitleFont": "\"Inter\", \"Noto Sans CJK SC\", sans-serif",
+          "subtitleSizePx": 40,
+          "subtitleColor": "#FFFFFF",
+          "subtitleBg": "#16202E",
+          "subtitleBgOpacity": 0.78,
+          "maxCharsPerLine": 19,
+          "maxLines": 2
+        }
+      },
+      "paletteOptions": [
+        { "id": "slate-teal", "label": "石板蓝 · 碧青", "primary": "#1E5AA8", "accent": "#0F8A7E" },
+        { "id": "indigo-sky", "label": "星靛 · 天青", "primary": "#3B4CB8", "accent": "#2E8BC0" },
+        { "id": "navy-amber", "label": "深海蓝 · 暖金", "primary": "#1C355E", "accent": "#C98524" }
+      ]
+    },
+    {
+      "id": "ecommerce-high-convert",
+      "name": "电商大促高转化体系",
+      "englishName": "E-Commerce High Conversion",
+      "category": "电商零售 / 社媒投放",
+      "brandTone": "清晰卖点、强视觉锚点、高转化不俗艳",
+      "description": "面向淘宝/抖音/小红书大促主图、活动落地页与直播切片包装，以洁净暖底托举品牌赤红与琥珀利益点。",
+      "audience": "电商/社媒多尺寸视觉矩阵、活动落地页、促销短视频包装",
+      "rules": [
+        "价格、券后数字与限时利益点必须成为第一视觉落点，字阶差距明显。",
+        "避免大面积荧光高饱和铺满，保持暖白洁净底色确保长时阅读不疲劳。",
+        "1:1 主图、9:16 竖图与 16:9 横幅必须共享核心卖点词与统一主辅色。",
+        "短视频字幕紧凑有力，单行控制在 14 字以内以适配快节奏信息流。"
+      ],
+      "tokens": {
+        "colors": {
+          "bg": "#FAF6F2",
+          "surface": "#FFFFFF",
+          "surfaceMuted": "#F3ECE5",
+          "border": "#E6D9CD",
+          "text": "#231914",
+          "textMuted": "#5E4D44",
+          "textSubtle": "#8E7B70",
+          "primary": "#C9352A",
+          "primaryHover": "#A82A21",
+          "onPrimary": "#FFFFFF",
+          "accent": "#D98A1C",
+          "success": "#268052",
+          "warning": "#C77D16",
+          "danger": "#C9352A"
+        },
+        "typography": {
+          "fontSans": "\"Inter\", \"Noto Sans CJK SC\", \"PingFang SC\", \"Microsoft YaHei\", sans-serif",
+          "fontDisplay": "\"Noto Sans CJK SC\", \"PingFang SC\", \"Microsoft YaHei\", sans-serif",
+          "fontMono": "\"Geist Mono\", Consolas, monospace",
+          "baseSize": 14,
+          "scaleRatio": 1.32,
+          "lineHeightBody": 1.52,
+          "lineHeightHeading": 1.14
+        },
+        "spacing": { "unit": 4, "density": 0.94, "sectionGap": 40, "cardPadding": 20 },
+        "radius": { "sm": 6, "md": 12, "lg": 18, "xl": 24, "pill": 999 },
+        "shadows": {
+          "sm": "0 2px 4px rgba(35, 25, 20, 0.05)",
+          "md": "0 10px 26px rgba(201, 53, 42, 0.10)",
+          "lg": "0 22px 48px rgba(35, 25, 20, 0.14)"
+        },
+        "motion": {
+          "easeStandard": "cubic-bezier(0.22, 1, 0.36, 1)",
+          "easeSpring": "cubic-bezier(0.32, 0.72, 0, 1)",
+          "durationFast": 140,
+          "durationBase": 240,
+          "durationPanel": 380
+        },
+        "videoSpec": {
+          "safeMarginTopPct": 10,
+          "safeMarginBottomPct": 16,
+          "safeMarginSidePct": 6,
+          "subtitleFont": "\"Noto Sans CJK SC\", \"PingFang SC\", sans-serif",
+          "subtitleSizePx": 46,
+          "subtitleColor": "#FFFFFF",
+          "subtitleBg": "#231914",
+          "subtitleBgOpacity": 0.80,
+          "maxCharsPerLine": 14,
+          "maxLines": 2
+        }
+      },
+      "paletteOptions": [
+        { "id": "crimson-amber", "label": "品牌赤 · 琥珀", "primary": "#C9352A", "accent": "#D98A1C" },
+        { "id": "coral-navy", "label": "珊瑚橙 · 深靛", "primary": "#D4512C", "accent": "#233C5E" },
+        { "id": "plum-gold", "label": "绛紫 · 流金", "primary": "#7A2B4C", "accent": "#C9932E" }
+      ]
+    }
+  ]
+}

@@ -275,6 +275,26 @@ const api = {
     ipcRenderer.on('update:status', handler);
     return () => ipcRenderer.removeListener('update:status', handler);
   },
+
+  // NetGuard 出站网络守卫、Daemon、VLM 质检、NLE 导出与成本账本中心
+  netGuardGet: () => ipcRenderer.invoke('netGuard:get'),
+  netGuardSet: (patch) => ipcRenderer.invoke('netGuard:set', patch || {}),
+  costLedgerSummary: (opts) => ipcRenderer.invoke('costLedger:summary', opts || {}),
+  daemonStatus: () => ipcRenderer.invoke('daemon:status'),
+  vlmQaRun: (payload) => ipcRenderer.invoke('vlm:qaRun', payload || {}),
+  exportJianying: (payload) => ipcRenderer.invoke('nle:exportJianying', payload || {}),
+  exportFcpxml: (payload) => ipcRenderer.invoke('nle:exportFcpxml', payload || {}),
+
+  // ZaoWu Design Studio（品牌设计系统、活交互产物、定点批注、自评审与无损交付）
+  designListSystems: (payload) => ipcRenderer.invoke('design:listSystems', payload || {}),
+  designExtractTokens: (payload) => ipcRenderer.invoke('design:extractTokens', payload || {}),
+  designListArtifacts: (payload) => ipcRenderer.invoke('design:listArtifacts', payload || {}),
+  designCreateArtifact: (payload) => ipcRenderer.invoke('design:createArtifact', payload || {}),
+  designGetArtifact: (payload) => ipcRenderer.invoke('design:getArtifact', payload || {}),
+  designPatchElement: (payload) => ipcRenderer.invoke('design:patchElement', payload || {}),
+  designApplyTweaks: (payload) => ipcRenderer.invoke('design:applyTweaks', payload || {}),
+  designSelfReview: (payload) => ipcRenderer.invoke('design:selfReview', payload || {}),
+  designExportHandoff: (payload) => ipcRenderer.invoke('design:exportHandoff', payload || {}),
 };
 
 contextBridge.exposeInMainWorld('zaowuAPI', api);

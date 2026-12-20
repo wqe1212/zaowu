@@ -138,7 +138,7 @@
       "position": { "x": 160, "y": 330 },
       "systemPrompt": "优先自动读取已选素材文件夹内的实拍图或视频片段一一对应装入分镜；缺少画面的镜头若绑定了生图模型则调用生图，否则生成分镜动态底图。",
       "inputMapping": [
-        { "key": "shots", "source": "{{n3_polish.shots}}" },
+        { "key": "shots", "source": "{{n3b_script_review.shots}}" },
         { "key": "assetFolder", "source": "{{inputs.assetFolder}}" }
       ],
       "outputSchema": [
@@ -155,7 +155,7 @@
       "position": { "x": 500, "y": 330 },
       "systemPrompt": "逐镜合成自然清晰的中文旁白语音音频，实测每段语音精准时长并对齐生成标准 WebVTT 中文字幕轨。",
       "inputMapping": [
-        { "key": "shots", "source": "{{n3_polish.shots}}" }
+        { "key": "shots", "source": "{{n3b_script_review.shots}}" }
       ],
       "outputSchema": [
         { "key": "voiceTracks", "label": "逐镜音频文件列表", "type": "array" },
@@ -172,7 +172,7 @@
       "position": { "x": 840, "y": 330 },
       "systemPrompt": "调用本机 FFmpeg 将逐镜画面、配音音轨与烧录中文字幕合成为真正可播放的 1080P 高清 MP4 成片，同时生成可打印拍摄通告单。",
       "inputMapping": [
-        { "key": "shots", "source": "{{n3_polish.shots}}" },
+        { "key": "shots", "source": "{{n3b_script_review.shots}}" },
         { "key": "visualFrames", "source": "{{n4_visuals.visualFrames}}" },
         { "key": "voiceTracks", "source": "{{n5_voice.voiceTracks}}" },
         { "key": "vttText", "source": "{{n5_voice.vttText}}" }

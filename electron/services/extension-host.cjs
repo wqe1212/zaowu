@@ -1,14 +1,214 @@
 'use strict';
 /**
- * 造物本机热扩展沙盒（M5.2 自进化 / 魔改造物能力）：
- * 扫描并热加载 userData/extensions/ 下的用户自定义插件（新积木卡片、新资料适配器、新渲染模板、Agent 新技能）。
- * 客户端后续版本升级覆盖安装包，已魔改的热扩展资产不会丢失；也支持开发者模式直改源码仓库。
+ * 造物本机热扩展沙盒（M5.2 自进化 / 魔改造物能力 · 安全加固版）：
+ * 1. 严格校验扩展 ID 与 path.resolve 沙盒边界，彻底防止目录穿越；
+ * 2. 废除主进程无隔离 require() 执行第三方脚本，改用受控 vm 沙盒 / Worker 隔离 + 声明式能力权限白名单（默认禁 fs/child_process/net）；
+ * 3. 客户端后续版本升级覆盖安装包，已魔改的热扩展资产不会丢失。
  */
 const fs = require('fs');
 const path = require('path');
+const vm = require('vm');
+const crypto = require('crypto');
+const { URL } = require('url');
+const { Worker } = require('worker_threads');
+
+const FORBIDDEN_MODULES = new Set([
+  'fs', 'node:fs', 'fs/promises', 'node:fs/promises',
+  'child_process', 'node:child_process',
+  'net', 'node:net',
+  'dgram', 'node:dgram',
+  'tls', 'node:tls',
+  'http', 'node:http',
+  'https', 'node:https',
+  'http2', 'node:http2',
+  'dns', 'node:dns',
+  'cluster', 'node:cluster',
+  'worker_threads', 'node:worker_threads',
+  'vm', 'node:vm',
+  'module', 'node:module',
+  'process', 'node:process',
+  'os', 'node:os',
+  'inspector', 'node:inspector',
+  'electron',
+]);
+
+const ALLOWED_SAFE_MODULES = new Set([
+  'path', 'node:path',
+  'url', 'node:url',
+  'querystring', 'node:querystring',
+]);
 
 function ensureDir(dir) {
   fs.mkdirSync(dir, { recursive: true });
+}
+
+/**
+ * 严格解析扩展子目录，拒绝空 ID、路径分隔符、.. 以及任何逃逸出 extensionsDir 边界的路径。
+ */
+function resolveExtensionDir(extensionsDir, id) {
+  const baseDir = path.resolve(String(extensionsDir || ''));
+  if (!baseDir) throw new Error('扩展根目录无效');
+  const rawId = String(id || '').trim();
+  if (!rawId) throw new Error('扩展 ID 不能为空');
+  if (rawId === '.' || rawId === '..' || /[\\/\0]/.test(rawId) || rawId.includes('..')) {
+    throw new Error(`非法扩展 ID（禁止路径穿越）：${rawId}`);
+  }
+  const targetDir = path.resolve(baseDir, rawId);
+  const rel = path.relative(baseDir, targetDir);
+  if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) {
+    throw new Error(`扩展路径超出沙盒目录边界：${rawId}`);
+  }
+  // 防软链逃逸：若目标目录或根目录已存在则复核 realpath
+  try {
+    if (fs.existsSync(baseDir) && fs.existsSync(targetDir)) {
+      const realBase = fs.realpathSync(baseDir);
+      const realTarget = fs.realpathSync(targetDir);
+      const realRel = path.relative(realBase, realTarget);
+      if (!realRel || realRel.startsWith('..') || path.isAbsolute(realRel)) {
+        throw new Error(`扩展目录软链逃逸出沙盒边界：${rawId}`);
+      }
+    }
+  } catch (err) {
+    if (err && /逃逸|边界|非法/.test(err.message)) throw err;
+  }
+  return { baseDir, targetDir, safeId: rawId };
+}
+
+function normalizePermissions(rawPermissions) {
+  if (!Array.isArray(rawPermissions)) return new Set();
+  const allowed = new Set(['crypto:hash', 'url:parse', 'util:text']);
+  const out = new Set();
+  for (const p of rawPermissions) {
+    const key = String(p || '').trim().toLowerCase();
+    // 默认绝不授予 fs/child_process/net 等高危原生权限
+    if (allowed.has(key)) out.add(key);
+  }
+  return out;
+}
+
+/**
+ * 在受控 VM 沙盒中加载扩展入口脚本，禁止直接访问主进程 require / process / fs / child_process / net。
+ */
+function loadScriptInSandbox(entryPath, manifest = {}, options = {}) {
+  const timeoutMs = Math.max(50, Math.min(5000, Number(options.timeoutMs) || 1000));
+  const code = fs.readFileSync(entryPath, 'utf8');
+  const perms = normalizePermissions(manifest.permissions);
+
+  const safeRequire = (modName) => {
+    const name = String(modName || '').trim();
+    if (FORBIDDEN_MODULES.has(name)) {
+      throw new Error(`扩展沙盒禁止加载模块：${name}`);
+    }
+    if (name === 'crypto' || name === 'node:crypto') {
+      if (!perms.has('crypto:hash')) {
+        throw new Error('扩展未声明 crypto:hash 权限');
+      }
+      return Object.freeze({
+        createHash: (alg) => crypto.createHash(alg),
+        randomBytes: (size) => crypto.randomBytes(Math.min(1024, Number(size) || 16)),
+      });
+    }
+    if (ALLOWED_SAFE_MODULES.has(name)) {
+      if (name === 'url' || name === 'node:url') {
+        return Object.freeze({ URL });
+      }
+      if (name === 'path' || name === 'node:path') {
+        return Object.freeze({
+          basename: path.basename,
+          extname: path.extname,
+          posix: Object.freeze({ join: path.posix.join, normalize: path.posix.normalize }),
+        });
+      }
+      if (name === 'querystring' || name === 'node:querystring') {
+        return Object.freeze(require('querystring'));
+      }
+    }
+    throw new Error(`扩展沙盒拒绝加载未授权模块：${name}`);
+  };
+
+  const sandboxModule = { exports: {} };
+  const safeConsole = Object.freeze({
+    log: () => {},
+    info: () => {},
+    warn: () => {},
+    error: () => {},
+  });
+
+  const contextObj = Object.create(null);
+  contextObj.module = sandboxModule;
+  contextObj.exports = sandboxModule.exports;
+  contextObj.require = safeRequire;
+  contextObj.console = safeConsole;
+  contextObj.URL = perms.has('url:parse') ? URL : undefined;
+  contextObj.Buffer = Object.freeze({
+    from: Buffer.from.bind(Buffer),
+    isBuffer: Buffer.isBuffer.bind(Buffer),
+    byteLength: Buffer.byteLength.bind(Buffer),
+  });
+  contextObj.setTimeout = undefined;
+  contextObj.setInterval = undefined;
+  contextObj.fetch = undefined;
+  contextObj.process = undefined;
+  contextObj.global = undefined;
+  contextObj.globalThis = undefined;
+
+  const context = vm.createContext(contextObj, {
+    name: `zaowu-ext:${manifest.id || path.basename(entryPath)}`,
+    codeGeneration: { strings: false, wasm: false },
+  });
+
+  const wrapped = `(function(exports, require, module, console){\n${code}\n})(exports, require, module, console);`;
+  const script = new vm.Script(wrapped, { filename: path.basename(entryPath) });
+  script.runInContext(context, { timeout: timeoutMs });
+  return sandboxModule.exports;
+}
+
+/**
+ * 可选：在独立 Worker 线程中执行受限脚本并返回 JSON 序列化的结果（零主进程阻塞与崩溃隔离）。
+ */
+function executeScriptInWorkerSandbox(scriptCode, input = {}, { timeoutMs = 2000 } = {}) {
+  return new Promise((resolve, reject) => {
+    const workerSource = `
+      const { parentPort, workerData } = require('worker_threads');
+      const vm = require('vm');
+      try {
+        const ctx = vm.createContext(Object.assign(Object.create(null), {
+          input: workerData.input,
+          module: { exports: {} },
+          exports: {},
+          require: () => { throw new Error('Worker 扩展沙盒禁止 require'); },
+          process: undefined,
+          fetch: undefined,
+        }), { codeGeneration: { strings: false, wasm: false } });
+        ctx.exports = ctx.module.exports;
+        const script = new vm.Script(workerData.code);
+        const result = script.runInContext(ctx, { timeout: workerData.timeoutMs });
+        const output = result !== undefined ? result : ctx.module.exports;
+        parentPort.postMessage({ ok: true, output: JSON.parse(JSON.stringify(output ?? null)) });
+      } catch (err) {
+        parentPort.postMessage({ ok: false, error: err && err.message ? err.message : String(err) });
+      }
+    `;
+    const worker = new Worker(workerSource, {
+      eval: true,
+      workerData: { code: String(scriptCode || ''), input, timeoutMs },
+      resourceLimits: { maxOldGenerationSizeMb: 64, maxYoungGenerationSizeMb: 16 },
+    });
+    const timer = setTimeout(() => {
+      worker.terminate().catch(() => {});
+      reject(new Error(`扩展 Worker 执行超时（${timeoutMs}ms）`));
+    }, timeoutMs + 200);
+    worker.once('message', (msg) => {
+      clearTimeout(timer);
+      worker.terminate().catch(() => {});
+      if (msg && msg.ok) resolve(msg.output);
+      else reject(new Error(msg?.error || '扩展 Worker 执行失败'));
+    });
+    worker.once('error', (err) => {
+      clearTimeout(timer);
+      reject(err);
+    });
+  });
 }
 
 const LEGACY_BUILT_IN_SKILL_IDS = [
@@ -91,7 +291,6 @@ function ensureBuiltInDirectorSkills(extensionsDir) {
   if (!extensionsDir) return [];
   ensureDir(extensionsDir);
 
-  // 安全清理旧版 4 个内置无脑全注入目录（仅清理 manifest.builtin === true 的内置项）
   for (const legacyId of LEGACY_BUILT_IN_SKILL_IDS) {
     const legacyDir = path.join(extensionsDir, legacyId);
     const legacyManifestPath = path.join(legacyDir, 'manifest.json');
@@ -124,6 +323,7 @@ function ensureBuiltInDirectorSkills(extensionsDir) {
         builtin: true,
         builtinRole: true,
         enabled: true,
+        permissions: [],
         updatedAt: new Date().toISOString(),
       }, null, 2), 'utf8');
     } else {
@@ -141,6 +341,7 @@ function ensureBuiltInDirectorSkills(extensionsDir) {
           builtin: true,
           builtinRole: true,
           enabled: existing.enabled !== false,
+          permissions: Array.isArray(existing.permissions) ? existing.permissions : [],
         };
         const changed = (
           existing.builtin !== true
@@ -168,6 +369,7 @@ function ensureBuiltInDirectorSkills(extensionsDir) {
           builtin: true,
           builtinRole: true,
           enabled: true,
+          permissions: [],
           updatedAt: new Date().toISOString(),
         }, null, 2), 'utf8');
       }
@@ -188,20 +390,25 @@ function listExtensions(extensionsDir) {
     try {
       const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
       let widgetHtml = '';
-      if (manifest.widgetFile && fs.existsSync(path.join(extPath, manifest.widgetFile))) {
-        widgetHtml = fs.readFileSync(path.join(extPath, manifest.widgetFile), 'utf8').slice(0, 60000);
+      if (manifest.widgetFile) {
+        const widgetPath = path.resolve(extPath, String(manifest.widgetFile));
+        const relWidget = path.relative(path.resolve(extPath), widgetPath);
+        if (relWidget && !relWidget.startsWith('..') && !path.isAbsolute(relWidget) && fs.existsSync(widgetPath)) {
+          widgetHtml = fs.readFileSync(widgetPath, 'utf8').slice(0, 60000);
+        }
       }
       out.push({
         id: manifest.id || d.name,
         name: manifest.name || d.name,
         version: manifest.version || '1.0.0',
-        type: manifest.type || 'magic_widget', // 'magic_widget' | 'ingest_adapter' | 'render_skill' | 'agent_skill'
+        type: manifest.type || 'magic_widget',
         roleTag: manifest.roleTag || '',
         icon: manifest.icon || '',
         builtin: Boolean(manifest.builtin),
         builtinRole: Boolean(manifest.builtinRole),
         description: manifest.description || '',
         promptAddon: manifest.promptAddon || '',
+        permissions: Array.isArray(manifest.permissions) ? manifest.permissions : [],
         widgetHtml,
         enabled: manifest.enabled !== false,
         dir: extPath,
@@ -220,12 +427,13 @@ function listExtensions(extensionsDir) {
   return out;
 }
 
-function installExtension(extensionsDir, { id, name, type = 'magic_widget', description = '', promptAddon = '', widgetHtml = '', scriptCode = '' }) {
+function installExtension(extensionsDir, { id, name, type = 'magic_widget', description = '', promptAddon = '', widgetHtml = '', scriptCode = '', permissions = [] }) {
   ensureDir(extensionsDir);
   const safeId = String(id || `ext-${Date.now().toString(36)}`).replace(/[^a-zA-Z0-9_-]/g, '-');
-  const targetDir = path.join(extensionsDir, safeId);
+  const { targetDir } = resolveExtensionDir(extensionsDir, safeId);
   ensureDir(targetDir);
 
+  const normalizedPerms = Array.from(normalizePermissions(permissions));
   const manifest = {
     id: safeId,
     name: name || safeId,
@@ -233,6 +441,7 @@ function installExtension(extensionsDir, { id, name, type = 'magic_widget', desc
     type,
     description,
     promptAddon,
+    permissions: normalizedPerms,
     enabled: true,
     updatedAt: new Date().toISOString(),
   };
@@ -251,34 +460,45 @@ function installExtension(extensionsDir, { id, name, type = 'magic_widget', desc
 }
 
 function toggleExtension(extensionsDir, id, enabled) {
-  const manifestPath = path.join(extensionsDir, String(id || ''), 'manifest.json');
-  if (!fs.existsSync(manifestPath)) throw new Error(`找不到扩展：${id}`);
+  const { targetDir, safeId } = resolveExtensionDir(extensionsDir, id);
+  const manifestPath = path.join(targetDir, 'manifest.json');
+  if (!fs.existsSync(manifestPath)) throw new Error(`找不到扩展：${safeId}`);
   const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
   manifest.enabled = Boolean(enabled);
   fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2), 'utf8');
-  return { ok: true, id, enabled: manifest.enabled };
+  return { ok: true, id: safeId, enabled: manifest.enabled };
 }
 
 function removeExtension(extensionsDir, id) {
-  const safeId = path.basename(String(id || ''));
-  const target = path.join(extensionsDir, safeId);
-  if (safeId && fs.existsSync(target)) {
-    fs.rmSync(target, { recursive: true, force: true });
-    return { ok: true };
+  try {
+    const { targetDir, safeId } = resolveExtensionDir(extensionsDir, id);
+    if (safeId && fs.existsSync(targetDir)) {
+      fs.rmSync(targetDir, { recursive: true, force: true });
+      return { ok: true, id: safeId };
+    }
+    return { ok: false, error: '插件不存在' };
+  } catch (err) {
+    return { ok: false, error: err?.message || '非法插件 ID' };
   }
-  return { ok: false, error: '插件不存在' };
 }
 
 function loadEnabledRuntimeAdapters(extensionsDir, { registerIngestAdapter, registerRenderSkill } = {}) {
   const list = listExtensions(extensionsDir);
   const loaded = [];
+  const rejected = [];
   for (const ext of list) {
     if (!ext.enabled || ext.type === 'broken') continue;
-    const entryPath = path.join(ext.dir, 'index.cjs');
+    let entryPath;
+    try {
+      const { targetDir } = resolveExtensionDir(extensionsDir, path.basename(ext.dir || ext.id));
+      entryPath = path.join(targetDir, 'index.cjs');
+    } catch (err) {
+      rejected.push({ id: ext.id, error: err.message });
+      continue;
+    }
     if (fs.existsSync(entryPath)) {
       try {
-        delete require.cache[require.resolve(entryPath)];
-        const mod = require(entryPath);
+        const mod = loadScriptInSandbox(entryPath, ext);
         if (ext.type === 'ingest_adapter' && typeof registerIngestAdapter === 'function' && mod?.match && mod?.ingest) {
           registerIngestAdapter({ id: ext.id, ...mod });
           loaded.push(ext.id);
@@ -286,16 +506,21 @@ function loadEnabledRuntimeAdapters(extensionsDir, { registerIngestAdapter, regi
           registerRenderSkill(ext.id, mod.render);
           loaded.push(ext.id);
         }
-      } catch {
-        // 隔离单插件异常不影响宿主程序启动
+      } catch (err) {
+        rejected.push({ id: ext.id, error: err?.message || '沙盒加载失败' });
       }
     }
   }
-  return { extensions: list, loadedAdapters: loaded };
+  return { extensions: list, loadedAdapters: loaded, rejectedAdapters: rejected };
 }
 
 module.exports = {
   BUILT_IN_DIRECTOR_SKILLS,
+  FORBIDDEN_MODULES,
+  resolveExtensionDir,
+  normalizePermissions,
+  loadScriptInSandbox,
+  executeScriptInWorkerSandbox,
   ensureBuiltInDirectorSkills,
   listExtensions,
   installExtension,

@@ -1,8 +1,14 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { toMediaUrl } from '../utils/output-format.js';
 import MarkdownMessageView from './MarkdownMessageView.jsx';
 import { ZwIcon } from './Icons.jsx';
 import { usePresence } from '../hooks/usePresence.js';
+
+const HTML_VIEWPORTS = [
+  { id: 'desktop', label: '桌面', width: '100%', height: '62vh' },
+  { id: 'tablet', label: '平板', width: '768px', height: '62vh' },
+  { id: 'mobile', label: '手机 9:16', width: '390px', height: '62vh' },
+];
 
 export default function ArtifactPreviewModal({
   artifact: rawArtifact,
@@ -10,12 +16,14 @@ export default function ArtifactPreviewModal({
   onApplyBlueprint,
   onContinueWithEditedFile,
   onOpenExpertCanvas,
+  onOpenInDesignStudio,
 }) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [content, setContent] = useState('');
   const [originalContent, setOriginalContent] = useState('');
-  const [editMode, setEditMode] = useState(false);
+  const [viewTab, setViewTab] = useState('preview');
+  const [viewportId, setViewportId] = useState('desktop');
   const [saving, setSaving] = useState(false);
   const [savedNotice, setSavedNotice] = useState('');
   const [cachedArtifact, setCachedArtifact] = useState(rawArtifact);
@@ -27,14 +35,39 @@ export default function ArtifactPreviewModal({
 
   const artifact = rawArtifact || cachedArtifact;
 
+  const isHtmlArtifact = useMemo(() => {
+    if (!artifact) return false;
+    if (artifact.kind === 'html') return true;
+    if (typeof artifact.html === 'string' && artifact.html.trim().length > 0) return true;
+    if (/\.(html|htm)$/i.test(artifact.fileName || artifact.filePath || '')) return true;
+    return false;
+  }, [artifact]);
+
+  const activeViewport = useMemo(
+    () => HTML_VIEWPORTS.find((v) => v.id === viewportId) || HTML_VIEWPORTS[0],
+    [viewportId],
+  );
+
   useEffect(() => {
     if (!rawArtifact) return;
     setError('');
     setSavedNotice('');
-    setEditMode(false);
-    if (artifact.kind === 'file' && artifact.filePath) {
+    setViewTab('preview');
+    setViewportId('desktop');
+    if (rawArtifact.kind === 'html' && typeof rawArtifact.html === 'string') {
+      setContent(rawArtifact.html);
+      setOriginalContent(rawArtifact.html);
+      return;
+    }
+    if (rawArtifact.kind === 'file' && rawArtifact.filePath) {
       setLoading(true);
-      window.zaowuAPI?.readArtifactFile?.({ filePath: artifact.filePath })
+      const reader = window.zaowuAPI?.readArtifactFile;
+      if (typeof reader !== 'function') {
+        setError('当前环境暂未接入文件读取接口');
+        setLoading(false);
+        return;
+      }
+      reader({ filePath: rawArtifact.filePath })
         .then((res) => {
           if (res?.ok) {
             setContent(res.content || '');
@@ -64,13 +97,21 @@ export default function ArtifactPreviewModal({
 
   if (!mounted || !artifact) return null;
 
+  const canEdit = (artifact.kind === 'file' || artifact.kind === 'html') && Boolean(artifact.filePath);
+  const editMode = viewTab === 'edit';
   const isDirty = content !== originalContent;
+
   const handleSave = async (andContinue = false) => {
     if (!artifact.filePath) return;
+    const saver = window.zaowuAPI?.saveArtifactFile;
+    if (typeof saver !== 'function') {
+      setError('当前环境暂未接入文件保存接口');
+      return;
+    }
     setSaving(true);
     setError('');
     try {
-      const res = await window.zaowuAPI?.saveArtifactFile?.({ filePath: artifact.filePath, content });
+      const res = await saver({ filePath: artifact.filePath, content });
       if (!res?.ok) {
         setError(res?.error || '保存修改失败');
         return;
@@ -97,7 +138,8 @@ export default function ArtifactPreviewModal({
               artifact.kind === 'image' ? 'image'
                 : artifact.kind === 'plan' ? 'list-checks'
                   : artifact.kind === 'blueprint' ? 'zw-expert'
-                    : 'file-text'
+                    : isHtmlArtifact ? 'layout-grid'
+                      : 'file-text'
             }
             size={17}
           />
@@ -105,15 +147,22 @@ export default function ArtifactPreviewModal({
           {artifact.fileName && <span className="zw-mono">{artifact.fileName}</span>}
           <span className="sp" />
 
-          {artifact.kind === 'file' && (
+          {(artifact.kind === 'file' || isHtmlArtifact) && (
             <>
               <div className="zw-seg">
-                <button type="button" className={!editMode ? 'on' : ''} onClick={() => setEditMode(false)}>
-                  预览排版
+                <button type="button" className={viewTab === 'preview' ? 'on' : ''} onClick={() => setViewTab('preview')}>
+                  {isHtmlArtifact ? '活交互预览' : '预览排版'}
                 </button>
-                <button type="button" className={editMode ? 'on' : ''} onClick={() => setEditMode(true)}>
-                  编辑源码
-                </button>
+                {isHtmlArtifact && (
+                  <button type="button" className={viewTab === 'source' ? 'on' : ''} onClick={() => setViewTab('source')}>
+                    查看源码
+                  </button>
+                )}
+                {canEdit && (
+                  <button type="button" className={viewTab === 'edit' ? 'on' : ''} onClick={() => setViewTab('edit')}>
+                    编辑源码
+                  </button>
+                )}
               </div>
               {artifact.filePath && (
                 <button
@@ -148,7 +197,7 @@ export default function ArtifactPreviewModal({
             </div>
           )}
 
-          {artifact.kind === 'file' && (
+          {(artifact.kind === 'file' || artifact.kind === 'html') && (
             loading ? (
               <div className="u-p28 u-tc u-c3">正在读取文件内容…</div>
             ) : editMode ? (
@@ -161,6 +210,48 @@ export default function ArtifactPreviewModal({
                   setContent(e.target.value);
                 }}
               />
+            ) : isHtmlArtifact && viewTab === 'preview' ? (
+              <div className="u-grid u-cols1 u-g10">
+                <div className="u-flex u-ac u-g8" style={{ justifyContent: 'space-between' }}>
+                  <div className="zw-seg">
+                    {HTML_VIEWPORTS.map((vp) => (
+                      <button
+                        key={vp.id}
+                        type="button"
+                        className={viewportId === vp.id ? 'on' : ''}
+                        onClick={() => setViewportId(vp.id)}
+                      >
+                        {vp.label}
+                      </button>
+                    ))}
+                  </div>
+                  <span className="u-fs11 u-c3">沙盒交互预览（已启用 allow-scripts 隔离）</span>
+                </div>
+                <div
+                  style={{
+                    display: 'flex',
+                    justifyContent: 'center',
+                    padding: 12,
+                    borderRadius: 'var(--r-md)',
+                    background: 'var(--surface-2)',
+                    border: '1px solid var(--line)',
+                  }}
+                >
+                  <iframe
+                    title={artifact.label || artifact.fileName || 'HTML 活交互预览'}
+                    sandbox="allow-scripts"
+                    srcDoc={content || ''}
+                    style={{
+                      width: activeViewport.width,
+                      maxWidth: '100%',
+                      height: activeViewport.height,
+                      border: '1px solid var(--line-strong)',
+                      borderRadius: 'var(--r-md)',
+                      background: 'var(--surface)',
+                    }}
+                  />
+                </div>
+              </div>
             ) : (
               <div className="u-p4-6 u-minw0">
                 {/\.(md|markdown|txt)$/i.test(artifact.fileName || '') ? (
@@ -231,7 +322,7 @@ export default function ArtifactPreviewModal({
         </div>
 
         <div className="zw-big-f" style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '12px 18px', borderTop: '1px solid var(--line)' }}>
-          {artifact.kind === 'file' && editMode && (
+          {canEdit && editMode && (
             <>
               <button type="button" className="zw-btn sm" disabled={!isDirty || saving} onClick={() => handleSave(false)}>
                 <ZwIcon name="save" size={13} />
@@ -244,6 +335,19 @@ export default function ArtifactPreviewModal({
                 </button>
               )}
             </>
+          )}
+          {isHtmlArtifact && typeof onOpenInDesignStudio === 'function' && (
+            <button
+              type="button"
+              className="zw-btn sm pri"
+              onClick={() => {
+                onOpenInDesignStudio(artifact);
+                onClose?.();
+              }}
+            >
+              <ZwIcon name="palette" size={13} />
+              <span>在 Design Studio 中精修</span>
+            </button>
           )}
           {artifact.kind === 'blueprint' && artifact.sop && (
             <button

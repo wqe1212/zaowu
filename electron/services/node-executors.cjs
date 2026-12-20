@@ -20,7 +20,44 @@ const localHttpClient = require('./local-http-client.cjs');
 const htmlMotionRenderer = require('./html-motion-renderer.cjs');
 const stage3dRenderer = require('./stage3d-renderer.cjs');
 const cliBridge = require('./cli-subscription-bridge.cjs');
+const connectorHub = require('./connector-hub.cjs');
+const brandMemoryStore = require('./brand-memory-store.cjs');
 const { normalizeShot, normalizeShotsList } = require('../../shared/shot-normalizer.cjs');
+
+// 惰性加载可选的增强服务（设计工作台、VLM 质检服务），缺失时安全降级
+function tryRequireOptional(relPath) {
+  try {
+    return require(relPath);
+  } catch {
+    return null;
+  }
+}
+
+/** 精确画幅分辨率映射：补齐 1:1 / 4:5 / 3:4 / 4:3 / 16:9 / 9:16，不再仅判 isVertical。 */
+function resolveCanvasDimensions(aspectRatio = '', isVertical = false) {
+  const raw = String(aspectRatio || '').trim().toLowerCase();
+  const explicit = /^(\d{3,4})\s*[x×]\s*(\d{3,4})$/i.exec(raw);
+  if (explicit) {
+    const even = (n) => Math.max(64, Math.round(Number(n) / 2) * 2);
+    return { width: even(explicit[1]), height: even(explicit[2]) };
+  }
+  if (/1\s*[:：]\s*1/.test(raw) || raw === 'square' || raw.includes('方')) {
+    return { width: 1080, height: 1080 };
+  }
+  if (/4\s*[:：]\s*5/.test(raw)) {
+    return { width: 1080, height: 1350 };
+  }
+  if (/3\s*[:：]\s*4/.test(raw)) {
+    return { width: 1080, height: 1440 };
+  }
+  if (/4\s*[:：]\s*3/.test(raw)) {
+    return { width: 1440, height: 1080 };
+  }
+  if (/9\s*[:：]\s*16/.test(raw) || raw.includes('竖') || (!raw && isVertical)) {
+    return { width: 1080, height: 1920 };
+  }
+  return { width: 1920, height: 1080 };
+}
 const {
   PROTOCOL_LABELS,
   callChatCompletion,
@@ -155,8 +192,14 @@ function collectRefImagePaths(node, sop, context, mappedInputs) {
   pushCandidate(mappedInputs.characterRefs);
   pushCandidate(mappedInputs.sceneRefs);
   pushCandidate(mappedInputs.visualFrames);
+  pushCandidate(mappedInputs.productImage);
+  pushCandidate(mappedInputs.productImages);
+  pushCandidate(mappedInputs.referenceImages);
   pushCandidate(context?.inputs?.refImagePaths);
   pushCandidate(context?.inputs?.characterRefImages);
+  pushCandidate(context?.inputs?.productImage);
+  pushCandidate(context?.inputs?.productImages);
+  pushCandidate(context?.inputs?.referenceImages);
 
   const nodes = Array.isArray(sop?.nodes) ? sop.nodes : [];
   for (const upstream of nodes) {
@@ -866,16 +909,342 @@ async function runNodeStep({
   };
 
   const mappedInputs = safeResolveNodeInputs(node, context);
-  const ratioStr = String(mappedInputs.ratio || mappedInputs.aspectRatio || context.inputs?.ratio || context.inputs?.aspectRatio || '');
-  const isVertical = /9\s*[:：]\s*16|3\s*[:：]\s*4|2\s*[:：]\s*3|竖/.test(ratioStr);
-  const matchedRatioToken = /\b(16:9|9:16|1:1|3:4|4:3|2:3|3:2)\b/.exec(ratioStr)?.[1] || '';
+  const ratioStr = String(node.ratio || mappedInputs.ratio || mappedInputs.aspectRatio || context.inputs?.ratio || context.inputs?.aspectRatio || '');
+  const isVertical = /9\s*[:：]\s*16|3\s*[:：]\s*4|4\s*[:：]\s*5|2\s*[:：]\s*3|竖/.test(ratioStr);
+  const matchedRatioToken = /\b(16:9|9:16|1:1|4:5|3:4|4:3|2:3|3:2)\b/.exec(ratioStr)?.[1] || '';
   const resolvedAspectRatio = matchedRatioToken || (isVertical ? '9:16' : '16:9');
+  const resolvedDimensions = resolveCanvasDimensions(resolvedAspectRatio, isVertical);
   const resolvedImageResolution = String(node.resolution || mappedInputs.resolution || context.inputs?.resolution || '').trim();
   const projectTitle = context.inputs?.projectTitle || context.inputs?.topic || context.inputs?.brandName || sop.meta?.name || '造物成片';
   const isForcedLocal = Array.isArray(forceLocalNodeIds) && forceLocalNodeIds.includes(node.id);
   // 整轮「本机动态预演」：零远端调用。离线模式下文本、图像、视频、配音全部走本机能力。
   const isOfflinePreview = Boolean(offlineRender);
   const extraPromptOverride = String(nodePromptOverrides?.[node.id] || '').trim();
+  const effectiveLlmModel = String(node.llmModel || providerConfig.llmModel || '').trim();
+  const memoryBaseDir = String(providerConfig.memoryDir || providerConfig.userDataDir || '').trim();
+
+  // v2.0: 触发器节点（记录触发源与参数上下文，不阻断主流程）
+  if (node.kind === 'trigger') {
+    return {
+      triggered: true,
+      triggerType: String(node.triggerType || mappedInputs.triggerType || 'manual'),
+      schedule: String(node.schedule || mappedInputs.schedule || ''),
+      payload: mappedInputs.payload !== undefined ? mappedInputs.payload : (context.inputs || {}),
+      triggeredAt: new Date().toISOString(),
+    };
+  }
+
+  // v2.0: 企业数据连接器节点
+  if (node.kind === 'connector') {
+    const connSpec = {
+      ...(node.connector && typeof node.connector === 'object' ? node.connector : {}),
+      ...(mappedInputs.connector && typeof mappedInputs.connector === 'object' ? mappedInputs.connector : {}),
+      type: node.connectorType || node.connector?.type || mappedInputs.connectorType || mappedInputs.type || '',
+      url: mappedInputs.url || node.connector?.url || node.httpUrl || context.inputs?.adPlatformUrl || '',
+      filePath: mappedInputs.filePath || mappedInputs.dataSource || node.connector?.filePath || context.inputs?.dataSource || '',
+      campaignId: mappedInputs.campaignId || node.connector?.campaignId || context.inputs?.campaignId || '',
+      action: node.connectorAction || node.connector?.action || mappedInputs.action || '',
+      actions: mappedInputs.actions || node.connector?.actions,
+      budgetShift: mappedInputs.budgetShift || node.connector?.budgetShift,
+      allowMockFallback: node.allowMockFallback !== undefined ? Boolean(node.allowMockFallback) : true,
+    };
+    const connRes = await connectorHub.executeConnector(connSpec, {
+      fetchImpl,
+      abortSignal: effectiveSignal,
+      allowLoopback: Boolean(node.allowLoopback || connSpec.allowLoopback),
+      airGapped: Boolean(providerConfig.airGapped || node.airGapped),
+    });
+    if (!connRes.ok && node.fallbackPolicy !== 'skip' && node.fallbackPolicy !== 'local') {
+      throw new Error(connRes.error || `连接器「${connSpec.type || node.id}」执行失败。`);
+    }
+    return connRes;
+  }
+
+  // v2.0: 品牌记忆回写节点
+  if (node.kind === 'memory_write') {
+    const targetDir = memoryBaseDir || projectOutDir;
+    const brand = String(mappedInputs.brand || mappedInputs.brandName || context.inputs?.brandName || context.inputs?.productName || 'default').trim();
+    const rawEntries = Array.isArray(mappedInputs.entries) ? mappedInputs.entries : [];
+    const singleContent = mappedInputs.content || mappedInputs.note || mappedInputs.summary || node.systemPrompt || '';
+    const entries = rawEntries.length > 0
+      ? rawEntries.map((e) => (typeof e === 'string'
+        ? { brand, category: node.memoryCategory || 'note', content: e, source: `${sop?.meta?.id || 'sop'}:${node.id}` }
+        : { brand, source: `${sop?.meta?.id || 'sop'}:${node.id}`, ...e }))
+      : (singleContent ? [{
+          brand,
+          category: node.memoryCategory || mappedInputs.category || 'note',
+          content: typeof singleContent === 'string' ? singleContent : JSON.stringify(singleContent),
+          tags: Array.isArray(mappedInputs.tags) ? mappedInputs.tags : [],
+          source: `${sop?.meta?.id || 'sop'}:${node.id}`,
+        }] : []);
+    const writeRes = brandMemoryStore.writeBrandMemoryBatch(targetDir, entries);
+    return {
+      ok: writeRes.ok,
+      writtenCount: writeRes.written,
+      totalCount: writeRes.total,
+      brand,
+      memoryFile: brandMemoryStore.resolveMemoryFile(targetDir),
+      results: writeRes.results,
+    };
+  }
+
+  // v2.0: 条件路由节点
+  if (node.kind === 'router') {
+    const routes = Array.isArray(node.routes) ? node.routes : [];
+    let selectedBranch = String(node.defaultBranch || 'default');
+    let matchedTarget = '';
+    const evalCtx = { ...context, inputs: context.inputs || {}, mapped: mappedInputs };
+    const evalCond = (cond) => {
+      if (typeof cond === 'boolean') return cond;
+      const raw = String(cond || '').trim();
+      if (!raw) return false;
+      const mEq = /^\{\{\s*([a-zA-Z0-9_.-]+)\s*\}\}\s*(==|===|!=|!==|>=|<=|>|<)\s*(.+)$/.exec(raw);
+      if (mEq) {
+        const left = safeInterpolate(`{{${mEq[1]}}}`, evalCtx);
+        const right = mEq[3].trim().replace(/^['"]|['"]$/g, '');
+        const lNum = Number(left);
+        const rNum = Number(right);
+        const bothNum = left !== '' && right !== '' && Number.isFinite(lNum) && Number.isFinite(rNum);
+        switch (mEq[2]) {
+          case '==':
+          case '===': return bothNum ? lNum === rNum : String(left) === right;
+          case '!=':
+          case '!==': return bothNum ? lNum !== rNum : String(left) !== right;
+          case '>': return bothNum && lNum > rNum;
+          case '>=': return bothNum && lNum >= rNum;
+          case '<': return bothNum && lNum < rNum;
+          case '<=': return bothNum && lNum <= rNum;
+          default: return false;
+        }
+      }
+      const val = safeInterpolate(raw, evalCtx).trim();
+      return Boolean(val && val !== 'false' && val !== '0');
+    };
+    for (const r of routes) {
+      if (r && evalCond(r.when || r.condition)) {
+        selectedBranch = String(r.branch || r.label || r.target || 'matched');
+        matchedTarget = String(r.target || '');
+        break;
+      }
+    }
+    return {
+      selectedBranch,
+      matchedTarget,
+      evaluatedAt: new Date().toISOString(),
+    };
+  }
+
+  // v2.0: 批量扇出节点（对数组各项做并发批处理）
+  if (node.kind === 'map_fanout') {
+    const rawItems = Array.isArray(mappedInputs.items)
+      ? mappedInputs.items
+      : (Array.isArray(mappedInputs.shots) ? mappedInputs.shots : findArrayInContext(context, 'shots', sop));
+    const concurrency = Math.max(1, Math.min(8, Number(node.concurrency) || 3));
+    const results = new Array(rawItems.length);
+    let cursor = 0;
+    const worker = async () => {
+      while (cursor < rawItems.length) {
+        throwIfAborted(effectiveSignal);
+        const idx = cursor++;
+        const item = rawItems[idx];
+        emitProgress(idx + 1, Math.max(1, rawItems.length), `批量扇出处理 ${idx + 1}/${rawItems.length}`, 'map_fanout');
+        results[idx] = {
+          index: idx,
+          item,
+          status: 'ok',
+          summary: typeof item === 'string'
+            ? item
+            : String(item?.title || item?.shotNo || item?.name || `第 ${idx + 1} 项`),
+        };
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(concurrency, Math.max(1, rawItems.length)) }, () => worker()));
+    return { items: results, count: results.length, concurrency };
+  }
+
+  // v2.0: 归约汇总节点
+  if (node.kind === 'reduce') {
+    const upstreamEdges = (sop?.edges || []).filter((e) => e.target === node.id && e.edgeType !== 'reject');
+    const collected = [];
+    for (const e of upstreamEdges) {
+      if (context[e.source] !== undefined) {
+        collected.push({ sourceNodeId: e.source, output: stripInternalFields(context[e.source]) });
+      }
+    }
+    const mappedItems = Array.isArray(mappedInputs.items) ? mappedInputs.items : [];
+    const mergedItems = mappedItems.length > 0 ? mappedItems : collected;
+    return {
+      merged: mergedItems,
+      count: mergedItems.length,
+      sources: collected.map((c) => c.sourceNodeId),
+      summary: `已归约 ${collected.length} 路上游分支（共 ${mergedItems.length} 项记录）`,
+    };
+  }
+
+  // v2.0: 设计产物节点（惰性调用 design-studio-service.cjs）
+  if (node.kind === 'design_artifact') {
+    const designService = tryRequireOptional('./design-studio-service.cjs');
+    const designSpec = {
+      projectTitle,
+      artifactType: node.artifactType || mappedInputs.artifactType || 'marketing_page',
+      designMd: String(mappedInputs.designMd || mappedInputs.designSystem || ''),
+      tokens: mappedInputs.tokens || null,
+      prompt: safeInterpolate(node.systemPrompt || '', context),
+      outDir: path.join(projectOutDir, 'design'),
+      aspectRatio: resolvedAspectRatio,
+      width: resolvedDimensions.width,
+      height: resolvedDimensions.height,
+    };
+    if (designService) {
+      const fn = designService.generateDesignArtifact || designService.generateArtifact || designService.runDesignArtifact;
+      if (typeof fn === 'function') {
+        return await fn(designSpec, { providerConfig, fetchImpl, signal: effectiveSignal });
+      }
+    }
+    // 优雅兜底：生成本地设计令牌与页面骨架清单
+    fs.mkdirSync(designSpec.outDir, { recursive: true });
+    const manifestPath = path.join(designSpec.outDir, 'design-artifact-manifest.json');
+    const manifest = {
+      ok: true,
+      _placeholder: true,
+      artifactType: designSpec.artifactType,
+      projectTitle,
+      note: 'design-studio-service.cjs 尚未挂载，已生成结构化设计契约清单。',
+      tokens: designSpec.tokens || {},
+      createdAt: new Date().toISOString(),
+    };
+    fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2), 'utf8');
+    return { ...manifest, manifestPath, outputDir: designSpec.outDir };
+  }
+
+  // v2.0: 多模态 VLM 自动质检节点（惰性调用 vlm-qa-service.cjs，低于阈值自动局部重抽直至达标或达上限）
+  if (node.kind === 'vlm_judge') {
+    const vlmService = tryRequireOptional('./vlm-qa-service.cjs');
+    const threshold = Number.isFinite(Number(node.passThreshold)) ? Number(node.passThreshold) : 0.75;
+    const maxAttempts = Math.max(1, Math.min(5, Number(node.maxRetries || node.retryPolicy?.maxRetries) || 2));
+    const shots = findArrayInContext(context, 'shots', sop);
+    const frames = Array.isArray(mappedInputs.visualFrames) && mappedInputs.visualFrames.length > 0
+      ? mappedInputs.visualFrames
+      : findArrayInContext(context, 'visualFrames', sop);
+    const clips = Array.isArray(mappedInputs.videoClips) && mappedInputs.videoClips.length > 0
+      ? mappedInputs.videoClips
+      : findArrayInContext(context, 'videoClips', sop);
+    const mediaList = clips.length > 0 ? clips : frames;
+
+    if (vlmService) {
+      const judgeFn = vlmService.judgeAssets || vlmService.evaluateMedia || vlmService.runVlmQa;
+      if (typeof judgeFn === 'function') {
+        let attempt = 0;
+        let lastReport = null;
+        while (attempt < maxAttempts) {
+          attempt += 1;
+          lastReport = await judgeFn({
+            assets: mediaList,
+            shots,
+            threshold,
+            attempt,
+            criteria: safeInterpolate(node.systemPrompt || '', context),
+            providerConfig,
+            fetchImpl,
+            signal: effectiveSignal,
+          });
+          const failedIndices = Array.isArray(lastReport?.failedShotIndices) ? lastReport.failedShotIndices : [];
+          if (lastReport?.passed || failedIndices.length === 0 || attempt >= maxAttempts) break;
+          // 局部重抽未达标镜头（仅在存在外部生图器且非离线时执行）
+          if (typeof imageGenerator === 'function' && !isOfflinePreview) {
+            for (const sIdx of failedIndices) {
+              const targetShot = shots[sIdx];
+              if (!targetShot) continue;
+              const retryOut = path.join(projectOutDir, 'frames', `shot-${String(sIdx + 1).padStart(2, '0')}-qa-${attempt}.png`);
+              await imageGenerator({
+                shot: targetShot,
+                shotIndex: sIdx,
+                shotNo: targetShot.shotNo || sIdx + 1,
+                prompt: `${targetShot.visualPrompt || ''}（质检重抽第 ${attempt} 次）`,
+                outPngPath: retryOut,
+                outPath: retryOut,
+                aspectRatio: resolvedAspectRatio,
+                providerConfig,
+                signal: effectiveSignal,
+              });
+            }
+          } else {
+            break;
+          }
+        }
+        return { ...(lastReport || {}), attempts: attempt, threshold };
+      }
+    }
+    // 兜底：基于文件存在性与占位标记做确定性启发式质检
+    const checks = mediaList.map((m, idx) => {
+      const fp = String(m?.filePath || m?.path || '').trim();
+      const exists = Boolean(fp && fs.existsSync(fp));
+      const isPh = Boolean(m?.isPlaceholder || m?._placeholder);
+      const score = exists ? (isPh ? 0.65 : 0.88) : 0.2;
+      return {
+        shotIndex: Number.isInteger(m?.shotIndex) ? m.shotIndex : idx,
+        exists,
+        isPlaceholder: isPh,
+        score,
+        passed: score >= threshold,
+        reason: !exists ? '文件缺失' : (isPh ? '当前为本地占位图，建议接入真实生图/视频模型重抽' : '素材文件完整'),
+      };
+    });
+    const avgScore = checks.length > 0
+      ? Number((checks.reduce((a, c) => a + c.score, 0) / checks.length).toFixed(3))
+      : 0;
+    const failedShotIndices = checks.filter((c) => !c.passed).map((c) => c.shotIndex);
+    return {
+      ok: true,
+      _placeholder: true,
+      passed: failedShotIndices.length === 0 && checks.length > 0,
+      threshold,
+      avgScore,
+      failedShotIndices,
+      checks,
+      note: 'vlm-qa-service.cjs 尚未挂载，已执行确定性媒体完整性与占位率质检。',
+    };
+  }
+
+  // v2.0: 子工作流节点（支持内联 subSop 或按 subflowId 从 workflows 目录加载）
+  if (node.kind === 'subflow') {
+    const subId = String(node.subflowId || mappedInputs.subflowId || '').trim();
+    let subSop = node.subSop && typeof node.subSop === 'object' ? node.subSop : null;
+    if (!subSop && subId) {
+      const safeId = path.basename(subId).replace(/\.sop\.json$/i, '');
+      const sopPath = path.resolve(__dirname, '../../workflows', `${safeId}.sop.json`);
+      if (fs.existsSync(sopPath)) {
+        subSop = JSON.parse(fs.readFileSync(sopPath, 'utf8'));
+      }
+    }
+    if (!subSop) {
+      throw new Error(`子工作流节点「${node.title || node.id}」未指定有效的 subSop 或 subflowId（${subId || '空'}）。`);
+    }
+    // 惰性引用 workflow-runner 避免顶层循环依赖
+    const wfRunner = require('./workflow-runner.cjs');
+    const subRun = wfRunner.startWorkflowRun({
+      sop: subSop,
+      inputs: { ...(context.inputs || {}), ...(mappedInputs.inputs || mappedInputs) },
+      providerConfig,
+      ffmpegInfo,
+      outputBaseDir: path.join(projectOutDir, 'subflows', node.id),
+      offlineRender: isOfflinePreview,
+      localTtsOnly,
+      fetchImpl,
+      abortSignal: effectiveSignal,
+      imageGenerator,
+      videoGenerator,
+      renderHtmlToPng,
+    });
+    const subRes = await subRun.promise;
+    return {
+      ok: Boolean(subRes?.ok),
+      subflowId: subSop.meta?.id || subId,
+      projectOutDir: subRes?.projectOutDir || '',
+      context: subRes?.context || {},
+      ...(subRes?.error ? { error: subRes.error } : {}),
+    };
+  }
 
   if (node.kind === 'data') {
     const dataOut = await executeDataNode(node, sop, context, mappedInputs, fetchImpl, {
@@ -899,8 +1268,7 @@ async function runNodeStep({
       ffErr.code = 'FFMPEG_MISSING';
       throw ffErr;
     }
-    const width = isVertical ? 1080 : 1920;
-    const height = isVertical ? 1920 : 1080;
+    const { width, height } = resolvedDimensions;
     const voiceTracks = findArrayInContext(context, 'voiceTracks', sop);
     let shots = findArrayInContext(context, 'shots', sop);
     if (shots.length === 0 && context.inputs?.scriptText) {
@@ -987,8 +1355,8 @@ async function runNodeStep({
 
   // LLM / 思考撰写节点；输入节点与审核节点只有显式挂了 llm 槽位才调用模型，否则走本地确定性逻辑
   const hasLiveLlm = !isForcedLocal && !isOfflinePreview && Boolean(
-    providerConfig.llmModel
-    && (providerConfig.baseUrl || cliBridge.parseCliTarget(providerConfig.baseUrl, providerConfig.llmModel, providerConfig.apiProtocol))
+    effectiveLlmModel
+    && (providerConfig.baseUrl || cliBridge.parseCliTarget(providerConfig.baseUrl, effectiveLlmModel, providerConfig.apiProtocol))
   );
   const usesLlm = node.kind === 'llm' || ((node.kind === 'review' || node.kind === 'input') && node.slot === 'llm');
   const nodeLanguage = /^en(-|$)/i.test(String(sop?.meta?.locale || ''));
@@ -1001,9 +1369,16 @@ async function runNodeStep({
     const cleanPrevDraft = prevDraft ? stripInternalFields(prevDraft) : null;
     const activeRejectionNote = rejInfo?.note || context.inputs?.__reviewRejectionNote || '';
 
+    const memoryBlock = memoryBaseDir
+      ? brandMemoryStore.buildBrandMemoryContext(memoryBaseDir, {
+          brand: context.inputs?.brandName || context.inputs?.productName || '',
+          limit: 12,
+        }).promptBlock
+      : '';
     const systemPrompt = nodeLanguage
       ? [
           renderedSystem,
+          memoryBlock ? `\n${memoryBlock}` : '',
           extraPromptOverride ? `\n[Additional revision request from the user]\n${extraPromptOverride}` : '',
           '',
           '[Output format]',
@@ -1012,6 +1387,7 @@ async function runNodeStep({
         ].filter(Boolean).join('\n')
       : [
           renderedSystem,
+          memoryBlock ? `\n${memoryBlock}` : '',
           extraPromptOverride ? `\n【用户补充修改要求】\n${extraPromptOverride}` : '',
           '',
           '【输出格式要求】',
@@ -1054,7 +1430,7 @@ async function runNodeStep({
     const res = await callChatCompletion({
       baseUrl: providerConfig.baseUrl,
       apiKey: providerConfig.apiKey || '',
-      model: providerConfig.llmModel,
+      model: effectiveLlmModel,
       apiProtocol: providerConfig.apiProtocol || 'auto',
       customChatPath: providerConfig.customChatPath || '',
       customHeaders: providerConfig.customHeaders || '',
@@ -1306,17 +1682,25 @@ async function runNodeStep({
             fetchImpl,
           });
           throwIfAborted(effectiveSignal);
-          const finalFile = outFile || aiPng;
+          // B4: 兼容返回字符串路径或 { ok, filePath / path / imagePath } 对象两种形态
+          if (outFile && typeof outFile === 'object' && outFile.ok === false) {
+            throw new Error(outFile.error || '生图接口返回失败状态');
+          }
+          const finalFile = typeof outFile === 'string'
+            ? (outFile.trim() || aiPng)
+            : String(outFile?.filePath || outFile?.path || outFile?.imagePath || aiPng);
+          const remoteIsPh = Boolean(outFile && typeof outFile === 'object' && (outFile.isPlaceholder || outFile._placeholder));
+          if (remoteIsPh) hasAnyPlaceholder = true;
           visualFrames.push({
             shotNo: shot.shotNo || i + 1,
             shotIndex: i,
             path: finalFile,
             filePath: finalFile,
             mediaKind: 'image',
-            source: 'ai_image',
-            note: `AI 生图：${targetImageModel}`,
+            source: (outFile && typeof outFile === 'object' && outFile.source) || 'ai_image',
+            note: (outFile && typeof outFile === 'object' && outFile.note) || `AI 生图：${targetImageModel}`,
             prompt: composedPrompt,
-            isPlaceholder: false,
+            ...(remoteIsPh ? { isPlaceholder: true, _placeholder: true } : { isPlaceholder: false }),
           });
           shotAssets.push({
             shotIndex: i,
@@ -1325,7 +1709,8 @@ async function runNodeStep({
             path: finalFile,
             status: 'generated',
             prompt: composedPrompt,
-            isPlaceholder: false,
+            isPlaceholder: remoteIsPh,
+            ...(remoteIsPh ? { _placeholder: true } : {}),
           });
           continue;
         } catch (imgErr) {
@@ -1525,6 +1910,16 @@ async function runNodeStep({
       let clipDuration = Number(shot.durationSec) || 4;
       let modelUsed = targetVideoModel;
       let isPh = false;
+      // SOP 轨视频多模态控制参数透传：Ref2V 参考图、首尾帧、分辨率与原生音频开关
+      const shotRefImages = collectRefImagePaths(node, sop, context, mappedInputs);
+      const firstFramePath = String(shot.firstFramePath || shot.startFramePath || sourceImagePath || '').trim();
+      const nextFrameCandidate = upstreamFrames[i + 1];
+      const nextFramePath = String(nextFrameCandidate?.filePath || nextFrameCandidate?.path || '').trim();
+      const lastFramePath = String(shot.lastFramePath || shot.endFramePath || (node.useNextFrameAsEnd && nextFramePath && fs.existsSync(nextFramePath) ? nextFramePath : '') || '').trim();
+      const resolvedVideoResolution = String(node.resolution || shot.resolution || mappedInputs.resolution || context.inputs?.resolution || `${resolvedDimensions.width}x${resolvedDimensions.height}`).trim();
+      const wantNativeAudio = node.nativeAudio !== undefined
+        ? Boolean(node.nativeAudio)
+        : (shot.nativeAudio !== undefined ? Boolean(shot.nativeAudio) : (node.generateAudio !== undefined ? Boolean(node.generateAudio) : String(context.inputs?.audioMode || sop?.meta?.audioMode || '').toLowerCase() === 'video_native'));
 
       if (hasCustomGenerator) {
         const genRes = await videoGenerator({
@@ -1533,8 +1928,16 @@ async function runNodeStep({
           shotNo: shot.shotNo || i + 1,
           prompt: shotPrompt,
           imagePath: sourceImagePath,
+          firstFramePath,
+          ...(lastFramePath ? { lastFramePath } : {}),
+          ...(shotRefImages.length > 0 ? { refImagePaths: shotRefImages } : {}),
+          resolution: resolvedVideoResolution,
+          nativeAudio: wantNativeAudio,
+          generateAudio: wantNativeAudio,
           durationSec: clipDuration,
           aspectRatio,
+          width: resolvedDimensions.width,
+          height: resolvedDimensions.height,
           outMp4Path,
           providerConfig,
           sessionObj,
@@ -1559,6 +1962,12 @@ async function runNodeStep({
           model: targetVideoModel,
           prompt: shotPrompt,
           imagePath: sourceImagePath,
+          firstFramePath,
+          ...(lastFramePath ? { lastFramePath } : {}),
+          ...(shotRefImages.length > 0 ? { refImagePaths: shotRefImages } : {}),
+          resolution: resolvedVideoResolution,
+          nativeAudio: wantNativeAudio,
+          generateAudio: wantNativeAudio,
           durationSec: clipDuration,
           aspectRatio,
           outMp4Path,
@@ -1799,8 +2208,7 @@ async function runNodeStep({
           }
         } catch {}
       }
-      const width = isVertical ? 1080 : 1920;
-      const height = isVertical ? 1920 : 1080;
+      const { width, height } = resolvedDimensions;
       const segFrames = [];
 
       for (let i = 0; i < shots.length; i++) {
@@ -1859,6 +2267,9 @@ async function runNodeStep({
         endingLine: ending,
         outDir: projectOutDir,
         isVertical,
+        aspectRatio: resolvedAspectRatio,
+        width: resolvedDimensions.width,
+        height: resolvedDimensions.height,
         burnSubtitles: false,
         addTechBgm: true,
         audioMode: context.inputs?.audioMode || sop?.meta?.audioMode || node.audioMode || '',
@@ -1905,18 +2316,24 @@ async function runNodeStep({
       && !(frameSetMismatch && (f.isPlaceholder || f._placeholder)));
 
     if (validVideoClips.length > 0) {
+      // B2: 严格按 shotIndex 映射视频与静态图，禁止 validVideoClips[i] 错位借镜
       const clipByIndex = new Map();
       validVideoClips.forEach((c, idx) => {
         const sIdx = Number.isInteger(c.shotIndex) ? c.shotIndex : idx;
         clipByIndex.set(sIdx, c);
       });
+      const frameByIndex = new Map();
+      validVisualFrames.forEach((f, idx) => {
+        const sIdx = Number.isInteger(f.shotIndex) ? f.shotIndex : (Number(f.shotNo) > 0 ? Number(f.shotNo) - 1 : idx);
+        frameByIndex.set(sIdx, f);
+      });
       const mergedFrames = [];
       for (let i = 0; i < shots.length; i++) {
-        const clip = clipByIndex.get(i) || validVideoClips[i];
+        const clip = clipByIndex.get(i);
         if (clip) {
           mergedFrames.push(clip);
-        } else if (validVisualFrames[i]) {
-          mergedFrames.push(validVisualFrames[i]);
+        } else if (frameByIndex.has(i)) {
+          mergedFrames.push(frameByIndex.get(i));
         }
       }
       if (mergedFrames.length < shots.length) {
@@ -1926,6 +2343,7 @@ async function runNodeStep({
           assetFolder: context.inputs?.assetFolder || '',
           projectTitle,
           isVertical,
+          aspectRatio: resolvedAspectRatio,
           outDir: path.join(projectOutDir, 'frames-fill'),
           providerConfig: effectiveVisualConfig,
           existingFrames: mergedFrames,
@@ -1942,6 +2360,7 @@ async function runNodeStep({
         assetFolder: context.inputs?.assetFolder || '',
         projectTitle,
         isVertical,
+        aspectRatio: resolvedAspectRatio,
         outDir: validVisualFrames.length > 0 ? path.join(projectOutDir, 'frames-fill') : path.join(projectOutDir, 'frames'),
         providerConfig: effectiveVisualConfig,
         existingFrames: validVisualFrames,
@@ -1952,7 +2371,7 @@ async function runNodeStep({
       visualFrames = validVisualFrames;
     }
 
-    emitProgress(2, 2, `正在合成 1080P 成片（共 ${shots.length} 镜）`, 'compose');
+    emitProgress(2, 2, `正在合成 ${resolvedDimensions.width}x${resolvedDimensions.height} 成片（共 ${shots.length} 镜）`, 'compose');
     const ending = resolveFromContext(context, 'endingLine', sop) || resolveFromContext(context, 'sloganLine', sop) || '';
     const composed = await ffmpegComposer.composeFilm({
       ffmpegPath: ffmpegInfo.ffmpegPath,
@@ -1965,13 +2384,23 @@ async function runNodeStep({
       endingLine: ending,
       outDir: projectOutDir,
       isVertical,
+      aspectRatio: resolvedAspectRatio,
+      width: resolvedDimensions.width,
+      height: resolvedDimensions.height,
       addTechBgm: true,
       bgmVolume: 0.22,
       audioMode: context.inputs?.audioMode || sop?.meta?.audioMode || node.audioMode || '',
     });
 
-    const placeholderFrames = visualFrames.filter((f) => f && (f.isPlaceholder || f._placeholder));
-    const allPlaceholder = visualFrames.length > 0 && placeholderFrames.length === visualFrames.length;
+    // B2: 逐镜精确标注局部占位，杜绝局部占位漏标
+    const placeholderShots = [];
+    visualFrames.forEach((f, idx) => {
+      if (f && (f.isPlaceholder || f._placeholder)) {
+        placeholderShots.push(Number.isInteger(f.shotIndex) ? f.shotIndex : (Number(f.shotNo) > 0 ? Number(f.shotNo) - 1 : idx));
+      }
+    });
+    const allPlaceholder = visualFrames.length > 0 && placeholderShots.length === visualFrames.length;
+    const partialPlaceholder = placeholderShots.length > 0 && !allPlaceholder;
     const deliveryMode = validVideoClips.length > 0
       ? 'final_video'
       : (allPlaceholder ? 'placeholder_preview' : 'image_compose');
@@ -1981,12 +2410,21 @@ async function runNodeStep({
       callSheetPath: composed.callSheetPath,
       vttText: composed.vttText,
       totalDurationSec: composed.totalDurationSec,
+      width: resolvedDimensions.width,
+      height: resolvedDimensions.height,
+      aspectRatio: resolvedAspectRatio,
       visualFrames,
       ...(validVideoClips.length > 0 ? { videoClips: validVideoClips } : {}),
       voiceTracks,
       outputDir: projectOutDir,
       deliveryMode,
-      ...(allPlaceholder ? { _placeholder: true, placeholderReason: '画面来自本地占位图，结果为分镜预演占位片，不是正式成片。' } : {}),
+      partialPlaceholder,
+      placeholderShots,
+      ...(allPlaceholder
+        ? { _placeholder: true, placeholderReason: '画面来自本地占位图，结果为分镜预演占位片，不是正式成片。' }
+        : (partialPlaceholder
+          ? { _placeholder: true, placeholderReason: `第 ${placeholderShots.map((s) => s + 1).join('、')} 镜使用了本地占位素材，存在局部占位，请重点复核或重抽。` }
+          : {})),
     };
   }
 
@@ -2058,6 +2496,8 @@ function wrapFastStopFetch(fetchImpl) {
 }
 
 module.exports = {
+  resolveCanvasDimensions,
+  collectRefImagePaths,
   safeInterpolate,
   safeResolveNodeInputs,
   executeDataNode,

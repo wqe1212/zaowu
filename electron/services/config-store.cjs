@@ -8,7 +8,152 @@
  */
 const fs = require('fs');
 const path = require('path');
+const crypto = require('crypto');
 const { defaultUiPrefs, normalizeUiPrefs } = require('../../shared/ui-presets.cjs');
+
+const SENSITIVE_HEADER_RE = /(?:authorization|token|secret|key|cookie)/i;
+
+function parseCustomHeadersEntries(raw) {
+  const entries = [];
+  if (!raw) return entries;
+  if (typeof raw === 'object' && !Array.isArray(raw)) {
+    for (const [k, v] of Object.entries(raw)) {
+      if (k) entries.push([String(k).trim(), String(v ?? '').trim()]);
+    }
+    return entries;
+  }
+  const text = String(raw || '').trim();
+  if (!text) return entries;
+  if (text.startsWith('{')) {
+    try {
+      const obj = JSON.parse(text);
+      if (obj && typeof obj === 'object' && !Array.isArray(obj)) {
+        for (const [k, v] of Object.entries(obj)) {
+          if (k) entries.push([String(k).trim(), String(v ?? '').trim()]);
+        }
+        return entries;
+      }
+    } catch {}
+  }
+  for (const line of text.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    const idx = trimmed.indexOf(':');
+    if (idx <= 0) continue;
+    entries.push([trimmed.slice(0, idx).trim(), trimmed.slice(idx + 1).trim()]);
+  }
+  return entries;
+}
+
+function serializeHeaderEntries(entries, format = 'lines') {
+  if (!entries.length) return '';
+  if (format === 'json') {
+    const obj = {};
+    for (const [k, v] of entries) obj[k] = v;
+    return JSON.stringify(obj);
+  }
+  return entries.map(([k, v]) => `${k}: ${v}`).join('\n');
+}
+
+function splitAndEncryptCustomHeaders(raw, codec, existingEncrypted = '', existingHints = {}) {
+  const text = String(raw || '').trim();
+  if (!text) return { publicHeaders: '', encryptedSensitiveHeaders: '', headerHints: {} };
+  const format = text.startsWith('{') ? 'json' : 'lines';
+  const entries = parseCustomHeadersEntries(text);
+  if (!entries.length) return { publicHeaders: text, encryptedSensitiveHeaders: existingEncrypted, headerHints: existingHints };
+
+  const publicEntries = [];
+  const secretEntries = [];
+  const hints = {};
+  let hasSensitive = false;
+  for (const [k, v] of entries) {
+    if (SENSITIVE_HEADER_RE.test(k)) {
+      hasSensitive = true;
+      // 如果传入的是脱敏占位值，保留已有密文值避免误覆盖
+      if (v.startsWith('••••')) {
+        hints[k] = v;
+        continue;
+      }
+      secretEntries.push([k, v]);
+      hints[k] = maskKey(v);
+      publicEntries.push([k, maskKey(v)]);
+    } else {
+      publicEntries.push([k, v]);
+    }
+  }
+  if (!hasSensitive) {
+    return { publicHeaders: serializeHeaderEntries(publicEntries, format), encryptedSensitiveHeaders: '', headerHints: {} };
+  }
+  let mergedSecrets = secretEntries;
+  if (existingEncrypted && codec?.isAvailable?.() && typeof codec.decrypt === 'function') {
+    try {
+      const prevRaw = codec.decrypt(existingEncrypted);
+      const prevEntries = parseCustomHeadersEntries(prevRaw);
+      const map = new Map(prevEntries);
+      for (const [k, v] of secretEntries) map.set(k, v);
+      mergedSecrets = Array.from(map.entries());
+    } catch {}
+  }
+  if (mergedSecrets.length > 0) {
+    if (!codec || typeof codec.encrypt !== 'function' || !codec.isAvailable()) {
+      throw new Error('当前系统密钥存储不可用，已拒绝明文保存敏感自定义请求头。');
+    }
+    const encryptedSensitiveHeaders = codec.encrypt(serializeHeaderEntries(mergedSecrets, 'json'));
+    // 对齐 publicEntries 占位脱敏
+    const maskedEntries = entries.map(([k, v]) => (SENSITIVE_HEADER_RE.test(k) ? [k, hints[k] || maskKey(v)] : [k, v]));
+    return {
+      publicHeaders: serializeHeaderEntries(maskedEntries, format),
+      encryptedSensitiveHeaders,
+      headerHints: hints,
+    };
+  }
+  return {
+    publicHeaders: serializeHeaderEntries(publicEntries, format),
+    encryptedSensitiveHeaders: existingEncrypted || '',
+    headerHints: { ...(existingHints || {}), ...hints },
+  };
+}
+
+function restoreCustomHeadersWithSecrets(publicHeaders, encryptedSensitiveHeaders, codec) {
+  if (!encryptedSensitiveHeaders) return String(publicHeaders || '');
+  if (!codec || typeof codec.decrypt !== 'function' || !codec.isAvailable()) return String(publicHeaders || '');
+  try {
+    const decrypted = codec.decrypt(encryptedSensitiveHeaders);
+    const secretMap = new Map(parseCustomHeadersEntries(decrypted));
+    const text = String(publicHeaders || '').trim();
+    const format = text.startsWith('{') ? 'json' : 'lines';
+    const entries = parseCustomHeadersEntries(text);
+    const seen = new Set();
+    const merged = entries.map(([k, v]) => {
+      seen.add(k);
+      if (SENSITIVE_HEADER_RE.test(k) && secretMap.has(k)) {
+        return [k, secretMap.get(k)];
+      }
+      return [k, v];
+    });
+    for (const [k, v] of secretMap.entries()) {
+      if (!seen.has(k)) merged.push([k, v]);
+    }
+    return serializeHeaderEntries(merged, format);
+  } catch {
+    return String(publicHeaders || '');
+  }
+}
+
+function redactCustomHeadersForPublic(raw, hints = {}) {
+  const text = String(raw || '').trim();
+  if (!text) return '';
+  const format = text.startsWith('{') ? 'json' : 'lines';
+  const entries = parseCustomHeadersEntries(text);
+  if (!entries.length) return text;
+  const masked = entries.map(([k, v]) => {
+    if (SENSITIVE_HEADER_RE.test(k)) {
+      return [k, hints?.[k] || (v.startsWith('••••') ? v : maskKey(v))];
+    }
+    return [k, v];
+  });
+  return serializeHeaderEntries(masked, format);
+}
 
 const DEFAULT_SLOTS = {
   llm: '',
@@ -395,6 +540,8 @@ function createEmptyProviderEntry(specOrId, overrides = {}) {
     ttsEmotion: isTts ? String(overrides.ttsEmotion || '') : '',
     customChatPath: String(overrides.customChatPath || ''),
     customHeaders: String(overrides.customHeaders || ''),
+    encryptedCustomHeaders: String(overrides.encryptedCustomHeaders || ''),
+    customHeadersHints: overrides.customHeadersHints && typeof overrides.customHeadersHints === 'object' ? { ...overrides.customHeadersHints } : {},
     encryptedKey: String(overrides.encryptedKey || ''),
     keyHint: String(overrides.keyHint || ''),
     acpAgentId: String(overrides.acpAgentId !== undefined ? overrides.acpAgentId : (spec?.acpAgentId || '')),
@@ -712,13 +859,16 @@ function stripEphemeralFieldsForDisk(cfg) {
 function writeRawConfig(configPath, cfg) {
   fs.mkdirSync(path.dirname(configPath), { recursive: true });
   const toSave = stripEphemeralFieldsForDisk(cfg);
-  const tmpPath = `${configPath}.tmp`;
+  const tmpPath = `${configPath}.${process.pid}.${Date.now()}.${crypto.randomBytes(6).toString('hex')}.tmp`;
   fs.writeFileSync(tmpPath, JSON.stringify(toSave, null, 2), 'utf8');
   try {
     fs.renameSync(tmpPath, configPath);
   } catch {
-    fs.copyFileSync(tmpPath, configPath);
-    try { fs.unlinkSync(tmpPath); } catch {}
+    try {
+      fs.copyFileSync(tmpPath, configPath);
+    } finally {
+      try { fs.unlinkSync(tmpPath); } catch {}
+    }
   }
 }
 
@@ -740,7 +890,7 @@ function sanitizeProviderPublic(p) {
     ttsEndpoint: isTts ? String(p.ttsEndpoint || '') : '',
     ttsEmotion: isTts ? String(p.ttsEmotion || '') : '',
     customChatPath: p.customChatPath || '',
-    customHeaders: p.customHeaders || '',
+    customHeaders: redactCustomHeadersForPublic(p.customHeaders || '', p.customHeadersHints),
     hasSavedKey: Boolean(p.encryptedKey),
     keyHint: p.keyHint || '',
     acpAgentId: p.acpAgentId || '',
@@ -867,7 +1017,15 @@ function applyProviderUpdate(target, updateObj, codec) {
     target.customChatPath = updateObj.customChatPath.trim();
   }
   if (typeof updateObj.customHeaders === 'string') {
-    target.customHeaders = updateObj.customHeaders.trim();
+    const secured = splitAndEncryptCustomHeaders(
+      updateObj.customHeaders,
+      codec,
+      target.encryptedCustomHeaders || '',
+      target.customHeadersHints || {},
+    );
+    target.customHeaders = secured.publicHeaders;
+    target.encryptedCustomHeaders = secured.encryptedSensitiveHeaders;
+    target.customHeadersHints = secured.headerHints;
   }
   if (typeof updateObj.acpAgentId === 'string') {
     target.acpAgentId = updateObj.acpAgentId.trim();
@@ -1192,7 +1350,7 @@ function resolveProviderRuntimeConfig(configPath, { slot = 'llm', providerId = '
     baseUrl: prov.baseUrl || '',
     apiProtocol: normalizeProtocol(prov.apiProtocol),
     customChatPath: prov.customChatPath || '',
-    customHeaders: prov.customHeaders || '',
+    customHeaders: restoreCustomHeadersWithSecrets(prov.customHeaders || '', prov.encryptedCustomHeaders || '', codec),
     apiKey,
     acpAgentId: prov.acpAgentId || '',
     binaryPath: prov.binaryPath || '',

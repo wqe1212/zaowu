@@ -10,6 +10,125 @@ const os = require('os');
 const path = require('path');
 
 const MAX_HTML_BYTES = 512 * 1024;
+const LOCAL_ASSET_SCHEME = 'zaowu-asset';
+const DEFAULT_MIME_MAP = {
+  '.js': 'text/javascript; charset=utf-8',
+  '.mjs': 'text/javascript; charset=utf-8',
+  '.cjs': 'text/javascript; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.svg': 'image/svg+xml',
+  '.glb': 'model/gltf-binary',
+  '.gltf': 'model/gltf+json',
+  '.bin': 'application/octet-stream',
+  '.wasm': 'application/wasm',
+  '.woff2': 'font/woff2',
+};
+
+function isPathInsideRoots(targetPath, allowedRoots = []) {
+  const resolvedTarget = path.resolve(String(targetPath || ''));
+  return allowedRoots.some((root) => {
+    const resolvedRoot = path.resolve(String(root || ''));
+    if (!resolvedRoot) return false;
+    const rel = path.relative(resolvedRoot, resolvedTarget);
+    return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+  });
+}
+
+/**
+ * 基于 Electron protocol.handle 注册受控只读本地资产协议（zaowu-asset://local/...），
+ * 仅允许读取显式白名单目录内的安全扩展名文件，彻底避免关闭 webSecurity。
+ */
+function registerLocalAssetProtocol(protocol, allowedRoots = [], scheme = LOCAL_ASSET_SCHEME) {
+  if (!protocol || typeof protocol.handle !== 'function') {
+    return { ok: false, registered: false, scheme, reason: 'protocol.handle 不可用' };
+  }
+  const safeRoots = (Array.isArray(allowedRoots) ? allowedRoots : [allowedRoots])
+    .map((r) => String(r || '').trim())
+    .filter(Boolean)
+    .map((r) => path.resolve(r));
+  try {
+    protocol.handle(scheme, (request) => {
+      try {
+        const parsed = new URL(request.url);
+        if (parsed.hostname && parsed.hostname !== 'local') {
+          return new Response('Forbidden host', { status: 403 });
+        }
+        const rawSub = decodeURIComponent(parsed.pathname || '').replace(/^\/+/, '');
+        if (!rawSub || rawSub.includes('\0')) {
+          return new Response('Bad Request', { status: 400 });
+        }
+        let targetPath = '';
+        // 支持 /<winDrive>/... 或直接匹配白名单根下相对路径
+        if (/^[A-Za-z]:\//.test(rawSub)) {
+          targetPath = path.resolve(rawSub);
+        } else if (/^\/?[A-Za-z]\//.test(rawSub)) {
+          targetPath = path.resolve(`${rawSub[0]}:${rawSub.slice(1)}`);
+        } else {
+          for (const root of safeRoots) {
+            const candidate = path.resolve(root, rawSub);
+            if (isPathInsideRoots(candidate, [root]) && fs.existsSync(candidate)) {
+              targetPath = candidate;
+              break;
+            }
+          }
+        }
+        if (!targetPath || !isPathInsideRoots(targetPath, safeRoots)) {
+          return new Response('Forbidden path', { status: 403 });
+        }
+        const ext = path.extname(targetPath).toLowerCase();
+        const mime = DEFAULT_MIME_MAP[ext];
+        if (!mime) {
+          return new Response('Unsupported media type', { status: 415 });
+        }
+        if (!fs.existsSync(targetPath) || !fs.statSync(targetPath).isFile()) {
+          return new Response('Not Found', { status: 404 });
+        }
+        const buf = fs.readFileSync(targetPath);
+        return new Response(buf, {
+          status: 200,
+          headers: {
+            'Content-Type': mime,
+            'Cache-Control': 'no-store',
+            'X-Content-Type-Options': 'nosniff',
+          },
+        });
+      } catch {
+        return new Response('Internal Error', { status: 500 });
+      }
+    });
+    return { ok: true, registered: true, scheme, allowedRoots: safeRoots };
+  } catch (err) {
+    return { ok: false, registered: false, scheme, reason: String(err?.message || err) };
+  }
+}
+
+/**
+ * 受控内联本地离线脚本注入：只读取白名单目录内已存在的 .js 文件并安全内联到 </head> 前，
+ * 避免依赖注释开关或关闭 webSecurity。
+ */
+function injectTrustedLocalScripts(html, { scriptPaths = [], allowedRoots = [] } = {}) {
+  const safeRoots = (Array.isArray(allowedRoots) ? allowedRoots : [allowedRoots])
+    .filter(Boolean)
+    .map((r) => path.resolve(String(r)));
+  const scripts = [];
+  for (const rawPath of (Array.isArray(scriptPaths) ? scriptPaths : [])) {
+    const resolved = path.resolve(String(rawPath || ''));
+    if (!resolved || !fs.existsSync(resolved)) continue;
+    if (safeRoots.length > 0 && !isPathInsideRoots(resolved, safeRoots)) continue;
+    if (!/\.(js|mjs|cjs)$/i.test(resolved)) continue;
+    const code = fs.readFileSync(resolved, 'utf8').replace(/<\/script>/gi, '<\\/script>');
+    scripts.push(`<script data-zaowu-trusted-local="1">\n${code}\n</script>`);
+  }
+  if (scripts.length === 0) return String(html || '');
+  const block = scripts.join('\n');
+  if (/<\/head>/i.test(html)) return html.replace(/<\/head>/i, `${block}\n</head>`);
+  return `${block}\n${html}`;
+}
 
 function toSizedPng(image, width, height) {
   const size = image.getSize();
@@ -48,14 +167,16 @@ function sanitizeOfflineHtml(rawHtml) {
   return html;
 }
 
-function injectOfflineCsp(html) {
-  const allowLocalModule = /<!--\s*ZAOWU_LOCAL_THREE\s*-->/.test(String(html || ''));
-  const csp = allowLocalModule
-    ? "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline' file:; img-src data: blob:; media-src data: blob:; font-src data:; connect-src 'none';"
-    : "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:; font-src data:; connect-src 'none';";
+function injectOfflineCsp(html, opts = {}) {
+  // 安全修复 B6：彻底废除通过 HTML 注释关闭 webSecurity 或开放 file: 脚本权限的做法。
+  // 如需加载本地受控只读资产，统一走 zaowu-asset:// 只读协议或显式内联脚本。
+  const allowAssetScheme = opts.allowLocalAssetScheme !== false;
+  const assetSrc = allowAssetScheme ? ` ${LOCAL_ASSET_SCHEME}:` : '';
+  const csp = `default-src 'none'; style-src 'unsafe-inline'${assetSrc}; script-src 'unsafe-inline'${assetSrc}; img-src data: blob:${assetSrc}; media-src data: blob:${assetSrc}; font-src data:${assetSrc}; connect-src 'none'${assetSrc};`;
   const meta = `<meta http-equiv="Content-Security-Policy" content="${csp}">`;
-  if (/<head[^>]*>/i.test(html)) return html.replace(/<head[^>]*>/i, (m) => `${m}\n${meta}`);
-  return `${meta}\n${html}`;
+  const stripped = String(html || '').replace(/<!--\s*ZAOWU_LOCAL_THREE\s*-->\s*/g, '');
+  if (/<head[^>]*>/i.test(stripped)) return stripped.replace(/<head[^>]*>/i, (m) => `${m}\n${meta}`);
+  return `${meta}\n${stripped}`;
 }
 
 function injectDeterministicSeek(html, durationSec = 6) {
@@ -117,6 +238,8 @@ async function renderHtmlToPngWithWindow(html, outPngPath, width = 1920, height 
       offscreen: true,
       nodeIntegration: false,
       contextIsolation: true,
+      webSecurity: true,
+      sandbox: true,
     },
   });
 
@@ -165,8 +288,17 @@ async function captureHtmlAnimationFrames(html, options = {}, deps = {}) {
   const frameExt = imageFormat === 'jpeg' ? 'jpg' : 'png';
 
   fsMod.mkdirSync(outDir, { recursive: true });
-  const allowLocalModule = /<!--\s*ZAOWU_LOCAL_THREE\s*-->/.test(String(html || ''));
-  const preparedHtml = injectOfflineCsp(injectDeterministicSeek(sanitizeOfflineHtml(html), durationSec));
+  const isStageDocument = /__ZAOWU_STAGE_READY|window\.__zaowuSeek/i.test(String(html || ''));
+  let preparedHtml = sanitizeOfflineHtml(html);
+  if (Array.isArray(deps.trustedScripts) && deps.trustedScripts.length > 0) {
+    preparedHtml = injectTrustedLocalScripts(preparedHtml, {
+      scriptPaths: deps.trustedScripts,
+      allowedRoots: deps.allowedAssetRoots || [],
+    });
+  }
+  preparedHtml = injectOfflineCsp(injectDeterministicSeek(preparedHtml, durationSec), {
+    allowLocalAssetScheme: deps.allowLocalAssetScheme !== false,
+  });
   const win = new BrowserWindowCtor({
     show: false,
     width,
@@ -177,7 +309,8 @@ async function captureHtmlAnimationFrames(html, options = {}, deps = {}) {
       offscreen: true,
       nodeIntegration: false,
       contextIsolation: true,
-      webSecurity: allowLocalModule ? false : true,
+      webSecurity: true,
+      sandbox: true,
       backgroundThrottling: false,
     },
   });
@@ -185,7 +318,7 @@ async function captureHtmlAnimationFrames(html, options = {}, deps = {}) {
     const tmpHtml = pathMod.join(outDir, `_motion-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}.html`);
     fsMod.writeFileSync(tmpHtml, preparedHtml, 'utf8');
     await win.loadFile(tmpHtml);
-    if (allowLocalModule) {
+    if (isStageDocument) {
       await win.webContents.executeJavaScript(`new Promise((resolve) => {
         var deadline = Date.now() + 5000;
         (function poll() {
@@ -261,8 +394,12 @@ async function captureHtmlAnimationFrames(html, options = {}, deps = {}) {
 
 module.exports = {
   MAX_HTML_BYTES,
+  LOCAL_ASSET_SCHEME,
   toSizedPng,
   toSizedJpeg,
+  isPathInsideRoots,
+  registerLocalAssetProtocol,
+  injectTrustedLocalScripts,
   sanitizeOfflineHtml,
   injectOfflineCsp,
   injectDeterministicSeek,

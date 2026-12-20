@@ -28,6 +28,18 @@ const EmployeeFormView = lazy(() => import('./components/EmployeeFormView.jsx'))
 const DesignSystemShowcase = lazy(() => import('./components/DesignSystemShowcase.jsx'));
 const ProjectDrawerModal = lazy(() => import('./components/ProjectDrawerModal.jsx'));
 const ConfirmDialog = lazy(() => import('./components/ConfirmDialog.jsx'));
+const DesignStudioPanel = lazy(() => import('./components/DesignStudioPanel.jsx'));
+const EditorTimelinePanel = lazy(() => import('./components/EditorTimelinePanel.jsx'));
+const HitlDecisionCard = lazy(() => import('./components/HitlDecisionCard.jsx'));
+import {
+  workspaceStore,
+  useWorkspaceSelector,
+  setPrimaryFlow,
+  setTimelineExpanded,
+  setDesignStudioOpen,
+  setActiveHitlGate,
+  patchUpdaterState,
+} from './state/workspaceStore.js';
 import { createRendererCommandClient } from './commands/registry.js';
 import { markStartup } from './startup-marks.js';
 
@@ -81,6 +93,12 @@ export default function App() {
   const settingsSeen = useEverOpened('settings', settingsModal.open);
   const projectDrawerSeen = useEverOpened('projectDrawer', projectDrawer.open);
   const confirmSeen = useEverOpened('confirm', Boolean(confirmDialog.open));
+  const primaryFlow = useWorkspaceSelector((s) => s.primaryFlow);
+  const timelineExpanded = useWorkspaceSelector((s) => s.timelineExpanded);
+  const designStudioOpen = useWorkspaceSelector((s) => s.designStudioOpen);
+  const activeHitlGate = useWorkspaceSelector((s) => s.activeHitlGate);
+  const updaterState = useWorkspaceSelector((s) => s.updater);
+  const designStudioSeen = useEverOpened('designStudio', designStudioOpen);
   const [drillContext, setDrillContext] = useState(null);
   const [openInspectorSignal, setOpenInspectorSignal] = useState(0);
   const [openFormBuilderSignal, setOpenFormBuilderSignal] = useState(0);
@@ -375,6 +393,50 @@ export default function App() {
 
   const languageRef = useRef(resolvedLanguage);
   useEffect(() => {
+    workspaceStore.setState({
+      activeSessionId,
+      activeProjectId,
+      followAgent,
+    });
+  }, [activeSessionId, activeProjectId, followAgent]);
+
+  useEffect(() => {
+    if (!hasElectron) return undefined;
+    const unsubs = [
+      workspaceStore.registerAction('startRun', (...args) => startRunRef.current?.(...args)),
+      workspaceStore.registerAction('restoreRun', (...args) => restoreRunRef.current?.(...args)),
+      workspaceStore.registerAction('refreshAll', (...args) => refreshAllRef.current?.(...args)),
+      workspaceStore.registerAction('loadSession', (...args) => loadSessionWithPagingRef.current?.(...args)),
+      workspaceStore.registerAction('persistSession', (...args) => persistSessionNowRef.current?.(...args)),
+    ];
+    return () => { unsubs.forEach((fn) => fn?.()); };
+  }, [hasElectron]);
+
+  // 订阅线上更新状态（含同版本 0.0.8 sha512 热更新 sameVersionRefresh）
+  useEffect(() => {
+    if (!hasElectron) return undefined;
+    const applyUpd = (st) => {
+      if (!st || typeof st !== 'object') return;
+      patchUpdaterState({
+        status: st.status || 'idle',
+        version: st.version || '',
+        currentVersion: st.currentVersion || '',
+        sameVersionRefresh: Boolean(st.sameVersionRefresh),
+        releaseDate: st.releaseDate || '',
+        remoteSha512: st.remoteSha512 || '',
+        progress: Number(st.percent ?? st.progress ?? 0) || 0,
+        error: st.error || '',
+        ...(st.status === 'available' || st.status === 'downloaded' ? { dismissed: false } : {}),
+      });
+    };
+    window.zaowuAPI?.getUpdateState?.().then(applyUpd).catch(() => {});
+    if (typeof window.zaowuAPI?.onUpdateStatus === 'function') {
+      return window.zaowuAPI.onUpdateStatus(applyUpd);
+    }
+    return undefined;
+  }, [hasElectron]);
+
+  useEffect(() => {
     const prev = languageRef.current;
     languageRef.current = resolvedLanguage;
     if (!hasElectron || prev === resolvedLanguage) return;
@@ -658,6 +720,8 @@ export default function App() {
     { id: 'cfg-settings', title: '打开主题、创作者规则、飞书与高阶设置', group: '设置', keywords: 'settings feishu theme 飞书 主题 规则', run: () => setSettingsModal({ open: true, page: 'general', teamTab: 'connect' }) },
     { id: 'cfg-theme', title: `切换${themePrefs.mode === 'dark' ? '清透浅色' : '沉浸暗夜'}主题`, group: '外观', keywords: 'dark light theme 暗夜 浅色', run: handleToggleTheme },
     { id: 'cfg-showcase', title: '打开设计系统与基础组件展示页', group: '外观', keywords: 'design system tokens showcase 展示 组件', run: () => setShowcaseOpen(true) },
+    { id: 'cfg-design-studio', title: '打开 ZaoWu Design Studio（活交互产物与品牌令牌）', group: '视图', keywords: 'design studio artifact tokens 设计 工作室', run: () => setDesignStudioOpen(true) },
+    { id: 'cfg-timeline', title: '展开 / 折叠轻量多轨时间线', group: '视图', keywords: 'timeline jianying fcpxml 时间线 剪映', run: () => setTimelineExpanded() },
     { id: 'cfg-gift', title: '打开共创码与开源 GitHub 支持', group: '社区', keywords: 'gift 共创码 github', run: () => setSettingsModal({ open: true, page: 'about', teamTab: 'connect' }) },
   ], [blocks.employeeForm, themePrefs.mode, toggleLeftCanvas, toggleRightCanvas, showToast, handleOpenSopForm, handleCreateSession, handleCloneSop, handleSaveSop, handleAddNode, handleAutoLayout, handleToggleTheme, openSopMarket]);
 
@@ -684,6 +748,93 @@ export default function App() {
   }, [handleSaveSop, handleCreateSession, setSidebarOpen, toggleLeftCanvas, toggleRightCanvas, confirmDialog.open, cmdOpen, settingsModal.open, sopMarketModal.open, formOpen, projectDrawer.open, onboardingOpen, showcaseOpen]);
 
   const isTeamOnline = Boolean(collabState?.host?.running || collabState?.client?.connected);
+  const showUpdateBanner = Boolean(
+    !updaterState.dismissed
+    && ['available', 'downloading', 'downloaded', 'error'].includes(updaterState.status),
+  );
+  const pendingHitlNode = useMemo(() => {
+    if (activeHitlGate) return activeHitlGate;
+    if (!runState?.reviewPending) return null;
+    const nodeTitle = String(runState.reviewPending.nodeTitle || '');
+    const inferredGate = /gate\s*1|提案|创意/i.test(nodeTitle)
+      ? 1
+      : /gate\s*2|视觉|设计|design/i.test(nodeTitle)
+        ? 2
+        : /gate\s*4|终审|签字|合规|交付/i.test(nodeTitle)
+          ? 4
+          : 3;
+    return {
+      gate: inferredGate,
+      runId: runState.runId || '',
+      nodeId: runState.reviewPending.nodeId || '',
+      title: nodeTitle,
+    };
+  }, [activeHitlGate, runState?.reviewPending, runState?.runId]);
+
+  const handleSwitchPrimaryFlow = useCallback((flow) => {
+    setPrimaryFlow(flow);
+    if (flow === 'studio') {
+      setDesignStudioOpen(false);
+      setOpenLeft(false);
+      setOpenRight(false);
+      setMaxPanel('');
+    } else if (flow === 'workspace') {
+      if (!openLeft && !openRight && !designStudioOpen) {
+        setActiveCanvasTarget('infinite');
+        toggleRightCanvas(true);
+      }
+    } else if (flow === 'delivery') {
+      setProjectDrawer({ open: true, tab: 'artifacts', project: activeProject });
+    }
+  }, [openLeft, openRight, designStudioOpen, activeProject, setOpenLeft, setOpenRight, setMaxPanel, setActiveCanvasTarget, toggleRightCanvas]);
+
+  const handleDownloadUpdateClick = useCallback(async () => {
+    try {
+      if (window.zaowuAPI?.downloadUpdate) {
+        patchUpdaterState({ status: 'downloading', progress: 1 });
+        await window.zaowuAPI.downloadUpdate();
+      }
+    } catch (err) {
+      patchUpdaterState({ status: 'error', error: String(err?.message || err) });
+    }
+  }, []);
+
+  const handleInstallUpdateClick = useCallback(async () => {
+    try {
+      await window.zaowuAPI?.installUpdate?.();
+    } catch (err) {
+      showToast(String(err?.message || err), 'err');
+    }
+  }, [showToast]);
+
+  const handleSubmitHitlDecision = useCallback(async (payload = {}) => {
+    try {
+      if (window.zaowuAPI?.hitlSubmitDecision) {
+        await window.zaowuAPI.hitlSubmitDecision(payload);
+      }
+      if (payload.decision === 'approve' && runState?.reviewPending) {
+        await handleResumeReview?.({ decision: 'approve', note: payload.note || '' });
+      }
+      setActiveHitlGate(null);
+      showToast(language === 'en-US' ? 'Decision recorded.' : '已记录审批拍板并继续流程', 'ok');
+    } catch (err) {
+      showToast(String(err?.message || err), 'err');
+    }
+  }, [runState?.reviewPending, handleResumeReview, language, showToast]);
+
+  const handleRejectHitlShot = useCallback(async (payload = {}) => {
+    try {
+      if (window.zaowuAPI?.hitlSubmitDecision) {
+        await window.zaowuAPI.hitlSubmitDecision({ ...payload, decision: 'reject' });
+      }
+      if (runState?.reviewPending) {
+        await handleResumeReview?.({ decision: 'reject', note: payload.note || '', shotIndex: payload.shotIndex });
+      }
+      showToast(language === 'en-US' ? 'Single-shot recompute triggered.' : '已打回该异常镜头，仅重算单镜', 'info');
+    } catch (err) {
+      showToast(String(err?.message || err), 'err');
+    }
+  }, [runState?.reviewPending, handleResumeReview, language, showToast]);
 
   // 组件展示页优先视图 (B-12)。必须放在所有 hook 之后：提前 return 会让后面的 hook 少执行一次，React 直接报错，整个窗口白屏
   if (showcaseOpen) {
@@ -775,6 +926,40 @@ export default function App() {
       />
 
       <div className="zw-main">
+        {showUpdateBanner && (
+          <div
+            className={`zw-update-banner${updaterState.status === 'downloaded' ? ' is-ready' : (updaterState.status === 'error' ? ' is-err' : '')}`}
+            role="status"
+            data-testid="updater-banner"
+          >
+            <ZwIcon name={updaterState.status === 'error' ? 'triangle-alert' : 'refresh-cw'} size={13} />
+            <span className="zw-update-msg">
+              {updaterState.status === 'downloading'
+                ? t('updater.downloading', { percent: Math.round(updaterState.progress || 0) })
+                : updaterState.status === 'downloaded'
+                  ? t('updater.readyToInstall')
+                  : updaterState.status === 'error'
+                    ? (updaterState.error || (language === 'en-US' ? 'Update check failed' : '更新异常'))
+                    : updaterState.sameVersionRefresh
+                      ? t('updater.hotfixAvailable', { version: updaterState.version || updaterState.currentVersion || '0.0.8' })
+                      : t('updater.versionAvailable', { version: updaterState.version || '' })}
+            </span>
+            {updaterState.status === 'available' && (
+              <button type="button" className="zw-btn sm pri" onClick={handleDownloadUpdateClick}>
+                {t('updater.downloadBtn')}
+              </button>
+            )}
+            {updaterState.status === 'downloaded' && (
+              <button type="button" className="zw-btn sm pri" onClick={handleInstallUpdateClick}>
+                {t('updater.installBtn')}
+              </button>
+            )}
+            <button type="button" className="zw-btn sm ghost" onClick={() => patchUpdaterState({ dismissed: true })}>
+              {t('updater.dismiss')}
+            </button>
+          </div>
+        )}
+
         <header className="zw-top">
           <nav className="zw-crumb" aria-label={t('nav.appBrand') || 'Navigation'}>
             <button type="button" className="zw-crumb-proj c1" onClick={() => setProjectDrawer({ open: true, tab: 'artifacts', project: activeProject })} title={t('nav.projectTooltip')}>
@@ -787,6 +972,40 @@ export default function App() {
           </nav>
 
           <span className="sp" />
+
+          {/* 三层清晰主心流导航（收束原有零散入口） */}
+          <nav className="zw-flow-nav" aria-label={language === 'en-US' ? 'Primary workflow' : '三层主心流导航'} data-testid="primary-flow-nav">
+            <button
+              type="button"
+              className={`zw-flow-tab${primaryFlow === 'studio' && !openLeft && !openRight && !designStudioOpen ? ' is-active' : ''}`}
+              title={t('flow.studioTitle')}
+              data-testid="flow-tab-studio"
+              onClick={() => handleSwitchPrimaryFlow('studio')}
+            >
+              <ZwIcon name="message-square" size={13} />
+              <span>{t('flow.studio')}</span>
+            </button>
+            <button
+              type="button"
+              className={`zw-flow-tab${primaryFlow === 'workspace' || openLeft || openRight || designStudioOpen ? ' is-active' : ''}`}
+              title={t('flow.workspaceTitle')}
+              data-testid="flow-tab-workspace"
+              onClick={() => handleSwitchPrimaryFlow('workspace')}
+            >
+              <ZwIcon name="layers" size={13} />
+              <span>{t('flow.workspace')}</span>
+            </button>
+            <button
+              type="button"
+              className={`zw-flow-tab${primaryFlow === 'delivery' || projectDrawer.open ? ' is-active' : ''}`}
+              title={t('flow.deliveryTitle')}
+              data-testid="flow-tab-delivery"
+              onClick={() => handleSwitchPrimaryFlow('delivery')}
+            >
+              <ZwIcon name="shield-check" size={13} />
+              <span>{t('flow.delivery')}</span>
+            </button>
+          </nav>
 
           <button
             type="button"
@@ -806,13 +1025,22 @@ export default function App() {
           >
             <ZwIcon name="sparkles" size={15} /><span className="lb">{language === 'en-US' ? 'Scene gallery' : '场景画廊'}</span>
           </button>
+          <button
+            type="button"
+            className={`zw-tbtn${designStudioOpen ? ' on' : ''}`}
+            onClick={() => setDesignStudioOpen(true)}
+            data-testid="top-open-design-studio-btn"
+            title={t('flow.designStudioTitle')}
+          >
+            <ZwIcon name="palette" size={15} /><span className="lb">{t('flow.designStudio')}</span>
+          </button>
           {blocks.expertCanvas !== false && (
-            <button type="button" className={`zw-tbtn${expertActive ? ' on' : ''}`} onClick={() => toggleLeftCanvas()} title={t('nav.expertCanvasTitle')}>
+            <button type="button" className={`zw-tbtn${expertActive ? ' on' : ''}`} onClick={() => { setPrimaryFlow('workspace'); toggleLeftCanvas(); }} title={t('nav.expertCanvasTitle')}>
               <ZwIcon name="zw-expert" size={15} /><span className="lb">{t('nav.expertCanvas')}</span>
             </button>
           )}
           {blocks.infiniteCanvas !== false && (
-            <button type="button" className={`zw-tbtn${infiniteActive ? ' on' : ''}`} onClick={() => toggleRightCanvas()} title={t('nav.infiniteCanvasTitle')}>
+            <button type="button" className={`zw-tbtn${infiniteActive ? ' on' : ''}`} onClick={() => { setPrimaryFlow('workspace'); toggleRightCanvas(); }} title={t('nav.infiniteCanvasTitle')}>
               <ZwIcon name="zw-infinite" size={15} /><span className="lb">{t('nav.infiniteCanvas')}</span>
             </button>
           )}
@@ -958,7 +1186,67 @@ export default function App() {
             </div>
           </div>
         </div>
+
+        {(openLeft || openRight || timelineExpanded) && (
+          <Suspense fallback={null}>
+            <EditorTimelinePanel
+              expanded={timelineExpanded}
+              onToggleExpanded={(next) => setTimelineExpanded(next)}
+              language={language}
+              projectTitle={activeProject?.name || 'zaowu-timeline'}
+              onShowToast={showToast}
+            />
+          </Suspense>
+        )}
       </div>
+
+      {pendingHitlNode && (
+        <div className="zw-hitl-overlay">
+          <Suspense fallback={null}>
+            <HitlDecisionCard
+              gate={pendingHitlNode.gate}
+              title={pendingHitlNode.title}
+              runId={pendingHitlNode.runId}
+              nodeId={pendingHitlNode.nodeId}
+              language={language}
+              proposals={pendingHitlNode.proposals}
+              brandTokens={pendingHitlNode.brandTokens}
+              flaggedShots={pendingHitlNode.flaggedShots}
+              complianceSummary={pendingHitlNode.complianceSummary}
+              costSummary={pendingHitlNode.costSummary}
+              onOpenDesignStudio={() => setDesignStudioOpen(true)}
+              onApprove={handleSubmitHitlDecision}
+              onRejectShot={handleRejectHitlShot}
+              onSignDelivery={(info) => showToast(language === 'en-US' ? 'Delivery sign-off recorded.' : '已完成双水印核验与终审签字', 'ok')}
+            />
+          </Suspense>
+        </div>
+      )}
+
+      {designStudioSeen && designStudioOpen && (
+        <div className="zw-ds-overlay" role="dialog" aria-label="ZaoWu Design Studio" data-testid="design-studio-overlay">
+          <div className="zw-ds-topbar">
+            <ZwIcon name="palette" size={15} />
+            <b>{t('designStudio.title')}</b>
+            <span className="sp" />
+            <button
+              type="button"
+              className="zw-btn sm ghost"
+              onClick={() => setDesignStudioOpen(false)}
+              data-testid="design-studio-close-btn"
+            >
+              <ZwIcon name="x" size={14} />
+              <span>{language === 'en-US' ? 'Close' : '返回创作台'}</span>
+            </button>
+          </div>
+          <Suspense fallback={null}>
+            <DesignStudioPanel
+              active={designStudioOpen}
+              onToast={(msg, kind) => showToast(msg, kind || 'info')}
+            />
+          </Suspense>
+        </div>
+      )}
 
       {toastPresence.mounted && lastToast.text && (
         <div

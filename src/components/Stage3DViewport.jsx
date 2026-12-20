@@ -237,6 +237,48 @@ function worldXZToOrbitPose(cx, cz, targetX = 0, targetZ = 0, radiusFallback = 3
   return { theta, phi: curPhi, radius, targetX, targetY: 0.9, targetZ, focalMm };
 }
 
+const DISPOSABLE_TEXTURE_KEYS = [
+  'map', 'alphaMap', 'aoMap', 'bumpMap', 'displacementMap',
+  'emissiveMap', 'envMap', 'lightMap', 'metalnessMap', 'normalMap',
+  'roughnessMap', 'specularMap', 'clearcoatMap', 'clearcoatNormalMap',
+  'clearcoatRoughnessMap', 'sheenColorMap', 'sheenRoughnessMap',
+];
+
+function disposeMaterial(mat) {
+  if (!mat) return;
+  for (const key of DISPOSABLE_TEXTURE_KEYS) {
+    const tex = mat[key];
+    if (tex && typeof tex.dispose === 'function') {
+      tex.dispose();
+    }
+  }
+  if (typeof mat.dispose === 'function') {
+    mat.dispose();
+  }
+}
+
+/** 递归释放 Three.js 对象下的全部几何体、材质与纹理贴图，避免 WebGL 显存泄漏。 */
+function disposeObject3D(root, { keepShared = false } = {}) {
+  if (!root || typeof root.traverse !== 'function') return;
+  const disposedGeos = new Set();
+  const disposedMats = new Set();
+  root.traverse((obj) => {
+    if (obj.geometry && !keepShared && !disposedGeos.has(obj.geometry)) {
+      disposedGeos.add(obj.geometry);
+      obj.geometry.dispose?.();
+    }
+    if (obj.material && !keepShared) {
+      const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+      for (const m of mats) {
+        if (m && !disposedMats.has(m)) {
+          disposedMats.add(m);
+          disposeMaterial(m);
+        }
+      }
+    }
+  });
+}
+
 function normalizeImportedModelRoot(object3d) {
   const box = new THREE.Box3().setFromObject(object3d);
   const size = new THREE.Vector3();
@@ -1035,7 +1077,32 @@ export function Stage3DModal({ open, data, onCaptureSnapshot, onClose }) {
       window.removeEventListener('resize', onResize);
       if (transformCtrl.object) transformCtrl.detach();
       transformCtrl.dispose();
+      // 完整遍历释放场景与外部缓存中的全部几何体/材质/纹理，防止 WebGL 显存泄漏
+      scene.traverse((obj) => {
+        if (obj === transformCtrl || obj === transformCtrl.getHelper?.()) return;
+        if (obj.geometry && typeof obj.geometry.dispose === 'function') {
+          obj.geometry.dispose();
+        }
+        if (obj.material) {
+          const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+          mats.forEach((m) => disposeMaterial(m));
+        }
+      });
+      if (externalModelCacheRef.current) {
+        for (const cachedRoot of externalModelCacheRef.current.values()) {
+          disposeObject3D(cachedRoot);
+        }
+        externalModelCacheRef.current.clear();
+      }
+      if (typeof camHelper.dispose === 'function') camHelper.dispose();
+      scene.clear();
       renderer.dispose();
+      if (typeof renderer.forceContextLoss === 'function') {
+        try { renderer.forceContextLoss(); } catch {}
+      }
+      if (renderer.domElement && renderer.domElement.parentNode === container) {
+        container.removeChild(renderer.domElement);
+      }
       threeRef.current.itemMeshMap.clear();
       threeRef.current.scene = null;
       threeRef.current.renderer = null;
@@ -1060,6 +1127,7 @@ export function Stage3DModal({ open, data, onCaptureSnapshot, onClose }) {
       if (!currentIds.has(id)) {
         if (st.transformCtrl?.object === mesh) st.transformCtrl.detach();
         st.scene.remove(mesh);
+        if (!mesh.userData?.fromExternalCache) disposeObject3D(mesh);
         st.itemMeshMap.delete(id);
       }
     }
@@ -1084,6 +1152,7 @@ export function Stage3DModal({ open, data, onCaptureSnapshot, onClose }) {
             const cacheKey = item.modelPath;
             if (externalModelCacheRef.current.has(cacheKey)) {
               built = externalModelCacheRef.current.get(cacheKey).clone();
+              built.userData.fromExternalCache = true;
             } else {
               try {
                 const url = `zaowu-media://local?path=${encodeURIComponent(item.modelPath)}`;
@@ -1102,6 +1171,7 @@ export function Stage3DModal({ open, data, onCaptureSnapshot, onClose }) {
                   const normalized = normalizeImportedModelRoot(loadedObj);
                   externalModelCacheRef.current.set(cacheKey, normalized);
                   built = normalized.clone();
+                  built.userData.fromExternalCache = true;
                 }
               } catch {
                 built = createPropMesh({ ...item, kind: 'box' });
@@ -1117,6 +1187,7 @@ export function Stage3DModal({ open, data, onCaptureSnapshot, onClose }) {
           if (old) {
             if (st.transformCtrl?.object === old) st.transformCtrl.detach();
             st.scene.remove(old);
+            if (!old.userData?.fromExternalCache) disposeObject3D(old);
           }
           built.userData.rootItemId = item.id;
           built.userData.visualSig = visualSig;

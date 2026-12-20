@@ -1067,11 +1067,16 @@ async function runInfiniteComposeGen({
   nodeId = 'inf_compose',
   videoPaths = [],
   audioPaths = [],
+  sfxTracks = [],
   audioMode = '',
   aspectRatio = '',
   ratio = '',
   width = 0,
   height = 0,
+  transition = '',
+  transitionDurationSec = 0.4,
+  ducking = true,
+  burnSubtitles = false,
   outDir,
   ffmpegInfo = { ok: false },
   abortSignal = null,
@@ -1091,7 +1096,7 @@ async function runInfiniteComposeGen({
 
     const assetDir = path.join(outDir, 'assets', String(boardId).replace(/[^a-zA-Z0-9_-]/g, '_'));
     fs.mkdirSync(assetDir, { recursive: true });
-    const outMp4 = path.join(assetDir, `${nodeId}_final_${Date.now().toString(36)}.mp4`);
+    const outFileName = `${nodeId}_final_${Date.now().toString(36)}.mp4`;
     const validAudios = (audioPaths || []).filter((p) => p && fs.existsSync(p));
 
     const emitComposeProgress = (phase, message, percent) => {
@@ -1101,7 +1106,8 @@ async function runInfiniteComposeGen({
     };
     emitComposeProgress('prepare', `正在拼接 ${validVideos.length} 段视频...`, 20);
 
-    // CV08：按 aspectRatio 或首个视频素材实际宽高比动态计算输出分辨率，不写死 1280x720
+    // 统一收敛复用 ffmpeg-composer.cjs（消灭重复拼接实现，并继承分段指纹缓存、闪避混音与精准画幅适配）
+    const ffmpegComposer = require('./ffmpeg-composer.cjs');
     const dims = resolveCanvasDimensions({
       aspectRatio: aspectRatio || ratio || '',
       width,
@@ -1112,32 +1118,18 @@ async function runInfiniteComposeGen({
     const outW = dims.width;
     const outH = dims.height;
 
-    const concatTxt = path.join(assetDir, `${nodeId}_concat.txt`);
-    await fs.promises.writeFile(concatTxt, validVideos.map((p) => `file '${p.replace(/'/g, "'\\''")}'`).join('\n'), 'utf8');
-
     const normAudioMode = String(audioMode || '').trim()
       ? normalizeAudioMode(audioMode, 'tts_override')
       : '';
-    const wantsNativeAudio = normAudioMode === 'keep_native' || normAudioMode === 'mix_native_bgm';
-    const firstHasNativeAudio = await probeHasAudioStreamAsync(ffmpegInfo.ffprobePath || '', validVideos[0]);
+    const ffprobePath = ffmpegInfo.ffprobePath || '';
+    const videoDurations = await Promise.all(
+      validVideos.map((vp) => ffmpegComposer.probeDurationSec(ffprobePath, vp)),
+    );
+    const hasAnyNativeAudio = (await Promise.all(
+      validVideos.map((vp) => probeHasAudioStreamAsync(ffprobePath, vp)),
+    )).some(Boolean);
 
-    const baseVid = path.join(assetDir, `${nodeId}_vid_only.mp4`);
-    emitComposeProgress('encode', `正在转码拼接视频 (${outW}x${outH})...`, 55);
-    const concatArgs = [
-      '-y',
-      '-f', 'concat', '-safe', '0', '-i', concatTxt,
-      '-vf', `scale=${outW}:${outH}:force_original_aspect_ratio=decrease,pad=${outW}:${outH}:(ow-iw)/2:(oh-ih)/2,setsar=1,format=yuv420p`,
-      '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '21',
-    ];
-    if (wantsNativeAudio && firstHasNativeAudio) {
-      concatArgs.push('-c:a', 'aac', '-b:a', '128k');
-    } else if (!wantsNativeAudio && validAudios.length > 0) {
-      concatArgs.push('-an');
-    }
-    concatArgs.push('-movflags', '+faststart', baseVid);
-    await execFileAsync(ffmpegInfo.ffmpegPath, concatArgs, { abortSignal: effSignal });
-
-    if (effSignal.aborted) throw createAbortError();
+    // 准备统一音轨参数：支持 keep_native / mix_native_bgm / tts_override
     let mergedAudioPath = validAudios[0] || '';
     if (validAudios.length > 1 && normAudioMode !== 'keep_native') {
       const audioConcatTxt = path.join(assetDir, `${nodeId}_audio_concat.txt`);
@@ -1151,47 +1143,64 @@ async function runInfiniteComposeGen({
       ], { abortSignal: effSignal });
     }
 
-    const baseHasAudio = await probeHasAudioStreamAsync(ffmpegInfo.ffprobePath || '', baseVid);
-    let effectiveAudioModeUsed = normAudioMode || (mergedAudioPath ? 'tts_override' : 'keep_native');
+    const shots = validVideos.map((vp, idx) => ({
+      shotNo: idx + 1,
+      durationSec: videoDurations[idx] > 0.2 ? Number(videoDurations[idx].toFixed(2)) : 4,
+      narration: '',
+    }));
+    const videoClips = validVideos.map((vp, idx) => ({
+      shotIndex: idx,
+      shotNo: idx + 1,
+      path: vp,
+      mediaKind: 'video',
+      noLoop: true,
+    }));
 
-    if (normAudioMode === 'keep_native') {
-      await fs.promises.copyFile(baseVid, outMp4);
-      effectiveAudioModeUsed = 'keep_native';
-    } else if (normAudioMode === 'mix_native_bgm' && mergedAudioPath) {
-      emitComposeProgress('mux', '正在混合原生声与背景音轨...', 85);
-      if (baseHasAudio) {
-        await execFileAsync(ffmpegInfo.ffmpegPath, [
-          '-y',
-          '-i', baseVid,
-          '-i', mergedAudioPath,
-          '-filter_complex', '[0:a]volume=1.0[va];[1:a]volume=0.32[ba];[va][ba]amix=inputs=2:duration=first:dropout_transition=2[aout]',
-          '-map', '0:v:0',
-          '-map', '[aout]',
-          '-c:v', 'copy',
-          '-c:a', 'aac', '-b:a', '128k',
-          '-movflags', '+faststart',
-          outMp4,
-        ], { abortSignal: effSignal });
-      } else {
-        await execFileAsync(ffmpegInfo.ffmpegPath, [
-          '-y',
-          '-i', baseVid,
-          '-i', mergedAudioPath,
-          '-map', '0:v:0',
-          '-map', '1:a:0',
-          '-c:v', 'copy',
-          '-c:a', 'aac', '-b:a', '128k',
-          '-shortest',
-          '-movflags', '+faststart',
-          outMp4,
-        ], { abortSignal: effSignal });
-      }
-      effectiveAudioModeUsed = 'mix_native_bgm';
-    } else if (mergedAudioPath) {
-      emitComposeProgress('mux', '正在混音压制成片...', 85);
+    const composerAudioMode = normAudioMode === 'keep_native'
+      ? 'video_native'
+      : (normAudioMode === 'mix_native_bgm'
+        ? (mergedAudioPath ? 'mix_native_bgm' : 'video_native')
+        : 'video_native');
+
+    const isTtsOverride = Boolean((normAudioMode === 'tts_override' || !normAudioMode) && mergedAudioPath);
+    const useMixBgm = normAudioMode === 'mix_native_bgm' && Boolean(mergedAudioPath);
+    const tempComposeName = isTtsOverride ? `${nodeId}_vidbase_${Date.now().toString(36)}.mp4` : outFileName;
+
+    const composed = await ffmpegComposer.composeFilm({
+      ffmpegPath: ffmpegInfo.ffmpegPath,
+      ffprobePath,
+      projectTitle: `无限画布成片-${nodeId}`,
+      shots,
+      videoClips,
+      voiceTracks: [],
+      bgmPath: useMixBgm ? mergedAudioPath : '',
+      bgmVolume: useMixBgm ? 0.32 : null,
+      sfxTracks,
+      ducking,
+      transition,
+      transitionDurationSec,
+      burnSubtitles,
+      audioMode: useMixBgm ? 'mix_native_bgm' : composerAudioMode,
+      width: outW,
+      height: outH,
+      aspectRatio: dims.aspectRatio || aspectRatio || ratio || '',
+      outDir: assetDir,
+      outputFileName: tempComposeName,
+      segmentCacheDir: path.join(assetDir, '.segment-cache'),
+      abortSignal: effSignal,
+      onProgress: (ev) => {
+        emitComposeProgress(ev?.stage || 'encode', ev?.progressText || '正在合成成片...', ev?.progressPercent || 60);
+      },
+    });
+
+    let finalVideoPath = composed.mp4Path;
+    if (isTtsOverride) {
+      // 外置配音覆盖模式：复用 composeFilm 的增量缓存拼好的视频流（-c:v copy），再按 -shortest 精确收尾
+      finalVideoPath = path.join(assetDir, outFileName);
+      emitComposeProgress('mux', '正在混音压制成片...', 88);
       await execFileAsync(ffmpegInfo.ffmpegPath, [
         '-y',
-        '-i', baseVid,
+        '-i', composed.mp4Path,
         '-i', mergedAudioPath,
         '-map', '0:v:0',
         '-map', '1:a:0',
@@ -1199,22 +1208,23 @@ async function runInfiniteComposeGen({
         '-c:a', 'aac', '-b:a', '128k',
         '-shortest',
         '-movflags', '+faststart',
-        outMp4,
+        finalVideoPath,
       ], { abortSignal: effSignal });
-      effectiveAudioModeUsed = 'tts_override';
-    } else {
-      await fs.promises.copyFile(baseVid, outMp4);
+      try { fs.unlinkSync(composed.mp4Path); } catch {}
     }
+
+    const effectiveAudioModeUsed = normAudioMode || (mergedAudioPath ? 'tts_override' : 'keep_native');
     emitComposeProgress('done', '成片合成完成', 100);
 
     return {
-      videoPath: outMp4,
+      videoPath: finalVideoPath,
       clipCount: validVideos.length,
-      audioIncluded: normAudioMode === 'keep_native' ? baseHasAudio : Boolean(mergedAudioPath || baseHasAudio),
+      audioIncluded: normAudioMode === 'keep_native' ? hasAnyNativeAudio : Boolean(mergedAudioPath || hasAnyNativeAudio),
       audioModeUsed: effectiveAudioModeUsed,
-      width: outW,
-      height: outH,
+      width: composed.width || outW,
+      height: composed.height || outH,
       aspectRatio: dims.aspectRatio,
+      cacheStats: composed.cacheStats,
     };
   } finally {
     cleanup();

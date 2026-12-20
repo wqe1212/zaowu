@@ -1234,6 +1234,7 @@ export default function InfiniteCanvasView({
     }
   };
 
+  const renderedNodeCacheRef = useRef(new Map());
   const renderedNodes = useMemo(() => {
     const incomingMap = new Map();
     edges.forEach((e) => {
@@ -1241,8 +1242,11 @@ export default function InfiniteCanvasView({
       incomingMap.get(e.target).push(e.source);
     });
     const nodeById = new Map(nodes.map((n) => [n.id, n]));
+    const uiLang = uiPrefs?.language === 'en-US' ? 'en-US' : 'zh-CN';
+    const prevCache = renderedNodeCacheRef.current;
+    const nextCache = new Map();
 
-    return nodes.map((n) => {
+    const result = nodes.map((n) => {
       const k = normalizeNodeKind(n.type);
       const srcIds = incomingMap.get(n.id) || [];
       const upNodes = srcIds
@@ -1284,7 +1288,16 @@ export default function InfiniteCanvasView({
         ? resolveEffectiveVideoRoute({ nodeData: n.data, hasUpstreamVisual, appState })
         : null;
 
-      return {
+      // 通过签名比对复用未变化节点的对象引用，防止击穿 React.memo(CanvasCardNode)
+      const upSig = upstreamImages.map((u) => `${u.nodeId}:${u.path}:${u.actualWidth}x${u.actualHeight}:${u.ratio}`).join('|');
+      const derivedSig = `${upSig}#${upstreamWidth}x${upstreamHeight}#${upstreamRatio}#${upstreamVideoCount}#${upstreamAudioCount}#${uiLang}#${effectiveVideoRoute ? `${effectiveVideoRoute.route}:${effectiveVideoRoute.missingExplicitModel}` : ''}`;
+      const cached = prevCache.get(n.id);
+      if (cached && cached.rawNode === n && cached.derivedSig === derivedSig) {
+        nextCache.set(n.id, cached);
+        return cached.rendered;
+      }
+
+      const rendered = {
         ...n,
         data: {
           ...n.data,
@@ -1295,11 +1308,16 @@ export default function InfiniteCanvasView({
           upstreamRatio,
           upstreamVideoCount,
           upstreamAudioCount,
-          uiLanguage: uiPrefs?.language === 'en-US' ? 'en-US' : 'zh-CN',
+          uiLanguage: uiLang,
           ...(effectiveVideoRoute ? { effectiveVideoRoute } : {}),
         },
       };
+      nextCache.set(n.id, { rawNode: n, derivedSig, rendered });
+      return rendered;
     });
+
+    renderedNodeCacheRef.current = nextCache;
+    return result;
   }, [nodes, edges, appState, uiPrefs?.language]);
 
   const selectedNode = useMemo(() => renderedNodes.find((n) => n.id === selectedId) || null, [renderedNodes, selectedId]);

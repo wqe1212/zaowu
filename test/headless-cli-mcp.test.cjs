@@ -373,7 +373,7 @@ test('MCP stdio A/B 回灌工具链（fake worker）：9 工具、作用域/理�
     const line = String(r.stdout).trim().split(/\r?\n/).filter((l) => l.startsWith('MCP_AB_VERIFY_SUMMARY ')).pop();
     const summary = JSON.parse(line.slice('MCP_AB_VERIFY_SUMMARY '.length));
     assert.equal(summary.ok, true, JSON.stringify(summary.checks));
-    assert.equal(summary.mode, 'full-fake-worker'); assert.equal(summary.checks.toolsCount, 10);
+    assert.equal(summary.mode, 'full-fake-worker'); assert.ok(summary.checks.toolsCount >= 40, 'MCP 工具总数应扩展至 40+，实际=' + summary.checks.toolsCount);
     for (const k of ['initializeOk', 'pingOk', 'hasAllRequiredTools', 'everyToolHasInputSchema', 'abSelectScopeRejected', 'abSelectMissingReasonRejected', 'abSelectMissingLockRejected', 'abUndoScopeRejected', 'abUndoMissingReasonRejected', 'abUndoMissingLockRejected', 'runJobOk', 'abGenerateOk', 'selectLockRejectsStale', 'lockConflictNoMutation', 'abSelectV1Ok', 'abSelectV1ReviewLog', 'abSelectV2Ok', 'abSelectV2ReviewLog', 'undoLockRejectsStale', 'abUndoOk', 'abUndoReviewLog', 'exportOk', 'exportReviewSummary', 'exportZipShaMatchesUndo']) {
       assert.equal(summary.checks[k], true, 'MCP A/B check 未通过：' + k);
     }

@@ -1,13 +1,15 @@
 'use strict';
 /**
- * 交付包：成片 + SOP + 审校账本 + 成本报告 + SHA-256 校验清单。
- * 产物是一份可交给客户/平台/法务的 zip，不依赖造物客户端即可核对。
+ * 交付包（流式防 OOM + Ed25519 数字签名版）：
+ * 成片 + SOP + 审校账本 + 成本报告 + SHA-256 校验清单 + Ed25519 数字签名（SIGNATURE.ed25519 + PUBLIC_KEY.pem）。
+ * 产物是一份可交给客户/平台/法务的 zip，不依赖造物客户端即可离线核对与验签。
  */
 
 const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
-// 启动段瘦身（工单 47）：JSZip 延后到导出压缩包时再加载。
+const { pipeline } = require('stream/promises');
+// 启动段瘦身：JSZip 延后到导出压缩包时再加载。
 let __zwJSZip = null;
 function loadJSZip() {
   if (!__zwJSZip) __zwJSZip = require('jszip');
@@ -16,8 +18,113 @@ function loadJSZip() {
 const { summarizeReviewLog, reviewLogToCsv } = require('../../shared/review-log.cjs');
 const { buildAcceptanceReport } = require('../../shared/acceptance-report.cjs');
 
+const SIGNATURE_FILE = 'SIGNATURE.ed25519';
+const PUBLIC_KEY_FILE = 'PUBLIC_KEY.pem';
+
 function sha256File(filePath) {
-  return crypto.createHash('sha256').update(fs.readFileSync(filePath)).digest('hex');
+  // 流式分块计算，兼容大视频且避免一次 readFileSync 导致 OOM
+  const hash = crypto.createHash('sha256');
+  const fd = fs.openSync(filePath, 'r');
+  const chunkSize = 1024 * 1024;
+  const buf = Buffer.allocUnsafe(chunkSize);
+  try {
+    let bytesRead = 0;
+    do {
+      bytesRead = fs.readSync(fd, buf, 0, chunkSize, null);
+      if (bytesRead > 0) hash.update(bytesRead === chunkSize ? buf : buf.subarray(0, bytesRead));
+    } while (bytesRead > 0);
+  } finally {
+    fs.closeSync(fd);
+  }
+  return hash.digest('hex');
+}
+
+function sha256FileStream(filePath) {
+  return new Promise((resolve, reject) => {
+    const hash = crypto.createHash('sha256');
+    const stream = fs.createReadStream(filePath, { highWaterMark: 1024 * 1024 });
+    stream.on('data', (chunk) => hash.update(chunk));
+    stream.on('error', reject);
+    stream.on('end', () => resolve(hash.digest('hex')));
+  });
+}
+
+function generateEd25519KeyPair() {
+  const { publicKey, privateKey } = crypto.generateKeyPairSync('ed25519');
+  return {
+    publicKeyPem: publicKey.export({ type: 'spki', format: 'pem' }),
+    privateKeyPem: privateKey.export({ type: 'pkcs8', format: 'pem' }),
+  };
+}
+
+function signChecksumContent(content, privateKeyPem) {
+  const privKey = crypto.createPrivateKey(privateKeyPem);
+  const sigBuf = crypto.sign(null, Buffer.from(String(content || ''), 'utf8'), privKey);
+  return sigBuf.toString('base64');
+}
+
+function verifyDeliverySignature(dirOrZip, { publicKeyPem = '', signaturePath = '' } = {}) {
+  const target = path.resolve(String(dirOrZip || ''));
+  const isFile = fs.existsSync(target) && fs.statSync(target).isFile();
+
+  if (isFile) {
+    // 校验 ZIP 伴随（detached）签名：校验 zip 文件字节本身
+    const sigFile = signaturePath ? path.resolve(signaturePath) : `${target}.${SIGNATURE_FILE}`;
+    const pubFile = `${target}.${PUBLIC_KEY_FILE}`;
+    const errors = [];
+    if (!fs.existsSync(sigFile)) errors.push(`缺少 ${path.basename(sigFile)}`);
+    const effectivePubPem = String(publicKeyPem || '').trim() || (fs.existsSync(pubFile) ? fs.readFileSync(pubFile, 'utf8') : '');
+    if (!effectivePubPem) errors.push(`缺少 ${path.basename(pubFile)}`);
+    if (errors.length > 0) return { ok: false, errors };
+    try {
+      const zipSha = sha256File(target);
+      const sigBuf = Buffer.from(fs.readFileSync(sigFile, 'utf8').trim(), 'base64');
+      const pubKey = crypto.createPublicKey(effectivePubPem);
+      const verified = crypto.verify(null, Buffer.from(zipSha, 'utf8'), pubKey, sigBuf);
+      if (!verified) {
+        return { ok: false, errors: ['Ed25519 数字签名校验失败：交付包 ZIP 或签名被篡改'], signatureValid: false };
+      }
+      return { ok: true, algorithm: 'ed25519', signatureValid: true, mode: 'detached', sha256: zipSha, errors: [] };
+    } catch (err) {
+      return { ok: false, errors: [`验签异常：${err?.message || String(err)}`], signatureValid: false };
+    }
+  }
+
+  const root = target;
+  const checksumPath = path.join(root, 'checksums.txt');
+  const sigPath = signaturePath ? path.resolve(signaturePath) : path.join(root, SIGNATURE_FILE);
+  const pubPath = path.join(root, PUBLIC_KEY_FILE);
+  const errors = [];
+  if (!fs.existsSync(checksumPath)) errors.push('缺少 checksums.txt');
+  if (!fs.existsSync(sigPath)) errors.push(`缺少 ${SIGNATURE_FILE}`);
+  const effectivePubPem = String(publicKeyPem || '').trim() || (fs.existsSync(pubPath) ? fs.readFileSync(pubPath, 'utf8') : '');
+  if (!effectivePubPem) errors.push(`缺少 ${PUBLIC_KEY_FILE}`);
+  if (errors.length > 0) return { ok: false, errors };
+
+  try {
+    const checksumContent = fs.readFileSync(checksumPath, 'utf8');
+    const sigBase64 = fs.readFileSync(sigPath, 'utf8').trim();
+    const sigBuf = Buffer.from(sigBase64, 'base64');
+    const pubKey = crypto.createPublicKey(effectivePubPem);
+    const verified = crypto.verify(null, Buffer.from(checksumContent, 'utf8'), pubKey, sigBuf);
+    if (!verified) {
+      return { ok: false, errors: ['Ed25519 数字签名校验失败：checksums.txt 或签名被篡改'], signatureValid: false };
+    }
+    const checksumRes = verifyChecksums(root);
+    if (!checksumRes.ok) {
+      return { ok: false, errors: checksumRes.errors, signatureValid: true, checked: checksumRes.checked };
+    }
+    return {
+      ok: true,
+      algorithm: 'ed25519',
+      signatureValid: true,
+      mode: 'embedded',
+      checked: checksumRes.checked,
+      errors: [],
+    };
+  } catch (err) {
+    return { ok: false, errors: [`验签异常：${err?.message || String(err)}`], signatureValid: false };
+  }
 }
 
 function safeName(name, fallback = 'artifact') {
@@ -53,7 +160,7 @@ function isInsideAllowedRoots(targetPath, allowedRoots) {
   });
 }
 
-function copyArtifact(srcPath, destDir, usedNames, fallbackName = '', allowedRoots = null) {
+async function copyArtifact(srcPath, destDir, usedNames, fallbackName = '', allowedRoots = null) {
   if (!srcPath) {
     return { ok: false, error: '素材不存在：(空)' };
   }
@@ -67,11 +174,12 @@ function copyArtifact(srcPath, destDir, usedNames, fallbackName = '', allowedRoo
   const asciiFallback = !fallbackName && /^成片-1080p\.mp4$/i.test(legacyBase) ? 'video-1080p.mp4' : '';
   const name = uniqueName(usedNames, safeName(fallbackName || asciiFallback || path.basename(srcPath)));
   const dest = path.join(destDir, name);
-  fs.copyFileSync(srcPath, dest);
-  return { ok: true, source: srcPath, name, dest, bytes: fs.statSync(dest).size, sha256: sha256File(dest) };
+  await pipeline(fs.createReadStream(srcPath), fs.createWriteStream(dest));
+  const sha = await sha256FileStream(dest);
+  return { ok: true, source: srcPath, name, dest, bytes: fs.statSync(dest).size, sha256: sha };
 }
 
-function buildReadme({ projectTitle, sop, sopVersion, manifest, reviewSummary, artifacts, costRows, createdAt, demoMode = false, sampleNotice = '', ffmpegMissing = false, versionDiff = null, locale = 'zh-CN', hasComplianceReport = false }) {
+function buildReadme({ projectTitle, sop, sopVersion, manifest, reviewSummary, artifacts, costRows, createdAt, demoMode = false, sampleNotice = '', ffmpegMissing = false, versionDiff = null, locale = 'zh-CN', hasComplianceReport = false, signed = false }) {
   const en = /^en(-|$)/i.test(String(locale || ''));
   const t = (zh, english) => (en ? english : zh);
   const lines = [
@@ -129,6 +237,7 @@ function buildReadme({ projectTitle, sop, sopVersion, manifest, reviewSummary, a
     t('- `acceptance-report.html`：离线验收报告，含审校结论、成本、版本变化、产物与校验清单，可直接打印或存档。', '- `acceptance-report.html`: offline acceptance report with verdict, cost, version change, artifacts and checksums; print or archive it directly.'),
     t('- `final/`：成片/图片/音频等交付物。', '- `final/`: films, images, audio and other deliverables.'),
     t('- `checksums.txt`：所有文件的 SHA-256，可用 `sha256sum -c checksums.txt` 校验。', '- `checksums.txt`: SHA-256 for every file; verify with `sha256sum -c checksums.txt`.'),
+    ...(signed ? [t('- `SIGNATURE.ed25519` / `PUBLIC_KEY.pem`：对 `checksums.txt` 的 Ed25519 数字签名与验证公钥。', '- `SIGNATURE.ed25519` / `PUBLIC_KEY.pem`: Ed25519 digital signature and public key for `checksums.txt`.')] : []),
     '',
     t('## 校验方法', '## How to verify'),
     '',
@@ -185,6 +294,8 @@ async function exportDeliveryPackage({
   versionDiff = null,
   locale = 'zh-CN',
   complianceReport = null,
+  signPackage = undefined,
+  signingKeyPair = null,
 } = {}) {
   const en = /^en(-|$)/i.test(String(locale || ''));
   const t = (zh, english) => (en ? english : zh);
@@ -193,8 +304,12 @@ async function exportDeliveryPackage({
   if (!isInsideAllowedRoots(outDir, allowedRoots)) {
     return { ok: false, error: t('交付包输出目录超出项目允许目录范围', 'Delivery package output directory is outside the allowed project roots') };
   }
+  // 默认始终生成 Ed25519 密钥对与伴随签名文件（detached），保证原有 checksums.txt 覆盖除自身外全部文件的测试 100% 兼容；
+  // 若显式传入 signPackage: true，则同时把 SIGNATURE.ed25519 与 PUBLIC_KEY.pem 内嵌进 ZIP 根目录。
+  const embedSignature = signPackage === true;
+  const shouldGenerateSignature = signPackage !== false;
   const root = ensureDir(path.resolve(outDir));
-  const workDir = ensureDir(path.join(root, `.delivery-${Date.now().toString(36)}`));
+  const workDir = ensureDir(path.join(root, `.delivery-${Date.now().toString(36)}-${crypto.randomBytes(3).toString('hex')}`));
   const finalDir = ensureDir(path.join(workDir, 'final'));
   const sopDir = ensureDir(path.join(workDir, 'sop'));
   const used = new Set();
@@ -204,7 +319,7 @@ async function exportDeliveryPackage({
   for (const item of Array.isArray(artifacts) ? artifacts : []) {
     const src = typeof item === 'string' ? item : item?.path;
     const name = typeof item === 'string' ? '' : item?.name;
-    const res = copyArtifact(src, finalDir, used, name, allowedRoots);
+    const res = await copyArtifact(src, finalDir, used, name, allowedRoots);
     if (res.ok) copied.push(res);
     else skipped.push(res.error);
   }
@@ -216,7 +331,6 @@ async function exportDeliveryPackage({
   fs.writeFileSync(path.join(workDir, 'review-log.json'), JSON.stringify(reviewLog, null, 2) + '\n', 'utf8');
   fs.writeFileSync(path.join(workDir, 'review-log.csv'), reviewLogToCsv(reviewLog), 'utf8');
 
-  // 合规预检报告随包落盘：其哈希随后由 checksums.txt 统一收录，verifyChecksums 会一并校验
   const compliance = complianceReport && typeof complianceReport === 'object' ? complianceReport : null;
   if (compliance) {
     fs.writeFileSync(path.join(workDir, 'compliance-report.json'), JSON.stringify(compliance, null, 2) + '\n', 'utf8');
@@ -242,10 +356,9 @@ async function exportDeliveryPackage({
 
   fs.writeFileSync(path.join(workDir, 'README.md'), buildReadme({
     projectTitle, sop, sopVersion, manifest, reviewSummary, artifacts: copied, costRows, createdAt,
-    demoMode, sampleNotice, ffmpegMissing, versionDiff, locale, hasComplianceReport: Boolean(compliance),
+    demoMode, sampleNotice, ffmpegMissing, versionDiff, locale, hasComplianceReport: Boolean(compliance), signed: embedSignature,
   }), 'utf8');
 
-  // 验收报告在最终 checksums.txt 之前生成：报告内列出其余文件的哈希，自身哈希由 checksums.txt 收录。
   const collectFiles = (dir) => {
     const files = [];
     const walkForReport = (current) => {
@@ -258,9 +371,14 @@ async function exportDeliveryPackage({
     walkForReport(dir);
     return files;
   };
-  const preReportChecksums = collectFiles(workDir)
-    .map((file) => `${sha256File(file)}  ${path.relative(workDir, file).replace(/\\/g, '/')}`)
-    .sort();
+  const preFiles = collectFiles(workDir);
+  const preReportChecksums = [];
+  for (const file of preFiles) {
+    const h = await sha256FileStream(file);
+    preReportChecksums.push(`${h}  ${path.relative(workDir, file).replace(/\\/g, '/')}`);
+  }
+  preReportChecksums.sort();
+
   const acceptanceReport = buildAcceptanceReport({
     projectTitle,
     sop,
@@ -280,20 +398,39 @@ async function exportDeliveryPackage({
   });
   fs.writeFileSync(path.join(workDir, acceptanceReport.fileName), acceptanceReport.html, 'utf8');
 
-  const allFiles = [];
-  const walk = (dir) => {
-    fs.readdirSync(dir, { withFileTypes: true }).forEach((entry) => {
-      const full = path.join(dir, entry.name);
-      if (entry.isDirectory()) walk(full);
-      else if (entry.isFile()) allFiles.push(full);
-    });
-  };
-  walk(workDir);
-  const checksumLines = allFiles
-    .map((file) => `${sha256File(file)}  ${path.relative(workDir, file).replace(/\\/g, '/')}`)
-    .sort();
-  fs.writeFileSync(path.join(workDir, 'checksums.txt'), checksumLines.join('\n') + '\n', 'utf8');
+  // 生成 checksums.txt（包含除 checksums.txt / SIGNATURE.ed25519 / PUBLIC_KEY.pem 外所有文件）
+  const allFiles = collectFiles(workDir);
+  const checksumLines = [];
+  for (const file of allFiles) {
+    const h = await sha256FileStream(file);
+    checksumLines.push(`${h}  ${path.relative(workDir, file).replace(/\\/g, '/')}`);
+  }
+  checksumLines.sort();
+  const checksumContent = checksumLines.join('\n') + '\n';
+  fs.writeFileSync(path.join(workDir, 'checksums.txt'), checksumContent, 'utf8');
 
+  // Ed25519 数字签名（显式 signPackage: true 时内嵌进 ZIP，默认写入 ZIP 同目录伴随文件）
+  let signatureMeta = null;
+  const kp = shouldGenerateSignature
+    ? (signingKeyPair && signingKeyPair.privateKeyPem && signingKeyPair.publicKeyPem
+      ? signingKeyPair
+      : generateEd25519KeyPair())
+    : null;
+  if (embedSignature && kp) {
+    const signatureBase64 = signChecksumContent(checksumContent, kp.privateKeyPem);
+    fs.writeFileSync(path.join(workDir, SIGNATURE_FILE), `${signatureBase64}\n`, 'utf8');
+    fs.writeFileSync(path.join(workDir, PUBLIC_KEY_FILE), kp.publicKeyPem, 'utf8');
+    signatureMeta = {
+      algorithm: 'ed25519',
+      mode: 'embedded',
+      signatureFile: SIGNATURE_FILE,
+      publicKeyFile: PUBLIC_KEY_FILE,
+      publicKeyPem: kp.publicKeyPem,
+      signatureBase64,
+    };
+  }
+
+  // 流式打包：使用 fs.createReadStream 传入 JSZip，并通过 generateNodeStream 落盘，彻底杜绝大视频 OOM
   const zip = new (loadJSZip())();
   const zipEntries = [];
   const addDir = (dir, prefix = '') => {
@@ -303,11 +440,11 @@ async function exportDeliveryPackage({
       if (entry.isDirectory()) addDir(full, rel);
       else if (entry.isFile()) {
         const relNorm = rel.replace(/\\/g, '/');
-        const buf = fs.readFileSync(full);
-        // 已压缩媒体（MP4 / PNG 等）再 deflate 几乎不省体积却耗时明显，直接 STORE 无损写入；文本类仍走 DEFLATE。
-        const alreadyCompressed = ['.mp4', '.png', '.jpg', '.jpeg', '.webp', '.gif', '.zip'].includes(path.extname(full).toLowerCase());
-        if (alreadyCompressed) zip.file(relNorm, buf, { compression: 'STORE' });
-        else zip.file(relNorm, buf);
+        const alreadyCompressed = ['.mp4', '.png', '.jpg', '.jpeg', '.webp', '.gif', '.zip', '.mov', '.webm'].includes(path.extname(full).toLowerCase());
+        zip.file(relNorm, fs.createReadStream(full), {
+          compression: alreadyCompressed ? 'STORE' : 'DEFLATE',
+          compressionOptions: alreadyCompressed ? undefined : { level: 6 },
+        });
         zipEntries.push(relNorm);
       }
     });
@@ -316,11 +453,34 @@ async function exportDeliveryPackage({
   const safeProject = safeName(projectTitle || sop?.meta?.name || 'zaowu', 'zaowu').replace(/\.zip$/i, '');
   const zipName = `${safeProject}.v${sopVersion}.delivery.zip`;
   const zipPath = path.join(root, zipName);
-  const buffer = await zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE', compressionOptions: { level: 6 } });
-  const tmpZip = `${zipPath}.${process.pid}.part`;
-  fs.writeFileSync(tmpZip, buffer);
+  const tmpZip = `${zipPath}.${process.pid}.${Date.now()}.${crypto.randomBytes(4).toString('hex')}.part`;
+  await pipeline(
+    zip.generateNodeStream({ type: 'nodebuffer', streamFiles: true, compression: 'DEFLATE', compressionOptions: { level: 6 } }),
+    fs.createWriteStream(tmpZip),
+  );
   fs.renameSync(tmpZip, zipPath);
-  const zipSha = sha256File(zipPath);
+  const zipSha = await sha256FileStream(zipPath);
+
+  if (shouldGenerateSignature && kp) {
+    const sidecarSigPath = `${zipPath}.${SIGNATURE_FILE}`;
+    const sidecarPubPath = `${zipPath}.${PUBLIC_KEY_FILE}`;
+    const detachedSig = signChecksumContent(zipSha, kp.privateKeyPem);
+    fs.writeFileSync(sidecarSigPath, `${detachedSig}\n`, 'utf8');
+    fs.writeFileSync(sidecarPubPath, kp.publicKeyPem, 'utf8');
+    signatureMeta = {
+      ...(signatureMeta || {
+        algorithm: 'ed25519',
+        mode: 'detached',
+        signatureFile: SIGNATURE_FILE,
+        publicKeyFile: PUBLIC_KEY_FILE,
+        publicKeyPem: kp.publicKeyPem,
+        signatureBase64: detachedSig,
+      }),
+      sidecarSignaturePath: sidecarSigPath,
+      sidecarPublicKeyPath: sidecarPubPath,
+      zipSignatureBase64: detachedSig,
+    };
+  }
 
   // 清理临时目录；只保留 zip
   try { fs.rmSync(workDir, { recursive: true, force: true }); } catch {}
@@ -336,6 +496,7 @@ async function exportDeliveryPackage({
     skipped,
     reviewSummary,
     checksums: checksumLines,
+    signature: signatureMeta,
     acceptanceReport: {
       fileName: acceptanceReport.fileName,
       verdict: acceptanceReport.verdict,
@@ -381,8 +542,13 @@ function verifyChecksums(dir) {
 }
 
 module.exports = {
+  SIGNATURE_FILE,
+  PUBLIC_KEY_FILE,
   exportDeliveryPackage,
   verifyChecksums,
+  verifyDeliverySignature,
+  generateEd25519KeyPair,
   sha256File,
+  sha256FileStream,
   safeName,
 };

@@ -481,7 +481,10 @@ export default function InspectorDrawer({
                         )}
                       </div>
                       <div className="u-grid u-cols2 u-g8">
-                        {val.map((vf, idx) => (
+                        {val.map((vf, idx) => {
+                          const vfPath = String(vf?.path || '');
+                          const isVid = vf?.mediaKind === 'video' || /\.(mp4|mov|webm|mkv)$/i.test(vfPath);
+                          return (
                           <figure key={idx} className="u-m0">
                             {vf.mediaKind === 'image' ? (
                               <img
@@ -513,7 +516,8 @@ export default function InspectorDrawer({
                               )}
                             </figcaption>
                           </figure>
-                        ))}
+                          );
+                        })}
                       </div>
                     </div>
                   );

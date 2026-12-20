@@ -482,11 +482,11 @@ function registerInfiniteIpc(ctx) {
       } catch {}
     };
 
-    const handleTaskSubmitted = (meta = {}) => {
+    const handleTaskSubmitted = async (meta = {}) => {
       const rt = mediaGen.normalizeRemoteTask(meta);
       if (!rt.taskId) return;
       try {
-        remoteTaskService.commitNode(boardId, nodeId, { remoteTask: rt });
+        await remoteTaskService.commitNode(boardId, nodeId, { remoteTask: rt });
       } catch {}
       emitNodeProgress({
         status: 'running',
@@ -624,7 +624,7 @@ function registerInfiniteIpc(ctx) {
       if (mediaGen.isRemotePendingError(err) || err?.pendingRemote === true) {
         const rt = mediaGen.normalizeRemoteTask(err.remoteTask || {});
         try {
-          const saved = remoteTaskService.commitNode(boardId, nodeId, {
+          const saved = await remoteTaskService.commitNode(boardId, nodeId, {
             status: 'remote_pending',
             isBusy: false,
             busyText: '',

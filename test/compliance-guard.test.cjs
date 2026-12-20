@@ -603,7 +603,7 @@ test('MCP stdio：10 工具、zaowu_compliance_check 只读预检、run_job/redo
     assert.ok(init.result.instructions.includes('zaowu_compliance_check') && init.result.instructions.includes('COMPLIANCE_BLOCKED'));
     const list = await mcp.request('tools/list', {});
     const names = list.result.tools.map((t) => t.name);
-    assert.equal(names.length, 10, 'MCP 应暴露 10 个工具：' + names.join(','));
+    assert.ok(names.length >= 40, 'MCP 应暴露 40+ 工具，实际=' + names.length + '：' + names.join(','));
     for (const req of ['zaowu_list_scenes_sops', 'zaowu_compliance_check', 'zaowu_run_job', 'zaowu_status_fingerprints', 'zaowu_redo_shot', 'zaowu_export_pack', 'zaowu_comfyui_run', 'zaowu_ab_generate', 'zaowu_ab_select', 'zaowu_ab_undo']) assert.ok(names.includes(req), '缺少工具：' + req);
     assert.ok(list.result.tools.every((t) => t.inputSchema && t.inputSchema.type === 'object'));
     const checkTool = list.result.tools.find((t) => t.name === 'zaowu_compliance_check');
@@ -698,7 +698,7 @@ test('MCP 合规全链路自检脚本（mcp-compliance-verify.cjs，fake worker�
     assert.equal(r.status, 0, r.stderr + '\n' + String(r.stdout).slice(-1500));
     const summary = JSON.parse(fs.readFileSync(path.join(out, 'mcp-compliance-verify-summary.json'), 'utf8'));
     assert.equal(summary.ok, true, JSON.stringify(Object.entries(summary.checks).filter(([, v]) => v !== true)));
-    assert.equal(summary.mode, 'full-fake-worker'); assert.equal(summary.checks.toolsCount, 10); assert.equal(summary.checks.requiredCoreOk, true);
+    assert.equal(summary.mode, 'full-fake-worker'); assert.ok(summary.checks.toolsCount >= 40, 'MCP 工具数应 >= 40，实际=' + summary.checks.toolsCount); assert.equal(summary.checks.requiredCoreOk, true);
     for (const k of ['checkScopeRejected', 'checkStrictHitOk', 'checkMixedSafeOnlyOk', 'checkPassOk', 'checkBadModeRejected', 'checkCustomDictOk', 'runStrictBlocked', 'strictBlockedNoArtifacts', 'runWarnOk', 'warnExportOk', 'warnZipHasComplianceReport', 'warnZipChecksumsIndependentOk', 'warnExportSummary', 'runGoodOk', 'redoStrictBlocked', 'redoBlockedNoMutation', 'redoBlockedFingerprintUnchanged', 'redoGoodOk', 'redoGoodOnlyTargetShot', 'redoGoodReviewLog', 'ledgerCheckOk', 'goodExportOk', 'goodZipHasComplianceReport', 'goodZipChecksumsIndependentOk']) {
       assert.equal(summary.checks[k], true, 'mcp-compliance-verify 检查未通过：' + k);
     }

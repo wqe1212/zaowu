@@ -45,9 +45,20 @@ export async function executeInfiniteCanvasNode({
     : !cancelledIdsRef?.current?.has?.(nodeId));
   cancelledIdsRef?.current?.delete?.(nodeId);
 
-  const refChars = characterBank
-    .filter((ch) => String(target.data?.prompt || '').includes(`@${ch.name}`))
-    .map((ch) => ch.prompt || ch.name);
+  const promptText = String(target.data?.prompt || '');
+  const matchedChars = (Array.isArray(characterBank) ? characterBank : [])
+    .filter((ch) => ch && ch.name && promptText.includes(`@${ch.name}`));
+  const refChars = matchedChars.map((ch) => ch.prompt || ch.name).filter(Boolean);
+  const refCharImages = matchedChars
+    .flatMap((ch) => [
+      ch.path,
+      ch.referenceImage,
+      ch.imagePath,
+      ch.avatarPath,
+      ...(Array.isArray(ch.referenceImages) ? ch.referenceImages : []),
+    ])
+    .map((item) => (typeof item === 'string' ? item.trim() : String(item?.path || '').trim()))
+    .filter(Boolean);
 
   const combinedPrompt = [target.data?.prompt, ...refChars, ...up.notes].filter(Boolean).join('；');
   const count = (kind === 'image' || kind === 'character') ? Math.max(1, Number(target.data?.count) || 1) : 1;
@@ -65,6 +76,7 @@ export async function executeInfiniteCanvasNode({
     ? target.data.refImages.map((item) => (typeof item === 'string' ? item : item?.path)).filter(Boolean)
     : [];
   const allRefImages = Array.from(new Set([
+    ...refCharImages,
     ...(up.imagePaths || []),
     ...(up.stage3d?.snapshotPath ? [up.stage3d.snapshotPath] : []),
     ...nodeOwnRefImages,

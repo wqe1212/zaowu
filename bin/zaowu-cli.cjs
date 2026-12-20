@@ -25,12 +25,29 @@ const fs = require('fs');
 const path = require('path');
 const os = require('os');
 const { spawnSync } = require('child_process');
-const core = require('../shared/headless-core.cjs');
-const scenesMod = require('../shared/onboarding-scenes.cjs');
-const complianceGuard = require('../shared/compliance-guard.cjs');
-const reviewPlaybooks = require('../shared/review-playbooks.cjs');
-const reviewWorkflow = require('../shared/review-workflow.cjs');
-const ROOT = path.resolve(__dirname, '..');
+function resolveProjectRoot() {
+  const candidates = [
+    path.resolve(__dirname, '..'),
+    path.resolve(__dirname, '..', 'app.asar.unpacked'),
+    path.resolve(__dirname, '..', 'app'),
+    process.resourcesPath ? path.join(process.resourcesPath, 'app.asar.unpacked') : '',
+    process.resourcesPath ? path.join(process.resourcesPath, 'app') : '',
+    process.cwd(),
+  ].filter(Boolean);
+  for (const dir of candidates) {
+    if (fs.existsSync(path.join(dir, 'shared', 'headless-core.cjs')) || fs.existsSync(path.join(dir, 'package.json'))) {
+      return dir;
+    }
+  }
+  return path.resolve(__dirname, '..');
+}
+
+const ROOT = resolveProjectRoot();
+const core = require(path.join(ROOT, 'shared', 'headless-core.cjs'));
+const scenesMod = require(path.join(ROOT, 'shared', 'onboarding-scenes.cjs'));
+const complianceGuard = require(path.join(ROOT, 'shared', 'compliance-guard.cjs'));
+const reviewPlaybooks = require(path.join(ROOT, 'shared', 'review-playbooks.cjs'));
+const reviewWorkflow = require(path.join(ROOT, 'shared', 'review-workflow.cjs'));
 const { sha256, fileSha256, readJson, writeJson, TEMPLATE_VERSION, parseCsv, validateAndNormalizeRow, diffShotFingerprints, ONBOARDING_SCENES, DYNAMIC_SCENE_IDS } = core;
 
 function parseArgs(tokens) {
@@ -970,8 +987,114 @@ async function main() {
   let result; let exitCode = 0;
   try {
     if (!cmd || cmd === 'help' || cmd === '--help') {
-      result = { ok: true, command: 'help', usage: 'zaowu-cli <scenes|sops|version|compose|batch|status|redo|export|compliance-check|review-playbooks|review|batch-ledger|export-batch|clips-analyze|clips-compose|clips-redo|clips-export|comfy-run|ab-generate|ab-select|ab-apply|ab-undo> [options] [--json]', clipsOptions: '长文口播切片矩阵：clips-analyze --file <≥2000字长文.txt|.md|.html> --out <dir> [--title <标题>] [--brand <品牌>] [--clips N] [--languages zh-CN,en-US]；clips-compose --out <dir> [--clip clip-02] [--ratios 16:9,9:16] [--force] [--ffmpeg-dir dir]；clips-redo --out <dir> --clip clip-02 --reason <理由> [--text <新口播>|--shot N --narration <新词> --subtitle <字幕>|--title <标题>|--subtitles-json <json>] [--ffmpeg-dir dir]；clips-export --out <dir>（双比例 1080P、改一段只重做该段；导出含逐条审校记录与 checksums 的系列交付包）', complianceOptions: 'compose/batch/redo/ab-apply/ab-select --apply/ab-undo --apply 支持 --compliance-mode strict|warn|off（默认 warn）与 --compliance-dict <自定义词表.json>；compliance-check 只读预检（--out <dir> [--row <id>] 或 --row-json <json> / --row @file.json，--report-out <file> 可另存报告）', reviewOptions: 'review-playbooks [--scene ecommerce|knowledge|drama] 查看审校表与适用禁用词；review --out <dir> --row <id> --gate <闸门id> --decision approve|reject [--reason <理由>] [--reviewer <姓名>] [--role <岗位>] [--target film|shot:N] [--ffmpeg-dir <含 ffmpeg/ffprobe 的目录>] 落账岗位审校（带 --ffmpeg-dir 时同步刷新该行离线验收包）；batch-ledger --out <dir> 重建批量汇总审校账本；export-batch --out <dir> 逐包审计离线验收包并输出 batch-export-ledger.json' };
-    } else if (cmd === 'version') result = { ok: true, command: 'version', version: require('../package.json').version, templateVersion: TEMPLATE_VERSION };
+      result = { ok: true, command: 'help', usage: 'zaowu-cli <scenes|sops|version|daemon|sop|design|mcp|video|compose|batch|status|redo|export|compliance-check|review-playbooks|review|batch-ledger|export-batch|clips-analyze|clips-compose|clips-redo|clips-export|comfy-run|ab-generate|ab-select|ab-apply|ab-undo> [options] [--json]', extendedCommands: 'daemon <start|status|stop> [--port N] [--user-data dir]；sop <validate|run|resume> [--sop id|--file path|--run-id id]；design <create|tokens|handoff> [--title t|--source s|--artifact-id id]；mcp install <agent> [--transport stdio|http|both] [--out-dir dir] [--force]；video breakdown <url> [--out dir]', clipsOptions: '长文口播切片矩阵：clips-analyze --file <≥2000字长文.txt|.md|.html> --out <dir> [--title <标题>] [--brand <品牌>] [--clips N] [--languages zh-CN,en-US]；clips-compose --out <dir> [--clip clip-02] [--ratios 16:9,9:16] [--force] [--ffmpeg-dir dir]；clips-redo --out <dir> --clip clip-02 --reason <理由> [--text <新口播>|--shot N --narration <新词> --subtitle <字幕>|--title <标题>|--subtitles-json <json>] [--ffmpeg-dir dir]；clips-export --out <dir>（双比例 1080P、改一段只重做该段；导出含逐条审校记录与 checksums 的系列交付包）', complianceOptions: 'compose/batch/redo/ab-apply/ab-select --apply/ab-undo --apply 支持 --compliance-mode strict|warn|off（默认 warn）与 --compliance-dict <自定义词表.json>；compliance-check 只读预检（--out <dir> [--row <id>] 或 --row-json <json> / --row @file.json，--report-out <file> 可另存报告）', reviewOptions: 'review-playbooks [--scene ecommerce|knowledge|drama] 查看审校表与适用禁用词；review --out <dir> --row <id> --gate <闸门id> --decision approve|reject [--reason <理由>] [--reviewer <姓名>] [--role <岗位>] [--target film|shot:N] [--ffmpeg-dir <含 ffmpeg/ffprobe 的目录>] 落账岗位审校（带 --ffmpeg-dir 时同步刷新该行离线验收包）；batch-ledger --out <dir> 重建批量汇总审校账本；export-batch --out <dir> 逐包审计离线验收包并输出 batch-export-ledger.json' };
+    } else if (cmd === 'version') result = { ok: true, command: 'version', version: require(path.join(ROOT, 'package.json')).version, templateVersion: TEMPLATE_VERSION, root: ROOT };
+    else if (cmd === 'daemon') {
+      const sub = String(args._[0] || 'status').toLowerCase();
+      const daemonMod = require(path.join(ROOT, 'electron', 'services', 'zaowu-daemon.cjs'));
+      const userDataDir = args['user-data'] || args.userData || process.env.ZAOWU_USER_DATA || '';
+      if (sub === 'status') {
+        result = { command: 'daemon status', ...(await daemonMod.getDaemonStatus({ userDataDir })) };
+      } else if (sub === 'stop') {
+        const state = daemonMod.readDaemonState(userDataDir);
+        if (!state || !state.pid) {
+          result = { ok: true, command: 'daemon stop', stopped: false, message: '未检测到运行中的 daemon' };
+        } else {
+          try {
+            process.kill(Number(state.pid), 'SIGTERM');
+            result = { ok: true, command: 'daemon stop', stopped: true, pid: state.pid };
+          } catch (err) {
+            result = { ok: false, command: 'daemon stop', code: 'STOP_FAILED', error: err?.message || String(err) };
+            exitCode = 2;
+          }
+        }
+      } else if (sub === 'start') {
+        const port = args.port !== undefined ? Number(args.port) : daemonMod.DEFAULT_DAEMON_PORT;
+        const info = await daemonMod.startZaowuDaemon({ userDataDir, port });
+        result = { ok: true, command: 'daemon start', pid: info.pid, port: info.port, url: info.url, mcpUrl: info.mcpUrl, stateFilePath: info.stateFilePath };
+        if (args.detach === true || args.foreground === true) {
+          process.stdout.write(JSON.stringify(result, null, jsonMode ? 0 : 2) + '\n');
+          await new Promise(() => { /* 常驻等待 SIGINT/SIGTERM */ });
+        } else {
+          await daemonMod.stopZaowuDaemon();
+          result.note = '已完成启动自检并立即退出；如需常驻请传 --foreground';
+        }
+      } else {
+        fail('UNKNOWN_SUBCOMMAND', `daemon 仅支持 start|status|stop（收到：${sub}）`);
+      }
+    } else if (cmd === 'sop') {
+      const sub = String(args._[0] || '').toLowerCase();
+      const mcpMod = require(path.join(ROOT, 'bin', 'zaowu-mcp.cjs'));
+      if (sub === 'validate') {
+        result = { command: 'sop validate', ...(await mcpMod.callTool('zaowu_sop_validate', { sopId: args.sop || args._[1], filePath: args.file })) };
+        exitCode = result.ok ? 0 : 2;
+      } else if (sub === 'run') {
+        const sopId = args.sop || args._[1];
+        if (!sopId) fail('ARGS_REQUIRED', 'sop run 需要指定 --sop <id> 或位置参数');
+        const inputs = args['inputs-json'] ? JSON.parse(String(args['inputs-json'])) : {};
+        result = { command: 'sop run', ...(await mcpMod.callTool('zaowu_sop_run', { sopId, inputs, outDir: args.out || '', dataDir: args['user-data'] || '', concurrency: Number(args.concurrency || 2) })) };
+        exitCode = result.ok ? 0 : 2;
+      } else if (sub === 'resume') {
+        const runId = args['run-id'] || args.runId || args._[1];
+        if (!runId) fail('ARGS_REQUIRED', 'sop resume 需要指定 --run-id <id> 或位置参数');
+        result = { command: 'sop resume', ...(await mcpMod.callTool('zaowu_sop_resume', { runId, outDir: args.out || '', dataDir: args['user-data'] || '' })) };
+        exitCode = result.ok ? 0 : 2;
+      } else {
+        fail('UNKNOWN_SUBCOMMAND', `sop 仅支持 validate|run|resume（收到：${sub}）`);
+      }
+    } else if (cmd === 'design') {
+      const sub = String(args._[0] || '').toLowerCase();
+      const mcpMod = require(path.join(ROOT, 'bin', 'zaowu-mcp.cjs'));
+      if (sub === 'create') {
+        const title = args.title || args._[1];
+        if (!title) fail('ARGS_REQUIRED', 'design create 需要 --title <标题>');
+        result = { command: 'design create', ...(await mcpMod.callTool('zaowu_design_create_artifact', { title, kind: args.kind || 'landing', prompt: args.prompt || '', projectId: args.project || '', outDir: args.out || '', dataDir: args['user-data'] || '' })) };
+        exitCode = result.ok ? 0 : 2;
+      } else if (sub === 'tokens') {
+        result = { command: 'design tokens', ...(await mcpMod.callTool('zaowu_design_extract_tokens', { source: args.source || args._[1] || '', designMdPath: args.file || '', brand: args.brand || '' })) };
+        exitCode = result.ok ? 0 : 2;
+      } else if (sub === 'handoff') {
+        const artifactId = args['artifact-id'] || args.artifactId || args._[1];
+        if (!artifactId) fail('ARGS_REQUIRED', 'design handoff 需要 --artifact-id <id>');
+        result = { command: 'design handoff', ...(await mcpMod.callTool('zaowu_design_export_handoff', { artifactId, outDir: args.out || '', dataDir: args['user-data'] || '' })) };
+        exitCode = result.ok ? 0 : 2;
+      } else {
+        fail('UNKNOWN_SUBCOMMAND', `design 仅支持 create|tokens|handoff（收到：${sub}）`);
+      }
+    } else if (cmd === 'mcp') {
+      const sub = String(args._[0] || '').toLowerCase();
+      if (sub === 'install') {
+        const agent = args._[1] || args.agent || args.host || 'generic';
+        const setupMod = require(path.join(ROOT, 'scripts', 'zaowu-setup.cjs'));
+        result = {
+          command: 'mcp install',
+          ...setupMod.installMcpForAgent({
+            agent,
+            outDir: args['out-dir'] || args.out || process.cwd(),
+            repo: ROOT,
+            transport: args.transport || 'stdio',
+            httpUrl: args.url || '',
+            bearerToken: args.token || '',
+            userDataDir: args['user-data'] || '',
+            force: args.force === true,
+          }),
+        };
+        exitCode = result.ok ? 0 : 2;
+      } else {
+        fail('UNKNOWN_SUBCOMMAND', `mcp 仅支持 install <agent>（收到：${sub}）`);
+      }
+    } else if (cmd === 'video') {
+      const sub = String(args._[0] || '').toLowerCase();
+      const mcpMod = require(path.join(ROOT, 'bin', 'zaowu-mcp.cjs'));
+      if (sub === 'breakdown') {
+        const url = args.url || args._[1];
+        if (!url) fail('ARGS_REQUIRED', 'video breakdown 需要 <url> 或 --url <url>');
+        result = { command: 'video breakdown', ...(await mcpMod.callTool('zaowu_breakdown_video_url', { url, outDir: args.out || '', maxShots: Number(args['max-shots'] || 12) })) };
+        exitCode = result.ok ? 0 : 2;
+      } else {
+        fail('UNKNOWN_SUBCOMMAND', `video 仅支持 breakdown <url>（收到：${sub}）`);
+      }
+    }
     else if (cmd === 'scenes') result = await cmdScenes();
     else if (cmd === 'sops') result = await cmdSops();
     else if (cmd === 'compose') result = await cmdCompose(args);

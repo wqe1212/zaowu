@@ -22,15 +22,157 @@ try {
   usageLedger = null;
 }
 
-function recordMediaUsage(userDataDir, payload) {
+let costRouter = null;
+try {
+  costRouter = require('./cost-router.cjs');
+} catch {
+  costRouter = null;
+}
+
+let providerQueueMod = null;
+try {
+  providerQueueMod = require('./provider-queue.cjs');
+} catch {
+  providerQueueMod = null;
+}
+
+let comfyAdapterMod = null;
+try {
+  comfyAdapterMod = require('../../shared/comfyui-adapter.cjs');
+} catch {
+  comfyAdapterMod = null;
+}
+
+/**
+ * 安全解包媒体生成返回值（修 B4）：
+ * 兼容字符串路径与 { filePath, path, videoPath, imagePath } 对象契约。
+ */
+function extractMediaPath(res) {
+  if (!res) return '';
+  if (typeof res === 'string') return res.trim();
+  if (typeof res === 'object') {
+    const candidate = res.filePath || res.path || res.videoPath || res.imagePath || res.outputPath || '';
+    return typeof candidate === 'string' ? candidate.trim() : '';
+  }
+  return '';
+}
+
+/**
+ * 持久化与读取 Idempotency-Key 至本地任务表（修 B5），
+ * 便于遇到网关 502/503/504 时只做幂等状态查询，绝不二次 POST 扣费。
+ */
+function getIdempotencyStorePath(userDataDir) {
+  return path.join(String(userDataDir || ''), 'media-idempotency.json');
+}
+
+function readIdempotencyRecord(userDataDir, idempotencyKey) {
+  if (!userDataDir || !idempotencyKey) return null;
+  try {
+    const file = getIdempotencyStorePath(userDataDir);
+    if (!fs.existsSync(file)) return null;
+    const map = JSON.parse(fs.readFileSync(file, 'utf8')); // [legacy-sync]
+    return (map && typeof map === 'object' && map[idempotencyKey]) ? map[idempotencyKey] : null;
+  } catch {
+    return null;
+  }
+}
+
+function persistIdempotencyRecord(userDataDir, idempotencyKey, record = {}) {
+  if (!userDataDir || !idempotencyKey) return null;
+  try {
+    const file = getIdempotencyStorePath(userDataDir);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    let map = {};
+    if (fs.existsSync(file)) {
+      try { map = JSON.parse(fs.readFileSync(file, 'utf8')) || {}; } catch { map = {}; } // [legacy-sync]
+    }
+    const prev = (map[idempotencyKey] && typeof map[idempotencyKey] === 'object') ? map[idempotencyKey] : {};
+    const merged = {
+      ...prev,
+      ...record,
+      idempotencyKey,
+      updatedAt: new Date().toISOString(),
+    };
+    map[idempotencyKey] = merged;
+    const keys = Object.keys(map);
+    if (keys.length > 500) {
+      keys.slice(0, keys.length - 500).forEach((k) => { delete map[k]; });
+    }
+    const tmp = `${file}.${process.pid}.${Date.now()}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(map, null, 2), 'utf8'); // [legacy-sync]
+    try { fs.renameSync(tmp, file); } catch { fs.copyFileSync(tmp, file); try { fs.unlinkSync(tmp); } catch {} }
+    return merged;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 统一接入 provider-queue：单卡/本地/显式队列限流任务统一走此处。
+ */
+async function executeWithProviderQueue({ kind = 'image', providerConfig = {}, baseUrl = '', providerId = '', signal = null, onQueued = null, forceQueue = false, taskFn }) {
+  if (typeof taskFn !== 'function') throw new Error('executeWithProviderQueue 缺少 taskFn');
+  if (!providerQueueMod || !providerQueueMod.providerQueue) return taskFn();
+  const cfg = {
+    ...(providerConfig && typeof providerConfig === 'object' ? providerConfig : {}),
+    ...(baseUrl ? (kind === 'video' ? { videoBaseUrl: baseUrl } : { imageBaseUrl: baseUrl }) : {}),
+    ...(providerId ? (kind === 'video' ? { videoProviderId: providerId } : { imageProviderId: providerId }) : {}),
+  };
+  const shouldQueue = forceQueue || providerQueueMod.shouldQueueProviderRequest({ kind, providerConfig: cfg });
+  if (!shouldQueue) return taskFn();
+  const target = providerQueueMod.resolveProviderEndpoint({ kind, providerConfig: cfg });
+  return providerQueueMod.providerQueue.run({
+    providerKey: target.providerKey,
+    maxConcurrency: target.maxConcurrency,
+    signal,
+    onQueued,
+    taskFn,
+  });
+}
+
+function recordMediaUsage(userDataDir, payload = {}) {
   if (!usageLedger || !userDataDir) return;
   try {
+    const modelId = String(payload.modelId || payload.model || '').trim();
+    const kind = String(payload.kind || '').trim().toLowerCase();
+    const tier = costRouter ? costRouter.resolveTier({ tier: payload.tier }) : String(payload.tier || 'standard');
+    const inferredVideoCount = kind === 'video' || kind === 'lipsync'
+      ? Math.max(1, Number(payload.videoCount) || 1)
+      : Math.max(0, Number(payload.videoCount) || 0);
+    const inferredImageCount = kind === 'image'
+      ? Math.max(1, Number(payload.imageCount) || 1)
+      : Math.max(0, Number(payload.imageCount) || 0);
+    const inferredAudioCount = kind === 'audio' || kind === 'tts'
+      ? Math.max(1, Number(payload.audioCount) || 1)
+      : Math.max(0, Number(payload.audioCount) || 0);
+    const costUsd = Number.isFinite(Number(payload.costUsd))
+      ? Number(payload.costUsd)
+      : (costRouter
+        ? costRouter.estimateMediaCost({
+          kind: kind || (inferredVideoCount > 0 ? 'video' : (inferredAudioCount > 0 ? 'audio' : 'image')),
+          tier,
+          model: modelId,
+          count: Math.max(1, inferredImageCount || inferredVideoCount || inferredAudioCount),
+          durationSec: Number(payload.videoSeconds || payload.durationSec) || 5,
+        })
+        : 0);
+    const normalized = {
+      ...payload,
+      modelId,
+      model: modelId,
+      videoCount: inferredVideoCount,
+      imageCount: inferredImageCount,
+      audioCount: inferredAudioCount,
+      videoSeconds: Number(payload.videoSeconds) || 0,
+      costUsd,
+      tier,
+    };
     if (typeof usageLedger.recordUsage === 'function') {
-      usageLedger.recordUsage(userDataDir, payload);
-    } else if (payload.kind === 'image' && typeof usageLedger.recordImageUsage === 'function') {
-      usageLedger.recordImageUsage(userDataDir, payload);
-    } else if (payload.kind === 'video' && typeof usageLedger.recordVideoUsage === 'function') {
-      usageLedger.recordVideoUsage(userDataDir, payload);
+      usageLedger.recordUsage(userDataDir, normalized);
+    } else if (kind === 'image' && typeof usageLedger.recordImageUsage === 'function') {
+      usageLedger.recordImageUsage(userDataDir, normalized);
+    } else if (kind === 'video' && typeof usageLedger.recordVideoUsage === 'function') {
+      usageLedger.recordVideoUsage(userDataDir, normalized);
     }
   } catch {
     // 账本记录异常不阻断主媒体生成链路
@@ -308,6 +450,9 @@ function resolveStoryboardDimensions(aspectRatio = '', isVertical = false) {
   const raw = String(aspectRatio || '').trim().toLowerCase();
   if (raw === '1:1' || /1\s*[:：]\s*1/.test(raw) || raw === 'square' || raw.includes('方')) {
     return { width: 1080, height: 1080 };
+  }
+  if (raw === '4:5' || /4\s*[:：]\s*5/.test(raw)) {
+    return { width: 1080, height: 1350 };
   }
   if (raw === '3:4' || /3\s*[:：]\s*4/.test(raw)) {
     return { width: 1080, height: 1440 };
@@ -1711,6 +1856,13 @@ async function callImageGeneration({
   refImagePaths = [],
   userDataDir = '',
   providerId = '',
+  tier = '',
+  reviewApproved = false,
+  budgetCapUsd = 0,
+  spentUsd = undefined,
+  protocol = '',
+  useResponsesApi = false,
+  useProviderQueue = false,
   abortSignal = null,
   signal = null,
   returnMeta = false,
@@ -1796,6 +1948,102 @@ async function callImageGeneration({
     'Idempotency-Key': idempotencyKey,
   };
   if (apiKey) baseReqHeaders.Authorization = `Bearer ${apiKey}`;
+
+  // 成本路由与项目级预算熔断检查（可选启用，不传 budgetCapUsd 时保持零破坏）
+  const effTier = costRouter ? costRouter.resolveTier({ tier, reviewApproved }) : String(tier || 'standard');
+  const estImgCost = costRouter ? costRouter.estimateMediaCost({ kind: 'image', tier: effTier, model, count: 1, resolution }) : 0;
+  if (costRouter && Number(budgetCapUsd) > 0) {
+    const budgetCheck = costRouter.checkBudgetCircuitBreaker({
+      budgetCapUsd,
+      spentUsd,
+      estimatedCostUsd: estImgCost,
+      userDataDir,
+      providerId,
+    });
+    if (!budgetCheck.allowed) {
+      const bErr = new Error(budgetCheck.reason);
+      bErr.code = 'BUDGET_EXCEEDED';
+      bErr.budget = budgetCheck;
+      throw bErr;
+    }
+  }
+
+  // 分支 0：OpenAI Responses 多模态出图协议（/v1/responses + image_generation 工具）
+  const wantResponsesProtocol = Boolean(
+    useResponsesApi
+    || String(protocol || '').trim().toLowerCase() === 'responses'
+    || String(protocol || '').trim().toLowerCase() === 'openai_responses',
+  );
+  if (wantResponsesProtocol) {
+    const respEndpoint = `${apiPrefix}/responses`;
+    const respHeaders = applyGatewayHeaders(
+      { ...baseReqHeaders, 'Content-Type': 'application/json' },
+      { baseUrl, customHeaders },
+    );
+    const inputContent = [{ type: 'input_text', text: String(prompt || '') }];
+    for (const rp of validRefs) {
+      const dataUrl = fileToImageDataUrl(rp);
+      if (dataUrl) inputContent.push({ type: 'input_image', image_url: dataUrl });
+    }
+    persistIdempotencyRecord(userDataDir, idempotencyKey, {
+      kind: 'image',
+      endpoint: respEndpoint,
+      model,
+      providerId,
+      status: 'submitting',
+    });
+    const respRes = await fetchImpl(respEndpoint, {
+      method: 'POST',
+      headers: respHeaders,
+      body: JSON.stringify({
+        model: String(model),
+        input: [{ role: 'user', content: inputContent }],
+        tools: [{ type: 'image_generation', size: targetSize }],
+      }),
+      signal: combineAbortSignal(safeSyncTimeoutMs, effSignal),
+    });
+    if (!respRes.ok) {
+      const errTxt = await readErrorBodyText(respRes, { apiKey, requestUrl: respEndpoint });
+      persistIdempotencyRecord(userDataDir, idempotencyKey, { status: 'failed', httpStatus: respRes.status });
+      throw attachHttpErrorMeta(
+        new Error(`OpenAI Responses 出图失败（HTTP ${respRes.status}）${errTxt ? `：${errTxt}` : ''}`),
+        respRes.status,
+      );
+    }
+    const respJson = await respRes.json();
+    const outputs = Array.isArray(respJson?.output) ? respJson.output : [];
+    const imgCall = outputs.find((item) => item && item.type === 'image_generation_call' && item.result);
+    if (!imgCall) {
+      persistIdempotencyRecord(userDataDir, idempotencyKey, { status: 'empty_output' });
+      throw new Error('OpenAI Responses 未返回 image_generation_call 图像数据');
+    }
+    await saveDownloadedOrB64Image({ b64: imgCall.result }, outPngPath, fetchImpl, effSignal, originBaseUrl);
+    persistIdempotencyRecord(userDataDir, idempotencyKey, { status: 'done', outPath: outPngPath });
+    recordMediaUsage(userDataDir, {
+      kind: 'image',
+      providerId,
+      modelId: model,
+      model,
+      imageCount: 1,
+      costUsd: estImgCost,
+      tier: effTier,
+    });
+    return {
+      ok: true,
+      filePath: outPngPath,
+      path: outPngPath,
+      size: targetSize,
+      endpointUsed: respEndpoint,
+      protocolFamily: 'openai_responses_image',
+      idempotencyKey,
+      tier: effTier,
+      refImagePaths: validRefs,
+      refImageCount: validRefs.length,
+      refImageUsed: validRefs.length > 0,
+      refImageUnsupported: false,
+      refImageMessage: '',
+    };
+  }
 
   // 分支 1：阿里云百炼 DashScope 原生多模态编辑（仅在百炼渠道/主机/compatible-mode 时触发，避免第三方 OpenAI 兼容中转站无效探测）
   const isDashscopeHost = /dashscope\.aliyuncs\.com/i.test(String(baseUrl || ''));
@@ -1992,7 +2240,7 @@ async function callImageGeneration({
       }
       if (imgInfo) {
         await saveDownloadedOrB64Image(imgInfo, outPngPath, fetchImpl, effSignal, originBaseUrl);
-        recordMediaUsage(userDataDir, { kind: 'image', providerId, model, imageCount: 1 });
+        recordMediaUsage(userDataDir, { kind: 'image', providerId, modelId: model, model, imageCount: 1, costUsd: estImgCost, tier: effTier });
         return {
           ok: true,
           filePath: outPngPath,
@@ -2000,6 +2248,8 @@ async function callImageGeneration({
           size: dsSize,
           endpointUsed: dsEndpoint,
           protocolFamily: 'dashscope_multimodal',
+          idempotencyKey,
+          tier: effTier,
           refImagePaths: validRefs,
           refImageCount: validRefs.length,
           refImageUsed: validRefs.length > 0,
@@ -2078,7 +2328,7 @@ async function callImageGeneration({
     }
     if (arkJson) {
       await saveOpenAiImageResponse(arkJson, outPngPath, fetchImpl, effSignal, originBaseUrl);
-      recordMediaUsage(userDataDir, { kind: 'image', providerId, model, imageCount: 1 });
+      recordMediaUsage(userDataDir, { kind: 'image', providerId, modelId: model, model, imageCount: 1, costUsd: estImgCost, tier: effTier });
       return {
         ok: true,
         filePath: outPngPath,
@@ -2086,6 +2336,8 @@ async function callImageGeneration({
         size: arkSize,
         endpointUsed: genEndpoint,
         protocolFamily: 'volc_ark_images',
+        idempotencyKey,
+        tier: effTier,
         refImagePaths: validRefs,
         refImageCount: validRefs.length,
         refImageUsed: true,
@@ -2188,13 +2440,54 @@ async function callImageGeneration({
           }
           throw attachHttpErrorMeta(makeRefUnsupportedError(msg, editRes.status), editRes.status);
         }
-        // 中继/网关 502-504 常见于 multipart 体积或桥接断开：非显式编辑模式直接走 JSON image_url 兜底，不再反复撞同一路径。
-        if ([502, 503, 504].includes(editRes.status) && !strictEditProtocol) {
-          jsonRefFallback = true;
-          jsonRefImages = validRefs
-            .map((p) => prepareImageForUpload(p, { mode: explicitMode }).dataUrl)
-            .filter(Boolean);
-          if (jsonRefImages.length > 0) break;
+        // 修 B5：持久化 Idempotency-Key 至任务表；/images/edits 遇到 502/503/504 网关错误或超时时
+        // 绝不二次 POST /images/generations 造成重复扣费，仅做只读幂等状态查询或受控提示！
+        if ([502, 503, 504].includes(editRes.status)) {
+          persistIdempotencyRecord(userDataDir, idempotencyKey, {
+            kind: 'image',
+            endpoint: editsEndpoint,
+            model,
+            providerId,
+            status: 'gateway_uncertain',
+            httpStatus: editRes.status,
+            outPath: outPngPath,
+          });
+          // 仅做只读 GET 幂等状态查询，绝不发起二次 POST
+          const idempQueryUrls = [
+            `${apiPrefix}/tasks/${encodeURIComponent(idempotencyKey)}`,
+            `${apiPrefix}/images/tasks/${encodeURIComponent(idempotencyKey)}`,
+          ];
+          for (const qUrl of idempQueryUrls) {
+            try {
+              const qRes = await fetchImpl(qUrl, {
+                method: 'GET',
+                headers: applyGatewayHeaders({ ...baseReqHeaders }, { baseUrl, customHeaders }),
+                signal: combineAbortSignal(8000, effSignal),
+              });
+              if (qRes && qRes.ok) {
+                const qJson = await qRes.json().catch(() => null);
+                const recoveredImg = qJson && (qJson.data?.[0]?.url || qJson.data?.[0]?.b64_json || extractDashscopeImageInfo(qJson));
+                if (recoveredImg) {
+                  editJson = qJson;
+                  editSubmitted = true;
+                  editSubmittedStatus = 200;
+                  persistIdempotencyRecord(userDataDir, idempotencyKey, { status: 'done', recoveredByGet: true });
+                  break;
+                }
+              }
+            } catch {
+              // 只读查询异常忽略，继续进入受控失败提示
+            }
+          }
+          if (editSubmitted) break;
+          const noFallbackErr = attachHttpErrorMeta(
+            new Error(`参考图编辑接口上游网关异常（HTTP ${editRes.status}）。为防止重复扣费，已停止自动回退至 /images/generations 二次提交；已保存幂等键 ${idempotencyKey}，请稍后查询任务状态。`),
+            editRes.status,
+          );
+          noFallbackErr.code = 'EDITS_GATEWAY_ERROR_NO_FALLBACK';
+          noFallbackErr.idempotencyKey = idempotencyKey;
+          noFallbackErr.possibleBilled = true;
+          throw noFallbackErr;
         }
         if (cls.kind === 'retryable' && editRetryCount < safeMaxRetries && (Date.now() - startedAtMs) < safeSyncBudgetMs) {
           const baseDelay = safeDelays[Math.min(editRetryCount, safeDelays.length - 1)] || 4000;
@@ -2274,13 +2567,16 @@ async function callImageGeneration({
         streamStallTimeoutMs,
         headers: editHeaders,
       });
-      recordMediaUsage(userDataDir, { kind: 'image', providerId, model, imageCount: 1 });
+      persistIdempotencyRecord(userDataDir, idempotencyKey, { status: 'done', outPath: outPngPath, endpoint: editsEndpoint });
+      recordMediaUsage(userDataDir, { kind: 'image', providerId, modelId: model, model, imageCount: 1, costUsd: estImgCost, tier: effTier });
       return {
         ok: true,
         filePath: outPngPath,
         path: outPngPath,
         size: targetSize,
         endpointUsed: editsEndpoint,
+        idempotencyKey,
+        tier: effTier,
         refImagePaths: validRefs,
         refImageCount: validRefs.length,
         refImageUsed: true,
@@ -2431,7 +2727,7 @@ async function callImageGeneration({
     streamStallTimeoutMs,
     headers: jsonHeaders,
   });
-  recordMediaUsage(userDataDir, { kind: 'image', providerId, model, imageCount: 1 });
+  recordMediaUsage(userDataDir, { kind: 'image', providerId, modelId: model, model, imageCount: 1, costUsd: estImgCost, tier: effTier });
 
   if (shouldReturnObject) {
     return {
@@ -2440,6 +2736,8 @@ async function callImageGeneration({
       path: outPngPath,
       size: reqSize,
       endpointUsed: genEndpoint,
+      idempotencyKey,
+      tier: effTier,
       refImagePaths: validRefs,
       refImageCount: validRefs.length,
       refImageUsed: validRefs.length > 0,
@@ -2660,7 +2958,10 @@ function buildVideoPollUrls(usedEndpoint, taskId, submitJson = null, apiPrefix =
     if (resolved) list.push(resolved);
   }
 
-  if (/\/generate$/i.test(cleanEp)) {
+  if (/\/services\/aigc\/video-generation\/video-synthesis$/i.test(cleanEp)) {
+    const rootOrigin = originBaseUrl || cleanEp.replace(/\/api\/v1\/services\/.*$/i, '');
+    list.push(`${rootOrigin}/api/v1/tasks/${enc}`);
+  } else if (/\/generate$/i.test(cleanEp)) {
     list.push(`${cleanEp.replace(/\/generate$/i, '/tasks')}/${enc}`);
     list.push(`${cleanEp}/${enc}`);
   } else {
@@ -2898,6 +3199,65 @@ async function generateSingleVideoSegment({
     }
   }
 
+  // 分支 1.5：阿里云百炼 DashScope 原生视频生成协议（wan* / dashscope.aliyuncs.com）
+  const isDashscopeVideoHost = /dashscope\.aliyuncs\.com/i.test(String(baseUrl || ''));
+  const isDashscopeVideoProvider = String(providerId || '').trim().toLowerCase() === 'dashscope';
+  const isWanModel = /^wan[\d.-]/i.test(String(model || '').trim()) || /wanx.*video/i.test(String(model || '').trim());
+  if ((!submitRes || !submitJson) && (isDashscopeVideoHost || isDashscopeVideoProvider || isWanModel)) {
+    const dsRoot = deriveDashscopeRoot(rawClean);
+    const dsVidEndpoint = `${dsRoot}/api/v1/services/aigc/video-generation/video-synthesis`;
+    const dsInput = { prompt: String(prompt || 'Natural cinematic video shot') };
+    if (resolvedMode === 'i2v_first_last') {
+      if (firstDataUrl) dsInput.img_url = firstDataUrl;
+      if (lastDataUrl) dsInput.last_frame_url = lastDataUrl;
+    } else if (resolvedMode === 'ref2v') {
+      if (refDataUrls.length > 0) dsInput.ref_img_url = refDataUrls.length === 1 ? refDataUrls[0] : refDataUrls;
+    } else if (resolvedMode !== 't2v' && firstDataUrl) {
+      dsInput.img_url = firstDataUrl;
+    }
+    const dsParams = {
+      duration: normalizedDur > 0 ? normalizedDur : 5,
+      ...(initialResolution ? { resolution: initialResolution } : {}),
+      ...(aspectRatio ? { size: resolveImageSize(aspectRatio, aspectRatio === '9:16', initialResolution || '720p', '', '*') } : {}),
+      ...(typeof generateAudio === 'boolean' ? { audio: generateAudio } : {}),
+    };
+    const dsHeaders = applyGatewayHeaders(
+      { ...baseReqHeaders, 'X-DashScope-Async': 'enable' },
+      { baseUrl, customHeaders },
+    );
+    try {
+      const dsRes = await fetchImpl(dsVidEndpoint, {
+        method: 'POST',
+        headers: dsHeaders,
+        body: JSON.stringify({ model: String(model), input: dsInput, parameters: dsParams }),
+        signal: combineAbortSignal(safeSubmitTimeoutMs, effSignal),
+      });
+      lastStatus = dsRes.status;
+      if (dsRes.ok || dsRes.status === 202) {
+        submitRes = dsRes;
+        submitJson = await dsRes.json();
+        usedEndpoint = dsVidEndpoint;
+      } else {
+        const errTxt = await readErrorBodyText(dsRes, { apiKey, requestUrl: dsVidEndpoint });
+        const canFallback = !isDashscopeVideoHost && !isDashscopeVideoProvider && [404, 405, 501].includes(dsRes.status);
+        if (canFallback) {
+          attemptErrors.push({ endpoint: dsVidEndpoint, status: dsRes.status, message: errTxt || `HTTP ${dsRes.status}`, notFound: true });
+        } else {
+          throw attachHttpErrorMeta(
+            new Error(`百炼视频生成接口报错（HTTP ${dsRes.status}）${errTxt ? `：${errTxt}` : ''}`),
+            dsRes.status,
+          );
+        }
+      }
+    } catch (err) {
+      if (isAbortError(err, effSignal)) throw createAbortError();
+      if (isTruncatedJsonError(err) || isPossibleBilledTimeout(err, effSignal)) throw billedTimeoutError();
+      if (err?.httpStatus || err?.isBilledTimeout || /百炼视频生成接口报错/.test(String(err?.message || ''))) throw err;
+      if (isDashscopeVideoHost || isDashscopeVideoProvider) throw err;
+      attemptErrors.push({ endpoint: dsVidEndpoint, status: 0, message: redactSecretText(err?.message || '网络异常', apiKey), notFound: false });
+    }
+  }
+
   // 分支 2：通用异步视频接口（/v1/videos/generations 等）
   if (!submitRes || !submitJson) {
     const candidates = [...new Set([
@@ -3086,6 +3446,7 @@ async function generateSingleVideoSegment({
   let finalVideoUrl = extractVideoUrlFromJson(submitJson);
   const taskId = submitJson?.task_id
     || submitJson?.id
+    || submitJson?.output?.task_id
     || submitJson?.data?.task_id
     || submitJson?.data?.id
     || '';
@@ -3728,6 +4089,10 @@ async function callVideoGeneration({
   ffprobePath = '',
   userDataDir = '',
   providerId = '',
+  tier = '',
+  reviewApproved = false,
+  budgetCapUsd = 0,
+  spentUsd = undefined,
   abortSignal = null,
   signal = null,
   fetchImpl = globalThis.fetch,
@@ -3741,14 +4106,40 @@ async function callVideoGeneration({
     throw err;
   }
 
+  // 成本路由与项目级预算熔断检查（可选启用）
+  const effTier = costRouter ? costRouter.resolveTier({ tier, reviewApproved }) : String(tier || 'standard');
+  const isAutoDur = durationSec === 'auto' || Number(durationSec) === -1;
+  const requestedDurationSec = isAutoDur ? -1 : (Number(durationSec) || 4);
+  const estVideoCost = costRouter ? costRouter.estimateMediaCost({
+    kind: 'video',
+    tier: effTier,
+    model,
+    count: 1,
+    durationSec: requestedDurationSec > 0 ? requestedDurationSec : 5,
+    resolution,
+  }) : 0;
+  if (costRouter && Number(budgetCapUsd) > 0) {
+    const budgetCheck = costRouter.checkBudgetCircuitBreaker({
+      budgetCapUsd,
+      spentUsd,
+      estimatedCostUsd: estVideoCost,
+      userDataDir,
+      providerId,
+    });
+    if (!budgetCheck.allowed) {
+      const bErr = new Error(budgetCheck.reason);
+      bErr.code = 'BUDGET_EXCEEDED';
+      bErr.budget = budgetCheck;
+      throw bErr;
+    }
+  }
+
   let effFfprobePath = ffprobePath;
   if (!effFfprobePath && ffmpegPath) {
     const sibling = path.join(path.dirname(ffmpegPath), process.platform === 'win32' ? 'ffprobe.exe' : 'ffprobe');
     if (fs.existsSync(sibling)) effFfprobePath = sibling;
   }
 
-  const isAutoDur = durationSec === 'auto' || Number(durationSec) === -1;
-  const requestedDurationSec = isAutoDur ? -1 : (Number(durationSec) || 4);
   const single = await generateSingleVideoSegment({
     baseUrl,
     apiKey,
@@ -3783,17 +4174,171 @@ async function callVideoGeneration({
   });
   const actualDurationSec = Number(single.actualDurationSec) || 0;
   const finalDur = actualDurationSec || (requestedDurationSec > 0 ? requestedDurationSec : 5);
-  recordMediaUsage(userDataDir, { kind: 'video', providerId, model, videoSeconds: finalDur });
+  const finalCostUsd = costRouter ? costRouter.estimateMediaCost({
+    kind: 'video',
+    tier: effTier,
+    model,
+    count: 1,
+    durationSec: finalDur,
+    resolution,
+  }) : estVideoCost;
+  // 修 B12 上半段：统一传入 modelId / model / videoCount: 1 / costUsd / tier
+  recordMediaUsage(userDataDir, {
+    kind: 'video',
+    providerId,
+    modelId: model,
+    model,
+    videoCount: 1,
+    imageCount: 0,
+    audioCount: 0,
+    videoSeconds: finalDur,
+    costUsd: finalCostUsd,
+    tier: effTier,
+  });
   return {
     ok: true,
+    filePath: outMp4Path,
+    path: outMp4Path,
     videoPath: outMp4Path,
     modelUsed: model,
+    tier: effTier,
+    costUsd: finalCostUsd,
     taskId: single.taskId,
     videoModeUsed: single.videoModeUsed,
     durationSec: finalDur,
     requestedDurationSec,
     ...(actualDurationSec > 0 ? { actualDurationSec } : {}),
   };
+}
+
+/**
+ * Lip-Sync 对口型标准抽象适配器：
+ * 兼容通用 /v1/lipsync/generations 与阿里云百炼 video-retalk 接口。
+ */
+async function callLipSyncGeneration({
+  baseUrl,
+  apiKey = '',
+  customHeaders = '',
+  model = 'video-retalk',
+  videoPath = '',
+  videoUrl = '',
+  audioPath = '',
+  audioUrl = '',
+  outMp4Path,
+  providerId = '',
+  userDataDir = '',
+  tier = 'standard',
+  durationSec = 5,
+  fetchImpl = globalThis.fetch,
+  abortSignal = null,
+} = {}) {
+  if (!baseUrl) throw new Error('未配置 Lip-Sync 服务商 Base URL');
+  const rawClean = stripKnownEndpointSuffix(baseUrl);
+  const isDashscope = /dashscope\.aliyuncs\.com/i.test(rawClean) || String(providerId || '').toLowerCase() === 'dashscope';
+  const apiPrefix = /\/v\d+(alpha\d*|beta\d*)?$/i.test(rawClean) ? rawClean : `${rawClean}/v1`;
+  const endpoint = isDashscope
+    ? `${deriveDashscopeRoot(rawClean)}/api/v1/services/aigc/image2video/video-synthesis`
+    : `${apiPrefix}/lipsync/generations`;
+  const resolvedVideo = videoUrl || (videoPath && fs.existsSync(videoPath)
+    ? `data:video/mp4;base64,${(await fs.promises.readFile(videoPath)).toString('base64')}`
+    : '');
+  const resolvedAudio = audioUrl || (audioPath && fs.existsSync(audioPath)
+    ? `data:audio/wav;base64,${(await fs.promises.readFile(audioPath)).toString('base64')}`
+    : '');
+  if (!resolvedVideo || !resolvedAudio) {
+    throw new Error('Lip-Sync 对口型需要同时提供有效的视频与音频输入');
+  }
+  const idempotencyKey = crypto.randomUUID();
+  const headers = applyGatewayHeaders({
+    'Content-Type': 'application/json',
+    'Idempotency-Key': idempotencyKey,
+    ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}),
+    ...(isDashscope ? { 'X-DashScope-Async': 'enable' } : {}),
+  }, { baseUrl, customHeaders });
+  persistIdempotencyRecord(userDataDir, idempotencyKey, {
+    kind: 'lipsync',
+    endpoint,
+    model,
+    providerId,
+    status: 'submitting',
+  });
+  const body = isDashscope
+    ? { model, input: { video_url: resolvedVideo, audio_url: resolvedAudio } }
+    : { model, video_url: resolvedVideo, audio_url: resolvedAudio };
+  const res = await fetchImpl(endpoint, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify(body),
+    signal: combineAbortSignal(60000, abortSignal),
+  });
+  if (!res.ok && res.status !== 202) {
+    const errTxt = await readErrorBodyText(res, { apiKey, requestUrl: endpoint });
+    persistIdempotencyRecord(userDataDir, idempotencyKey, { status: 'failed', httpStatus: res.status });
+    throw attachHttpErrorMeta(
+      new Error(`Lip-Sync 接口失败（HTTP ${res.status}）${errTxt ? `：${errTxt}` : ''}`),
+      res.status,
+    );
+  }
+  const json = await res.json();
+  const resultUrl = extractVideoUrlFromJson(json);
+  const taskId = json?.task_id || json?.id || json?.output?.task_id || json?.data?.id || '';
+  if (resultUrl && outMp4Path) {
+    const dl = await fetchImpl(resultUrl, { signal: combineAbortSignal(60000, abortSignal) });
+    if (dl.ok) {
+      const buf = Buffer.from(await dl.arrayBuffer());
+      await fsp.mkdir(path.dirname(outMp4Path), { recursive: true });
+      await fsp.writeFile(outMp4Path, buf);
+    }
+  }
+  const effTier = costRouter ? costRouter.resolveTier({ tier }) : String(tier || 'standard');
+  const costUsd = costRouter ? costRouter.estimateMediaCost({ kind: 'lipsync', tier: effTier, model, durationSec }) : 0;
+  persistIdempotencyRecord(userDataDir, idempotencyKey, { status: resultUrl ? 'done' : 'pending', taskId, outPath: outMp4Path || '' });
+  recordMediaUsage(userDataDir, {
+    kind: 'lipsync',
+    providerId,
+    modelId: model,
+    model,
+    videoCount: 1,
+    imageCount: 0,
+    audioCount: 0,
+    videoSeconds: Number(durationSec) || 5,
+    costUsd,
+    tier: effTier,
+  });
+  return {
+    ok: true,
+    filePath: outMp4Path || '',
+    path: outMp4Path || '',
+    videoPath: outMp4Path || '',
+    videoUrl: resultUrl || '',
+    taskId,
+    idempotencyKey,
+    endpointUsed: endpoint,
+    protocolFamily: isDashscope ? 'dashscope_video_retalk' : 'generic_lipsync',
+    state: resultUrl ? 'done' : 'pending',
+  };
+}
+
+/**
+ * 主媒体网关 ComfyUI 自定义工作流统一入口。
+ */
+async function callComfyWorkflowGeneration(opts = {}) {
+  if (!comfyAdapterMod || typeof comfyAdapterMod.runCustomWorkflow !== 'function') {
+    throw new Error('ComfyUI 适配器不可用，无法执行自定义工作流。');
+  }
+  const res = await comfyAdapterMod.runCustomWorkflow(opts);
+  if (res.ok && opts.userDataDir) {
+    recordMediaUsage(opts.userDataDir, {
+      kind: 'image',
+      providerId: opts.providerId || 'comfyui',
+      modelId: opts.model || 'comfyui_custom_workflow',
+      model: opts.model || 'comfyui_custom_workflow',
+      imageCount: Math.max(1, (res.images || []).length),
+      costUsd: 0,
+      tier: 'standard',
+    });
+  }
+  return res;
 }
 
 module.exports = {
@@ -3827,8 +4372,14 @@ module.exports = {
   resolveImageSize,
   resolveStoryboardDimensions,
   normalizeRefImagePaths,
+  extractMediaPath,
+  readIdempotencyRecord,
+  persistIdempotencyRecord,
+  executeWithProviderQueue,
   callImageGeneration,
   callVideoGeneration,
+  callLipSyncGeneration,
+  callComfyWorkflowGeneration,
   pollRemoteMediaTaskOnce,
   cancelRemoteMediaTask,
   isRemotePendingError,

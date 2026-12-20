@@ -1,0 +1,356 @@
+{
+  "schemaVersion": "2.0",
+  "meta": {
+    "id": "enterprise-data-video-loop",
+    "name": "企业级数据驱动出片与投流自进化闭环",
+    "category": "企业级闭环",
+    "version": "2.0.0",
+    "author": "造物企业版官方模板",
+    "description": "拉取投放与业务全表数据 -> 全表聚合归因诊断 -> 多提案对比 Gate1 -> 视觉定调 Gate2 -> 并发批量生成与 VLM 自动质检重抽 -> 异常定点审校 Gate3 -> 合规终审签字 Gate4 -> 投放回流定位掉点单镜重算并回写组织品牌记忆。",
+    "tier": "enterprise",
+    "concurrency": 3
+  },
+  "inputs": [
+    {
+      "key": "brandName",
+      "label": "品牌与产品名称",
+      "type": "text",
+      "placeholder": "填写本次投放的品牌与主推产品名",
+      "required": true,
+      "defaultValue": "示例旗舰品牌 · 新品系列"
+    },
+    {
+      "key": "dataSource",
+      "label": "业务或投放数据表（CSV/JSON 或连接器配置）",
+      "type": "file",
+      "placeholder": "选择导出的千川/抖店/小红书投放全表数据",
+      "required": false,
+      "defaultValue": ""
+    },
+    {
+      "key": "adPlatformUrl",
+      "label": "投放平台 API 或模拟投流台地址",
+      "type": "text",
+      "placeholder": "例如：http://127.0.0.1:19850",
+      "required": false,
+      "defaultValue": ""
+    },
+    {
+      "key": "campaignId",
+      "label": "投放计划编号",
+      "type": "text",
+      "placeholder": "填写当前计划 ID",
+      "required": true,
+      "defaultValue": "ent-campaign-01"
+    },
+    {
+      "key": "ratio",
+      "label": "目标成片画幅",
+      "type": "select",
+      "options": [
+        "9:16 竖屏信息流 (1080x1920)",
+        "1:1 方形信息流 (1080x1080)",
+        "4:5 社媒竖版 (1080x1350)",
+        "16:9 横屏主视觉 (1920x1080)"
+      ],
+      "required": true,
+      "defaultValue": "9:16 竖屏信息流 (1080x1920)"
+    },
+    {
+      "key": "complianceNote",
+      "label": "法务合规与品牌禁忌说明",
+      "type": "textarea",
+      "placeholder": "填写行业违禁词、必须披露项或品牌禁用表达",
+      "required": false,
+      "defaultValue": "避免绝对化用语与未核实对比数据；AI 生成内容需保留合规标识。"
+    }
+  ],
+  "nodes": [
+    {
+      "id": "n1_trigger",
+      "title": "01 触发入口与任务立项",
+      "roleLabel": "流程触发器",
+      "kind": "trigger",
+      "slot": "none",
+      "triggerType": "manual",
+      "position": { "x": 40, "y": 120 },
+      "systemPrompt": "记录本次企业级数据驱动出片任务的触发来源、投放计划编号与合规边界。",
+      "inputMapping": [
+        { "key": "brandName", "source": "{{inputs.brandName}}" },
+        { "key": "campaignId", "source": "{{inputs.campaignId}}" }
+      ],
+      "outputSchema": [
+        { "key": "triggered", "label": "触发状态", "type": "boolean" },
+        { "key": "triggerType", "label": "触发方式", "type": "string" }
+      ]
+    },
+    {
+      "id": "n2_fetch_data",
+      "title": "02 拉取全表投放与业务数据",
+      "roleLabel": "数据连接器",
+      "kind": "connector",
+      "slot": "none",
+      "connectorType": "mock_ad_lab",
+      "allowMockFallback": true,
+      "position": { "x": 340, "y": 120 },
+      "systemPrompt": "通过连接器中心拉取投放全表数据，执行均值、中位数、Top-N、分层聚合与异常掉点定位。",
+      "inputMapping": [
+        { "key": "url", "source": "{{inputs.adPlatformUrl}}" },
+        { "key": "campaignId", "source": "{{inputs.campaignId}}" },
+        { "key": "dataSource", "source": "{{inputs.dataSource}}" }
+      ],
+      "outputSchema": [
+        { "key": "rows", "label": "全表投放数据行", "type": "array" },
+        { "key": "aggregates", "label": "全表聚合统计结果", "type": "object" },
+        { "key": "calibrationNotes", "label": "聚合诊断摘要", "type": "array" }
+      ]
+    },
+    {
+      "id": "n3_attribution",
+      "title": "03 归因诊断与多提案对比",
+      "roleLabel": "资深投流策略师",
+      "kind": "llm",
+      "slot": "llm",
+      "tier": "standard",
+      "position": { "x": 640, "y": 120 },
+      "systemPrompt": "基于全表聚合统计与异常掉点结果，输出 3 套差异化前 3 秒钩子提案（痛点反差、场景代入、数据演示），列出预期指标依据与风险提醒。",
+      "inputMapping": [
+        { "key": "brandName", "source": "{{inputs.brandName}}" },
+        { "key": "aggregates", "source": "{{n2_fetch_data.aggregates}}" },
+        { "key": "calibrationNotes", "source": "{{n2_fetch_data.calibrationNotes}}" },
+        { "key": "complianceNote", "source": "{{inputs.complianceNote}}" }
+      ],
+      "outputSchema": [
+        { "key": "diagnosis", "label": "数据归因结论", "type": "array" },
+        { "key": "proposals", "label": "多提案对比列表", "type": "array" },
+        { "key": "shots", "label": "主推脚本分镜表", "type": "array" }
+      ]
+    },
+    {
+      "id": "n4_gate1_proposal",
+      "title": "04 Gate1 多提案对比审校",
+      "roleLabel": "营销负责人审核",
+      "kind": "review",
+      "slot": "none",
+      "requiresReview": true,
+      "position": { "x": 940, "y": 120 },
+      "systemPrompt": "审校归因诊断与 3 套提案，确认主推方案与分镜表后放行进入视觉定调；不满意可附意见退回重写。",
+      "inputMapping": [
+        { "key": "diagnosis", "source": "{{n3_attribution.diagnosis}}" },
+        { "key": "proposals", "source": "{{n3_attribution.proposals}}" },
+        { "key": "shots", "source": "{{n3_attribution.shots}}" }
+      ],
+      "outputSchema": [
+        { "key": "diagnosis", "label": "审定归因结论", "type": "array" },
+        { "key": "proposals", "label": "审定主推提案", "type": "array" },
+        { "key": "shots", "label": "审定脚本分镜表", "type": "array" }
+      ]
+    },
+    {
+      "id": "n5_style_plan",
+      "title": "05 视觉定调与风格选项",
+      "roleLabel": "美术指导",
+      "kind": "llm",
+      "slot": "llm",
+      "tier": "standard",
+      "position": { "x": 1240, "y": 120 },
+      "systemPrompt": "围绕审定主推提案输出 3 套视觉风格选项（色彩气质、镜头语言、排版节奏），供 Gate2 定调确认。",
+      "inputMapping": [
+        { "key": "shots", "source": "{{n4_gate1_proposal.shots}}" },
+        { "key": "proposals", "source": "{{n4_gate1_proposal.proposals}}" }
+      ],
+      "outputSchema": [
+        { "key": "styleOptions", "label": "视觉风格候选集", "type": "array" },
+        { "key": "shots", "label": "定调后分镜表", "type": "array" }
+      ]
+    },
+    {
+      "id": "n6_gate2_style",
+      "title": "06 Gate2 视觉定调审批",
+      "roleLabel": "品牌视觉总监",
+      "kind": "review",
+      "slot": "none",
+      "requiresReview": true,
+      "position": { "x": 40, "y": 360 },
+      "systemPrompt": "确认本次批量出片的唯一视觉方向与镜头规范；如需调整调性请退回视觉定调节点。",
+      "inputMapping": [
+        { "key": "styleOptions", "source": "{{n5_style_plan.styleOptions}}" },
+        { "key": "shots", "source": "{{n5_style_plan.shots}}" }
+      ],
+      "outputSchema": [
+        { "key": "styleOptions", "label": "确认视觉风格", "type": "array" },
+        { "key": "shots", "label": "视觉定稿分镜表", "type": "array" }
+      ]
+    },
+    {
+      "id": "n7_batch_visuals",
+      "title": "07 批量并发画面生成",
+      "roleLabel": "视觉生产集群",
+      "kind": "image",
+      "slot": "image",
+      "tier": "standard",
+      "position": { "x": 340, "y": 360 },
+      "systemPrompt": "按 Gate2 审定视觉方案与目标画幅并发生成全量分镜画面，保留参考图一致性。",
+      "inputMapping": [
+        { "key": "shots", "source": "{{n6_gate2_style.shots}}" },
+        { "key": "ratio", "source": "{{inputs.ratio}}" }
+      ],
+      "outputSchema": [
+        { "key": "visualFrames", "label": "逐镜视觉画面", "type": "array" },
+        { "key": "shotAssets", "label": "逐镜资产记录", "type": "array" }
+      ]
+    },
+    {
+      "id": "n8_batch_voice",
+      "title": "08 并行口播配音与字幕",
+      "roleLabel": "配音与字幕组",
+      "kind": "tts",
+      "slot": "tts",
+      "position": { "x": 340, "y": 540 },
+      "systemPrompt": "与画面生成同层并行执行：按 Gate2 定稿分镜合成清晰口播并对齐 WebVTT 字幕。",
+      "inputMapping": [
+        { "key": "shots", "source": "{{n6_gate2_style.shots}}" }
+      ],
+      "outputSchema": [
+        { "key": "voiceTracks", "label": "逐镜配音轨", "type": "array" },
+        { "key": "vttText", "label": "字幕轨文本", "type": "string" }
+      ]
+    },
+    {
+      "id": "n9_vlm_qa",
+      "title": "09 VLM 自动质检与重抽",
+      "roleLabel": "多模态质检器",
+      "kind": "vlm_judge",
+      "slot": "vlm",
+      "passThreshold": 0.78,
+      "retryPolicy": { "maxRetries": 2 },
+      "position": { "x": 640, "y": 360 },
+      "systemPrompt": "自动检查逐镜画面完整性、清晰度、商品主体一致性与占位率，低于阈值自动触发局部重抽。",
+      "inputMapping": [
+        { "key": "visualFrames", "source": "{{n7_batch_visuals.visualFrames}}" },
+        { "key": "shots", "source": "{{n6_gate2_style.shots}}" }
+      ],
+      "outputSchema": [
+        { "key": "passed", "label": "自动质检结论", "type": "boolean" },
+        { "key": "avgScore", "label": "平均质检得分", "type": "number" },
+        { "key": "failedShotIndices", "label": "未达标镜号列表", "type": "array" }
+      ]
+    },
+    {
+      "id": "n10_gate3_exception",
+      "title": "10 Gate3 异常定点审校",
+      "roleLabel": "异常复核编辑",
+      "kind": "review",
+      "slot": "none",
+      "requiresReview": true,
+      "position": { "x": 940, "y": 360 },
+      "systemPrompt": "仅聚焦 VLM 标出的未达标或局部占位镜头进行定点复核，合格镜头直接复用不重抽。",
+      "inputMapping": [
+        { "key": "passed", "source": "{{n9_vlm_qa.passed}}" },
+        { "key": "avgScore", "source": "{{n9_vlm_qa.avgScore}}" },
+        { "key": "failedShotIndices", "source": "{{n9_vlm_qa.failedShotIndices}}" }
+      ],
+      "outputSchema": [
+        { "key": "passed", "label": "复核放行状态", "type": "boolean" },
+        { "key": "failedShotIndices", "label": "待返工镜号", "type": "array" }
+      ]
+    },
+    {
+      "id": "n11_compose",
+      "title": "11 多画幅成片合成",
+      "roleLabel": "后期合成中心",
+      "kind": "compose",
+      "slot": "none",
+      "position": { "x": 1240, "y": 420 },
+      "systemPrompt": "严格按 shotIndex 对齐视频/图片帧与音轨，按设定画幅（含 1:1/4:5/9:16/16:9）合成最终成片并标注局部占位状态。",
+      "inputMapping": [
+        { "key": "shots", "source": "{{n6_gate2_style.shots}}" },
+        { "key": "visualFrames", "source": "{{n7_batch_visuals.visualFrames}}" },
+        { "key": "voiceTracks", "source": "{{n8_batch_voice.voiceTracks}}" },
+        { "key": "vttText", "source": "{{n8_batch_voice.vttText}}" }
+      ],
+      "outputSchema": [
+        { "key": "mp4Path", "label": "成片路径", "type": "string" },
+        { "key": "partialPlaceholder", "label": "局部占位标识", "type": "boolean" },
+        { "key": "placeholderShots", "label": "占位镜号列表", "type": "array" }
+      ]
+    },
+    {
+      "id": "n12_gate4_compliance",
+      "title": "12 Gate4 合规终审签字",
+      "roleLabel": "法务与品牌终审",
+      "kind": "review",
+      "slot": "none",
+      "requiresReview": true,
+      "position": { "x": 340, "y": 720 },
+      "systemPrompt": "对成片、字幕与占位说明做最终合规签字；签字后允许投放回写并沉淀品牌记忆。",
+      "inputMapping": [
+        { "key": "mp4Path", "source": "{{n11_compose.mp4Path}}" },
+        { "key": "partialPlaceholder", "source": "{{n11_compose.partialPlaceholder}}" },
+        { "key": "placeholderShots", "source": "{{n11_compose.placeholderShots}}" }
+      ],
+      "outputSchema": [
+        { "key": "mp4Path", "label": "终审成片路径", "type": "string" },
+        { "key": "approved", "label": "终审签字结论", "type": "boolean" }
+      ]
+    },
+    {
+      "id": "n13_writeback_ad",
+      "title": "13 投放回流与单镜重算建议",
+      "roleLabel": "投放回写连接器",
+      "kind": "connector",
+      "slot": "none",
+      "connectorType": "mock_ad_lab",
+      "connectorAction": "writeback",
+      "allowMockFallback": true,
+      "position": { "x": 680, "y": 720 },
+      "systemPrompt": "终审通过后回写投放策略，结合掉点位置输出需要单镜重算的优化建议。",
+      "inputMapping": [
+        { "key": "url", "source": "{{inputs.adPlatformUrl}}" },
+        { "key": "campaignId", "source": "{{inputs.campaignId}}" },
+        { "key": "mp4Path", "source": "{{n12_gate4_compliance.mp4Path}}" }
+      ],
+      "outputSchema": [
+        { "key": "optimizationResult", "label": "回写执行结果", "type": "object" },
+        { "key": "calibrationNotes", "label": "掉点重算摘要", "type": "array" }
+      ]
+    },
+    {
+      "id": "n14_memory_write",
+      "title": "14 组织品牌记忆回写",
+      "roleLabel": "知识沉淀引擎",
+      "kind": "memory_write",
+      "slot": "none",
+      "memoryCategory": "winning_hook",
+      "position": { "x": 1020, "y": 720 },
+      "systemPrompt": "将本轮胜出钩子、视觉 DNA、合规禁忌与审校偏好写入跨项目组织品牌记忆库。",
+      "inputMapping": [
+        { "key": "brandName", "source": "{{inputs.brandName}}" },
+        { "key": "content", "source": "{{n13_writeback_ad.calibrationNotes}}" }
+      ],
+      "outputSchema": [
+        { "key": "writtenCount", "label": "写入记忆条数", "type": "number" },
+        { "key": "memoryFile", "label": "品牌记忆库路径", "type": "string" }
+      ]
+    }
+  ],
+  "edges": [
+    { "id": "e1", "source": "n1_trigger", "target": "n2_fetch_data", "label": "启动拉数", "edgeType": "flow" },
+    { "id": "e2", "source": "n2_fetch_data", "target": "n3_attribution", "label": "聚合数据", "edgeType": "flow" },
+    { "id": "e3", "source": "n3_attribution", "target": "n4_gate1_proposal", "label": "提案送审", "edgeType": "flow" },
+    { "id": "e_rej_g1", "source": "n4_gate1_proposal", "target": "n3_attribution", "label": "退回优化提案", "edgeType": "reject", "maxRetries": 2 },
+    { "id": "e4", "source": "n4_gate1_proposal", "target": "n5_style_plan", "label": "主推提案", "edgeType": "flow" },
+    { "id": "e5", "source": "n5_style_plan", "target": "n6_gate2_style", "label": "风格送审", "edgeType": "flow" },
+    { "id": "e_rej_g2", "source": "n6_gate2_style", "target": "n5_style_plan", "label": "退回调整风格", "edgeType": "reject", "maxRetries": 2 },
+    { "id": "e6", "source": "n6_gate2_style", "target": "n7_batch_visuals", "label": "并发出图", "edgeType": "flow" },
+    { "id": "e7", "source": "n6_gate2_style", "target": "n8_batch_voice", "label": "并行配音", "edgeType": "flow" },
+    { "id": "e8", "source": "n7_batch_visuals", "target": "n9_vlm_qa", "label": "画面质检", "edgeType": "flow" },
+    { "id": "e9", "source": "n9_vlm_qa", "target": "n10_gate3_exception", "label": "异常送审", "edgeType": "flow" },
+    { "id": "e_rej_g3", "source": "n10_gate3_exception", "target": "n7_batch_visuals", "label": "定点重抽镜头", "edgeType": "reject", "maxRetries": 2 },
+    { "id": "e10", "source": "n10_gate3_exception", "target": "n11_compose", "label": "质检放行", "edgeType": "flow" },
+    { "id": "e11", "source": "n8_batch_voice", "target": "n11_compose", "label": "音轨字幕", "edgeType": "flow" },
+    { "id": "e12", "source": "n11_compose", "target": "n12_gate4_compliance", "label": "成片终审", "edgeType": "flow" },
+    { "id": "e13", "source": "n12_gate4_compliance", "target": "n13_writeback_ad", "label": "签字回写", "edgeType": "flow" },
+    { "id": "e14", "source": "n13_writeback_ad", "target": "n14_memory_write", "label": "沉淀记忆", "edgeType": "flow" }
+  ]
+}

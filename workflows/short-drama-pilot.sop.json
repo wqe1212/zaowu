@@ -109,8 +109,8 @@
       "position": { "x": 1000, "y": 70 },
       "systemPrompt": "为片中 2 位核心人物建立固定外貌标签（年龄、五官特征、服装质感、常携配饰），输出符合目标画幅构图的角色三视图提示词。",
       "inputMapping": [
-        { "key": "episodeTitle", "source": "{{n2_script.episodeTitle}}" },
-        { "key": "beats", "source": "{{n2_script.beats}}" }
+        { "key": "episodeTitle", "source": "{{n2b_script_review.episodeTitle}}" },
+        { "key": "beats", "source": "{{n2b_script_review.beats}}" }
       ],
       "outputSchema": [
         { "key": "visualFrames", "label": "角色设定参考图", "type": "array" }
@@ -125,8 +125,8 @@
       "position": { "x": 260, "y": 330 },
       "systemPrompt": "按照设定成片画幅构图把剧本拆解为 6 个紧凑分镜，每镜给出明确景别、人物表情动作、图生视频动态提示词与角色对白。",
       "inputMapping": [
-        { "key": "beats", "source": "{{n2_script.beats}}" },
-        { "key": "dialogues", "source": "{{n2_script.dialogues}}" }
+        { "key": "beats", "source": "{{n2b_script_review.beats}}" },
+        { "key": "dialogues", "source": "{{n2b_script_review.dialogues}}" }
       ],
       "outputSchema": [
         { "key": "shots", "label": "首集分镜阵列", "type": "array" }

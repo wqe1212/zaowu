@@ -60,20 +60,22 @@ function makeFakes({ ffmpegOk = true } = {}) {
   };
 }
 
-test('模板目录分组：9 套内置模板中置顶 1 套商业主推模板，其余 8 套折叠', () => {
+test('模板目录分组：内置模板中置顶 1 套商业主推模板，其余折叠（含新增企业标杆 SOP）', () => {
   const items = listWorkflowItems();
-  assert.equal(items.length, 9);
+  assert.ok(items.length >= 11, `内置模板应不少于 11 套，实际=${items.length}`);
   const part = catalog.partitionTemplateItems(items);
-  assert.equal(part.total, 9);
+  assert.equal(part.total, items.length);
   assert.ok(part.featured);
   assert.equal(part.featured.sop.meta.id, 'product-launch-ad-loop');
   assert.equal(part.featured.fileName, catalog.FEATURED_TEMPLATE_FILE);
-  assert.equal(part.others.length, 8);
+  assert.equal(part.others.length, items.length - 1);
   assert.ok(!part.others.some((x) => x.sop.meta.id === 'product-launch-ad-loop'));
   assert.ok(part.others.some((x) => x.sop.meta.id === 'emotion-short-30s'));
+  assert.ok(part.others.some((x) => x.sop.meta.id === 'enterprise-data-video-loop'));
+  assert.ok(part.others.some((x) => x.sop.meta.id === 'brand-design-video-sync'));
   assert.match(catalog.FEATURED_BADGE, /推荐：团队标准生产线（免配置体验）/);
   assert.equal(catalog.partitionTemplateItems([]).featured, null);
-  assert.equal(catalog.partitionTemplateItems(items).moreCount, 8);
+  assert.equal(catalog.partitionTemplateItems(items).moreCount, items.length - 1);
 });
 
 test('离线沙盒 SOP：合法性、拓扑、诚实标注与 6 镜样板脚本', () => {

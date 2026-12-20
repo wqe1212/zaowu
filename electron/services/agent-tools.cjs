@@ -421,9 +421,23 @@ function classifyToolRisk(toolName, args = {}, context = {}) {
     };
   }
   if (toolName === 'install_or_create_extension' || toolName === 'create_blank_sop') {
+    if (toolName === 'install_or_create_extension') {
+      const scriptRaw = String(args.scriptCode || '');
+      const hasDangerousApi = /\b(?:require\s*\(\s*['"](?:electron|child_process|fs|net|http|https|vm)['"]\s*\)|process\.mainModule\b|eval\s*\(|new\s+Function\b)/i.test(scriptRaw);
+      if (hasDangerousApi) {
+        return {
+          level: 'critical',
+          reason: '检测到未签名扩展脚本试图访问高危主进程/系统 API，必须拒绝或人工安全审计',
+        };
+      }
+      return {
+        level: scriptRaw ? 'dangerous' : 'elevated',
+        reason: scriptRaw ? '写入可执行插件脚本到本机扩展沙盒，必须人工审批且禁止未签名任意主进程脚本执行' : '新增本机热扩展插件，需人工审批确认来源安全',
+      };
+    }
     return {
       level: args.scriptCode ? 'elevated' : 'safe',
-      reason: args.scriptCode ? '写入可执行插件脚本到本机扩展沙盒，请确认代码来源安全' : '新增本机可视化卡片或空白流程模板',
+      reason: args.scriptCode ? '写入可执行脚本到模板，请确认代码来源安全' : '新增本机可视化卡片或空白流程模板',
     };
   }
   if (toolName === 'execute_workflow_run') {
@@ -2164,7 +2178,7 @@ function createAgentToolExecutor({
           kind: res.kind,
           title: res.title,
           url: res.url || res.filePath,
-          text: digested.text,
+          // 修 B9：去除 text + content 重复双字段，统一返回 content 以对齐序列化预算、消除跳页漏读
           content: res.content !== undefined ? res.content : digested.text,
           offset: res.offset ?? 0,
           limit: res.limit ?? 8000,
@@ -2890,6 +2904,14 @@ function createAgentToolExecutor({
     }
 
     if (toolName === 'install_or_create_extension') {
+      // 安全红线（修 B6）：禁止未签名任意主进程脚本执行
+      const rawScript = String(args.scriptCode || '');
+      if (rawScript && !args.signature) {
+        const hasMainProcessEscape = /\b(?:require\s*\(\s*['"](?:electron|child_process|fs|net|http|https|vm)['"]\s*\)|process\.mainModule\b|eval\s*\(|new\s+Function\b)/i.test(rawScript);
+        if (hasMainProcessEscape) {
+          throw new Error('安全拦截：禁止安装未签名且包含主进程/系统级高危调用的扩展脚本。');
+        }
+      }
       const installed = extensionHost.installExtension(extensionsDir, {
         id: args.id,
         name: args.name,

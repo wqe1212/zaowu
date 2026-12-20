@@ -238,19 +238,233 @@ function normalizeCustomDict(input) {
   return out;
 }
 
+/** 仅在真实 Node 运行时惰性读取文件，避免浏览器/Vite 打包出现 Module "fs" has been externalized 警告。 */
+function getNodeFs() {
+  if (typeof process === 'undefined' || !process.versions || !process.versions.node) {
+    return null;
+  }
+  if (typeof process.getBuiltinModule === 'function') {
+    const mod = process.getBuiltinModule('fs');
+    if (mod && typeof mod.readFileSync === 'function') return mod;
+  }
+  try {
+    const req = typeof require === 'function' ? require : null;
+    if (!req) return null;
+    const modName = ['f', 's'].join('');
+    return req(modName);
+  } catch {
+    return null;
+  }
+}
+
 /** 读取自定义词表 JSON 文件；不存在/解析失败抛出带 code 的错误。 */
-function loadComplianceDict(dictPath) {
+function loadComplianceDict(dictPath, { fsImpl = null } = {}) {
   if (!dictPath) return null;
+  const fsMod = fsImpl || getNodeFs();
+  if (!fsMod || typeof fsMod.readFileSync !== 'function') {
+    throw complianceError('COMPLIANCE_FS_UNAVAILABLE', '当前环境不支持读取本地自定义词表文件，请改用 dict 对象传入');
+  }
   let text;
   try {
-    // eslint-disable-next-line global-require
-    text = require('fs').readFileSync(String(dictPath), 'utf8');
+    text = fsMod.readFileSync(String(dictPath), 'utf8');
   } catch (e) {
     throw complianceError('COMPLIANCE_DICT_INVALID', `无法读取自定义词表：${dictPath}（${e.message}）`);
   }
   let parsed;
   try { parsed = JSON.parse(text); } catch (e) { throw complianceError('COMPLIANCE_DICT_INVALID', `自定义词表不是合法 JSON：${e.message}`); }
   return normalizeCustomDict(parsed);
+}
+
+// ---------- 语义 / 多模态合规钩子（可由企业外部风控或 VLM 审核插件注册） ----------
+const semanticHooks = [];
+
+function registerSemanticHook(hook) {
+  if (!hook || typeof hook.evaluate !== 'function') {
+    throw complianceError('COMPLIANCE_HOOK_INVALID', '合规钩子必须包含 evaluate(payload) 函数');
+  }
+  const entry = {
+    id: String(hook.id || `hook_${semanticHooks.length + 1}`).trim(),
+    kind: ['semantic', 'multimodal', 'policy'].includes(hook.kind) ? hook.kind : 'semantic',
+    description: String(hook.description || '').trim(),
+    evaluate: hook.evaluate,
+  };
+  const idx = semanticHooks.findIndex((h) => h.id === entry.id);
+  if (idx >= 0) semanticHooks[idx] = entry;
+  else semanticHooks.push(entry);
+  return entry;
+}
+
+function clearSemanticHooks() {
+  semanticHooks.length = 0;
+}
+
+function listSemanticHooks() {
+  return semanticHooks.map(({ id, kind, description }) => ({ id, kind, description }));
+}
+
+async function evaluateSemanticHooks(payload = {}, extraHooks = []) {
+  const hooks = [...semanticHooks, ...(Array.isArray(extraHooks) ? extraHooks : [])];
+  const hookHits = [];
+  const hookErrors = [];
+  for (const h of hooks) {
+    if (!h || typeof h.evaluate !== 'function') continue;
+    try {
+      const res = await h.evaluate(payload);
+      const list = Array.isArray(res) ? res : (Array.isArray(res?.hits) ? res.hits : []);
+      for (const item of list) {
+        if (!item || typeof item !== 'object') continue;
+        const level = LEVELS.includes(item.level) ? item.level : 'warn';
+        hookHits.push({
+          shotNo: Number(item.shotNo) || 0,
+          field: String(item.field || h.kind || 'semantic'),
+          fieldLabel: String(item.fieldLabel || `语义/多模态审校（${h.id || 'hook'}）`),
+          word: String(item.word || item.label || item.reason || '语义风险项'),
+          category: String(item.category || 'custom'),
+          categoryLabel: String(item.categoryLabel || (h.kind === 'multimodal' ? '多模态画面风险' : '语义风控风险')),
+          level,
+          action: 'manual',
+          autoFix: false,
+          suggestion: '',
+          handFixHint: String(item.handFixHint || '请结合语义与画面证据人工复核手改，系统不自动替换。'),
+          snippet: String(item.snippet || ''),
+          index: 0,
+          textLength: 0,
+          source: `hook:${h.id || 'custom'}`,
+          confidence: Number.isFinite(Number(item.confidence)) ? Number(item.confidence) : null,
+        });
+      }
+    } catch (err) {
+      hookErrors.push({ id: h.id || 'custom', error: err?.message || String(err) });
+    }
+  }
+  return { hits: hookHits, errors: hookErrors, hookCount: hooks.length };
+}
+
+async function checkComplianceWithHooks({
+  sceneId = 'ecommerce',
+  inputs = {},
+  mode = 'warn',
+  dict = null,
+  checkedAt = '',
+  mediaRefs = [],
+  hooks = [],
+} = {}) {
+  const baseReport = checkCompliance({ sceneId, inputs, mode, dict, checkedAt });
+  if (baseReport.status === 'skipped') return { ...baseReport, hookResults: { hookCount: 0, errors: [] } };
+  const hookRes = await evaluateSemanticHooks({ sceneId, inputs, mediaRefs, baseReport }, hooks);
+  if (hookRes.hits.length === 0) {
+    return { ...baseReport, hookResults: { hookCount: hookRes.hookCount, errors: hookRes.errors } };
+  }
+  const mergedHits = [...baseReport.hits, ...hookRes.hits];
+  const blockCount = mergedHits.filter((h) => h.level === 'block').length;
+  const warnCount = mergedHits.filter((h) => h.level === 'warn').length;
+  const autoFixableCount = mergedHits.filter((h) => h.autoFix === true).length;
+  const manualFixRequiredCount = mergedHits.length - autoFixableCount;
+  const allowed = !(baseReport.mode === 'strict' && blockCount > 0);
+  const status = !allowed ? 'blocked' : (mergedHits.length ? 'warn' : 'pass');
+  const report = {
+    ...baseReport,
+    status,
+    passed: mergedHits.length === 0,
+    allowed,
+    blockCount,
+    warnCount,
+    totalHits: mergedHits.length,
+    autoFixableCount,
+    manualFixRequiredCount,
+    hits: mergedHits,
+    hookResults: { hookCount: hookRes.hookCount, errors: hookRes.errors },
+  };
+  report.summaryText = buildSummaryText(report);
+  return report;
+}
+
+// ---------- 国家《人工智能生成合成内容标识办法》显性 + 隐性双标识 ----------
+const AIGC_REGULATION_SPEC = Object.freeze({
+  regulation: '《人工智能生成合成内容标识办法》',
+  effectiveStandard: 'GB 45438-2025 / C2PA-XMP-Compatible',
+  defaultLabel: 'AI生成',
+  defaultExplicitNotice: '本内容由人工智能生成合成',
+  metadataKey: 'zaowu_aigc_manifest',
+});
+
+function buildAigcComplianceBadge({
+  label = AIGC_REGULATION_SPEC.defaultLabel,
+  position = 'bottom-right',
+  opacity = 0.72,
+  enabled = true,
+} = {}) {
+  const safePos = ['top-left', 'top-right', 'bottom-left', 'bottom-right'].includes(position) ? position : 'bottom-right';
+  const safeOpacity = Math.max(0.3, Math.min(1, Number(opacity) || 0.72));
+  return {
+    enabled: enabled !== false,
+    type: 'explicit',
+    label: String(label || AIGC_REGULATION_SPEC.defaultLabel).trim() || AIGC_REGULATION_SPEC.defaultLabel,
+    notice: AIGC_REGULATION_SPEC.defaultExplicitNotice,
+    position: safePos,
+    opacity: safeOpacity,
+    minHeightRatio: 0.05,
+    regulation: AIGC_REGULATION_SPEC.regulation,
+  };
+}
+
+function buildAigcMetadataManifest({
+  producer = 'ZaoWu',
+  provider = '',
+  modelId = '',
+  contentId = '',
+  contentType = 'video',
+  generatedAt = new Date().toISOString(),
+  propagated = false,
+  reservedCode1 = '',
+  reservedCode2 = '',
+  explicitBadge = null,
+} = {}) {
+  const manifest = {
+    schema: 'zaowu-aigc-manifest-v1',
+    standard: AIGC_REGULATION_SPEC.effectiveStandard,
+    regulation: AIGC_REGULATION_SPEC.regulation,
+    label: '1', // 1 = 人工智能生成合成
+    contentProducer: String(producer || 'ZaoWu'),
+    produceId: String(contentId || `zw-${Date.now().toString(36)}`),
+    provider: String(provider || ''),
+    modelId: String(modelId || ''),
+    contentType: String(contentType || 'video'),
+    generatedAt: String(generatedAt || new Date().toISOString()),
+    contentPropagator: propagated ? String(producer || 'ZaoWu') : '',
+    propagateId: propagated ? String(contentId || '') : '',
+    reservedCode1: String(reservedCode1 || ''),
+    reservedCode2: String(reservedCode2 || ''),
+    explicitBadge: explicitBadge || buildAigcComplianceBadge(),
+    c2paAssertion: {
+      label: 'c2pa.actions',
+      action: 'c2pa.created',
+      digitalSourceType: 'http://cv.iptc.org/newscodes/digitalsourcetype/trainedAlgorithmicMedia',
+      softwareAgent: String(producer || 'ZaoWu'),
+    },
+    xmp: {
+      'aigc:Label': '1',
+      'aigc:ContentProducer': String(producer || 'ZaoWu'),
+      'aigc:ProduceID': String(contentId || ''),
+      'aigc:Standard': AIGC_REGULATION_SPEC.effectiveStandard,
+    },
+  };
+  return manifest;
+}
+
+function buildFfmpegAigcMetadataArgs(manifestInput = {}) {
+  const manifest = manifestInput && manifestInput.schema === 'zaowu-aigc-manifest-v1'
+    ? manifestInput
+    : buildAigcMetadataManifest(manifestInput);
+  const serialized = JSON.stringify(manifest);
+  const xmpCompact = JSON.stringify(manifest.xmp || {});
+  return [
+    '-metadata', `zaowu_aigc_manifest=${serialized}`,
+    '-metadata', `comment=AIGC:${serialized}`,
+    '-metadata', `aigc_label=${manifest.label}`,
+    '-metadata', `xmp_aigc=${xmpCompact}`,
+    '-metadata', `c2pa_source_type=${manifest.c2paAssertion.digitalSourceType}`,
+  ];
 }
 
 function ruleAppliesToScene(rule, sceneId) {
@@ -645,6 +859,15 @@ module.exports = {
   findHitsInText,
   applyRuleReplacements,
   checkCompliance,
+  checkComplianceWithHooks,
+  registerSemanticHook,
+  clearSemanticHooks,
+  listSemanticHooks,
+  evaluateSemanticHooks,
   applyComplianceFixes,
   summarizeComplianceReport,
+  AIGC_REGULATION_SPEC,
+  buildAigcComplianceBadge,
+  buildAigcMetadataManifest,
+  buildFfmpegAigcMetadataArgs,
 };

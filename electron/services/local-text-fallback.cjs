@@ -435,21 +435,249 @@ function buildStructuredTextOutput(node, sop, context) {
   return markPlaceholder(pickBySchema(node.outputSchema, out));
 }
 
-/** 对投流回传 CSV 表格做真实列分析与痛点提炼 */
+/** 将表格单元格解析为有限数字（兼容百分比、千分位逗号、货币符号）。 */
+function parseMetricNumber(raw) {
+  if (typeof raw === 'number') return Number.isFinite(raw) ? raw : null;
+  if (typeof raw !== 'string') return null;
+  const s = raw.trim();
+  if (!s) return null;
+  const isPct = s.endsWith('%');
+  const cleaned = s.replace(/[%¥$￥,，\s]/g, '');
+  if (!/^-?\d+(?:\.\d+)?$/.test(cleaned)) return null;
+  const num = Number(cleaned);
+  if (!Number.isFinite(num)) return null;
+  return isPct ? num : num;
+}
+
+function calcMedian(sortedNums) {
+  if (!sortedNums.length) return 0;
+  const mid = Math.floor(sortedNums.length / 2);
+  return sortedNums.length % 2 === 0
+    ? (sortedNums[mid - 1] + sortedNums[mid]) / 2
+    : sortedNums[mid];
+}
+
+function formatMetricVal(val, isPercent = false) {
+  const rounded = Math.abs(val) >= 100 ? val.toFixed(1) : val.toFixed(2);
+  const clean = rounded.replace(/\.00$/, '').replace(/(\.\d)0$/, '$1');
+  return isPercent ? `${clean}%` : clean;
+}
+
+/**
+ * 全表真聚合统计引擎：
+ * 计算总行数、各数值列总和/均值/中位数/最小/最大/Top-N、
+ * 核心指标（CTR/ROI/转化率/完播率/跳出率/消耗）分层聚合与异常掉点定位。
+ */
+function computeTableAggregates(rows, headers = [], options = {}) {
+  if (!Array.isArray(rows) || rows.length === 0) {
+    return {
+      totalRows: 0,
+      headers: [],
+      numericColumns: {},
+      dimensionBreakdowns: {},
+      anomalies: [],
+      topRows: [],
+      bottomRows: [],
+    };
+  }
+  const cols = Array.isArray(headers) && headers.length > 0
+    ? headers
+    : Array.from(new Set(rows.flatMap((r) => (r && typeof r === 'object' ? Object.keys(r) : []))));
+  const topN = Math.max(1, Math.min(10, Number(options.topN) || 3));
+  const labelCol = cols.find((h) => /名称|素材|标题|项目|编号|id|name|creative|hook|campaign|镜/i.test(String(h))) || cols[0];
+
+  const numericColumns = {};
+  const percentCols = new Set();
+  const metricValuesByCol = new Map();
+
+  for (const col of cols) {
+    const entries = [];
+    let pctCount = 0;
+    for (let idx = 0; idx < rows.length; idx++) {
+      const r = rows[idx];
+      if (!r || typeof r !== 'object') continue;
+      const raw = r[col];
+      const num = parseMetricNumber(raw);
+      if (num === null) continue;
+      if ((typeof raw === 'string' && raw.trim().endsWith('%')) || /率|ctr|cvr|rate|占比|留存|完播|跳出/i.test(String(col))) {
+        pctCount += 1;
+      }
+      entries.push({
+        idx,
+        label: String(r[labelCol] !== undefined && r[labelCol] !== '' ? r[labelCol] : `第 ${idx + 1} 行`),
+        value: num,
+        raw,
+      });
+    }
+    // 至少 50% 的非空行或至少 2 行为数值时视为数值列
+    if (entries.length === 0) continue;
+    const nonEmptyCount = rows.filter((r) => r && r[col] !== undefined && r[col] !== null && String(r[col]).trim() !== '').length;
+    if (entries.length < Math.max(1, Math.ceil(nonEmptyCount * 0.5)) && entries.length < 2) continue;
+
+    const isPct = pctCount >= Math.ceil(entries.length * 0.5);
+    if (isPct) percentCols.add(col);
+    const nums = entries.map((e) => e.value).sort((a, b) => a - b);
+    const sum = nums.reduce((acc, v) => acc + v, 0);
+    const mean = sum / nums.length;
+    const median = calcMedian(nums);
+    const variance = nums.reduce((acc, v) => acc + (v - mean) ** 2, 0) / nums.length;
+    const stdDev = Math.sqrt(variance);
+    const q1 = nums[Math.floor((nums.length - 1) * 0.25)];
+    const q3 = nums[Math.floor((nums.length - 1) * 0.75)];
+    const iqr = q3 - q1;
+
+    const sortedDesc = [...entries].sort((a, b) => b.value - a.value);
+    const sortedAsc = [...entries].sort((a, b) => a.value - b.value);
+    numericColumns[col] = {
+      count: nums.length,
+      isPercent: isPct,
+      sum: Number(sum.toFixed(4)),
+      mean: Number(mean.toFixed(4)),
+      median: Number(median.toFixed(4)),
+      min: Number(nums[0].toFixed(4)),
+      max: Number(nums[nums.length - 1].toFixed(4)),
+      stdDev: Number(stdDev.toFixed(4)),
+      q1: Number(q1.toFixed(4)),
+      q3: Number(q3.toFixed(4)),
+      iqr: Number(iqr.toFixed(4)),
+      top: sortedDesc.slice(0, topN).map((e) => ({ rowIndex: e.idx, label: e.label, value: e.value })),
+      bottom: sortedAsc.slice(0, topN).map((e) => ({ rowIndex: e.idx, label: e.label, value: e.value })),
+    };
+    metricValuesByCol.set(col, entries);
+  }
+
+  // 核心指标识别与异常掉点定位
+  const coreColRe = /roi|roas|ctr|点击率|转化率|cvr|完播|留存|跳出|流失|消耗|spend|cost|cpa|cpm|rate/i;
+  const negativeBetterRe = /跳出|流失|成本|cpa|cpm|cpc|退货|drop/i;
+  const anomalies = [];
+  for (const [col, stat] of Object.entries(numericColumns)) {
+    if (!coreColRe.test(String(col)) || stat.count < 3) continue;
+    const entries = metricValuesByCol.get(col) || [];
+    const isNegativeBadHigh = negativeBetterRe.test(String(col));
+    const lowerFence = stat.iqr > 0 ? stat.q1 - 1.5 * stat.iqr : stat.mean - 2 * stat.stdDev;
+    const upperFence = stat.iqr > 0 ? stat.q3 + 1.5 * stat.iqr : stat.mean + 2 * stat.stdDev;
+    for (const e of entries) {
+      if (isNegativeBadHigh) {
+        if (e.value > Math.max(upperFence, stat.mean * 1.4) && e.value > stat.median) {
+          anomalies.push({
+            col,
+            rowIndex: e.idx,
+            label: e.label,
+            value: e.value,
+            median: stat.median,
+            mean: stat.mean,
+            isPercent: stat.isPercent,
+            direction: 'high_risk',
+            reason: `${col} 显著偏高（${formatMetricVal(e.value, stat.isPercent)}，中位数 ${formatMetricVal(stat.median, stat.isPercent)}）`,
+          });
+        }
+      } else if (e.value < Math.min(lowerFence, stat.mean * 0.55) && e.value < stat.median) {
+        anomalies.push({
+          col,
+          rowIndex: e.idx,
+          label: e.label,
+          value: e.value,
+          median: stat.median,
+          mean: stat.mean,
+          isPercent: stat.isPercent,
+          direction: 'drop_off',
+          reason: `${col} 异常掉点（${formatMetricVal(e.value, stat.isPercent)}，中位数 ${formatMetricVal(stat.median, stat.isPercent)}）`,
+        });
+      }
+    }
+  }
+
+  // 分层聚合：挑选低基数分类维度列（如 钩子/渠道/人群/平台/画幅/组别）按主 KPI 分组
+  const primaryKpi = cols.find((c) => numericColumns[c] && /roi|roas|转化率|cvr|ctr|点击率|完播|留存/i.test(String(c)))
+    || Object.keys(numericColumns)[0]
+    || '';
+  const dimensionBreakdowns = {};
+  if (primaryKpi) {
+    const dimCols = cols.filter((c) => {
+      if (numericColumns[c] || c === labelCol) return false;
+      const uniq = new Set(rows.map((r) => String(r?.[c] ?? '').trim()).filter(Boolean));
+      return uniq.size >= 2 && uniq.size <= Math.min(12, Math.max(2, Math.floor(rows.length * 0.7)));
+    }).slice(0, 3);
+    for (const dim of dimCols) {
+      const groups = new Map();
+      for (const r of rows) {
+        const key = String(r?.[dim] ?? '').trim() || '未分类';
+        const val = parseMetricNumber(r?.[primaryKpi]);
+        if (val === null) continue;
+        if (!groups.has(key)) groups.set(key, []);
+        groups.get(key).push(val);
+      }
+      if (groups.size === 0) continue;
+      dimensionBreakdowns[dim] = Array.from(groups.entries())
+        .map(([group, vals]) => {
+          const sorted = [...vals].sort((a, b) => a - b);
+          const avg = sorted.reduce((a, b) => a + b, 0) / sorted.length;
+          return {
+            group,
+            count: sorted.length,
+            kpi: primaryKpi,
+            mean: Number(avg.toFixed(4)),
+            median: Number(calcMedian(sorted).toFixed(4)),
+            isPercent: percentCols.has(primaryKpi),
+          };
+        })
+        .sort((a, b) => b.mean - a.mean);
+    }
+  }
+
+  const primaryStat = primaryKpi ? numericColumns[primaryKpi] : null;
+  return {
+    totalRows: rows.length,
+    headers: cols,
+    primaryKpi,
+    numericColumns,
+    dimensionBreakdowns,
+    anomalies: anomalies.slice(0, 12),
+    topRows: primaryStat ? primaryStat.top : [],
+    bottomRows: primaryStat ? primaryStat.bottom : [],
+  };
+}
+
+/** 对投流回传 CSV/JSON 表格做全表真聚合分析、分层对比与异常掉点定位 */
 function summarizeAdMetrics(rows, headers) {
   if (!Array.isArray(rows) || rows.length === 0) return [];
+  const agg = computeTableAggregates(rows, headers, { topN: 3 });
   const notes = [];
-  const lowerHeaders = headers.map((h) => String(h).toLowerCase());
-  const rateCol = headers[lowerHeaders.findIndex((h) => /跳出|流失|完播|ctr|点击|转化|rate/.test(h))];
-  const nameCol = headers[0];
+  notes.push(`共读取 ${agg.totalRows} 条历史数据记录（全表聚合，字段：${agg.headers.join('、')}）`);
 
-  notes.push(`共读取 ${rows.length} 条历史数据记录（字段：${headers.join('、')}）`);
-  rows.slice(0, 4).forEach((r, idx) => {
-    const label = r[nameCol] || `样本 ${idx + 1}`;
-    const metric = rateCol ? ` · ${rateCol}: ${r[rateCol]}` : '';
-    const detail = Object.entries(r).slice(1, 4).map(([k, v]) => `${k}=${v}`).join('，');
-    notes.push(`${label}${metric}（${detail}）`);
-  });
+  const metricEntries = Object.entries(agg.numericColumns);
+  if (metricEntries.length === 0) {
+    notes.push('未检测到可聚合的数值指标列，已保留全表原始字段供下游语义分析。');
+    return notes;
+  }
+
+  for (const [col, stat] of metricEntries.slice(0, 8)) {
+    const isPct = stat.isPercent;
+    const sumPart = isPct ? '' : `，总和=${formatMetricVal(stat.sum, false)}`;
+    notes.push(
+      `指标「${col}」（n=${stat.count}）：均值=${formatMetricVal(stat.mean, isPct)}，中位数=${formatMetricVal(stat.median, isPct)}，范围=[${formatMetricVal(stat.min, isPct)} ~ ${formatMetricVal(stat.max, isPct)}]${sumPart}`,
+    );
+    if (stat.top.length > 0 && /roi|roas|ctr|点击|转化|cvr|完播|留存/i.test(String(col))) {
+      const topStr = stat.top.map((t) => `${t.label}(${formatMetricVal(t.value, isPct)})`).join('、');
+      notes.push(`  Top-${stat.top.length}「${col}」：${topStr}`);
+    }
+  }
+
+  for (const [dim, groups] of Object.entries(agg.dimensionBreakdowns)) {
+    const gStr = groups.slice(0, 5)
+      .map((g) => `${g.group}(n=${g.count}, 均=${formatMetricVal(g.mean, g.isPercent)})`)
+      .join('；');
+    notes.push(`分层聚合「${dim} × ${agg.primaryKpi}」：${gStr}`);
+  }
+
+  if (agg.anomalies.length > 0) {
+    notes.push(`异常掉点定位（共 ${agg.anomalies.length} 处）：`);
+    agg.anomalies.slice(0, 5).forEach((a) => {
+      notes.push(`  [异常] ${a.label}：${a.reason}`);
+    });
+  } else {
+    notes.push('异常掉点定位：当前数值分布平稳，未触发离群掉点告警。');
+  }
   return notes;
 }
 
@@ -469,5 +697,7 @@ module.exports = {
   attachStylePreviewsIfNeeded,
   parseDurationSecFromText,
   buildStructuredTextOutput,
+  parseMetricNumber,
+  computeTableAggregates,
   summarizeAdMetrics,
 };
