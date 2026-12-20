@@ -43,6 +43,157 @@ test('Design Studio：6 套内置预设完整性与 DESIGN.md 往返序列化一
   }
 });
 
+test('Design Studio：16 套内置预设完整性（唯一 id、关键 Token、色值合法、对比度达标、listSystems 全量可见）', async () => {
+  const raw = JSON.parse(fs.readFileSync(PRESETS_PATH, 'utf8'));
+  assert.equal(raw.presets.length, 16, `内置预设必须恰好 16 套，实际=${raw.presets.length}`);
+  const ids = raw.presets.map((p) => p.id);
+  assert.equal(new Set(ids).size, 16, '预设 id 不得重复');
+  const names = raw.presets.map((p) => p.name);
+  assert.equal(new Set(names).size, 16, '预设名称不得重复');
+  const hexRe = /^#[0-9a-fA-F]{6}$/;
+  for (const preset of raw.presets) {
+    assert.ok(preset.id && preset.name, `预设缺少 id/name: ${JSON.stringify(preset.id)}`);
+    const t = normalizeTokens(preset.tokens);
+    for (const key of ['bg', 'surface', 'text', 'textMuted', 'primary', 'accent', 'border']) {
+      assert.match(t.colors[key], hexRe, `${preset.id}.colors.${key} 不是合法 6 位色值: ${t.colors[key]}`);
+    }
+    assert.ok(t.typography && t.typography.fontSans, `${preset.id} 缺少字体栈`);
+    const c = validateTokenContrast(t);
+    assert.equal(typeof c.score, 'number');
+    assert.ok(c.score > 0, `${preset.id} 对比度评分应大于 0`);
+  }
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'zaowu-ds-16-'));
+  try {
+    const svc = createDesignStudioService({ baseDir: tmpDir });
+    const res = await svc.listSystems();
+    assert.equal(res.ok, true);
+    const builtin = res.systems.filter((s) => s.builtin);
+    assert.equal(builtin.length, 16);
+    for (const s of builtin) {
+      assert.ok(Array.isArray(s.swatches) && s.swatches.length >= 3, `${s.id} 色板预览不足`);
+    }
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('Design Studio：网上常见格式 DESIGN.md（Markdown 表格 + CSS 变量 + 列表键值）粘贴解析并导入生效', async () => {
+  const pasted = [
+    '# Acme Fintech Design System',
+    '',
+    '## Colors',
+    '| Token | Value | Usage |',
+    '| --- | --- | --- |',
+    '| Primary | #2563EB | 主按钮 |',
+    '| Background | #F8FAFC | 页面背景 |',
+    '| Surface | #FFFFFF | 卡片 |',
+    '',
+    '## CSS Variables',
+    '```css',
+    ':root {',
+    '  --color-accent: #F97316;',
+    '  --color-border: #E2E8F0;',
+    '  --font-sans: Inter, "PingFang SC", sans-serif;',
+    '  --radius-md: 10px;',
+    '}',
+    '```',
+    '',
+    '## Foundations',
+    '- Text: #0F172A',
+    '- **Text Muted**: `#64748B`',
+    '- Base size: 16px',
+    '',
+  ].join('\n');
+
+  const parsed = parseDesignMarkdown(pasted);
+  assert.equal(parsed.tokens.colors.primary.toUpperCase(), '#2563EB', '表格 Primary');
+  assert.equal(parsed.tokens.colors.bg.toUpperCase(), '#F8FAFC', '表格 Background');
+  assert.equal(parsed.tokens.colors.surface.toUpperCase(), '#FFFFFF', '表格 Surface');
+  assert.equal(parsed.tokens.colors.accent.toUpperCase(), '#F97316', 'CSS 变量 accent');
+  assert.equal(parsed.tokens.colors.border.toUpperCase(), '#E2E8F0', 'CSS 变量 border');
+  assert.equal(parsed.tokens.colors.text.toUpperCase(), '#0F172A', '列表 Text');
+  assert.equal(parsed.tokens.colors.textMuted.toUpperCase(), '#64748B', '粗体键值 Text Muted');
+  assert.match(parsed.tokens.typography.fontSans, /Inter/, 'CSS 变量字体栈');
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'zaowu-ds-import-'));
+  try {
+    const svc = createDesignStudioService({ baseDir: tmpDir });
+    const imp = await svc.importDesignMarkdown({ markdown: pasted, name: 'Acme 粘贴导入' });
+    assert.equal(imp.ok, true, imp.error);
+    assert.equal(imp.system.tokens.colors.primary.toUpperCase(), '#2563EB');
+    assert.equal(imp.system.builtin, false);
+    assert.ok(imp.designMd.includes('#2563EB') || imp.designMd.toUpperCase().includes('#2563EB'));
+
+    // 导入后立即出现在 listSystems 且可用于生成活稿，Token 真实注入产物
+    const list = await svc.listSystems();
+    const found = list.systems.find((s) => s.id === imp.system.id);
+    assert.ok(found, '导入的系统应出现在系统列表');
+    assert.equal(list.systems.length, 17);
+    const art = await svc.createArtifact({
+      title: '导入系统活稿',
+      brief: '验证导入的设计系统生效',
+      templateId: 'landing',
+      designSystemId: imp.system.id,
+      offlineOnly: true,
+    });
+    assert.equal(art.ok, true, art.error);
+    assert.equal(art.artifact.tokens.colors.primary.toUpperCase(), '#2563EB');
+    assert.match(art.artifact.html.toUpperCase(), /#2563EB/, '活稿 HTML 应注入导入的主色');
+
+    const empty = await svc.importDesignMarkdown({ markdown: '   ' });
+    assert.equal(empty.ok, false, '空内容必须拒绝');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('Design Studio：onStreamEvent 流式回调按序推送 planning -> streaming -> done 且进度单调不减', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'zaowu-ds-stream-'));
+  try {
+    const events = [];
+    const svc = createDesignStudioService({
+      baseDir: tmpDir,
+      onStreamEvent: (ev) => events.push(ev),
+    });
+    const res = await svc.createArtifact({
+      title: '流式验证',
+      brief: '验证实时绘制事件',
+      templateId: 'dashboard',
+      requestId: 'req-stream-1',
+    });
+    assert.equal(res.ok, true, res.error);
+    assert.ok(events.length >= 3, `至少 3 个流式事件，实际=${events.length}`);
+    for (const ev of events) {
+      assert.equal(ev.requestId, 'req-stream-1');
+      assert.equal(ev.artifactId, res.artifact.id);
+      assert.equal(typeof ev.timestamp, 'number');
+      assert.equal(typeof ev.progress, 'number');
+    }
+    const stages = events.map((e) => e.stage);
+    assert.equal(stages[0], 'planning');
+    assert.ok(stages.includes('streaming'));
+    assert.equal(stages[stages.length - 1], 'done');
+    assert.ok(stages.indexOf('planning') < stages.indexOf('streaming'));
+    for (let i = 1; i < events.length; i++) {
+      assert.ok(events[i].progress >= events[i - 1].progress, '进度不得倒退');
+    }
+    assert.equal(events[events.length - 1].progress, 100);
+    const streamEv = events.find((e) => e.stage === 'streaming');
+    assert.ok(streamEv.previewHtml && streamEv.previewHtml.length > 200, '流式事件应携带可渲染预览 HTML');
+    assert.equal(events[events.length - 1].artifact.id, res.artifact.id);
+
+    // 回调抛错不得影响主流程
+    const svc2 = createDesignStudioService({
+      baseDir: tmpDir,
+      onStreamEvent: () => { throw new Error('boom'); },
+    });
+    const res2 = await svc2.createArtifact({ title: '容错', brief: 'x', templateId: 'poster' });
+    assert.equal(res2.ok, true);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
 test('Design Studio：Token 证据链支持本地目录、截图色板提取并拦截非法 URL', async () => {
   const dirRes = await extractTokens({
     mode: 'directory',
@@ -85,8 +236,9 @@ test('Design Studio：5 类活产物创建、DOM 定点 Patch、Tweaks 与五维
     const svc = createDesignStudioService({ baseDir: tmpDir });
     const systems = await svc.listSystems();
     assert.equal(systems.ok, true);
-    assert.ok(systems.systems.length >= 6);
-    assert.equal(TEMPLATE_CATALOG.length, 5);
+    assert.ok(systems.systems.length >= 16);
+    assert.equal(TEMPLATE_CATALOG.length, 10, '活稿模板目录必须为 10 类');
+    assert.equal(new Set(TEMPLATE_CATALOG.map((t) => t.id)).size, 10, '模板 id 不得重复');
 
     for (const tpl of TEMPLATE_CATALOG) {
       const created = await svc.createArtifact({

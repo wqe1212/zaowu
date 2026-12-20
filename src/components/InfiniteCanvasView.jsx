@@ -38,6 +38,93 @@ const infNodeTypes = {
   note: CanvasCardNode,
 };
 
+function splitLocalCols(items, maxRows = 3) {
+  if (!Array.isArray(items) || items.length === 0) return [];
+  const cols = [];
+  for (let i = 0; i < items.length; i += maxRows) {
+    cols.push(items.slice(i, i + maxRows));
+  }
+  return cols;
+}
+
+function computeLocalStoryboardAutoLayout(nodes) {
+  const list = Array.isArray(nodes) ? nodes : [];
+  if (list.length === 0) return [];
+  const COL_GAP = 80;
+  const ROW_GAP = 48;
+  const MAX_ROWS = 3;
+  const stageText = [];
+  const stageRole = [];
+  const stageImage = [];
+  const stageVideo = [];
+  const stageAudio = [];
+  const stageCompose = [];
+
+  for (const n of list) {
+    if (!n) continue;
+    const kind = normalizeNodeKind(n.type);
+    if (kind === 'text' || kind === 'note') stageText.push(n);
+    else if (kind === 'character' || kind === 'stage3d') stageRole.push(n);
+    else if (kind === 'image') stageImage.push(n);
+    else if (kind === 'video') stageVideo.push(n);
+    else if (kind === 'audio') stageAudio.push(n);
+    else if (kind === 'compose') stageCompose.push(n);
+    else stageImage.push(n);
+  }
+
+  const columns = [
+    ...splitLocalCols(stageText, MAX_ROWS),
+    ...splitLocalCols(stageRole, MAX_ROWS),
+    ...splitLocalCols(stageImage, MAX_ROWS),
+    ...splitLocalCols(stageVideo, MAX_ROWS),
+  ];
+  const tail = [...stageAudio, ...stageCompose];
+  if (tail.length <= MAX_ROWS) {
+    if (tail.length > 0) columns.push(tail);
+  } else {
+    columns.push(...splitLocalCols(stageAudio, MAX_ROWS));
+    columns.push(...splitLocalCols(stageCompose, MAX_ROWS));
+  }
+
+  const posById = new Map();
+  let curX = 80;
+  for (const col of columns) {
+    if (!col || col.length === 0) continue;
+    let curY = 80;
+    let maxColW = 0;
+    for (const n of col) {
+      const kind = normalizeNodeKind(n.type);
+      const dims = getCardDimensions(kind, n?.data?.ratio || '16:9', n?.data?.actualWidth || 0, n?.data?.actualHeight || 0);
+      const cardH = dims.h + 36;
+      posById.set(n.id, { x: Math.round(curX), y: Math.round(curY) });
+      curY += cardH + ROW_GAP;
+      if (dims.w > maxColW) maxColW = dims.w;
+    }
+    curX += maxColW + COL_GAP;
+  }
+
+  return list.map((n) => (
+    n && posById.has(n.id)
+      ? { ...n, position: posById.get(n.id) }
+      : n
+  ));
+}
+
+const IMMEDIATE_SYNC_COMMANDS = new Set([
+  'infinite.buildStoryboard',
+  'infinite.autoLayout',
+  'infinite.addNode',
+  'infinite.updateNode',
+  'infinite.deleteNode',
+  'infinite.connectNodes',
+  'infinite.generateNode',
+]);
+
+const AUTO_FIT_COMMANDS = new Set([
+  'infinite.buildStoryboard',
+  'infinite.autoLayout',
+]);
+
 export default function InfiniteCanvasView({
   appState,
   uiPrefs,
@@ -513,8 +600,11 @@ export default function InfiniteCanvasView({
   useEffect(() => {
     if (initBoardDoneRef.current) return;
     initBoardDoneRef.current = true;
-    loadBoardById('default-board', '', { reconcileRestored: true });
-  }, [loadBoardById]);
+    const focusBid = String(agentFocus?.boardId || '').trim();
+    const initBoardId = focusBid || 'default-board';
+    const initNodeId = focusBid ? String(agentFocus?.nodeId || '').trim() : '';
+    loadBoardById(initBoardId, initNodeId, { reconcileRestored: true });
+  }, [loadBoardById, agentFocus?.boardId, agentFocus?.nodeId]);
 
   const lastSopSyncSeqRef = useRef(0);
   useEffect(() => {
@@ -572,28 +662,34 @@ export default function InfiniteCanvasView({
   useEffect(() => {
     if (!hasElectron || !window.zaowuAPI?.onCommandExecuted) return undefined;
     return window.zaowuAPI.onCommandExecuted((env) => {
-      if (String(env.commandId || '').startsWith('infinite.')) {
-        const isAgent = env.source === 'agent';
-        const b = env.data?.board;
-        const isSameBoard = Boolean(b && b.id === boardMetaRef.current?.id);
-        if (b && (isSameBoard || (isAgent && followAgentRef.current))) {
-          if (isSameBoard) dropSave();
-          else flushSave();
-          const isTurnActive = Boolean(agentAssistingRef.current);
-          const focusNid = (isAgent && isTurnActive)
-            ? (env.data?.node?.id || env.args?.nodeId || env.args?.targetNodeId || '')
-            : '';
-          if (isAgent && isTurnActive) agentFocusNodeIdRef.current = focusNid;
-          const hydrated = hydrateBoard(b, focusNid, { reconcileRestored: false });
-          if (isAgent && isTurnActive && followAgentRef.current && focusNid) {
-            focusCanvasNode(focusNid, hydrated);
-          }
+      const cmdId = String(env?.commandId || '');
+      if (!cmdId.startsWith('infinite.')) return;
+      const isAgent = env.source === 'agent';
+      const b = env.data?.board;
+      const isSameBoard = Boolean(b && b.id === boardMetaRef.current?.id);
+      const isPrioritySync = IMMEDIATE_SYNC_COMMANDS.has(cmdId);
+      if (b && (isSameBoard || (isAgent && followAgentRef.current))) {
+        if (isSameBoard) dropSave();
+        else flushSave();
+        const isBatchLayout = AUTO_FIT_COMMANDS.has(cmdId);
+        const focusNid = (isAgent && !isBatchLayout && (isPrioritySync || agentAssistingRef.current))
+          ? (env.data?.node?.id || env.args?.nodeId || env.args?.targetNodeId || '')
+          : '';
+        if (isAgent && focusNid) agentFocusNodeIdRef.current = focusNid;
+        else if (isBatchLayout) agentFocusNodeIdRef.current = '';
+        const hydrated = hydrateBoard(b, focusNid, { reconcileRestored: false });
+        if (isBatchLayout) {
+          requestAnimationFrame(() => {
+            rfInstanceRef.current?.fitView?.({ padding: 0.16, duration: 280 });
+          });
+        } else if (isAgent && followAgentRef.current && focusNid) {
+          focusCanvasNode(focusNid, hydrated);
         }
-        if (window.zaowuAPI?.listInfiniteBoards) {
-          window.zaowuAPI.listInfiniteBoards()
-            .then((freshList) => { if (Array.isArray(freshList)) setBoardsList(freshList); })
-            .catch(() => {});
-        }
+      }
+      if (window.zaowuAPI?.listInfiniteBoards) {
+        window.zaowuAPI.listInfiniteBoards()
+          .then((freshList) => { if (Array.isArray(freshList)) setBoardsList(freshList); })
+          .catch(() => {});
       }
     });
   }, [hasElectron, dropSave, flushSave, hydrateBoard, focusCanvasNode]);
@@ -1086,28 +1182,42 @@ export default function InfiniteCanvasView({
     setAddMenuPos(null);
   };
 
-  const handleArrangeByType = () => {
-    const buckets = {};
-    nodesRef.current.forEach((n) => {
-      const k = normalizeNodeKind(n.type);
-      buckets[k] = buckets[k] || [];
-      buckets[k].push(n);
+  const fitCanvasViewport = useCallback(() => {
+    requestAnimationFrame(() => {
+      rfInstanceRef.current?.fitView?.({ padding: 0.16, duration: 280 });
     });
-    const order = ['note', 'text', 'character', 'stage3d', 'image', 'video', 'audio', 'compose'];
-    const arranged = [];
-    let colIdx = 0;
-    for (const k of order) {
-      const list = buckets[k] || [];
-      if (list.length === 0) continue;
-      list.forEach((n, rowIdx) => {
-        arranged.push({ ...n, position: { x: 80 + colIdx * 350, y: 80 + rowIdx * 240 } });
-      });
-      colIdx++;
+  }, []);
+
+  const handleAutoLayoutBoard = useCallback(async () => {
+    const boardId = boardMetaRef.current?.id || 'default-board';
+    const execFn = window.zaowuAPI?.executeCommand;
+    const dispatchFn = window.zaowuAPI?.dispatchCommand;
+    if (hasElectron && (typeof execFn === 'function' || typeof dispatchFn === 'function')) {
+      try {
+        flushSave();
+        const res = typeof execFn === 'function'
+          ? await execFn('infinite.autoLayout', { boardId })
+          : await dispatchFn('infinite.autoLayout', { boardId }, 'ui');
+        const nextBoard = res?.data?.board || res?.board;
+        if (nextBoard) {
+          dropSave();
+          hydrateBoard(nextBoard, '', { reconcileRestored: false });
+          fitCanvasViewport();
+          return;
+        }
+      } catch {
+        // 回退至本地同款防碰撞列排算法
+      }
     }
+    const arranged = computeLocalStoryboardAutoLayout(nodesRef.current);
     nodesRef.current = arranged;
     setNodes(arranged);
     scheduleSave(arranged, edgesRef.current);
-    setTimeout(() => rfInstance?.fitView?.({ padding: 0.2, duration: 280 }), 40);
+    fitCanvasViewport();
+  }, [hasElectron, flushSave, dropSave, hydrateBoard, scheduleSave, fitCanvasViewport]);
+
+  const handleArrangeByType = () => {
+    handleAutoLayoutBoard();
   };
 
   const handleDeleteNode = (nodeId) => {
@@ -1582,6 +1692,7 @@ export default function InfiniteCanvasView({
         onDeleteBoard={handleDeleteBoardById}
         followAgent={followAgent}
         onToggleFollowAgent={onToggleFollowAgent}
+        onAutoLayout={handleAutoLayoutBoard}
         drawerKind={drawerKind}
         setDrawerKind={setDrawerKind}
         completedCount={completedNodes.length}

@@ -2,8 +2,9 @@
 /**
  * 无头 Electron worker：
  *   electron electron/workers/headless-worker.cjs --job <job.json>
- * 在 Electron 主进程内复用 createSandboxService（真实动态/预览帧渲染 + 本机 TTS + 真实 FFmpeg），
- * 执行 compose / redo / export，并把结构化结果写到 job.resultPath（CLI 读取；不依赖 stdout）。
+ * 支持 longformCompose（复用 electron/services/longform-service.cjs），
+ * 把结构化结果写到 job.resultPath（CLI 读取；不依赖 stdout）。
+ * 注：历史离线演示沙盒渲染服务（sandbox-service.cjs）已移除。
  */
 const { app } = require('electron');
 const fs = require('fs');
@@ -112,58 +113,8 @@ async function main() {
     writeResult(resultPath, { ok: false, code: 'FFMPEG_MISSING', error: '未找到 FFmpeg/FFprobe：请通过 --ffmpeg-dir 指定包含 ffmpeg/ffprobe 的目录' });
     app.exit(2); return;
   }
-  const { createSandboxService } = require('../services/sandbox-service.cjs');
-  const svc = createSandboxService({
-    getFfmpegInfo: () => ff,
-    templatesDir: path.join(ROOT, 'workflows'),
-    framesDir: path.join(ROOT, 'electron', 'assets', 'sandbox'),
-    sceneFramesDir: path.join(ROOT, 'electron', 'assets', 'scenes'),
-    getOutputBaseDir: () => outRoot,
-  });
-  const complianceOpts = {
-    complianceMode: job.complianceMode || 'warn',
-    complianceDictPath: job.complianceDictPath || '',
-  };
-  const failureOf = (r, fallbackCode, fallbackError) => ({
-    ok: false, code: r.code || fallbackCode, error: r.error || fallbackError,
-    ...(r.compliance ? { compliance: r.compliance, suggestions: r.suggestions || r.compliance.suggestions || [] } : {}),
-  });
   let result;
-  if (job.action === 'compose') {
-    const r = await svc.quickCompose({ sceneId: job.sceneId, inputs: job.inputs || {}, projectTitle: job.projectTitle || '', ...complianceOpts });
-    if (!r.ok) result = failureOf(r, 'COMPOSE_FAILED', 'compose failed');
-    else {
-      const ex = await svc.exportPack({ runId: r.state.runId, locale: 'zh-CN' });
-      if (!ex.ok) result = { ok: false, code: ex.code || 'EXPORT_FAILED', error: ex.error || 'export failed', runId: r.state.runId };
-      else result = collectResult(ex.state, 'compose');
-    }
-  } else if (job.action === 'redo') {
-    const r = await svc.redoShot({ runId: job.runId, shotNo: Number(job.shotNo), line: job.line || '', speakerId: job.speakerId || '', reason: job.reason || '', voucher: job.voucher || null, ...complianceOpts });
-    if (!r.ok) result = failureOf(r, 'REDO_FAILED', 'redo failed');
-    else {
-      const ex = await svc.exportPack({ runId: job.runId, locale: 'zh-CN' });
-      if (!ex.ok) result = { ok: false, code: ex.code || 'EXPORT_FAILED', error: ex.error || 'export failed', runId: job.runId };
-      else result = collectResult(ex.state, 'redo', { redo: r.redo || null });
-    }
-  } else if (job.action === 'applyShotAsset') {
-    const r = await svc.applyShotAsset({
-      runId: job.runId, shotNo: Number(job.shotNo), assetPath: job.assetPath || '', assetSha256: job.assetSha256 || '',
-      version: job.version || '', label: job.label || '', reason: job.reason || '', action: job.composeAction || 'ab-apply', ...complianceOpts,
-    });
-    if (!r.ok) result = failureOf(r, 'ASSET_RECOMPOSE_FAILED', 'applyShotAsset failed');
-    else {
-      const ex = await svc.exportPack({ runId: job.runId, locale: 'zh-CN' });
-      if (!ex.ok) result = { ok: false, code: ex.code || 'EXPORT_FAILED', error: ex.error || 'export failed', runId: job.runId };
-      else result = collectResult(ex.state, 'applyShotAsset', { shotAsset: r.apply || null });
-    }
-  } else if (job.action === 'export') {
-    const g = svc.get({ runId: job.runId });
-    if (!g.ok) result = { ok: false, code: 'NOT_FOUND', error: '未找到该 run' };
-    else {
-      const ex = await svc.exportPack({ runId: job.runId, locale: 'zh-CN' });
-      result = ex.ok ? collectResult(ex.state, 'export') : { ok: false, code: ex.code || 'EXPORT_FAILED', error: ex.error || 'export failed' };
-    }
-  } else if (job.action === 'longformCompose') {
+  if (job.action === 'longformCompose') {
     const { runLongformComposeJob } = require('../services/longform-service.cjs');
     result = await runLongformComposeJob({
       ...job,
@@ -171,6 +122,12 @@ async function main() {
       ffmpegPath: ff.ffmpegPath,
       ffprobePath: ff.ffprobePath,
     });
+  } else if (['compose', 'redo', 'applyShotAsset', 'export'].includes(job.action)) {
+    result = {
+      ok: false,
+      code: 'SANDBOX_REMOVED',
+      error: '离线演示沙盒渲染服务已移除，请改用桌面端专家工作流或 Agent 创作台执行。',
+    };
   } else {
     result = { ok: false, code: 'BAD_ACTION', error: `未知 action：${job.action}` };
   }

@@ -356,8 +356,14 @@ function classifyToolRisk(toolName, args = {}, context = {}) {
     }
     return { level: 'elevated', reason: `将读取受管目录之外的本机文件或内网地址：${t.slice(0, 120)}` };
   }
-  if (toolName === 'infinite_add_node' || toolName === 'infinite_update_node' || toolName === 'infinite_connect_nodes') {
-    return { level: 'safe', reason: '在受管无限画布工程中局域增改节点与连线，可随时编辑恢复' };
+  if (
+    toolName === 'infinite_add_node'
+    || toolName === 'infinite_update_node'
+    || toolName === 'infinite_connect_nodes'
+    || toolName === 'infinite_build_storyboard'
+    || toolName === 'infinite_auto_layout'
+  ) {
+    return { level: 'safe', reason: '在受管无限画布工程中局域增改节点、连线或编排排版故事板，可随时编辑恢复' };
   }
   if (toolName === 'infinite_delete_node') {
     return { level: 'elevated', reason: '将从无限画布中移除指定节点及其全部连线，建议人工确认防误删' };
@@ -548,6 +554,14 @@ function buildToolArgsPreview(toolName, args = {}) {
       safe.resolution ? safe.resolution : '',
     ].filter(Boolean);
     return parts.join(' · ').slice(0, 140);
+  }
+  if (toolName === 'infinite_build_storyboard') {
+    const c = Array.isArray(safe.cards) ? safe.cards.length : 0;
+    const e = Array.isArray(safe.connections) ? safe.connections.length : 0;
+    return `${safe.boardTitle || safe.boardId || 'default-board'} · ${c} 张卡${e > 0 ? ` · ${e} 条线` : ' · 自动串联'}`;
+  }
+  if (toolName === 'infinite_auto_layout') {
+    return `board=${safe.boardId || 'default-board'} · 一键防碰撞排版`;
   }
   if (toolName === 'infinite_add_node') {
     const n = safe.node || {};
@@ -1078,6 +1092,72 @@ const AGENT_TOOLS_SCHEMA = [
       type: 'object',
       properties: {
         boardId: { type: 'string' },
+      },
+    },
+  },
+  {
+    name: 'infinite_build_storyboard',
+    description: '当用户要求策划/拍摄多镜头视频、广告、短片分镜或一次性构建无限画布故事板时，优先调用本工具一次性原子建好全部卡片与连线，避免零碎多次调用 infinite_add_node 漏连线或重叠！会自动完成防碰撞分列排版、落盘并返回新建节点与连线清单。',
+    parameters: {
+      type: 'object',
+      properties: {
+        boardId: { type: 'string', description: '目标画板 ID，默认 default-board；新建专题故事板可传简洁英文/拼音短横线 ID' },
+        boardTitle: { type: 'string', description: '画板中文标题（如「环保公益短片分镜板」）' },
+        resetBoard: { type: 'boolean', description: '为 true 时清空目标画板现有卡片与连线后从头重建；默认 false 为合并/更新同 id 卡片' },
+        projectId: { type: 'string', description: '可选：关联的项目 ID' },
+        cards: {
+          type: 'array',
+          description: '故事板卡片列表（按阶段自动分列防碰撞排版：text/note → character/stage3d → image/video → audio/compose）',
+          items: {
+            type: 'object',
+            properties: {
+              id: { type: 'string', description: '可选自定义卡片 ID，供 connections 引用；同名更新时沿用' },
+              type: {
+                type: 'string',
+                enum: ['text', 'image', 'video', 'audio', 'character', 'stage3d', 'compose', 'note'],
+              },
+              title: { type: 'string' },
+              prompt: { type: 'string' },
+              content: { type: 'string' },
+              ratio: { type: 'string', description: '画幅比例，如 16:9、9:16、1:1，默认 16:9' },
+              durationSec: { type: 'number' },
+              cameraMove: { type: 'string' },
+              roleName: { type: 'string' },
+              voice: { type: 'string' },
+              imagePath: { type: 'string' },
+              mode: { type: 'string' },
+              resolution: { type: 'string' },
+              route: { type: 'string', enum: ['model', 'motion'] },
+              model: { type: 'string' },
+              modelProviderId: { type: 'string' },
+            },
+            required: ['type'],
+          },
+        },
+        connections: {
+          type: 'array',
+          description: '可选显式连线列表；省略或为空时会自动按阶段串联（脚本→人物/3D→分镜图/视频→配音/合成）',
+          items: {
+            type: 'object',
+            properties: {
+              source: { type: 'string' },
+              target: { type: 'string' },
+              label: { type: 'string' },
+            },
+            required: ['source', 'target'],
+          },
+        },
+      },
+      required: ['cards'],
+    },
+  },
+  {
+    name: 'infinite_auto_layout',
+    description: '对当前或指定无限画布一键执行防碰撞分列整齐重排，消除卡片堆叠重叠并居中显示。',
+    parameters: {
+      type: 'object',
+      properties: {
+        boardId: { type: 'string', description: '目标画板 ID，默认 default-board' },
       },
     },
   },
@@ -1787,6 +1867,8 @@ function summarizeToolIntent(toolName, args = {}) {
     workspace_file_write: `写入项目文件：${path.basename(String(args.filePath || 'output.txt'))}`,
     run_shell_command: `运行命令：${String(args.command || '').slice(0, 48)}`,
     infinite_list_boards_and_nodes: `查看无限画布${args.boardId ? `「${args.boardId}」` : '列表与节点'}`,
+    infinite_build_storyboard: `一次性构建无限画布故事板「${args.boardTitle || args.boardId || 'default-board'}」（${Array.isArray(args.cards) ? args.cards.length : 0} 张卡片）`,
+    infinite_auto_layout: `一键防碰撞整理无限画布「${args.boardId || 'default-board'}」排版`,
     infinite_add_node: `向无限画布新增卡片：${args.node?.data?.title || args.node?.type || '节点'}`,
     infinite_update_node: `更新无限画布节点「${args.nodeId || ''}」配置`,
     infinite_delete_node: `删除无限画布节点「${args.nodeId || ''}」`,
@@ -3404,6 +3486,68 @@ function createAgentToolExecutor({
         data: {
           boards: Array.isArray(data.boards) ? data.boards : [],
           activeBoard: summarizeInfiniteBoardForModel(data.activeBoard),
+        },
+      };
+    }
+
+    if (toolName === 'infinite_build_storyboard') {
+      const targetBoardId = args.boardId || 'default-board';
+      const env = await requireBus(toolName).dispatch('infinite.buildStoryboard', {
+        boardId: targetBoardId,
+        boardTitle: args.boardTitle || '',
+        resetBoard: Boolean(args.resetBoard),
+        cards: Array.isArray(args.cards) ? args.cards : [],
+        connections: Array.isArray(args.connections) ? args.connections : [],
+        projectId: args.projectId || '',
+      }, { source: 'agent', sessionId });
+      const d = env?.data || {};
+      const finalBoardId = d.boardId || targetBoardId;
+      const bTitle = d.board?.title || args.boardTitle || finalBoardId;
+      const createdNodeIds = Array.isArray(d.createdNodeIds) ? d.createdNodeIds : [];
+      const createdEdges = Array.isArray(d.createdEdges) ? d.createdEdges : [];
+      const allNodes = Array.isArray(d.board?.nodes) ? d.board.nodes : [];
+      const focusNode = allNodes.find((n) => createdNodeIds.includes(n.id) && (n.type === 'compose' || n.type === 'video' || n.type === 'image'))
+        || allNodes.find((n) => createdNodeIds.includes(n.id))
+        || allNodes[0]
+        || null;
+      emitInfiniteFocus(finalBoardId, focusNode?.id || '', bTitle, '已构建故事板并完成防碰撞排版', bTitle);
+      return {
+        summary: `已一次性构建无限画布故事板「${bTitle}」（${createdNodeIds.length} 张卡片 · ${createdEdges.length} 条新连线，已自动防碰撞排版）`,
+        data: {
+          ok: true,
+          boardId: finalBoardId,
+          boardTitle: bTitle,
+          createdNodeIds,
+          createdEdges: createdEdges.map((e) => ({
+            id: e.id,
+            source: e.source,
+            target: e.target,
+            ...(e.label ? { label: e.label } : {}),
+          })),
+          nodeCount: allNodes.length,
+          edgeCount: Array.isArray(d.board?.edges) ? d.board.edges.length : 0,
+          board: summarizeInfiniteBoardForModel(d.board),
+        },
+      };
+    }
+
+    if (toolName === 'infinite_auto_layout') {
+      const targetBoardId = args.boardId || 'default-board';
+      const env = await requireBus(toolName).dispatch('infinite.autoLayout', {
+        boardId: targetBoardId,
+      }, { source: 'agent', sessionId });
+      const d = env?.data || {};
+      const finalBoardId = d.boardId || targetBoardId;
+      const bTitle = d.board?.title || finalBoardId;
+      const firstNodeId = d.board?.nodes?.[0]?.id || '';
+      emitInfiniteFocus(finalBoardId, firstNodeId, bTitle, '已完成防碰撞自动排版', bTitle);
+      return {
+        summary: `已一键整理无限画布「${bTitle}」排版（共 ${d.nodeCount || 0} 张卡片，0 重叠）`,
+        data: {
+          ok: true,
+          boardId: finalBoardId,
+          nodeCount: Number(d.nodeCount || 0),
+          board: summarizeInfiniteBoardForModel(d.board),
         },
       };
     }

@@ -172,8 +172,8 @@ test('B-01 ~ B-12 设计系统约束、图标、唯一标识「开物」与全�
     assert.equal(hits, null, `${path.relative(ROOT, file)} 存在禁止的 Emoji/装饰符号: ${hits && hits.join(' ')}`);
   }
 
-  // B-12 组件展示页与 A12 原型归档
-  assert.ok(fs.existsSync(path.join(ROOT, 'src/components/DesignSystemShowcase.jsx')));
+  // B-12 A12 原型归档（旧版组件展示页 DesignSystemShowcase 已随极简重构拔除，且不得残留引用）
+  assert.equal(fs.existsSync(path.join(ROOT, 'src/components/DesignSystemShowcase.jsx')), false);
   assert.ok(fs.existsSync(path.join(ROOT, 'docs/prototype/zaowu-v3.html')));
   assert.equal(fs.existsSync(path.join(ROOT, 'prototypes')), false);
 });

@@ -159,6 +159,80 @@ function formatSettingText(val) {
   return String(clean).trim();
 }
 
+/** 解析用户传入的真实素材输入（支持单文件、逗号/分号/换行分隔多文件、或文件夹自动展开常见图片/视频/文档）。 */
+function parseUserAssetsInput(rawInput) {
+  const tokens = [];
+  if (Array.isArray(rawInput)) {
+    rawInput.forEach((it) => {
+      const s = String(it || '').trim().replace(/^["']|["']$/g, '');
+      if (s) tokens.push(s);
+    });
+  } else if (typeof rawInput === 'string' && rawInput.trim()) {
+    rawInput
+      .split(/[\r\n,;，；]+/)
+      .map((s) => s.trim().replace(/^["']|["']$/g, ''))
+      .filter(Boolean)
+      .forEach((s) => tokens.push(s));
+  }
+
+  const imageExtRe = /\.(png|jpe?g|webp|gif|bmp)$/i;
+  const videoExtRe = /\.(mp4|mov|webm|mkv|m4v)$/i;
+  const docExtRe = /\.(txt|md|markdown|csv|tsv|json|jsonl|ndjson|pdf|docx?)$/i;
+  const seen = new Set();
+  const imagePaths = [];
+  const videoPaths = [];
+  const docPaths = [];
+  const missingPaths = [];
+
+  const registerFile = (fp) => {
+    const abs = path.resolve(fp);
+    if (seen.has(abs)) return;
+    seen.add(abs);
+    if (imageExtRe.test(abs)) imagePaths.push(abs);
+    else if (videoExtRe.test(abs)) videoPaths.push(abs);
+    else if (docExtRe.test(abs)) docPaths.push(abs);
+  };
+
+  for (const tok of tokens) {
+    try {
+      if (!fs.existsSync(tok)) {
+        missingPaths.push(tok);
+        continue;
+      }
+      const st = fs.statSync(tok);
+      if (st.isFile()) {
+        registerFile(tok);
+      } else if (st.isDirectory()) {
+        const entries = fs.readdirSync(tok, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
+        for (const ent of entries) {
+          if (ent.isFile()) registerFile(path.join(tok, ent.name));
+          if (imagePaths.length + videoPaths.length + docPaths.length >= 60) break;
+        }
+      }
+    } catch {
+      missingPaths.push(tok);
+    }
+  }
+
+  const allPaths = [...imagePaths, ...videoPaths, ...docPaths];
+  const parts = [];
+  if (allPaths.length > 0) {
+    const namesPreview = allPaths.slice(0, 8).map((p) => path.basename(p)).join('、');
+    parts.push(`已载入真实参考素材 ${allPaths.length} 个（图片 ${imagePaths.length} / 视频 ${videoPaths.length} / 文档 ${docPaths.length}）：${namesPreview}${allPaths.length > 8 ? ' 等' : ''}`);
+  }
+  if (missingPaths.length > 0) {
+    parts.push(`未找到以下素材路径：${missingPaths.slice(0, 4).join('、')}`);
+  }
+  return {
+    allPaths,
+    imagePaths,
+    videoPaths,
+    docPaths,
+    missingPaths,
+    summaryText: parts.join('；'),
+  };
+}
+
 /** U302: 收集上游角色图/场景图本地路径作为 refImagePaths（仅保留存在且为图片的文件，自动去重）。 */
 function collectRefImagePaths(node, sop, context, mappedInputs) {
   const seen = new Set();
@@ -200,6 +274,10 @@ function collectRefImagePaths(node, sop, context, mappedInputs) {
   pushCandidate(context?.inputs?.productImage);
   pushCandidate(context?.inputs?.productImages);
   pushCandidate(context?.inputs?.referenceImages);
+  const parsedAssets = parseUserAssetsInput(mappedInputs.assetsInput || context?.inputs?.assetsInput || '');
+  if (parsedAssets.imagePaths.length > 0) {
+    pushCandidate(parsedAssets.imagePaths);
+  }
 
   const nodes = Array.isArray(sop?.nodes) ? sop.nodes : [];
   for (const upstream of nodes) {
@@ -934,28 +1012,101 @@ async function runNodeStep({
     };
   }
 
-  // v2.0: 企业数据连接器节点
+  // v2.0: 企业数据连接器节点（优先自动路由用户上传的真实本地数据库/表格文件）
   if (node.kind === 'connector') {
+    const rawAction = String(node.connectorAction || node.connector?.action || mappedInputs.action || '').trim().toLowerCase();
+    const isWritebackAction = rawAction === 'writeback' || rawAction === 'optimize' || rawAction === 'apply' || rawAction === 'write' || rawAction === 'create';
+    const rawFilePath = String(mappedInputs.filePath || mappedInputs.dataSource || node.connector?.filePath || context.inputs?.dataSource || '').trim();
+    const rawUrl = String(mappedInputs.url || node.connector?.url || node.httpUrl || context.inputs?.adPlatformUrl || '').trim();
+    const rawAssetsInput = mappedInputs.assetsInput || context.inputs?.assetsInput || '';
+    const rawTalentSpec = String(mappedInputs.talentSpec || context.inputs?.talentSpec || '').trim();
+    const userAssets = parseUserAssetsInput(rawAssetsInput);
+
+    let resolvedType = String(node.connectorType || node.connector?.type || mappedInputs.connectorType || mappedInputs.type || '').trim().toLowerCase();
+    let allowMockFallback = node.allowMockFallback !== undefined ? Boolean(node.allowMockFallback) : true;
+    let routedFromLocalFile = false;
+    let fileMissingWarning = '';
+
+    if (!isWritebackAction && rawFilePath) {
+      let existsLocalFile = false;
+      try {
+        existsLocalFile = fs.existsSync(rawFilePath) && fs.statSync(rawFilePath).isFile();
+      } catch {
+        existsLocalFile = false;
+      }
+      if (existsLocalFile) {
+        const ext = path.extname(rawFilePath).toLowerCase();
+        if (ext === '.csv' || ext === '.tsv') {
+          resolvedType = 'local_csv';
+          routedFromLocalFile = true;
+          allowMockFallback = false;
+        } else if (ext === '.json' || ext === '.jsonl' || ext === '.ndjson') {
+          resolvedType = 'local_json';
+          routedFromLocalFile = true;
+          allowMockFallback = false;
+        } else if (ext === '.sqlite' || ext === '.sqlite3' || ext === '.db') {
+          resolvedType = 'local_sqlite';
+          routedFromLocalFile = true;
+          allowMockFallback = false;
+        }
+      } else {
+        fileMissingWarning = `警告：未找到指定的本地数据文件「${rawFilePath}」，请确认路径是否正确。`;
+      }
+    }
+
+    // 仅在未提供本地真实文件且未提供 live URL 时才允许回退 mock_ad_lab
+    if (!routedFromLocalFile && rawUrl && (!resolvedType || resolvedType === 'mock_ad_lab')) {
+      const explicitAdType = ['qianchuan', 'xiaohongshu', 'doudian'].includes(resolvedType);
+      if (!explicitAdType) {
+        resolvedType = node.connectorType && node.connectorType !== 'mock_ad_lab' ? node.connectorType : 'rest_openapi';
+        allowMockFallback = false;
+      }
+    }
+
     const connSpec = {
       ...(node.connector && typeof node.connector === 'object' ? node.connector : {}),
       ...(mappedInputs.connector && typeof mappedInputs.connector === 'object' ? mappedInputs.connector : {}),
-      type: node.connectorType || node.connector?.type || mappedInputs.connectorType || mappedInputs.type || '',
-      url: mappedInputs.url || node.connector?.url || node.httpUrl || context.inputs?.adPlatformUrl || '',
-      filePath: mappedInputs.filePath || mappedInputs.dataSource || node.connector?.filePath || context.inputs?.dataSource || '',
+      type: resolvedType,
+      url: rawUrl,
+      filePath: rawFilePath,
+      dbPath: rawFilePath,
       campaignId: mappedInputs.campaignId || node.connector?.campaignId || context.inputs?.campaignId || '',
-      action: node.connectorAction || node.connector?.action || mappedInputs.action || '',
+      action: rawAction,
       actions: mappedInputs.actions || node.connector?.actions,
       budgetShift: mappedInputs.budgetShift || node.connector?.budgetShift,
-      allowMockFallback: node.allowMockFallback !== undefined ? Boolean(node.allowMockFallback) : true,
+      allowMockFallback,
     };
     const connRes = await connectorHub.executeConnector(connSpec, {
       fetchImpl,
       abortSignal: effectiveSignal,
-      allowLoopback: Boolean(node.allowLoopback || connSpec.allowLoopback),
+      allowLoopback: Boolean(node.allowLoopback || connSpec.allowLoopback || /^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(:|\/|$)/i.test(rawUrl)),
       airGapped: Boolean(providerConfig.airGapped || node.airGapped),
     });
     if (!connRes.ok && node.fallbackPolicy !== 'skip' && node.fallbackPolicy !== 'local') {
       throw new Error(connRes.error || `连接器「${connSpec.type || node.id}」执行失败。`);
+    }
+    if (connRes && typeof connRes === 'object' && connRes.ok) {
+      const existingNotes = Array.isArray(connRes.calibrationNotes) ? [...connRes.calibrationNotes] : [];
+      if (fileMissingWarning) existingNotes.unshift(fileMissingWarning);
+      if (userAssets.summaryText) existingNotes.push(userAssets.summaryText);
+      if (rawTalentSpec) existingNotes.push(`人选与画面风格要求：${rawTalentSpec}`);
+      if (isWritebackAction && existingNotes.length === 0) {
+        const upNotes = findArrayInContext(context, 'calibrationNotes', sop);
+        const mp4Ref = String(mappedInputs.mp4Path || '').trim();
+        existingNotes.push(
+          `计划 ${connSpec.campaignId || 'default'} 已完成终审与投放策略回写${mp4Ref ? `（成片：${path.basename(mp4Ref)}）` : ''}`,
+          ...upNotes.slice(0, 4).map((x) => String(x)),
+        );
+      }
+      return {
+        ...connRes,
+        ...(routedFromLocalFile ? { dataSourceRouted: resolvedType, liveFileUsed: true } : {}),
+        calibrationNotes: existingNotes,
+        summary: connRes.summary || existingNotes.join('；'),
+        userAssets,
+        assetsSummary: userAssets.summaryText,
+        talentSpec: rawTalentSpec,
+      };
     }
     return connRes;
   }
@@ -1410,11 +1561,22 @@ async function runNodeStep({
       : '';
 
     const cleanInputsForPrompt = stripInternalFields(context.inputs || {});
+    const llmUserAssets = parseUserAssetsInput(mappedInputs.assetsInput || context.inputs?.assetsInput || '');
+    const llmAssetsSummary = String(mappedInputs.assetsSummary || llmUserAssets.summaryText || resolveFromContext(context, 'assetsSummary', sop) || '').trim();
+    const llmTalentSpec = String(mappedInputs.talentSpec || context.inputs?.talentSpec || resolveFromContext(context, 'talentSpec', sop) || '').trim();
+    const contextExtraLines = [];
+    if (llmAssetsSummary) {
+      contextExtraLines.push(nodeLanguage ? `User reference assets:\n${llmAssetsSummary}` : `【用户上传参考素材】\n${llmAssetsSummary}`);
+    }
+    if (llmTalentSpec) {
+      contextExtraLines.push(nodeLanguage ? `Talent & visual style requirements:\n${llmTalentSpec}` : `【人选与画面风格要求（请贯穿脚本/分镜/视觉）】\n${llmTalentSpec}`);
+    }
     const userPrompt = nodeLanguage
       ? [
           rejectionBlock,
           extraPromptOverride ? `[Additional instruction for this rerun]\n${extraPromptOverride}` : '',
           `Current step: ${node.title}`,
+          ...contextExtraLines,
           `Workflow input parameters:\n${JSON.stringify(cleanInputsForPrompt, null, 2)}`,
           `Directly mapped parameters:\n${JSON.stringify(mappedInputs, null, 2)}`,
           'Write all user-facing text in English.',
@@ -1423,6 +1585,7 @@ async function runNodeStep({
           rejectionBlock,
           extraPromptOverride ? `【本次重跑补充指令】\n${extraPromptOverride}` : '',
           `当前环节：${node.title}`,
+          ...contextExtraLines,
           `工作流输入参数：\n${JSON.stringify(cleanInputsForPrompt, null, 2)}`,
           `本环节直接引用参数：\n${JSON.stringify(mappedInputs, null, 2)}`,
         ].filter(Boolean).join('\n\n');
@@ -1525,7 +1688,14 @@ async function runNodeStep({
     const framesDir = path.join(projectOutDir, 'frames');
     fs.mkdirSync(framesDir, { recursive: true });
     const assetFolder = context.inputs?.assetFolder || mappedInputs.assetFolder || '';
-    const localAssets = mediaGen.scanAssetFolder(assetFolder);
+    const folderAssets = mediaGen.scanAssetFolder(assetFolder);
+    const userAssetsParsed = parseUserAssetsInput(mappedInputs.assetsInput || context.inputs?.assetsInput || '');
+    const userTalentSpec = String(mappedInputs.talentSpec || context.inputs?.talentSpec || resolveFromContext(context, 'talentSpec', sop) || '').trim();
+    const mappedUserMediaAssets = [
+      ...userAssetsParsed.imagePaths.map((fp) => ({ fullPath: fp, fileName: path.basename(fp), kind: 'image' })),
+      ...userAssetsParsed.videoPaths.map((fp) => ({ fullPath: fp, fileName: path.basename(fp), kind: 'video' })),
+    ];
+    const localAssets = folderAssets.length > 0 ? folderAssets : mappedUserMediaAssets;
     const targetImageModel = String(node.imageModel || providerConfig.imageModel || '').trim();
     const imgBaseUrl = providerConfig.imageBaseUrl || providerConfig.baseUrl || '';
     const imgApiKey = providerConfig.imageApiKey !== undefined ? providerConfig.imageApiKey : (providerConfig.apiKey || '');
@@ -1547,6 +1717,7 @@ async function runNodeStep({
 
       const promptParts = [];
       if (characterSetting) promptParts.push(`角色设定：${characterSetting}`);
+      if (userTalentSpec) promptParts.push(`人选与画面风格要求：${userTalentSpec}`);
       if (sceneSetting) promptParts.push(`场景设定：${sceneSetting}`);
       if (shotVisualRaw) promptParts.push(`本镜画面：${shotVisualRaw}`);
       if (redoInfo?.note) promptParts.push(`修改要求：${redoInfo.note}`);
@@ -2039,6 +2210,10 @@ async function runNodeStep({
     const activeCast = context.inputs?.voiceCast || sop?.meta?.voiceCast || [];
     if (Array.isArray(activeCast) && activeCast.length > 0) {
       shots = applyVoiceCastToShots(shots, activeCast);
+    }
+    const ttsTalentSpec = String(mappedInputs.talentSpec || context.inputs?.talentSpec || resolveFromContext(context, 'talentSpec', sop) || '').trim();
+    if (ttsTalentSpec) {
+      shots = shots.map((s) => (s && typeof s === 'object' ? { ...s, voiceStyleHint: s.voiceStyleHint || ttsTalentSpec } : s));
     }
     const audioDir = path.join(projectOutDir, 'audio');
     // 本机预演 / 离线 / 用户只允许本机配音时，清空远端 TTS 运行时并强制 localOnly，绝不发网络请求。

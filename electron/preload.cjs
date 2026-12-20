@@ -9,26 +9,6 @@ const api = {
   getPathForFile: (file) => webUtils.getPathForFile(file),
   getState: () => ipcRenderer.invoke('app:getState'),
   probeOnboarding: () => ipcRenderer.invoke('onboarding:probe'),
-  sandboxStart: (payload) => ipcRenderer.invoke('sandbox:start', payload || {}),
-  sandboxGet: (payload) => ipcRenderer.invoke('sandbox:get', payload || {}),
-  sandboxPrepare: (payload) => ipcRenderer.invoke('sandbox:prepare', payload || {}),
-  sandboxReject: (payload) => ipcRenderer.invoke('sandbox:reject', payload || {}),
-  sandboxApprove: (payload) => ipcRenderer.invoke('sandbox:approve', payload || {}),
-  sandboxCompose: (payload) => ipcRenderer.invoke('sandbox:compose', payload || {}),
-  sandboxQuickCompose: (payload) => ipcRenderer.invoke('sandbox:quickCompose', payload || {}),
-  sandboxRedoShot: (payload) => ipcRenderer.invoke('sandbox:redoShot', payload || {}),
-  sandboxApplyShotAsset: (payload) => ipcRenderer.invoke('sandbox:applyShotAsset', payload || {}),
-  sandboxUndoShotAsset: (payload) => ipcRenderer.invoke('sandbox:undoShotAsset', payload || {}),
-  sandboxListShotAssets: (payload) => ipcRenderer.invoke('sandbox:listShotAssets', payload || {}),
-  sandboxComplianceCheck: (payload) => ipcRenderer.invoke('sandbox:complianceCheck', payload || {}),
-  sandboxExport: (payload) => ipcRenderer.invoke('sandbox:export', payload || {}),
-  // 工单 35：长文口播切片桌面工作台（本地分析/合成/单段重做/逐条审校/导出交付包）
-  longformAnalyze: (payload) => ipcRenderer.invoke('longform:analyze', payload || {}),
-  longformGet: (payload) => ipcRenderer.invoke('longform:get', payload || {}),
-  longformCompose: (payload) => ipcRenderer.invoke('longform:compose', payload || {}),
-  longformRedo: (payload) => ipcRenderer.invoke('longform:redo', payload || {}),
-  longformReview: (payload) => ipcRenderer.invoke('longform:review', payload || {}),
-  longformExport: (payload) => ipcRenderer.invoke('longform:export', payload || {}),
   openExternal: (url) => ipcRenderer.invoke('app:openExternal', url),
   openFile: (filePath) => ipcRenderer.invoke('app:openFile', filePath),
   showInFolder: (filePath) => ipcRenderer.invoke('app:showInFolder', filePath),
@@ -295,6 +275,14 @@ const api = {
   designApplyTweaks: (payload) => ipcRenderer.invoke('design:applyTweaks', payload || {}),
   designSelfReview: (payload) => ipcRenderer.invoke('design:selfReview', payload || {}),
   designExportHandoff: (payload) => ipcRenderer.invoke('design:exportHandoff', payload || {}),
+  designImportMarkdown: (payload) => ipcRenderer.invoke('design:importMarkdown', payload || {}),
+  designExportMarkdown: (payload) => ipcRenderer.invoke('design:exportDesignMarkdown', payload || {}),
+  designPickMarkdownFile: () => ipcRenderer.invoke('design:pickMarkdownFile'),
+  onDesignStream: (cb) => {
+    const h = (_e, p) => cb?.(p);
+    ipcRenderer.on('design:stream', h);
+    return () => ipcRenderer.removeListener('design:stream', h);
+  },
 };
 
 contextBridge.exposeInMainWorld('zaowuAPI', api);

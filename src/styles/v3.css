@@ -591,23 +591,6 @@
   box-shadow: var(--shadow-sm);
 }
 
-.zw-cube-card {
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  padding: 8px;
-  background: var(--bg);
-  font-size: var(--fs-12);
-}
-
-.zw-cube-card-h {
-  font-weight: 600;
-  color: var(--text);
-  margin-bottom: 4px;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-}
-
 .zw-sb-foot {
   border-top: 1px solid var(--line);
   padding: 10px 12px;
@@ -646,14 +629,15 @@
   background: var(--surface);
 }
 
-/* Electron 窗口右上角原生最小/大/关闭按钮大约占右侧 138px，Windows 无框窗预留 safe padding */
+/* Electron 窗口右上角 Windows titleBarOverlay 约占右侧 148px × 44px，统一预留 152px 安全区 */
 .zw-top {
   height: 44px;
   flex: none;
-  display: flex;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
   align-items: center;
-  padding: 0 144px 0 14px;
-  gap: 8px;
+  padding: 0 152px 0 14px;
+  gap: 10px;
   background: var(--bg);
   border-bottom: 1px solid var(--line);
   position: relative;
@@ -3022,7 +3006,6 @@
   overflow-x: auto;
   flex: none;
 }
-.zw-bottom-cubes .zw-cube-card { min-width: 220px; max-width: 340px; flex: 0 0 auto; }
 
 @media (max-width: 1200px) {
   .zw-tiersc, .zw-cube, .zw-formrun, .zw-mk-grid, .zw-slots { grid-template-columns: 1fr; }
@@ -3960,8 +3943,8 @@ details.zw-ide-fold[open] > .zw-ide-fold-sum .zw-chev {
     min-width: 0;
   }
   .zw-top {
-    padding: 0 116px 0 10px;
-    gap: 4px;
+    padding: 0 152px 0 10px;
+    gap: 6px;
   }
   .zw-crumb-proj {
     display: none;
@@ -4033,7 +4016,7 @@ details.zw-ide-fold[open] > .zw-ide-fold-sum .zw-chev {
     bottom: 126px;
   }
   .zw-top {
-    padding: 0 10px;
+    padding: 0 152px 0 10px;
   }
   .zw-crumb {
     display: none;

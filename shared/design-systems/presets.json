@@ -1,5 +1,5 @@
 {
-  "version": "1.0.0",
+  "version": "2.0.0",
   "presets": [
     {
       "id": "editorial-new-consumer",
@@ -437,6 +437,736 @@
         { "id": "crimson-amber", "label": "品牌赤 · 琥珀", "primary": "#C9352A", "accent": "#D98A1C" },
         { "id": "coral-navy", "label": "珊瑚橙 · 深靛", "primary": "#D4512C", "accent": "#233C5E" },
         { "id": "plum-gold", "label": "绛紫 · 流金", "primary": "#7A2B4C", "accent": "#C9932E" }
+      ]
+    },
+    {
+      "id": "apple-minimal-launch",
+      "name": "Apple 极简产品发布",
+      "englishName": "Apple Minimal Launch",
+      "category": "旗舰新品 / 消费科技",
+      "brandTone": "极致克制、巨幕留白、精密光学层级",
+      "description": "灵感来自苹果官网与发布会 Keynote，纯净银白画布搭配石墨黑大标题与经典科技蓝行动点，让产品本身成为绝对主角。",
+      "audience": "旗舰新品官网、发布主题 Deck、商业活动海报",
+      "rules": [
+        "Hero 主标题采用大字阶、紧凑负字距与克制短句，单屏仅传递一个核心卖点。",
+        "严格减少装饰边框，依靠大面积中性灰白表面对比区隔模块。",
+        "科技蓝仅用于主链接与主要行动按钮，克制而具有明确指引力。",
+        "图片与视觉容器统一采用柔和连续圆角（18px-26px），营造精密工业感。"
+      ],
+      "tokens": {
+        "colors": {
+          "bg": "#F5F5F7",
+          "surface": "#FFFFFF",
+          "surfaceMuted": "#ECECEF",
+          "border": "#D2D2D7",
+          "text": "#1D1D1F",
+          "textMuted": "#515154",
+          "textSubtle": "#86868B",
+          "primary": "#0066CC",
+          "primaryHover": "#0055B3",
+          "onPrimary": "#FFFFFF",
+          "accent": "#1D1D1F",
+          "success": "#1D8348",
+          "warning": "#B26A00",
+          "danger": "#C92A2A"
+        },
+        "typography": {
+          "fontSans": "\"SF Pro Text\", \"Inter\", \"PingFang SC\", \"Noto Sans CJK SC\", sans-serif",
+          "fontDisplay": "\"SF Pro Display\", \"Inter\", \"PingFang SC\", \"Noto Sans CJK SC\", sans-serif",
+          "fontMono": "\"SF Mono\", \"Geist Mono\", Consolas, monospace",
+          "baseSize": 15,
+          "scaleRatio": 1.32,
+          "lineHeightBody": 1.56,
+          "lineHeightHeading": 1.08
+        },
+        "spacing": { "unit": 4, "density": 1.2, "sectionGap": 64, "cardPadding": 32 },
+        "radius": { "sm": 8, "md": 12, "lg": 18, "xl": 26, "pill": 999 },
+        "shadows": {
+          "sm": "0 1px 3px rgba(0, 0, 0, 0.04)",
+          "md": "0 12px 32px rgba(0, 0, 0, 0.07)",
+          "lg": "0 24px 60px rgba(0, 0, 0, 0.12)"
+        },
+        "motion": {
+          "easeStandard": "cubic-bezier(0.22, 1, 0.36, 1)",
+          "easeSpring": "cubic-bezier(0.32, 0.72, 0, 1)",
+          "durationFast": 160,
+          "durationBase": 320,
+          "durationPanel": 540
+        },
+        "videoSpec": {
+          "safeMarginTopPct": 10,
+          "safeMarginBottomPct": 14,
+          "safeMarginSidePct": 7,
+          "subtitleFont": "\"PingFang SC\", \"Noto Sans CJK SC\", sans-serif",
+          "subtitleSizePx": 42,
+          "subtitleColor": "#FFFFFF",
+          "subtitleBg": "#1D1D1F",
+          "subtitleBgOpacity": 0.72,
+          "maxCharsPerLine": 16,
+          "maxLines": 2
+        }
+      },
+      "paletteOptions": [
+        { "id": "silver-blue", "label": "钛银 · 科技蓝", "primary": "#0066CC", "accent": "#1D1D1F" },
+        { "id": "obsidian-silver", "label": "曜石 · 浅银", "primary": "#1D1D1F", "accent": "#6E6E73" },
+        { "id": "alpine-teal", "label": "苍岭 · 深青", "primary": "#1F5E5B", "accent": "#0066CC" }
+      ]
+    },
+    {
+      "id": "linear-obsidian-pro",
+      "name": "Linear 极客暗夜",
+      "englishName": "Linear Obsidian Pro",
+      "category": "研发工具 / 极客 SaaS",
+      "brandTone": "冷冽曜石、发丝描边、微光靛紫效率秩序",
+      "description": "受 Linear 启发的现代暗夜工具美学，极深炭黑层级表面配 1px 精密描边与高辨识靛紫重点，专注高效率操作体验。",
+      "audience": "开发者产品官网、SaaS 控制台、暗夜风定价页与演示文稿",
+      "rules": [
+        "背景层级仅通过 4%-6% 明度差递增，禁止使用刺眼纯黑纯白硬拼。",
+        "所有卡片与面板使用极细低透明描边，替代厚重投影。",
+        "紫罗兰强调色仅用于聚焦状态、主 CTA 与数据折线高光。",
+        "键盘快捷键与状态码统一使用等宽字体胶囊渲染。"
+      ],
+      "tokens": {
+        "colors": {
+          "bg": "#090A0F",
+          "surface": "#11131B",
+          "surfaceMuted": "#191C27",
+          "border": "#262A3A",
+          "text": "#F2F4F8",
+          "textMuted": "#9DA5B8",
+          "textSubtle": "#646D82",
+          "primary": "#5E6AD2",
+          "primaryHover": "#717CE0",
+          "onPrimary": "#FFFFFF",
+          "accent": "#26B5CE",
+          "success": "#4CB782",
+          "warning": "#F2C94C",
+          "danger": "#EB5757"
+        },
+        "typography": {
+          "fontSans": "\"Inter\", \"Noto Sans CJK SC\", \"PingFang SC\", sans-serif",
+          "fontDisplay": "\"Inter\", \"Noto Sans CJK SC\", sans-serif",
+          "fontMono": "\"Geist Mono\", \"JetBrains Mono\", Consolas, monospace",
+          "baseSize": 14,
+          "scaleRatio": 1.24,
+          "lineHeightBody": 1.56,
+          "lineHeightHeading": 1.15
+        },
+        "spacing": { "unit": 4, "density": 0.96, "sectionGap": 48, "cardPadding": 20 },
+        "radius": { "sm": 6, "md": 8, "lg": 12, "xl": 16, "pill": 999 },
+        "shadows": {
+          "sm": "0 1px 2px rgba(0, 0, 0, 0.45)",
+          "md": "0 12px 32px rgba(0, 0, 0, 0.55)",
+          "lg": "0 24px 64px rgba(0, 0, 0, 0.72)"
+        },
+        "motion": {
+          "easeStandard": "cubic-bezier(0.2, 0.8, 0.2, 1)",
+          "easeSpring": "cubic-bezier(0.32, 0.72, 0, 1)",
+          "durationFast": 120,
+          "durationBase": 220,
+          "durationPanel": 400
+        },
+        "videoSpec": {
+          "safeMarginTopPct": 9,
+          "safeMarginBottomPct": 14,
+          "safeMarginSidePct": 6,
+          "subtitleFont": "\"Inter\", \"Noto Sans CJK SC\", sans-serif",
+          "subtitleSizePx": 40,
+          "subtitleColor": "#F2F4F8",
+          "subtitleBg": "#11131B",
+          "subtitleBgOpacity": 0.86,
+          "maxCharsPerLine": 18,
+          "maxLines": 2
+        }
+      },
+      "paletteOptions": [
+        { "id": "indigo-cyan", "label": "靛紫 · 极光青", "primary": "#5E6AD2", "accent": "#26B5CE" },
+        { "id": "violet-emerald", "label": "曜紫 · 翠绿", "primary": "#7C5CFF", "accent": "#4CB782" },
+        { "id": "steel-ice", "label": "冷钢 · 冰白", "primary": "#4A6FA5", "accent": "#94B8E0" }
+      ]
+    },
+    {
+      "id": "stripe-fintech-aura",
+      "name": "Stripe 金融科技",
+      "englishName": "Stripe Fintech Aura",
+      "category": "支付清算 / 全球化 SaaS",
+      "brandTone": "明快权威、精密斜切韵律、电光紫靛信任感",
+      "description": "面向跨境支付、财税合规与企业 API 平台，以纯净冷白纸面托举标志性深靛蓝墨色与锐利紫靛行动点。",
+      "audience": "API 产品官网、SaaS 阶梯定价页、开发者文档与 EDM 邮件",
+      "rules": [
+        "正文字色使用深海墨蓝（非死黑），营造细腻的印刷级精致质感。",
+        "价格表、费率与结算指标强制启用等宽数字并左对齐。",
+        "卡片阴影带极淡冷蓝倾向，避免沉闷脏灰投影。",
+        "行动点与状态标签清晰克制，保持全球化 B2B 权威信誉。"
+      ],
+      "tokens": {
+        "colors": {
+          "bg": "#F6F9FC",
+          "surface": "#FFFFFF",
+          "surfaceMuted": "#EBF0F5",
+          "border": "#D8E1EB",
+          "text": "#0A2540",
+          "textMuted": "#425466",
+          "textSubtle": "#697386",
+          "primary": "#5348E5",
+          "primaryHover": "#4338CA",
+          "onPrimary": "#FFFFFF",
+          "accent": "#0073E6",
+          "success": "#0E7A5F",
+          "warning": "#B56A00",
+          "danger": "#C83244"
+        },
+        "typography": {
+          "fontSans": "\"Inter\", \"Noto Sans CJK SC\", \"PingFang SC\", sans-serif",
+          "fontDisplay": "\"Inter\", \"Noto Sans CJK SC\", sans-serif",
+          "fontMono": "\"Geist Mono\", \"JetBrains Mono\", Consolas, monospace",
+          "baseSize": 14,
+          "scaleRatio": 1.26,
+          "lineHeightBody": 1.62,
+          "lineHeightHeading": 1.16
+        },
+        "spacing": { "unit": 4, "density": 1.04, "sectionGap": 52, "cardPadding": 24 },
+        "radius": { "sm": 6, "md": 8, "lg": 12, "xl": 18, "pill": 999 },
+        "shadows": {
+          "sm": "0 2px 5px rgba(10, 37, 64, 0.05)",
+          "md": "0 13px 27px rgba(10, 37, 64, 0.09)",
+          "lg": "0 30px 60px rgba(10, 37, 64, 0.14)"
+        },
+        "motion": {
+          "easeStandard": "cubic-bezier(0.22, 1, 0.36, 1)",
+          "easeSpring": "cubic-bezier(0.32, 0.72, 0, 1)",
+          "durationFast": 140,
+          "durationBase": 250,
+          "durationPanel": 440
+        },
+        "videoSpec": {
+          "safeMarginTopPct": 9,
+          "safeMarginBottomPct": 14,
+          "safeMarginSidePct": 6,
+          "subtitleFont": "\"Inter\", \"Noto Sans CJK SC\", sans-serif",
+          "subtitleSizePx": 40,
+          "subtitleColor": "#FFFFFF",
+          "subtitleBg": "#0A2540",
+          "subtitleBgOpacity": 0.82,
+          "maxCharsPerLine": 18,
+          "maxLines": 2
+        }
+      },
+      "paletteOptions": [
+        { "id": "iris-azure", "label": "紫靛 · 湛蓝", "primary": "#5348E5", "accent": "#0073E6" },
+        { "id": "navy-mint", "label": "墨蓝 · 薄荷", "primary": "#0A2540", "accent": "#0E7A5F" },
+        { "id": "cobalt-coral", "label": "钴蓝 · 暖珊", "primary": "#2A5BD7", "accent": "#D95D39" }
+      ]
+    },
+    {
+      "id": "notion-warm-paper",
+      "name": "Notion 暖纸编辑",
+      "englishName": "Notion Warm Paper",
+      "category": "知识协作 / 效率出版",
+      "brandTone": "亲和纸感、书卷秩序、清爽可读零压迫",
+      "description": "灵感来自 Notion 的人文工具美学，温暖米白纸感表面搭配浓墨文字与朴素手稿色点缀，非常适合知识库与品牌规范手册。",
+      "audience": "品牌设计规范手册、产品原型、内容营销邮件与教育课程页",
+      "rules": [
+        "控制单栏阅读宽度与舒适行高（1.7+），打造长文无疲劳阅读体验。",
+        "减少浮夸阴影，以 1px 浅暖边框与克制背景色块组织内容。",
+        "强调色使用温暖陶橙与墨黑搭配，营造平易近人的创作氛围。",
+        "图标与标题保持轻量精致，避免沉重商业推销感。"
+      ],
+      "tokens": {
+        "colors": {
+          "bg": "#FBFBF9",
+          "surface": "#FFFFFF",
+          "surfaceMuted": "#F1EFEA",
+          "border": "#E3DFD7",
+          "text": "#2F2E2B",
+          "textMuted": "#66635B",
+          "textSubtle": "#949087",
+          "primary": "#2F2E2B",
+          "primaryHover": "#1C1B18",
+          "onPrimary": "#FFFFFF",
+          "accent": "#C96A2E",
+          "success": "#337E5B",
+          "warning": "#B47A1E",
+          "danger": "#C0483B"
+        },
+        "typography": {
+          "fontSans": "\"Inter\", \"Noto Sans CJK SC\", \"PingFang SC\", sans-serif",
+          "fontDisplay": "\"Noto Serif CJK SC\", \"Georgia\", \"Songti SC\", serif",
+          "fontMono": "\"Geist Mono\", \"JetBrains Mono\", Consolas, monospace",
+          "baseSize": 15,
+          "scaleRatio": 1.24,
+          "lineHeightBody": 1.72,
+          "lineHeightHeading": 1.24
+        },
+        "spacing": { "unit": 4, "density": 1.1, "sectionGap": 48, "cardPadding": 24 },
+        "radius": { "sm": 4, "md": 8, "lg": 12, "xl": 18, "pill": 999 },
+        "shadows": {
+          "sm": "0 1px 2px rgba(47, 46, 43, 0.04)",
+          "md": "0 6px 18px rgba(47, 46, 43, 0.06)",
+          "lg": "0 16px 40px rgba(47, 46, 43, 0.10)"
+        },
+        "motion": {
+          "easeStandard": "cubic-bezier(0.22, 1, 0.36, 1)",
+          "easeSpring": "cubic-bezier(0.32, 0.72, 0, 1)",
+          "durationFast": 140,
+          "durationBase": 240,
+          "durationPanel": 420
+        },
+        "videoSpec": {
+          "safeMarginTopPct": 10,
+          "safeMarginBottomPct": 14,
+          "safeMarginSidePct": 7,
+          "subtitleFont": "\"Noto Sans CJK SC\", \"PingFang SC\", sans-serif",
+          "subtitleSizePx": 38,
+          "subtitleColor": "#FFFFFF",
+          "subtitleBg": "#2F2E2B",
+          "subtitleBgOpacity": 0.76,
+          "maxCharsPerLine": 19,
+          "maxLines": 2
+        }
+      },
+      "paletteOptions": [
+        { "id": "ink-rust", "label": "暖墨 · 陶橙", "primary": "#2F2E2B", "accent": "#C96A2E" },
+        { "id": "charcoal-blue", "label": "炭墨 · 湖蓝", "primary": "#2C353D", "accent": "#2E75B6" },
+        { "id": "umber-sage", "label": "褐墨 · 鼠尾草", "primary": "#3E352E", "accent": "#4F7E63" }
+      ]
+    },
+    {
+      "id": "vercel-monochrome-sharp",
+      "name": "Vercel 锐利单色",
+      "englishName": "Vercel Monochrome Sharp",
+      "category": "云原生 / 先锋科技",
+      "brandTone": "极致黑白、几何锋利、零冗余瑞士网格",
+      "description": "面向前沿云平台、开源框架与先锋设计工作室，纯白纯黑强对比配精准 1px 网格线，展现理性锋利的现代科技美学。",
+      "audience": "开发者官网、技术白皮书、极简海报与设计规范手册",
+      "rules": [
+        "采用小圆角（4px-8px）与利落 1px 实线边框，塑造瑞士平面网格张力。",
+        "色彩严格保持单色黑白灰体系，仅在状态告警与核心亮点使用少量强调色。",
+        "标题与指标之间建立强烈字号反差，避免平庸均分版式。",
+        "阴影极简克制，优先依靠轮廓与间距表现层级关系。"
+      ],
+      "tokens": {
+        "colors": {
+          "bg": "#FAFAFA",
+          "surface": "#FFFFFF",
+          "surfaceMuted": "#F0F0F0",
+          "border": "#D4D4D4",
+          "text": "#0A0A0A",
+          "textMuted": "#525252",
+          "textSubtle": "#737373",
+          "primary": "#0A0A0A",
+          "primaryHover": "#262626",
+          "onPrimary": "#FFFFFF",
+          "accent": "#0070F3",
+          "success": "#007A4D",
+          "warning": "#B56A00",
+          "danger": "#D92D20"
+        },
+        "typography": {
+          "fontSans": "\"Inter\", \"Noto Sans CJK SC\", \"PingFang SC\", sans-serif",
+          "fontDisplay": "\"Inter\", \"Noto Sans CJK SC\", sans-serif",
+          "fontMono": "\"Geist Mono\", \"JetBrains Mono\", Consolas, monospace",
+          "baseSize": 14,
+          "scaleRatio": 1.3,
+          "lineHeightBody": 1.56,
+          "lineHeightHeading": 1.08
+        },
+        "spacing": { "unit": 4, "density": 1.0, "sectionGap": 48, "cardPadding": 24 },
+        "radius": { "sm": 4, "md": 6, "lg": 8, "xl": 12, "pill": 999 },
+        "shadows": {
+          "sm": "0 1px 2px rgba(0, 0, 0, 0.04)",
+          "md": "0 4px 14px rgba(0, 0, 0, 0.06)",
+          "lg": "0 16px 40px rgba(0, 0, 0, 0.10)"
+        },
+        "motion": {
+          "easeStandard": "cubic-bezier(0.2, 0.8, 0.2, 1)",
+          "easeSpring": "cubic-bezier(0.32, 0.72, 0, 1)",
+          "durationFast": 120,
+          "durationBase": 200,
+          "durationPanel": 360
+        },
+        "videoSpec": {
+          "safeMarginTopPct": 8,
+          "safeMarginBottomPct": 13,
+          "safeMarginSidePct": 6,
+          "subtitleFont": "\"Inter\", \"Noto Sans CJK SC\", sans-serif",
+          "subtitleSizePx": 42,
+          "subtitleColor": "#FFFFFF",
+          "subtitleBg": "#0A0A0A",
+          "subtitleBgOpacity": 0.86,
+          "maxCharsPerLine": 16,
+          "maxLines": 2
+        }
+      },
+      "paletteOptions": [
+        { "id": "mono-blue", "label": "纯黑 · 电光蓝", "primary": "#0A0A0A", "accent": "#0070F3" },
+        { "id": "mono-emerald", "label": "纯黑 · 翡翠", "primary": "#0A0A0A", "accent": "#007A4D" },
+        { "id": "mono-crimson", "label": "纯黑 · 信号红", "primary": "#0A0A0A", "accent": "#D92D20" }
+      ]
+    },
+    {
+      "id": "airbnb-warm-lifestyle",
+      "name": "Airbnb 温暖生活",
+      "englishName": "Airbnb Warm Lifestyle",
+      "category": "文旅住宿 / 本地生活",
+      "brandTone": "温暖友好、充沛呼吸感、圆润生活情绪",
+      "description": "面向民宿文旅、餐饮探店、宠物与本地生活方式品牌，洁净白底搭配标志性珊瑚玫红与温润中性灰，亲和且富有行动力。",
+      "audience": "小红书社媒套装、活动落地页、预约原型与品牌推广 EDM",
+      "rules": [
+        "卡片、搜索栏与操作按钮统一使用柔和圆角，传递友善愉悦的品牌温度。",
+        "珊瑚玫红集中用于主行动按钮、精选徽章与价格锚点，保持页面清爽。",
+        "信息层级以大图与短标题为主，杜绝冗长参数表格堆砌。",
+        "标签与副信息使用低对比暖灰，让核心体验承诺一眼可见。"
+      ],
+      "tokens": {
+        "colors": {
+          "bg": "#FFFFFF",
+          "surface": "#FFFFFF",
+          "surfaceMuted": "#F7F7F7",
+          "border": "#E5E5E5",
+          "text": "#222222",
+          "textMuted": "#595959",
+          "textSubtle": "#8A8A8A",
+          "primary": "#C92A48",
+          "primaryHover": "#A8213B",
+          "onPrimary": "#FFFFFF",
+          "accent": "#008489",
+          "success": "#1E8758",
+          "warning": "#B56A00",
+          "danger": "#C92A48"
+        },
+        "typography": {
+          "fontSans": "\"Inter\", \"PingFang SC\", \"Noto Sans CJK SC\", sans-serif",
+          "fontDisplay": "\"Inter\", \"PingFang SC\", \"Noto Sans CJK SC\", sans-serif",
+          "fontMono": "\"Geist Mono\", Consolas, monospace",
+          "baseSize": 14,
+          "scaleRatio": 1.26,
+          "lineHeightBody": 1.6,
+          "lineHeightHeading": 1.2
+        },
+        "spacing": { "unit": 4, "density": 1.08, "sectionGap": 48, "cardPadding": 22 },
+        "radius": { "sm": 8, "md": 12, "lg": 16, "xl": 24, "pill": 999 },
+        "shadows": {
+          "sm": "0 1px 4px rgba(34, 34, 34, 0.06)",
+          "md": "0 8px 24px rgba(34, 34, 34, 0.09)",
+          "lg": "0 18px 44px rgba(34, 34, 34, 0.14)"
+        },
+        "motion": {
+          "easeStandard": "cubic-bezier(0.22, 1, 0.36, 1)",
+          "easeSpring": "cubic-bezier(0.32, 0.72, 0, 1)",
+          "durationFast": 160,
+          "durationBase": 280,
+          "durationPanel": 480
+        },
+        "videoSpec": {
+          "safeMarginTopPct": 10,
+          "safeMarginBottomPct": 14,
+          "safeMarginSidePct": 7,
+          "subtitleFont": "\"PingFang SC\", \"Noto Sans CJK SC\", sans-serif",
+          "subtitleSizePx": 40,
+          "subtitleColor": "#FFFFFF",
+          "subtitleBg": "#222222",
+          "subtitleBgOpacity": 0.72,
+          "maxCharsPerLine": 16,
+          "maxLines": 2
+        }
+      },
+      "paletteOptions": [
+        { "id": "coral-teal", "label": "珊瑚红 · 岛屿青", "primary": "#C92A48", "accent": "#008489" },
+        { "id": "sunset-ink", "label": "日落橙 · 暖墨", "primary": "#D4512C", "accent": "#222222" },
+        { "id": "berry-sand", "label": "莓果紫 · 暖砂", "primary": "#8D2B5D", "accent": "#B88B5A" }
+      ]
+    },
+    {
+      "id": "luxury-beauty-magazine",
+      "name": "奢华美妆杂志",
+      "englishName": "Luxury Beauty Magazine",
+      "category": "高奢美妆 / 时尚香氛",
+      "brandTone": "丝绒象牙、鎏金玫瑰、高定刊物雕琢感",
+      "description": "面向高端护肤、彩妆香氛与珠宝轻奢品牌，融合丝绒暖象牙、深酒墨与香槟铜金，演绎高定杂志封面气韵。",
+      "audience": "商业活动主视觉海报、小红书多图套装、营销邮件 EDM 与品牌手册",
+      "rules": [
+        "大标题严格使用优雅高对比衬线字体并适度拉宽英文眉标字距。",
+        "容器线条纤细（1px），圆角极克制（2px-8px），突出雕塑感与高级锋芒。",
+        "香槟铜金仅作高光徽记、分割线与主点缀，严禁大面积铺满造成俗气。",
+        "大量留白搭配精炼短句，让每页版式保持画册级从容气度。"
+      ],
+      "tokens": {
+        "colors": {
+          "bg": "#F8F5F0",
+          "surface": "#FFFDFA",
+          "surfaceMuted": "#EFE9E0",
+          "border": "#DED4C6",
+          "text": "#211A18",
+          "textMuted": "#5E514A",
+          "textSubtle": "#8D7D74",
+          "primary": "#3A2326",
+          "primaryHover": "#4E3034",
+          "onPrimary": "#FBF7F2",
+          "accent": "#B08254",
+          "success": "#3D735A",
+          "warning": "#A8772B",
+          "danger": "#9B363C"
+        },
+        "typography": {
+          "fontSans": "\"Inter\", \"PingFang SC\", \"Noto Sans CJK SC\", sans-serif",
+          "fontDisplay": "\"Noto Serif CJK SC\", \"Source Han Serif SC\", \"Songti SC\", Georgia, serif",
+          "fontMono": "\"Geist Mono\", Consolas, monospace",
+          "baseSize": 14,
+          "scaleRatio": 1.32,
+          "lineHeightBody": 1.76,
+          "lineHeightHeading": 1.18
+        },
+        "spacing": { "unit": 4, "density": 1.22, "sectionGap": 64, "cardPadding": 30 },
+        "radius": { "sm": 2, "md": 4, "lg": 8, "xl": 12, "pill": 999 },
+        "shadows": {
+          "sm": "0 1px 3px rgba(33, 26, 24, 0.04)",
+          "md": "0 12px 32px rgba(33, 26, 24, 0.07)",
+          "lg": "0 26px 60px rgba(33, 26, 24, 0.11)"
+        },
+        "motion": {
+          "easeStandard": "cubic-bezier(0.25, 0.9, 0.32, 1)",
+          "easeSpring": "cubic-bezier(0.32, 0.72, 0, 1)",
+          "durationFast": 200,
+          "durationBase": 360,
+          "durationPanel": 600
+        },
+        "videoSpec": {
+          "safeMarginTopPct": 11,
+          "safeMarginBottomPct": 15,
+          "safeMarginSidePct": 8,
+          "subtitleFont": "\"Noto Serif CJK SC\", \"Songti SC\", serif",
+          "subtitleSizePx": 38,
+          "subtitleColor": "#FBF7F2",
+          "subtitleBg": "#211A18",
+          "subtitleBgOpacity": 0.68,
+          "maxCharsPerLine": 16,
+          "maxLines": 2
+        }
+      },
+      "paletteOptions": [
+        { "id": "bordeaux-gold", "label": "酒墨 · 香槟金", "primary": "#3A2326", "accent": "#B08254" },
+        { "id": "noir-rose", "label": "黑曜 · 烟玫瑰", "primary": "#1E1B1A", "accent": "#B67C7A" },
+        { "id": "plum-brass", "label": "深梅 · 古铜", "primary": "#3B283A", "accent": "#C09A58" }
+      ]
+    },
+    {
+      "id": "artisan-coffee-roast",
+      "name": "精品咖啡烘焙",
+      "englishName": "Artisan Coffee Roast",
+      "category": "餐饮烘焙 / 实体新消费",
+      "brandTone": "焦糖暖香、手冲温度、醇厚木质质感",
+      "description": "面向精品咖啡馆、独立烘焙坊、精酿与轻食品牌，融合燕麦奶白、深焙浓缩棕与琥珀焦糖橙，营造可闻可感的香气氛围。",
+      "audience": "新品海报、门店社媒卡片、品牌官网与会员邮件 EDM",
+      "rules": [
+        "背景维持燕麦奶暖白基调，避免厚重深咖满屏压抑。",
+        "产区、烘焙度、风味轮数据使用等宽数字与小标签清晰呈现。",
+        "标题采用温厚衬线体，强化手作工艺与产地溯源故事感。",
+        "行动按钮使用深焙棕配合焦糖橙徽章，视觉温暖且对比达标。"
+      ],
+      "tokens": {
+        "colors": {
+          "bg": "#F5EFE6",
+          "surface": "#FFFDF9",
+          "surfaceMuted": "#EAE0D2",
+          "border": "#D7C9B6",
+          "text": "#2B2118",
+          "textMuted": "#635140",
+          "textSubtle": "#8E7A66",
+          "primary": "#4A2E1B",
+          "primaryHover": "#3A2314",
+          "onPrimary": "#FCF8F2",
+          "accent": "#C76B28",
+          "success": "#3F7350",
+          "warning": "#B5781E",
+          "danger": "#B34233"
+        },
+        "typography": {
+          "fontSans": "\"Inter\", \"Noto Sans CJK SC\", \"PingFang SC\", sans-serif",
+          "fontDisplay": "\"Noto Serif CJK SC\", \"Source Han Serif SC\", \"Songti SC\", serif",
+          "fontMono": "\"Geist Mono\", Consolas, monospace",
+          "baseSize": 14,
+          "scaleRatio": 1.28,
+          "lineHeightBody": 1.7,
+          "lineHeightHeading": 1.2
+        },
+        "spacing": { "unit": 4, "density": 1.1, "sectionGap": 52, "cardPadding": 24 },
+        "radius": { "sm": 6, "md": 10, "lg": 16, "xl": 22, "pill": 999 },
+        "shadows": {
+          "sm": "0 1px 3px rgba(43, 33, 24, 0.05)",
+          "md": "0 10px 26px rgba(43, 33, 24, 0.08)",
+          "lg": "0 20px 48px rgba(43, 33, 24, 0.13)"
+        },
+        "motion": {
+          "easeStandard": "cubic-bezier(0.22, 1, 0.36, 1)",
+          "easeSpring": "cubic-bezier(0.32, 0.72, 0, 1)",
+          "durationFast": 160,
+          "durationBase": 280,
+          "durationPanel": 480
+        },
+        "videoSpec": {
+          "safeMarginTopPct": 10,
+          "safeMarginBottomPct": 14,
+          "safeMarginSidePct": 7,
+          "subtitleFont": "\"Noto Sans CJK SC\", \"PingFang SC\", sans-serif",
+          "subtitleSizePx": 40,
+          "subtitleColor": "#FCF8F2",
+          "subtitleBg": "#2B2118",
+          "subtitleBgOpacity": 0.76,
+          "maxCharsPerLine": 16,
+          "maxLines": 2
+        }
+      },
+      "paletteOptions": [
+        { "id": "roast-caramel", "label": "深焙 · 焦糖", "primary": "#4A2E1B", "accent": "#C76B28" },
+        { "id": "matcha-espresso", "label": "浓缩 · 宇治青", "primary": "#38261A", "accent": "#4A7856" },
+        { "id": "walnut-copper", "label": "胡桃 · 铜橙", "primary": "#543B2B", "accent": "#B86E42" }
+      ]
+    },
+    {
+      "id": "healthcare-clean-trust",
+      "name": "医疗健康纯净",
+      "englishName": "Healthcare Clean Trust",
+      "category": "医疗健康 / 生物科技",
+      "brandTone": "洁净澄澈、冷静严谨、高可读安心感",
+      "description": "面向数字医疗、体检康养、医药研发与营养健康品牌，采用清透冰雾白、深海医用青与柔和薄荷绿，营造可靠安心的视觉秩序。",
+      "audience": "医疗健康官网、问诊原型、健康数据看板与科普演示文稿",
+      "rules": [
+        "严格保证 WCAG 高对比度（正文与背景 >= 7:1），确保全年龄段无障碍阅读。",
+        "避免刺激性警示红滥用，风险提示与正常指标需同时附带文字标签。",
+        "圆角舒缓温润，配合洁净浅青色底块缓和就诊与阅读焦虑。",
+        "科普数值、计量单位与检测指标保持清晰分段和等宽对齐。"
+      ],
+      "tokens": {
+        "colors": {
+          "bg": "#F3F8F9",
+          "surface": "#FFFFFF",
+          "surfaceMuted": "#E5F0F2",
+          "border": "#C9DCE0",
+          "text": "#12262E",
+          "textMuted": "#435E68",
+          "textSubtle": "#6F8A94",
+          "primary": "#0B6E7D",
+          "primaryHover": "#085763",
+          "onPrimary": "#FFFFFF",
+          "accent": "#2E8B6E",
+          "success": "#1E7F5C",
+          "warning": "#B27514",
+          "danger": "#C04038"
+        },
+        "typography": {
+          "fontSans": "\"Inter\", \"Noto Sans CJK SC\", \"PingFang SC\", \"Microsoft YaHei\", sans-serif",
+          "fontDisplay": "\"Inter\", \"Noto Sans CJK SC\", \"PingFang SC\", sans-serif",
+          "fontMono": "\"Geist Mono\", Consolas, monospace",
+          "baseSize": 15,
+          "scaleRatio": 1.24,
+          "lineHeightBody": 1.66,
+          "lineHeightHeading": 1.22
+        },
+        "spacing": { "unit": 4, "density": 1.08, "sectionGap": 48, "cardPadding": 24 },
+        "radius": { "sm": 6, "md": 12, "lg": 16, "xl": 24, "pill": 999 },
+        "shadows": {
+          "sm": "0 1px 3px rgba(18, 38, 46, 0.04)",
+          "md": "0 8px 24px rgba(11, 110, 125, 0.07)",
+          "lg": "0 20px 48px rgba(18, 38, 46, 0.11)"
+        },
+        "motion": {
+          "easeStandard": "cubic-bezier(0.22, 1, 0.36, 1)",
+          "easeSpring": "cubic-bezier(0.32, 0.72, 0, 1)",
+          "durationFast": 160,
+          "durationBase": 280,
+          "durationPanel": 460
+        },
+        "videoSpec": {
+          "safeMarginTopPct": 10,
+          "safeMarginBottomPct": 14,
+          "safeMarginSidePct": 7,
+          "subtitleFont": "\"Noto Sans CJK SC\", \"PingFang SC\", sans-serif",
+          "subtitleSizePx": 42,
+          "subtitleColor": "#FFFFFF",
+          "subtitleBg": "#12262E",
+          "subtitleBgOpacity": 0.78,
+          "maxCharsPerLine": 16,
+          "maxLines": 2
+        }
+      },
+      "paletteOptions": [
+        { "id": "clinical-teal", "label": "医用青 · 薄荷", "primary": "#0B6E7D", "accent": "#2E8B6E" },
+        { "id": "ocean-sky", "label": "深海蓝 · 净空", "primary": "#145388", "accent": "#1E86A8" },
+        { "id": "sage-slate", "label": "鼠尾草 · 石板", "primary": "#2D6A5E", "accent": "#3C6E85" }
+      ]
+    },
+    {
+      "id": "ai-startup-pitch",
+      "name": "AI 独角兽路演",
+      "englishName": "AI Startup Pitch",
+      "category": "人工智能 / 融资路演",
+      "brandTone": "未来视野、强节奏对比、能量青电点睛",
+      "description": "面向大模型应用、AI Agent 与硬科技融资路演，深邃宇宙夜空底色搭配电光蓝紫与青翠高光，一秒抓住投资人注意力。",
+      "audience": "融资路演 Web Deck、商业海报、AI 产品发布落地页与定价页",
+      "rules": [
+        "核心增长指标（ARR/留存/算力效率）独占大字阶视觉焦点，单页数字不超过 3 组。",
+        "暗夜底色上使用克制细线与局部柔和色块区分层级，避免霓虹过载。",
+        "青翠与电光蓝只用于趋势峰值、关键节点与行动号召。",
+        "每页演示文稿保持一句话结论标题，方便投资人 3 秒扫读重点。"
+      ],
+      "tokens": {
+        "colors": {
+          "bg": "#080B14",
+          "surface": "#101524",
+          "surfaceMuted": "#182036",
+          "border": "#263150",
+          "text": "#F4F6FB",
+          "textMuted": "#A5B0CC",
+          "textSubtle": "#6C7899",
+          "primary": "#4F7CFF",
+          "primaryHover": "#6B93FF",
+          "onPrimary": "#FFFFFF",
+          "accent": "#22D3A6",
+          "success": "#22C58B",
+          "warning": "#F5B841",
+          "danger": "#F0626E"
+        },
+        "typography": {
+          "fontSans": "\"Inter\", \"Noto Sans CJK SC\", \"PingFang SC\", sans-serif",
+          "fontDisplay": "\"Inter\", \"HarmonyOS Sans SC\", \"Noto Sans CJK SC\", sans-serif",
+          "fontMono": "\"Geist Mono\", \"JetBrains Mono\", Consolas, monospace",
+          "baseSize": 14,
+          "scaleRatio": 1.32,
+          "lineHeightBody": 1.56,
+          "lineHeightHeading": 1.12
+        },
+        "spacing": { "unit": 4, "density": 1.0, "sectionGap": 52, "cardPadding": 24 },
+        "radius": { "sm": 6, "md": 10, "lg": 16, "xl": 22, "pill": 999 },
+        "shadows": {
+          "sm": "0 1px 3px rgba(0, 0, 0, 0.45)",
+          "md": "0 12px 34px rgba(0, 0, 0, 0.55)",
+          "lg": "0 26px 68px rgba(0, 0, 0, 0.70)"
+        },
+        "motion": {
+          "easeStandard": "cubic-bezier(0.2, 0.8, 0.2, 1)",
+          "easeSpring": "cubic-bezier(0.32, 0.72, 0, 1)",
+          "durationFast": 140,
+          "durationBase": 240,
+          "durationPanel": 440
+        },
+        "videoSpec": {
+          "safeMarginTopPct": 9,
+          "safeMarginBottomPct": 14,
+          "safeMarginSidePct": 6,
+          "subtitleFont": "\"Inter\", \"Noto Sans CJK SC\", sans-serif",
+          "subtitleSizePx": 42,
+          "subtitleColor": "#F4F6FB",
+          "subtitleBg": "#101524",
+          "subtitleBgOpacity": 0.86,
+          "maxCharsPerLine": 16,
+          "maxLines": 2
+        }
+      },
+      "paletteOptions": [
+        { "id": "quantum-mint", "label": "量子蓝 · 极光翠", "primary": "#4F7CFF", "accent": "#22D3A6" },
+        { "id": "nebula-amber", "label": "星云靛 · 琥珀", "primary": "#7B61FF", "accent": "#F5B841" },
+        { "id": "cyber-cyan", "label": "深电蓝 · 冰青", "primary": "#2F80ED", "accent": "#56CCF2" }
       ]
     }
   ]

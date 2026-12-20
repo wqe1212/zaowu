@@ -7,12 +7,10 @@ import { useSyncExternalStore } from 'react';
  */
 
 const DEFAULT_STATE = {
-  // 3 层主心流导航状态：studio（创作台） | workspace（画布与设计工作室） | delivery（项目与交付中心）
+  // 3 个居中互斥主 Tab：workflow（专家工作流） | studio（创作台） | design（设计工作室）
   primaryFlow: 'studio',
   // 工作室子视图：infinite | expert | design
   workspaceTab: 'infinite',
-  // 多轨时间线默认折叠，不占首屏
-  timelineExpanded: false,
   // Design Studio 面板开关
   designStudioOpen: false,
   // 4-Gate HITL 当前聚焦的待决策门（null | { gate, runId, nodeId, title, payload }）
@@ -122,23 +120,19 @@ export function useWorkspaceSelector(selector, isEqual = Object.is) {
 }
 
 export function setPrimaryFlow(flow) {
-  const valid = flow === 'workspace' || flow === 'delivery' ? flow : 'studio';
+  const valid = flow === 'workflow' || flow === 'design' || flow === 'workspace' || flow === 'delivery' ? flow : 'studio';
   workspaceStore.setState({ primaryFlow: valid });
 }
 
-export function setTimelineExpanded(expanded) {
-  workspaceStore.setState((prev) => ({
-    ...prev,
-    timelineExpanded: typeof expanded === 'boolean' ? expanded : !prev.timelineExpanded,
-  }));
-}
-
 export function setDesignStudioOpen(open) {
-  workspaceStore.setState((prev) => ({
-    ...prev,
-    designStudioOpen: typeof open === 'boolean' ? open : !prev.designStudioOpen,
-    ...(open ? { primaryFlow: 'workspace', workspaceTab: 'design' } : {}),
-  }));
+  workspaceStore.setState((prev) => {
+    const nextOpen = typeof open === 'boolean' ? open : !prev.designStudioOpen;
+    return {
+      ...prev,
+      designStudioOpen: nextOpen,
+      ...(nextOpen ? { primaryFlow: 'design', workspaceTab: 'design' } : {}),
+    };
+  });
 }
 
 export function setActiveHitlGate(gateInfo) {

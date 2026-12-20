@@ -265,29 +265,6 @@ test('ComfyUI 标准 API 适配：断线保留已完成镜头、重连只补失�
   } finally { await mock.close(); fs.rmSync(tmp, { recursive: true, force: true }); }
 });
 
-test('产品 redoShot 兼容 reason 参数：带理由写入审校账本，不传时保持旧文案', async () => {
-  const { createSandboxService } = require('../electron/services/sandbox-service.cjs');
-  const tmp = tmpRoot();
-  try {
-    const ttsCalls = [];
-    const ttsEngine = { synthesizeShotAudio: async ({ shot, index, outDir }) => { ttsCalls.push({ index, narration: shot.narration }); fs.mkdirSync(outDir, { recursive: true }); const p = path.join(outDir, `audio-0${index + 1}.wav`); fs.writeFileSync(p, Buffer.from('RIFF-fake-' + index + shot.narration)); return { ok: true, audioPath: p, durationSec: 2.4, text: shot.narration, engineUsed: 'fake-local-voice', voiceId: 'fake' }; } };
-    const frameRenderer = { renderSceneFrames: async ({ sceneId, inputs, outDir, onlyShotNos }) => { fs.mkdirSync(outDir, { recursive: true }); const list = onlyShotNos && onlyShotNos.length ? onlyShotNos : [1, 2, 3, 4, 5, 6]; const frames = list.map((n) => { const p = path.join(outDir, `scene-${sceneId}-shot-0${n}.png`); const buf = Buffer.from(`PNG-${sceneId}-${n}-${inputs.brand}-${(inputs.lines || [])[n - 1] || ''}-${Date.now()}-${Math.random()}`); fs.writeFileSync(p, buf); return { shotNo: n, path: p, bytes: buf.length, sha256: crypto.createHash('sha256').update(buf).digest('hex'), width: 1920, height: 1080, htmlSha256: 'h', maxFgBottom: 700, footer: { top: 1010, bottom: 1034 } }; }); return { ok: true, sceneId, frames, elapsedMs: 1 }; } };
-    const ffmpegComposer = { composeFilm: async (payload) => { fs.mkdirSync(payload.outDir, { recursive: true }); const mp4Path = path.join(payload.outDir, 'video-1080p.mp4'); fs.writeFileSync(mp4Path, Buffer.from('MP4-' + Date.now() + Math.random())); return { ok: true, mp4Path, vttPath: path.join(payload.outDir, 'v.vtt'), srtPath: path.join(payload.outDir, 's.srt'), callSheetPath: path.join(payload.outDir, 'c.html'), totalDurationSec: 16.8, width: 1920, height: 1080, audioMode: 'narration', fastLane: true, subtitleMode: 'per_shot_burn', motionMode: 'kenburns_push_1.04_bottom_anchor' }; } };
-    const svc = createSandboxService({ getFfmpegInfo: () => ({ ok: true, ffmpegPath: path.join(tmp, 'ffmpeg.exe'), ffprobePath: path.join(tmp, 'ffprobe.exe') }), templatesDir: path.join(ROOT, 'workflows'), framesDir: path.join(ROOT, 'electron', 'assets', 'sandbox'), ttsEngine, ffmpegComposer, frameRenderer, applyVoiceCharacter: async ({ shot, res }) => ({ engineUsed: 'windows-sapi-zh', voiceId: `windows-sapi-zh:${shot.speakerId === 'b' ? 'role-b-low' : 'role-a-clear'}`, durationSec: Number(res.durationSec) || 2.4 }), getOutputBaseDir: () => tmp });
-    const first = await svc.quickCompose({ sceneId: 'ecommerce', inputs: { brand: '青禾', title: '晨露修护精华', spec: '350 毫升', lines: [] } });
-    assert.equal(first.ok, true, first.error);
-    const runId = first.state.runId;
-    const withReason = await svc.redoShot({ runId, shotNo: 3, line: '青禾晨露修护精华，350 毫升日常装，轻盈好吸收，早晚都安心。', reason: '第 3 镜卖点句与新版卖点卡不一致' });
-    assert.equal(withReason.ok, true, withReason.error);
-    const reject1 = withReason.state.reviewLog.find((r) => r.decision === 'reject' && r.targetNodeId === 'shot_3');
-    assert.ok(reject1.note.includes('驳回理由：第 3 镜卖点句与新版卖点卡不一致')); assert.equal(reject1.rejectReason, '第 3 镜卖点句与新版卖点卡不一致');
-    const noReason = await svc.redoShot({ runId, shotNo: 4, line: '低温萃取保留植物活性，每一批经过十二道品控检验。' });
-    assert.equal(noReason.ok, true, noReason.error);
-    const reject2 = noReason.state.reviewLog.filter((r) => r.decision === 'reject').pop();
-    assert.ok(!reject2.note.includes('驳回理由：'), '不传 reason 时保持旧文案'); assert.equal(reject2.rejectReason, '');
-  } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
-});
-
 test('CLI A/B 回灌主片：ab-select v1/v2 --apply、独立 ab-apply、ab-undo --apply 回退 v1、守卫与导出（fake worker + mock ComfyUI）', async () => {
   const tmp = tmpRoot();
   const mock = await spawnMockComfy(path.join(tmp, 'mock.log'));
@@ -381,81 +358,6 @@ test('MCP stdio A/B 回灌工具链（fake worker）：9 工具、作用域/理�
     assert.ok(fs.existsSync(path.join(out, 'mcp-stdio-transcript.jsonl')));
     assert.ok(fs.readFileSync(path.join(out, 'mcp-stdio-transcript.jsonl'), 'utf8').split(/\r?\n/).filter(Boolean).length > 20);
     assert.ok(fs.existsSync(path.join(out, 'mcp-ab-verify-summary.json')));
-  } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
-});
-
-test('sandbox-service.applyShotAsset：只重渲染目标镜并复用 5 镜帧与 6 镜 WAV、审校留痕、素材 SHA 校验、前景空白失败不写 state、预览场景不支持', async () => {
-  const { createSandboxService } = require('../electron/services/sandbox-service.cjs');
-  const tmp = tmpRoot();
-  try {
-    const ttsCalls = []; const renderCalls = []; const composeCalls = []; let failNextAssetRender = false;
-    const ttsEngine = { synthesizeShotAudio: async ({ shot, index, outDir }) => { ttsCalls.push(index); fs.mkdirSync(outDir, { recursive: true }); const p = path.join(outDir, `audio-0${index + 1}.wav`); fs.writeFileSync(p, Buffer.from('RIFF-fake-' + index + shot.narration)); return { ok: true, audioPath: p, durationSec: 2.4, text: shot.narration, engineUsed: 'fake-local-voice', voiceId: 'fake' }; } };
-    const frameRenderer = { renderSceneFrames: async ({ sceneId, inputs, outDir, onlyShotNos, shotAssets, fileSuffix }) => {
-      renderCalls.push({ sceneId, outDir, onlyShotNos: onlyShotNos || null, shotAssets: shotAssets || null, fileSuffix: fileSuffix || '' });
-      if (failNextAssetRender && shotAssets && Object.keys(shotAssets).length) { failNextAssetRender = false; const err = new Error('第 2 镜连续 3 次前景空白（测试注入）'); err.code = 'FRAME_FOREGROUND_EMPTY'; throw err; }
-      fs.mkdirSync(outDir, { recursive: true });
-      const list = onlyShotNos && onlyShotNos.length ? onlyShotNos : [1, 2, 3, 4, 5, 6];
-      const frames = list.map((n) => {
-        const asset = shotAssets && (shotAssets[n] || shotAssets[String(n)]);
-        const p = path.join(outDir, `scene-${sceneId}-shot-0${n}${fileSuffix || ''}.png`);
-        const buf = Buffer.from(`PNG-${sceneId}-${n}-${asset ? asset.sha256 : 'base'}-${(inputs.lines || [])[n - 1] || ''}`);
-        fs.writeFileSync(p, buf);
-        return { shotNo: n, path: p, bytes: buf.length, sha256: crypto.createHash('sha256').update(buf).digest('hex'), width: 1920, height: 1080, htmlSha256: 'h', maxFgBottom: 700, footer: { top: 1010, bottom: 1034 }, foreground: { ok: true, lumaStd: 42, colorBuckets: 300 }, foregroundAttempts: 1, asset: asset ? { version: asset.version, sha256: asset.sha256 } : null };
-      });
-      return { ok: true, sceneId, frames, elapsedMs: 1 };
-    } };
-    const ffmpegComposer = { composeFilm: async (payload) => { composeCalls.push(payload); fs.mkdirSync(payload.outDir, { recursive: true }); const mp4Path = path.join(payload.outDir, 'video-1080p.mp4'); fs.writeFileSync(mp4Path, Buffer.from('MP4|' + payload.visualFrames.map((f) => f.path).join('|'))); return { ok: true, mp4Path, vttPath: path.join(payload.outDir, 'v.vtt'), srtPath: path.join(payload.outDir, 's.srt'), callSheetPath: path.join(payload.outDir, 'c.html'), totalDurationSec: 16.8, width: 1920, height: 1080, audioMode: 'narration', fastLane: true, subtitleMode: 'per_shot_burn', motionMode: 'kenburns_push_1.04_bottom_anchor' }; } };
-    const svc = createSandboxService({ getFfmpegInfo: () => ({ ok: true, ffmpegPath: path.join(tmp, 'ffmpeg.exe'), ffprobePath: path.join(tmp, 'ffprobe.exe') }), templatesDir: path.join(ROOT, 'workflows'), framesDir: path.join(ROOT, 'electron', 'assets', 'sandbox'), sceneFramesDir: path.join(ROOT, 'electron', 'assets', 'scenes'), ttsEngine, ffmpegComposer, frameRenderer, getOutputBaseDir: () => tmp });
-    const first = await svc.quickCompose({ sceneId: 'ecommerce', inputs: { brand: '青禾', title: '晨露修护精华', spec: '350 毫升', lines: [] } });
-    assert.equal(first.ok, true, first.error);
-    const runId = first.state.runId;
-    assert.equal(renderCalls.length, 1); assert.equal(ttsCalls.length, 6); assert.equal(composeCalls.length, 1);
-    const orig = svc.get({ runId }).state;
-    const origFrames = orig.frames.dynamicFrames.map((f) => ({ path: f.path, sha256: f.sha256, baseSha256: f.baseSha256 }));
-    const origWavs = orig.voice.tracks.map((t) => ({ path: t.audioPath, sha: crypto.createHash('sha256').update(fs.readFileSync(t.audioPath)).digest('hex') }));
-    assert.equal(orig.reviewLog.length, 1); assert.equal(origFrames[1].baseSha256, origFrames[1].sha256);
-    const assetBuf = Buffer.concat([Buffer.from([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]), Buffer.alloc(64, 7)]);
-    const assetSha = crypto.createHash('sha256').update(assetBuf).digest('hex');
-    const assetFile = path.join(tmp, 'asset-v2.png'); fs.writeFileSync(assetFile, assetBuf);
-    const badSha = await svc.applyShotAsset({ runId, shotNo: 2, assetPath: assetFile, assetSha256: '0'.repeat(64), version: 'v2', reason: '错 SHA' });
-    assert.equal(badSha.ok, false); assert.equal(badSha.code, 'ASSET_SHA_MISMATCH');
-    const notImg = path.join(tmp, 'not-img.bin'); fs.writeFileSync(notImg, Buffer.from('this is not an image at all, just text bytes'));
-    const badImg = await svc.applyShotAsset({ runId, shotNo: 2, assetPath: notImg, assetSha256: crypto.createHash('sha256').update(fs.readFileSync(notImg)).digest('hex'), version: 'v2', reason: '非图片' });
-    assert.equal(badImg.ok, false); assert.equal(badImg.code, 'ASSET_INVALID');
-    const noReason = await svc.applyShotAsset({ runId, shotNo: 2, assetPath: assetFile, assetSha256: assetSha, version: 'v2', reason: '  ' });
-    assert.equal(noReason.ok, false); assert.equal(noReason.code, 'REASON_REQUIRED');
-    assert.equal(svc.get({ runId }).state.reviewLog.length, 1, '失败校验不得写入审校账本');
-    // 正常回灌 v2
-    const ap = await svc.applyShotAsset({ runId, shotNo: 2, assetPath: assetFile, assetSha256: assetSha, version: 'v2', label: 'ComfyUI · v2', reason: '第 2 镜换用 v2 素材', action: 'ab-apply' });
-    assert.equal(ap.ok, true, ap.error);
-    assert.ok(ap.apply.framePath.includes('-asset-v2.png')); assert.equal(ap.apply.ttsCallsDelta, 0); assert.equal(ap.apply.reusedShots, 5); assert.equal(ap.apply.frameForeground.ok, true);
-    const call2 = renderCalls[1]; assert.deepEqual(call2.onlyShotNos, [2]); assert.equal(call2.fileSuffix, '-asset-v2'); assert.equal(call2.shotAssets[2].sha256, assetSha); assert.ok(call2.shotAssets[2].dataUrl.startsWith('data:image/png;base64,'));
-    assert.equal(ttsCalls.length, 6, '素材回灌不得重新调用 TTS'); assert.equal(composeCalls.length, 2);
-    const vf = composeCalls[1].visualFrames; assert.equal(vf.length, 6); assert.ok(vf[1].path.includes('-asset-v2.png'));
-    for (let i = 0; i < 6; i += 1) { if (i === 1) continue; assert.equal(vf[i].path, origFrames[i].path); }
-    const st1 = svc.get({ runId }).state;
-    assert.equal(st1.frames.dynamicFrames[1].assetVersion, 'v2'); assert.equal(st1.frames.dynamicFrames[1].assetSha256, assetSha); assert.equal(st1.frames.dynamicFrames[1].baseSha256, origFrames[1].sha256);
-    for (let i = 0; i < 6; i += 1) { if (i === 1) continue; assert.equal(st1.frames.dynamicFrames[i].sha256, origFrames[i].sha256); }
-    assert.equal(st1.reviewLog.length, 3); assert.equal(st1.reviewLog[1].decision, 'reject'); assert.equal(st1.reviewLog[1].targetNodeId, 'shot_2'); assert.ok(st1.reviewLog[1].note.includes('驳回理由：第 2 镜换用 v2 素材')); assert.equal(st1.reviewLog[1].rejectReason, '第 2 镜换用 v2 素材'); assert.equal(st1.reviewLog[2].decision, 'approve');
-    assert.equal(st1.shotAssetHistory.length, 1); assert.equal(st1.shotAssetHistory[0].version, 'v2'); assert.equal(st1.counters.ttsShotSynthCalls, 6);
-    for (let i = 0; i < 6; i += 1) assert.equal(crypto.createHash('sha256').update(fs.readFileSync(origWavs[i].path)).digest('hex'), origWavs[i].sha);
-    const mp4ShaV2 = crypto.createHash('sha256').update(fs.readFileSync(st1.compose.mp4Path)).digest('hex');
-    // 前景空白失败：不写 state、不改审校、不重新合成
-    failNextAssetRender = true;
-    const blank = await svc.applyShotAsset({ runId, shotNo: 2, assetPath: assetFile, assetSha256: assetSha, version: 'v3', reason: '空白注入测试' });
-    assert.equal(blank.ok, false); assert.equal(blank.code, 'FRAME_FOREGROUND_EMPTY');
-    const st2 = svc.get({ runId }).state;
-    assert.equal(st2.reviewLog.length, 3); assert.equal(st2.shotAssetHistory.length, 1); assert.equal(st2.frames.dynamicFrames[1].assetVersion, 'v2'); assert.equal(composeCalls.length, 2);
-    assert.equal(crypto.createHash('sha256').update(fs.readFileSync(st2.compose.mp4Path)).digest('hex'), mp4ShaV2);
-    // 回退 v1
-    const back = await svc.applyShotAsset({ runId, shotNo: 2, assetPath: assetFile, assetSha256: assetSha, version: 'v1', label: 'ComfyUI · v1', reason: '撤销回退 v1', action: 'ab-undo' });
-    assert.equal(back.ok, true, back.error); assert.ok(back.apply.framePath.includes('-asset-v1.png')); assert.equal(back.apply.action, 'ab-undo');
-    const st3 = svc.get({ runId }).state; assert.equal(st3.frames.dynamicFrames[1].assetVersion, 'v1'); assert.equal(st3.reviewLog.length, 5); assert.equal(st3.shotAssetHistory.length, 2);
-    // 预览静态场景不支持素材回灌（企业培训已升级为动态版式，改用文章场景）
-    const pre = await svc.quickCompose({ sceneId: 'article', inputs: { brand: '城市观察笔记', title: '一份关于睡眠的真相清单' } });
-    assert.equal(pre.ok, true, pre.error);
-    const preApply = await svc.applyShotAsset({ runId: pre.state.runId, shotNo: 2, assetPath: assetFile, assetSha256: assetSha, version: 'v2', reason: '预览场景测试' });
-    assert.equal(preApply.ok, false); assert.equal(preApply.code, 'NOT_DYNAMIC_SCENE');
   } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
 });
 

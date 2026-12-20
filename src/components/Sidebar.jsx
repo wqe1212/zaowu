@@ -250,7 +250,10 @@ export default function Sidebar({
                     const isCurrent = s.id === activeSessionId;
                     const isAgentRunning = Boolean(runningChatIds?.has?.(s.id));
                     const statusBadge = getSessionRunBadge(runStatesBySession?.[s.id], isAgentRunning, isCurrent);
-                    const chatTitle = s.title || t('nav.newChatTitle');
+                    const rawTitle = String(s.title || '').trim();
+                    const chatTitle = (!rawTitle || (language !== 'en-US' && rawTitle === 'New creative chat') || (language === 'en-US' && rawTitle === '新建创作对话'))
+                      ? t('nav.newChatTitle')
+                      : rawTitle;
                     return (
                       <div
                         key={s.id}

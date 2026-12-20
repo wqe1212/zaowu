@@ -498,15 +498,13 @@ test('主源网络故障自动回退官方备源，重定向至不可信域名�
   }
 });
 
-test('首启向导、模型中心、通用设置与双语词典全部完成接线且无硬编码中文', () => {
-  const wizardSrc = fs.readFileSync(path.join(ROOT, 'src/components/FirstRunWizard.jsx'), 'utf8');
+test('模型中心、通用设置与双语词典全部完成 FFmpeg 一键安装接线且无硬编码中文', () => {
   const modelHubSrc = fs.readFileSync(path.join(ROOT, 'src/components/settings/ModelHubPage.jsx'), 'utf8');
   const generalSrc = fs.readFileSync(path.join(ROOT, 'src/components/settings/GeneralPage.jsx'), 'utf8');
   const cardSrc = fs.readFileSync(path.join(ROOT, 'src/components/FfmpegSetupCard.jsx'), 'utf8');
   const preloadSrc = fs.readFileSync(path.join(ROOT, 'electron/preload.cjs'), 'utf8');
   const ipcCfgSrc = fs.readFileSync(path.join(ROOT, 'electron/ipc/config.cjs'), 'utf8');
 
-  assert.match(wizardSrc, /FfmpegSetupCard/);
   assert.match(modelHubSrc, /FfmpegSetupCard/);
   assert.match(generalSrc, /FfmpegSetupCard/);
   assert.match(preloadSrc, /installFfmpeg:/);

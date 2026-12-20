@@ -4,13 +4,26 @@ import { ZwIcon } from './Icons.jsx';
 const VIEWPORTS = [
   { id: 'desktop', label: '桌面', width: 1200, height: 760, ratioLabel: '16:10' },
   { id: 'mobile', label: '手机', width: 390, height: 693, ratioLabel: '9:16' },
-  { id: 'square', label: '主图', width: 600, height: 600, ratioLabel: '1:1' },
+  { id: 'square', label: '主图', width: 640, height: 640, ratioLabel: '1:1' },
   { id: 'deck', label: '演示', width: 960, height: 540, ratioLabel: '16:9' },
 ];
 
+const TEMPLATE_ITEMS = [
+  { id: 'landing', label: '品牌营销落地页', icon: 'layout-grid' },
+  { id: 'deck', label: '杂志级路演 PPT', icon: 'columns-3' },
+  { id: 'dashboard', label: '实时数据看板', icon: 'sliders-horizontal' },
+  { id: 'prototype', label: 'Web/App 原型', icon: 'layers' },
+  { id: 'matrix', label: '多尺寸视觉矩阵', icon: 'image' },
+  { id: 'social-pack', label: '小红书多图套装', icon: 'copy' },
+  { id: 'poster', label: '活动主视觉海报', icon: 'sparkles' },
+  { id: 'pricing', label: 'SaaS 阶梯定价页', icon: 'scale' },
+  { id: 'email-edm', label: '营销邮件 EDM', icon: 'file-text' },
+  { id: 'brand-guide', label: '品牌规范手册', icon: 'book-open' },
+];
+
 const HANDOFF_FORMATS = [
-  { id: 'pptx', label: '可编辑 PPTX', desc: '标准 OpenXML 原生文本框与排版', icon: 'columns-3' },
-  { id: 'html', label: '单文件 HTML', desc: '完全内联，离线双击可打开', icon: 'file-text' },
+  { id: 'pptx', label: '可编辑 PPTX', desc: '标准 OpenXML 原生文本框与主题色', icon: 'columns-3' },
+  { id: 'html', label: '单文件 HTML', desc: '完全内联，离线双击可交互打开', icon: 'file-text' },
   { id: 'pdf-pack', label: 'PDF 规范手册', desc: '打印级设计系统与色板文档', icon: 'book-open' },
   { id: 'react-tailwind', label: 'React + Tailwind', desc: '组件与 Token 源码 ZIP', icon: 'code-xml' },
   { id: 'vue3', label: 'Vue 3 源码包', desc: 'SFC 与 CSS 变量 ZIP', icon: 'layers' },
@@ -19,32 +32,52 @@ const HANDOFF_FORMATS = [
 
 const QUICK_PROMPTS = [
   {
-    id: 'tea-landing',
-    label: '东方茶饮新品落地页',
+    id: 'apple-landing',
+    tag: '落地页',
+    label: 'Apple 极简新品官网',
     templateId: 'landing',
-    systemHint: 'oriental',
-    prompt: '帮我设计一个东方茶器与冷萃茶新品营销落地页，气质清透克制，留白舒展',
+    systemHint: 'apple',
+    prompt: '设计一个极简高端旗舰硬件新品官网，大字阶克制留白，科技蓝行动点清晰',
   },
   {
-    id: 'brand-deck',
-    label: '6 页品牌路演 PPT',
+    id: 'ai-deck',
+    tag: '路演 PPT',
+    label: 'AI 独角兽融资路演 Deck',
     templateId: 'deck',
-    systemHint: 'fintech',
-    prompt: '帮我生成一份 6 页企业品牌融资路演 Web Deck，结构理性清晰，可直接导出 PPTX',
+    systemHint: 'ai-startup',
+    prompt: '生成一份 6 页 AI Agent 独角兽融资路演 Web Deck，暗夜未来感，可导出 PPTX',
   },
   {
-    id: 'ad-dashboard',
-    label: '投放复盘数据看板',
+    id: 'social-tea',
+    tag: '小红书套装',
+    label: '东方茶器社媒多图套装',
+    templateId: 'social-pack',
+    systemHint: 'oriental',
+    prompt: '做一套 4 张 3:4 东方茶器冷萃新品小红书多图套装，宋式瓷白与朱砂点睛',
+  },
+  {
+    id: 'stripe-pricing',
+    tag: '定价页',
+    label: 'Stripe 质感 SaaS 定价页',
+    templateId: 'pricing',
+    systemHint: 'stripe',
+    prompt: '设计一套支持月付和年付切换的 SaaS 阶梯定价页，深靛蓝墨色与清晰权益对比',
+  },
+  {
+    id: 'coffee-poster',
+    tag: '主视觉海报',
+    label: '精品咖啡秋季特展海报',
+    templateId: 'poster',
+    systemHint: 'coffee',
+    prompt: '设计一张精品咖啡烘焙秋季特展主视觉海报，燕麦奶与焦糖暖香氛围',
+  },
+  {
+    id: 'linear-dash',
+    tag: '数据看板',
+    label: 'Linear 暗夜投放复盘看板',
     templateId: 'dashboard',
-    systemHint: 'saas',
-    prompt: '做一个 SaaS 投放复盘实时数据看板，包含核心 ROI、转化漏斗和渠道明细',
-  },
-  {
-    id: 'promo-matrix',
-    label: '大促多尺寸视觉矩阵',
-    templateId: 'matrix',
-    systemHint: 'ecommerce',
-    prompt: '做一套电商大促多尺寸视觉矩阵，同屏联排 1:1 主图、9:16 竖屏和 16:9 横幅',
+    systemHint: 'linear',
+    prompt: '做一个暗夜极客风投放复盘实时数据看板，包含 ROI、转化趋势图与渠道明细',
   },
 ];
 
@@ -53,6 +86,13 @@ const FOLLOWUP_CHIPS = [
   '圆角更柔和，留白加大',
   '帮我做五维设计自评审',
   '导出可编辑 PPTX',
+];
+
+const STREAM_STEPS = [
+  { id: 'planning', label: '规划' },
+  { id: 'tokens', label: '注入令牌' },
+  { id: 'streaming', label: '实时绘制' },
+  { id: 'done', label: '完稿' },
 ];
 
 function formatBytes(bytes) {
@@ -69,6 +109,10 @@ function resolveDesignApi() {
   return {
     listSystems: api.designListSystems,
     extractTokens: api.designExtractTokens,
+    importMarkdown: api.designImportMarkdown,
+    exportMarkdown: api.designExportMarkdown,
+    pickMarkdownFile: api.designPickMarkdownFile,
+    onStream: api.onDesignStream,
     listArtifacts: api.designListArtifacts,
     createArtifact: api.designCreateArtifact,
     getArtifact: api.designGetArtifact,
@@ -83,9 +127,14 @@ function resolveDesignApi() {
 
 function inferTemplateFromPrompt(text) {
   const s = String(text || '').toLowerCase();
+  if (/小红书|多图|轮播|种草卡片|social/.test(s)) return 'social-pack';
+  if (/海报|主视觉|特展|峰会|poster/.test(s)) return 'poster';
+  if (/定价|价格表|套餐|pricing/.test(s)) return 'pricing';
+  if (/邮件|edm|newsletter|营销信/.test(s)) return 'email-edm';
+  if (/品牌手册|规范手册|设计规范|brand-guide/.test(s)) return 'brand-guide';
   if (/ppt|deck|路演|演示|幻灯片|汇报|slide/.test(s)) return 'deck';
   if (/看板|仪表盘|报表|dashboard|数据|roi|统计/.test(s)) return 'dashboard';
-  if (/矩阵|海报|主图|banner|社媒|多尺寸|电商图|matrix/.test(s)) return 'matrix';
+  if (/矩阵|主图|banner|社媒|多尺寸|电商图|matrix/.test(s)) return 'matrix';
   if (/原型|app|后台|页面交互|prototype|产品界面/.test(s)) return 'prototype';
   return 'landing';
 }
@@ -96,26 +145,30 @@ function inferTitleFromPrompt(text, templateId) {
     .split(/[，。,.;；\n]/)[0]
     .trim();
   if (raw && raw.length >= 2 && raw.length <= 24) return raw;
-  const fallbacks = {
-    landing: '品牌营销落地页',
-    deck: '品牌路演演示稿',
-    dashboard: '实时数据复盘看板',
-    matrix: '多尺寸视觉矩阵',
-    prototype: '交互产品原型',
-  };
-  return fallbacks[templateId] || '活交互设计稿';
+  const found = TEMPLATE_ITEMS.find((t) => t.id === templateId);
+  return found ? found.label : '活交互设计稿';
 }
 
 function matchSystemByHint(systems, hint, text) {
   if (!Array.isArray(systems) || systems.length === 0) return null;
   const query = `${hint || ''} ${text || ''}`.toLowerCase();
-  const findBy = (re) => systems.find((s) => re.test(`${s.id} ${s.name} ${s.industry || ''} ${s.description || ''}`.toLowerCase()));
+  const findBy = (re) => systems.find((s) => re.test(`${s.id} ${s.name} ${s.englishName || ''} ${s.category || ''} ${s.description || ''}`.toLowerCase()));
+  if (/apple|苹果|发布|极简新品/.test(query)) return findBy(/apple|极简产品/);
+  if (/linear|极客暗夜|研发工具/.test(query)) return findBy(/linear|极客暗夜/);
+  if (/stripe|支付|清算/.test(query)) return findBy(/stripe/);
+  if (/notion|暖纸|知识协作/.test(query)) return findBy(/notion|暖纸/);
+  if (/vercel|单色|瑞士网格/.test(query)) return findBy(/vercel|单色/);
+  if (/airbnb|民宿|温暖生活/.test(query)) return findBy(/airbnb|温暖生活/);
+  if (/美妆|奢华|香氛|高定|luxury/.test(query)) return findBy(/luxury|美妆|奢华/);
+  if (/咖啡|烘焙|手冲|coffee/.test(query)) return findBy(/coffee|咖啡|烘焙/);
+  if (/医疗|健康|生物|health/.test(query)) return findBy(/health|医疗|健康/);
+  if (/ai-startup|独角兽|大模型路演/.test(query)) return findBy(/ai-startup|独角兽/);
   if (/茶|东方|瓷|国风|文旅|oriental/.test(query)) return findBy(/茶|东方|瓷|oriental|tea/);
   if (/金融|投研|银行|理性|fintech/.test(query)) return findBy(/金融|fintech|finance/);
-  if (/极客|工业|硬件|数码|消费电子|tech/.test(query)) return findBy(/工业|极客|硬件|电子/);
+  if (/极客|工业|硬件|数码|消费电子/.test(query)) return findBy(/工业|极客|硬件|电子/);
   if (/saas|中台|数据|b2b|企业服务/.test(query)) return findBy(/saas|中台|b2b|企业/);
   if (/大促|电商|转化|promo|ecommerce/.test(query)) return findBy(/大促|电商|转化/);
-  if (/新消费|编辑|极简|生活方式/.test(query)) return findBy(/新消费|编辑|极简/);
+  if (/新消费|编辑|生活方式/.test(query)) return findBy(/新消费|编辑/);
   return null;
 }
 
@@ -135,29 +188,29 @@ function buildTweakPatchFromPrompt(text, currentVars = {}) {
   const vars = {};
   const notes = [];
   if (/圆角.*(大|柔和|圆润|更圆)/.test(s) || /更圆润|更柔和/.test(s)) {
-    vars['--radius-md'] = '18px';
-    vars['--radius-lg'] = '24px';
+    vars['--zw-ds-r-md'] = '16px';
+    vars['--zw-ds-r-lg'] = '24px';
     notes.push('圆角已调柔和');
   } else if (/圆角.*(小|方|硬朗|直角|锐利)/.test(s)) {
-    vars['--radius-md'] = '4px';
-    vars['--radius-lg'] = '8px';
+    vars['--zw-ds-r-md'] = '4px';
+    vars['--zw-ds-r-lg'] = '8px';
     notes.push('圆角已收紧偏硬朗');
   }
   if (/留白.*(大|宽|松|舒展|呼吸)/.test(s) || /更透气|更宽松/.test(s)) {
-    vars['--space-unit'] = '1.25';
+    vars['--zw-ds-density'] = '1.25';
     notes.push('留白密度已加大');
   } else if (/紧凑|密度高|信息更多/.test(s)) {
-    vars['--space-unit'] = '0.88';
+    vars['--zw-ds-density'] = '0.88';
     notes.push('版面已调为紧凑高密度');
   }
   if (/字.*(大|醒目)/.test(s)) {
-    const prev = parseFloat(currentVars['--font-scale'] || '1') || 1;
-    vars['--font-scale'] = String(Math.min(1.28, Number((prev + 0.08).toFixed(2))));
-    notes.push('字号比例已放大');
+    const prev = parseFloat(currentVars['--zw-ds-fs-base'] || '14') || 14;
+    vars['--zw-ds-fs-base'] = `${Math.min(18, Math.round(prev + 1))}px`;
+    notes.push('基准字号已放大');
   } else if (/字.*(小|精致|细腻)/.test(s)) {
-    const prev = parseFloat(currentVars['--font-scale'] || '1') || 1;
-    vars['--font-scale'] = String(Math.max(0.86, Number((prev - 0.08).toFixed(2))));
-    notes.push('字号比例已调精致');
+    const prev = parseFloat(currentVars['--zw-ds-fs-base'] || '14') || 14;
+    vars['--zw-ds-fs-base'] = `${Math.max(12, Math.round(prev - 1))}px`;
+    notes.push('基准字号已调精致');
   }
   return { vars, notes };
 }
@@ -165,6 +218,32 @@ function buildTweakPatchFromPrompt(text, currentVars = {}) {
 function extractQuotedText(text) {
   const m = String(text || '').match(/[「“"']([^」”"']{1,60})[」”"']/);
   return m ? m[1].trim() : '';
+}
+
+function parseDesignMarkdownPreview(markdownText) {
+  const src = String(markdownText || '').trim();
+  if (!src) return null;
+  const colors = [];
+  const hexMatchRe = new RegExp('#(?:[0-9a-fA-F]{6}|[0-9a-fA-F]{3})(?![0-9a-fA-F])', 'g');
+  let m;
+  while ((m = hexMatchRe.exec(src)) !== null) {
+    let val = m[0].toUpperCase();
+    if (val.length === 4) {
+      val = `#${val[1]}${val[1]}${val[2]}${val[2]}${val[3]}${val[3]}`;
+    }
+    if (!colors.includes(val)) colors.push(val);
+    if (colors.length >= 8) break;
+  }
+  const titleMatch = src.match(/^#\s+(.+?)(?:\s*[·|—-]\s*DESIGN\.md)?\s*$/im);
+  const nameMeta = src.match(/^name\s*:\s*(.+)$/im);
+  const fontMatch = src.match(/(?:font(?:-sans|-display|-family)?|字体(?:栈)?)\s*[:：]\s*`?([^`\r\n;]{3,64})/i);
+  const radiusMatch = src.match(/(?:border[- ]?radius|圆角)\s*[:：]?\s*(\d{1,2}\s*px)/i);
+  return {
+    name: (nameMeta ? nameMeta[1].trim() : (titleMatch ? titleMatch[1].trim() : '')),
+    colors,
+    fontHint: fontMatch ? fontMatch[1].trim() : '',
+    radiusHint: radiusMatch ? radiusMatch[1].trim() : '',
+  };
 }
 
 function injectIframeBridge(rawHtml, pinEnabled) {
@@ -178,7 +257,7 @@ function injectIframeBridge(rawHtml, pinEnabled) {
       if(hl) return hl;
       hl = document.createElement('div');
       hl.id = '__zw_pin_hl';
-      hl.style.cssText = 'position:fixed;pointer-events:none;z-index:99999;border:2px solid currentColor;border-radius:6px;opacity:0.7;transition:all 80ms ease;display:none;';
+      hl.style.cssText = 'position:fixed;pointer-events:none;z-index:99999;border:2px solid currentColor;border-radius:6px;opacity:0.75;transition:all 80ms ease;display:none;';
       document.body.appendChild(hl);
       return hl;
     }
@@ -246,14 +325,22 @@ function injectIframeBridge(rawHtml, pinEnabled) {
   return `${html}${bridge}`;
 }
 
+function resolveStageIndex(stage) {
+  if (stage === 'planning') return 1;
+  if (stage === 'streaming' || stage === 'fallback') return 2;
+  if (stage === 'done') return 4;
+  return 0;
+}
+
 /**
- * ZaoWu Design Studio（Lovart / OpenDesign 风格 AI 对话设计工作室）。
- * 严格遵循全仓零硬编码色值、零 Emoji 与 React Hooks 顶层调用约束。
+ * ZaoWu Design Studio（无缝内嵌主舞台 · 16 套设计系统 · 10 类模板 · 真 LLM 实时流式预览）。
+ * 严守零硬编码色值、零 Emoji 与 React Hooks 顶层顺序约束。
  */
 export default function DesignStudioPanel({
   active = true,
   initialArtifactId = '',
   initialDesignSystemId = '',
+  initialPrompt = '',
   onSelectDesignSystem,
   onArtifactChange,
   onToast,
@@ -264,23 +351,31 @@ export default function DesignStudioPanel({
   const stageRef = useRef(null);
   const chatEndRef = useRef(null);
   const composerRef = useRef(null);
+  const fileInputRef = useRef(null);
+  const consumedPromptRef = useRef('');
 
   const [systems, setSystems] = useState([]);
   const [artifacts, setArtifacts] = useState([]);
   const [selectedSystemId, setSelectedSystemId] = useState(initialDesignSystemId || '');
   const [selectedArtifactId, setSelectedArtifactId] = useState(initialArtifactId || '');
+  const [selectedTemplateId, setSelectedTemplateId] = useState('landing');
+  const [showTplGrid, setShowTplGrid] = useState(false);
   const [artifact, setArtifact] = useState(null);
 
   const [loading, setLoading] = useState(false);
   const [busyText, setBusyText] = useState('');
   const [bridgeMissing, setBridgeMissing] = useState(false);
 
-  // 对话流与输入框（ChatCanvas 核心体验）
+  // 实时流式创作态
+  const [streamState, setStreamState] = useState(null);
+  const [stageViewMode, setStageViewMode] = useState('canvas'); // 'canvas' | 'code'
+
+  // 对话流与输入框
   const [messages, setMessages] = useState([
     {
       id: 'welcome',
       role: 'assistant',
-      text: '直接用一句话描述你想做的设计，我会立即在右侧生成可交互活稿。生成后打开「点选修改」，点击画布任意位置就能定点微调。',
+      text: '直接说你想做的落地页、路演 PPT、数据看板、小红书套装或活动海报。点击顶部「导入 DESIGN.md」可随时接入任意外部品牌规范。',
       kind: 'welcome',
     },
   ]);
@@ -290,16 +385,29 @@ export default function DesignStudioPanel({
   // 画布控制
   const [viewportId, setViewportId] = useState('desktop');
   const [zoomMode, setZoomMode] = useState('fit');
-  const [stageSize, setStageSize] = useState({ width: 900, height: 640 });
+  const [stageSize, setStageSize] = useState({ width: 920, height: 640 });
   const [pinMode, setPinMode] = useState(false);
 
-  // 按需滑出的右侧辅助抽屉（默认关闭，保持画布+对话极简专注）
+  // 按需滑出的右侧辅助抽屉
   const [drawerTab, setDrawerTab] = useState(''); // '' | 'tweaks' | 'review' | 'handoff'
   const [tweakValues, setTweakValues] = useState({});
   const [reviewData, setReviewData] = useState(null);
   const [lastExport, setLastExport] = useState(null);
-  const [showExtractModal, setShowExtractModal] = useState(false);
-  const [extractInput, setExtractInput] = useState('');
+
+  // 3 页签导入 DESIGN.md 弹板
+  const [showImportModal, setShowImportModal] = useState(false);
+  const [importTab, setImportTab] = useState('paste'); // 'paste' | 'file' | 'url'
+  const [importName, setImportName] = useState('');
+  const [importText, setImportText] = useState('');
+  const [importFileName, setImportFileName] = useState('');
+  const [importUrl, setImportUrl] = useState('');
+  const [importBusy, setImportBusy] = useState(false);
+  const [isDraggingMd, setIsDraggingMd] = useState(false);
+
+  // 查看/复制当前 DESIGN.md 弹板
+  const [showViewMdModal, setShowViewMdModal] = useState(false);
+  const [viewingMdText, setViewingMdText] = useState('');
+  const [viewingMdTitle, setViewingMdTitle] = useState('');
 
   const notify = useCallback((text, isError = false) => {
     onToast?.(text, isError ? 'err' : 'ok');
@@ -349,9 +457,49 @@ export default function DesignStudioPanel({
     if (active) loadWorkspace();
   }, [active]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // 订阅真实 LLM 流式进度事件
+  useEffect(() => {
+    const api = resolveDesignApi();
+    if (!api || typeof api.onStream !== 'function') return undefined;
+    const dispose = api.onStream((ev) => {
+      if (!ev || typeof ev !== 'object') return;
+      if (ev.stage === 'done') {
+        setStreamState({
+          ...ev,
+          progress: 100,
+          active: false,
+        });
+        setStageViewMode('canvas');
+        if (ev.artifact) {
+          setArtifact(ev.artifact);
+          setSelectedArtifactId(ev.artifact.id);
+          setReviewData(ev.artifact.latestReview || null);
+        }
+        return;
+      }
+      setStreamState((prev) => ({
+        requestId: ev.requestId || prev?.requestId || '',
+        artifactId: ev.artifactId || prev?.artifactId || '',
+        stage: ev.stage || prev?.stage || 'planning',
+        label: ev.label || prev?.label || '正在创作…',
+        progress: Number(ev.progress || prev?.progress || 10),
+        charCount: Number(ev.charCount || prev?.charCount || 0),
+        partialSnippet: ev.partialSnippet !== undefined ? ev.partialSnippet : (prev?.partialSnippet || ''),
+        previewHtml: ev.previewHtml || prev?.previewHtml || '',
+        usedLlm: ev.usedLlm !== undefined ? Boolean(ev.usedLlm) : Boolean(prev?.usedLlm),
+        mode: ev.mode || prev?.mode || 'local-engine',
+        model: ev.model || prev?.model || '',
+        active: true,
+      }));
+    });
+    return () => {
+      if (typeof dispose === 'function') dispose();
+    };
+  }, []);
+
   useEffect(() => {
     chatEndRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'end' });
-  }, [messages.length]);
+  }, [messages.length, streamState?.active]);
 
   useEffect(() => {
     const el = stageRef.current;
@@ -366,12 +514,14 @@ export default function DesignStudioPanel({
     return () => ro.disconnect();
   }, []);
 
-  // 监听 iframe 内部元素拾取消息（兼容原生 data-zw-bridge 与回退桥）及 Esc 退出消息
+  // 监听 iframe 元素拾取与 Esc 退出消息
   useEffect(() => {
     const onMessage = (ev) => {
       const d = ev?.data;
       if (!d || typeof d !== 'object') return;
       if (d.type === 'zw-design:escape') {
+        if (showImportModal) { setShowImportModal(false); return; }
+        if (showViewMdModal) { setShowViewMdModal(false); return; }
         onClose?.();
         return;
       }
@@ -390,9 +540,9 @@ export default function DesignStudioPanel({
     };
     window.addEventListener('message', onMessage);
     return () => window.removeEventListener('message', onMessage);
-  }, [onClose]);
+  }, [onClose, showImportModal, showViewMdModal]);
 
-  // 同步 Pin 模式到 iframe（同时发两套协议名兼容）
+  // 同步 Pin 模式到 iframe
   useEffect(() => {
     try {
       iframeRef.current?.contentWindow?.postMessage({ type: 'zw-pin-mode', enabled: pinMode }, '*');
@@ -408,31 +558,44 @@ export default function DesignStudioPanel({
   const iframeScale = useMemo(() => {
     if (zoomMode !== 'fit') return Number(zoomMode) || 1;
     const availW = Math.max(240, stageSize.width - 48);
-    const availH = Math.max(240, stageSize.height - 48);
+    const availH = Math.max(240, stageSize.height - (streamState?.active ? 92 : 48));
     return Math.max(0.28, Math.min(1, availW / currentViewport.width, availH / currentViewport.height));
-  }, [zoomMode, stageSize, currentViewport]);
+  }, [zoomMode, stageSize, currentViewport, streamState?.active]);
 
-  // 桌面端走独立只读协议 zaowu-design://artifact/<id>，拥有独立严格沙盒 CSP（connect-src 'none'），
-  // 既不降级主窗口 CSP，又让全部 5 类活交互脚本、Pin 点选、Tweaks 与 iframe 内 Esc 退出 100% 正常工作。
   const hasDesktopDesignBridge = Boolean(resolveDesignApi()?.createArtifact);
   const previewSrc = useMemo(() => {
+    if (streamState?.active && streamState?.previewHtml) return '';
     if (!hasDesktopDesignBridge || !artifact?.id) return '';
     return `zaowu-design://artifact/${encodeURIComponent(artifact.id)}?v=${encodeURIComponent(String(artifact.version || 1))}&t=${encodeURIComponent(String(artifact.updatedAt || ''))}`;
-  }, [hasDesktopDesignBridge, artifact?.id, artifact?.version, artifact?.updatedAt]);
-  const fallbackSrcDoc = useMemo(() => {
-    if (hasDesktopDesignBridge || !artifact?.html) return '';
-    return injectIframeBridge(artifact.html, false);
-  }, [hasDesktopDesignBridge, artifact?.html]);
+  }, [hasDesktopDesignBridge, artifact?.id, artifact?.version, artifact?.updatedAt, streamState?.active, streamState?.previewHtml]);
+
+  const liveSrcDoc = useMemo(() => {
+    if (streamState?.active && streamState?.previewHtml) {
+      return streamState.previewHtml;
+    }
+    if (!hasDesktopDesignBridge && artifact?.html) {
+      return injectIframeBridge(artifact.html, false);
+    }
+    return '';
+  }, [hasDesktopDesignBridge, artifact?.html, streamState?.active, streamState?.previewHtml]);
 
   const tweakControls = useMemo(() => {
-    const list = artifact?.tweaks?.controls;
+    const list = artifact?.tweaksManifest?.controls || artifact?.tweaks?.controls;
     return Array.isArray(list) ? list : [];
   }, [artifact]);
 
   const currentSystem = useMemo(
-    () => systems.find((s) => s.id === (artifact?.designSystemId || selectedSystemId)) || systems[0] || null,
-    [systems, artifact?.designSystemId, selectedSystemId],
+    () => systems.find((s) => s.id === (selectedSystemId || artifact?.designSystemId)) || systems[0] || null,
+    [systems, selectedSystemId, artifact?.designSystemId],
   );
+
+  const parsedImportPreview = useMemo(() => {
+    if (importTab === 'url') return null;
+    return parseDesignMarkdownPreview(importText);
+  }, [importTab, importText]);
+
+  const builtinSystems = useMemo(() => systems.filter((s) => s.builtin !== false), [systems]);
+  const customSystems = useMemo(() => systems.filter((s) => s.builtin === false), [systems]);
 
   const selectArtifact = useCallback(async (artId) => {
     const api = resolveDesignApi();
@@ -448,6 +611,7 @@ export default function DesignStudioPanel({
         setTweakValues(loaded.tweaks?.currentVars || {});
         setReviewData(loaded.latestReview || null);
         setPickedElement(null);
+        setStreamState(null);
         onArtifactChange?.(loaded);
       }
     } catch (err) {
@@ -468,13 +632,27 @@ export default function DesignStudioPanel({
     const sysId = matchedSys?.id || selectedSystemId || systems[0]?.id || '';
     const resolvedTitle = title || inferTitleFromPrompt(prompt, resolvedTpl);
 
-    setBusyText('正在生成活交互设计稿…');
+    setBusyText('正在创作设计稿…');
+    setStageViewMode('canvas');
+    setStreamState({
+      stage: 'planning',
+      label: '正在解析创意需求并注入 DESIGN.md 品牌令牌…',
+      progress: 12,
+      charCount: 0,
+      partialSnippet: '',
+      previewHtml: '',
+      usedLlm: false,
+      mode: 'pending',
+      active: true,
+    });
+
     try {
       const res = await api.createArtifact({
         title: resolvedTitle,
         templateId: resolvedTpl,
         designSystemId: sysId,
         brief: prompt,
+        prompt,
       });
       const created = res?.artifact || (res?.html ? res : null);
       if (!created) {
@@ -488,12 +666,15 @@ export default function DesignStudioPanel({
       setArtifacts((prev) => [created, ...prev.filter((a) => a.id !== created.id)]);
       if (resolvedTpl === 'deck') setViewportId('deck');
       else if (resolvedTpl === 'matrix') setViewportId('square');
+      else if (resolvedTpl === 'social-pack' || resolvedTpl === 'poster' || resolvedTpl === 'email-edm') setViewportId('desktop');
       else setViewportId('desktop');
       onArtifactChange?.(created);
+      const engineTag = (res.usedLlm || created.usedLlm) ? 'AI 实时生成' : '高速本地引擎';
       appendMsg({
         role: 'assistant',
         kind: 'created',
-        text: `已按「${created.designSystemName || '当前风格'}」生成第 1 版「${created.title}」（${created.latestReview?.totalScore ?? '--'}/50 分）。点顶部「点选修改」可直接指着画布改细节，或继续告诉我怎么调。`,
+        engineTag,
+        text: `已按「${created.designSystemName || '当前风格'}」生成第 1 版「${created.title}」（${created.latestReview?.totalScore ?? '--'}/50 分）。开启右上角「点选改稿」可指着画布任意区域微调。`,
       });
       return created;
     } catch (err) {
@@ -503,8 +684,19 @@ export default function DesignStudioPanel({
       return null;
     } finally {
       setBusyText('');
+      setStreamState((prev) => (prev ? { ...prev, active: false } : null));
     }
   }, [systems, selectedSystemId, appendMsg, onArtifactChange, notify]);
+
+  // 响应外部 initialPrompt（如创作台灵感胶囊跳入）
+  useEffect(() => {
+    const incoming = String(initialPrompt || '').trim();
+    if (!active || !incoming || systems.length === 0) return;
+    if (consumedPromptRef.current === incoming) return;
+    consumedPromptRef.current = incoming;
+    appendMsg({ role: 'user', text: incoming });
+    createDesignFromPrompt({ prompt: incoming });
+  }, [active, initialPrompt, systems.length, appendMsg, createDesignFromPrompt]);
 
   const handleRunReview = useCallback(async () => {
     const api = resolveDesignApi();
@@ -515,10 +707,11 @@ export default function DesignStudioPanel({
       const res = await api.selfReview({ artifactId: artifact.id, autoFix: false });
       if (res?.review) {
         setReviewData(res.review);
+        const issueCount = res.review.issues?.length ?? res.review.fixList?.length ?? 0;
         appendMsg({
           role: 'assistant',
           kind: 'review',
-          text: `五维评审完成：总分 ${res.review.totalScore}/50。${res.review.fixList?.length ? `发现 ${res.review.fixList.length} 条可优化项，已在右侧「评审」面板中展开，支持一键自动修复。` : '各项指标已达标，可以直接导出交付。'}`,
+          text: `五维评审完成：总分 ${res.review.totalScore}/50。${issueCount ? `发现 ${issueCount} 条可优化项，已在右侧「评审」面板中展开。` : '各项指标均已达标，可以直接导出交付。'}`,
         });
       }
     } catch (err) {
@@ -534,14 +727,13 @@ export default function DesignStudioPanel({
     setBusyText('正在应用一键设计修复…');
     try {
       const res = await api.selfReview({ artifactId: artifact.id, autoFix: true });
-      const updated = res?.artifact;
-      if (updated) {
-        setArtifact(updated);
-        setReviewData(res.review || updated.latestReview || null);
+      if (res?.review) {
+        setReviewData(res.review);
+        await selectArtifact(artifact.id);
         appendMsg({
           role: 'assistant',
           kind: 'patched',
-          text: `已自动修复并通过复审，当前得分 ${(res.review || updated.latestReview)?.totalScore ?? '--'}/50。`,
+          text: `已自动修复并完成复审，当前得分 ${res.review.totalScore}/50。`,
         });
       }
     } catch (err) {
@@ -549,7 +741,7 @@ export default function DesignStudioPanel({
     } finally {
       setBusyText('');
     }
-  }, [artifact?.id, appendMsg, notify]);
+  }, [artifact?.id, selectArtifact, appendMsg, notify]);
 
   const handleExport = useCallback(async (format) => {
     const api = resolveDesignApi();
@@ -563,7 +755,7 @@ export default function DesignStudioPanel({
         appendMsg({
           role: 'assistant',
           kind: 'exported',
-          text: `已导出 ${res.fileName || format}（${formatBytes(res.size)}），点击右侧面板可直接打开所在目录。`,
+          text: `已导出 ${res.fileName || format}（${formatBytes(res.size)}），点击右侧面板可打开所在目录。`,
         });
         notify(`已导出 ${res.fileName || format}`);
       } else {
@@ -597,7 +789,7 @@ export default function DesignStudioPanel({
       const updated = res?.artifact || (res?.html ? res : null);
       if (updated) {
         setArtifact(updated);
-        setTweakValues(updated.tweaks?.currentVars || vars);
+        setTweakValues(vars);
         setReviewData(updated.latestReview || null);
       }
       return updated;
@@ -609,7 +801,6 @@ export default function DesignStudioPanel({
     }
   }, [artifact?.id, tweakValues, notify]);
 
-  // 核心 AI 对话自然交互入口（Lovart ChatCanvas 体验）
   const handleSendChat = useCallback(async (rawText = null) => {
     const text = String(rawText !== null ? rawText : chatInput).trim();
     if (!text || busyText) return;
@@ -620,69 +811,36 @@ export default function DesignStudioPanel({
       pinLabel: pickedElement ? (pickedElement.textPreview || pickedElement.selector) : '',
     });
 
-    // 1. 尚无产物：直接用自然语言创建活交互设计稿
     if (!artifact?.id) {
-      await createDesignFromPrompt({ prompt: text });
+      await createDesignFromPrompt({ prompt: text, templateId: selectedTemplateId });
       return;
     }
-
-    // 2. 命中评审指令
     if (/评审|打分|自检|审查|质量检查/.test(text) && !pickedElement) {
       await handleRunReview();
       return;
     }
-
-    // 3. 命中导出指令
     const expFmt = buildExportFormatFromPrompt(text);
     if (expFmt && /导出|下载|保存|生成.*(pptx|ppt|html|react|vue|pdf|代码)/.test(text.toLowerCase()) && !pickedElement) {
       await handleExport(expFmt);
       return;
     }
-
-    // 4. 明确要求新建另一份设计稿
     if (/^新建|^重新做一份|^再做一(份|套|个)/.test(text) && !pickedElement) {
       await createDesignFromPrompt({ prompt: text });
       return;
     }
 
-    // 5. 若命中了风格预设切换意图
     const matchedSys = matchSystemByHint(systems, '', text);
     if (matchedSys && matchedSys.id !== artifact.designSystemId && /换(成|为)?|改(成|为)?|风格|色板|主题|配色/.test(text) && !pickedElement) {
-      const api = resolveDesignApi();
-      if (api?.createArtifact) {
-        setBusyText(`正在切换到「${matchedSys.name}」…`);
-        try {
-          const res = await api.createArtifact({
-            title: artifact.title,
-            templateId: artifact.templateId,
-            designSystemId: matchedSys.id,
-            brief: `${artifact.brief || ''} ${text}`.trim(),
-          });
-          const nextArt = res?.artifact || (res?.html ? res : null);
-          if (nextArt) {
-            setArtifact(nextArt);
-            setSelectedArtifactId(nextArt.id);
-            setSelectedSystemId(matchedSys.id);
-            setTweakValues(nextArt.tweaks?.currentVars || {});
-            setReviewData(nextArt.latestReview || null);
-            setArtifacts((prev) => [nextArt, ...prev.filter((a) => a.id !== nextArt.id)]);
-            onSelectDesignSystem?.(matchedSys);
-            appendMsg({
-              role: 'assistant',
-              kind: 'patched',
-              text: `已将整稿切换为「${matchedSys.name}」设计系统并生成新版预览。`,
-            });
-            return;
-          }
-        } catch (err) {
-          notify(String(err?.message || err), true);
-        } finally {
-          setBusyText('');
-        }
-      }
+      await createDesignFromPrompt({
+        prompt: `${artifact.brief || ''} ${text}`.trim(),
+        templateId: artifact.templateId,
+        systemHint: matchedSys.id,
+        title: artifact.title,
+      });
+      onSelectDesignSystem?.(matchedSys);
+      return;
     }
 
-    // 6. 零 Token 样式微调意图（圆角/留白/字号）
     const tweakPatch = buildTweakPatchFromPrompt(text, tweakValues);
     if (Object.keys(tweakPatch.vars).length > 0 && !pickedElement) {
       const merged = { ...tweakValues, ...tweakPatch.vars };
@@ -694,15 +852,14 @@ export default function DesignStudioPanel({
       appendMsg({
         role: 'assistant',
         kind: 'patched',
-        text: `已为你即时生效并保存：${tweakPatch.notes.join('、')}。你也可以点右上角「调优」拖动滑块微调。`,
+        text: `已即时生效并保存：${tweakPatch.notes.join('、')}。你也可以点「微调」面板精细控制。`,
       });
       return;
     }
 
-    // 7. 元素级定点 Surgical Patch（无论是否挂了 Pin）
     const api = resolveDesignApi();
     if (!api?.patchElement) return;
-    setBusyText('正在按你的指令精准修改…');
+    setBusyText('正在按你的指令精准改稿…');
     try {
       const quoted = extractQuotedText(text);
       const res = await api.patchElement({
@@ -721,7 +878,8 @@ export default function DesignStudioPanel({
         appendMsg({
           role: 'assistant',
           kind: 'patched',
-          text: `已完成第 ${updated.version || 2} 版定点修改（${res?.patch?.preservedPct ?? 98}% 页面结构原样保留）。还要改哪里直接说。`,
+          engineTag: res?.patch?.patchSource === 'llm-surgical' ? 'AI 定点改稿' : '精准补丁',
+          text: `已完成第 ${updated.version || 2} 版定点修改（保留 ${res?.patch?.preservedPct ?? 98}% 页面结构）。`,
         });
       } else {
         throw new Error(res?.error || '局部修改未成功');
@@ -738,6 +896,7 @@ export default function DesignStudioPanel({
     busyText,
     artifact,
     pickedElement,
+    selectedTemplateId,
     systems,
     tweakValues,
     appendMsg,
@@ -749,39 +908,138 @@ export default function DesignStudioPanel({
     notify,
   ]);
 
-  const handleExtractTokens = useCallback(async () => {
+  const handleOpenImportModal = useCallback(() => {
+    setShowImportModal(true);
+    setImportTab('paste');
+  }, []);
+
+  const handlePickMarkdownFile = useCallback(async () => {
     const api = resolveDesignApi();
-    if (!api?.extractTokens) return;
-    const raw = extractInput.trim();
-    if (!raw) return;
-    setBusyText('正在提取品牌规范…');
+    if (typeof api?.pickMarkdownFile === 'function') {
+      try {
+        const res = await api.pickMarkdownFile();
+        if (res?.ok && res.content) {
+          setImportFileName(res.fileName || 'DESIGN.md');
+          setImportText(res.content);
+          notify(`已读取 ${res.fileName || '文件'}`);
+        } else if (res && !res.canceled && res.error) {
+          notify(res.error, true);
+        }
+        return;
+      } catch (err) {
+        notify(String(err?.message || err), true);
+        return;
+      }
+    }
+    fileInputRef.current?.click?.();
+  }, [notify]);
+
+  const handleBrowserFileChange = useCallback((e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (file.size > 2 * 1024 * 1024) {
+      notify('文件体积超出 2MB 上限', true);
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      setImportFileName(file.name);
+      setImportText(String(reader.result || ''));
+    };
+    reader.readAsText(file, 'utf8');
+    e.target.value = '';
+  }, [notify]);
+
+  const handleDropFile = useCallback((e) => {
+    e.preventDefault();
+    setIsDraggingMd(false);
+    const file = e.dataTransfer?.files?.[0];
+    if (!file) return;
+    if (file.size > 2 * 1024 * 1024) {
+      notify('文件体积超出 2MB 上限', true);
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      setImportFileName(file.name);
+      setImportText(String(reader.result || ''));
+      notify(`已载入 ${file.name}`);
+    };
+    reader.readAsText(file, 'utf8');
+  }, [notify]);
+
+  const handleConfirmImport = useCallback(async () => {
+    const api = resolveDesignApi();
+    if (!api?.importMarkdown) {
+      notify('当前环境尚未接入 DESIGN.md 导入服务', true);
+      return;
+    }
+    const hasContent = importTab === 'url' ? Boolean(importUrl.trim()) : Boolean(importText.trim());
+    if (!hasContent) {
+      notify(importTab === 'url' ? '请输入有效的 DESIGN.md 网址' : '请粘贴或选择一个 .md 文件', true);
+      return;
+    }
+    setImportBusy(true);
     try {
-      const mode = /^https?:\/\//i.test(raw) ? 'url' : 'directory';
-      const res = await api.extractTokens({ mode, target: raw, url: raw, dir: raw });
-      if (res?.ok === false) throw new Error(res.error || '提取失败');
-      setShowExtractModal(false);
-      setExtractInput('');
+      const res = await api.importMarkdown({
+        markdown: importTab === 'url' ? '' : importText,
+        sourceUrl: importTab === 'url' ? importUrl.trim() : '',
+        fileName: importFileName,
+        name: importName.trim(),
+      });
+      if (!res?.ok || !res.system) {
+        throw new Error(res?.error || '解析导入失败');
+      }
+      const imported = res.system;
+      setSystems((prev) => [...prev.filter((s) => s.id !== imported.id), imported]);
+      setSelectedSystemId(imported.id);
+      onSelectDesignSystem?.(imported);
+      setShowImportModal(false);
+      setImportText('');
+      setImportName('');
+      setImportFileName('');
+      setImportUrl('');
       appendMsg({
         role: 'assistant',
         kind: 'created',
-        text: `已从「${raw}」提取品牌设计令牌（${res?.evidenceCount ?? res?.evidence?.length ?? 0} 条证据，合规分 ${res?.complianceScore ?? '--'}）。`,
+        engineTag: 'DESIGN.md',
+        text: `已导入并激活「${imported.name}」（提取 ${res.parsedSummary?.extractedColorCount ?? 0} 个色值、${res.parsedSummary?.rulesCount ?? 0} 条规范，对比度分 ${res.contrast?.score ?? '--'}）。现在直接发一句话，我会按新品牌规范生成设计稿。`,
       });
-      await loadWorkspace();
+      notify(`已应用品牌规范「${imported.name}」`);
     } catch (err) {
       notify(String(err?.message || err), true);
     } finally {
-      setBusyText('');
+      setImportBusy(false);
     }
-  }, [extractInput, appendMsg, loadWorkspace, notify]);
+  }, [importTab, importUrl, importText, importFileName, importName, onSelectDesignSystem, appendMsg, notify]);
 
-  const handlePickExtractDir = useCallback(async () => {
+  const handleViewCurrentMarkdown = useCallback(async () => {
     const api = resolveDesignApi();
-    if (!api?.pickDir) return;
+    if (!currentSystem) return;
+    if (typeof api?.exportMarkdown === 'function') {
+      try {
+        const res = await api.exportMarkdown({ designSystemId: currentSystem.id });
+        if (res?.ok) {
+          setViewingMdTitle(`${res.name || currentSystem.name} · DESIGN.md`);
+          setViewingMdText(res.markdown || '');
+          setShowViewMdModal(true);
+          return;
+        }
+      } catch {}
+    }
+    setViewingMdTitle(`${currentSystem.name} · DESIGN.md`);
+    setViewingMdText(artifact?.designMd || `# ${currentSystem.name}\n\n${currentSystem.description || ''}`);
+    setShowViewMdModal(true);
+  }, [currentSystem, artifact?.designMd]);
+
+  const handleCopyMarkdown = useCallback(async () => {
     try {
-      const picked = await api.pickDir('选择要提取 DESIGN.md 的前端项目目录');
-      if (picked && typeof picked === 'string') setExtractInput(picked);
-    } catch {}
-  }, []);
+      await navigator.clipboard.writeText(viewingMdText);
+      notify('已复制 DESIGN.md 到剪贴板');
+    } catch {
+      notify('复制失败，请手动全选复制', true);
+    }
+  }, [viewingMdText, notify]);
 
   const handleKeyDown = (e) => {
     if (e.key === 'Enter' && !e.shiftKey) {
@@ -790,17 +1048,27 @@ export default function DesignStudioPanel({
     }
   };
 
+  const stageIdx = resolveStageIndex(streamState?.stage);
+  const reviewIssues = reviewData?.issues || reviewData?.fixList || [];
+  const activeSwatches = currentSystem?.swatches?.length > 0
+    ? currentSystem.swatches.slice(0, 4)
+    : (currentSystem?.tokens?.colors
+      ? [currentSystem.tokens.colors.bg, currentSystem.tokens.colors.primary, currentSystem.tokens.colors.accent, currentSystem.tokens.colors.text].filter(Boolean)
+      : []);
+
   return (
     <div className={`zw-ds-ide${drawerTab ? ' has-drawer' : ''}${className ? ` ${className}` : ''}`} data-testid="design-studio-panel">
-      {/* 左侧：AI 设计对话流（Lovart / OpenDesign ChatCanvas） */}
+      {/* 左侧：AI 设计对话栏（~368px） */}
       <aside className="zw-ds-chat">
         <div className="zw-ds-chat-head">
           <div className="zw-ds-sys-row">
-            <ZwIcon name="palette" size={14} />
+            <span className="zw-ds-sys-icon">
+              <ZwIcon name="palette" size={14} />
+            </span>
             <select
               className="zw-ds-sys-select"
               value={selectedSystemId}
-              aria-label="品牌设计风格"
+              aria-label="选择品牌设计系统"
               onChange={(e) => {
                 const nextId = e.target.value;
                 setSelectedSystemId(nextId);
@@ -808,71 +1076,75 @@ export default function DesignStudioPanel({
                 if (found) onSelectDesignSystem?.(found);
               }}
             >
-              {systems.map((sys) => (
-                <option key={sys.id} value={sys.id}>{sys.name}</option>
-              ))}
-              {systems.length === 0 && <option value="">默认风格</option>}
+              {builtinSystems.length > 0 && (
+                <optgroup label={`内置设计系统（${builtinSystems.length} 套）`}>
+                  {builtinSystems.map((sys) => (
+                    <option key={sys.id} value={sys.id}>{sys.name}</option>
+                  ))}
+                </optgroup>
+              )}
+              {customSystems.length > 0 && (
+                <optgroup label={`已导入规范（${customSystems.length} 套）`}>
+                  {customSystems.map((sys) => (
+                    <option key={sys.id} value={sys.id}>{sys.name}</option>
+                  ))}
+                </optgroup>
+              )}
+              {systems.length === 0 && <option value="">默认设计系统</option>}
             </select>
-            <button
-              type="button"
-              className="zw-ds-mini-btn"
-              title="从本地代码库或网页提取 DESIGN.md"
-              onClick={() => setShowExtractModal((v) => !v)}
-            >
-              <ZwIcon name="folder-open" size={13} />
-              <span>提取规范</span>
-            </button>
           </div>
-          {currentSystem?.swatches?.length > 0 && (
-            <div className="zw-ds-swatches" aria-hidden="true">
-              {currentSystem.swatches.slice(0, 5).map((sw, idx) => (
-                <span key={`${currentSystem.id}-${idx}`} className="zw-ds-swatch" style={{ background: sw }} />
-              ))}
-              <small>{currentSystem.industry || currentSystem.description || ''}</small>
-            </div>
-          )}
-        </div>
 
-        {showExtractModal && (
-          <div className="zw-ds-extract-card">
-            <div className="zw-ds-extract-title">
-              <b>从项目或网页提取设计规范</b>
-              <button type="button" className="zw-ds-icon-btn" onClick={() => setShowExtractModal(false)} aria-label="收起">
-                <ZwIcon name="x" size={13} />
+          <div className="zw-ds-head-actions">
+            <div className="zw-ds-swatches">
+              <span className="zw-ds-swatch-dots" aria-hidden="true">
+                {activeSwatches.map((sw, idx) => (
+                  <span key={`${currentSystem?.id || 'sys'}-${idx}`} className="zw-ds-swatch" style={{ background: sw }} />
+                ))}
+              </span>
+              <span className="zw-ds-sys-tone" title={currentSystem?.brandTone || ''}>
+                {currentSystem?.category || currentSystem?.brandTone || ''}
+              </span>
+            </div>
+            <div className="zw-ds-head-btns">
+              <button
+                type="button"
+                className="zw-ds-import-btn"
+                onClick={handleOpenImportModal}
+                data-testid="ds-import-md-btn"
+                title="粘贴、拖入文件或从网址导入任意 DESIGN.md"
+              >
+                <ZwIcon name="upload" size={12} />
+                <span>导入 DESIGN.md</span>
+              </button>
+              <button
+                type="button"
+                className="zw-ds-mini-btn"
+                onClick={handleViewCurrentMarkdown}
+                title="查看或复制当前设计系统 DESIGN.md"
+              >
+                <ZwIcon name="copy" size={12} />
+                <span>查看</span>
               </button>
             </div>
-            <div className="zw-ds-extract-row">
-              <input
-                type="text"
-                className="zw-input"
-                placeholder="输入本地目录路径或 https:// 网址"
-                value={extractInput}
-                onChange={(e) => setExtractInput(e.target.value)}
-              />
-              <button type="button" className="zw-btn sm ghost" onClick={handlePickExtractDir}>选择目录</button>
-            </div>
-            <button
-              type="button"
-              className="zw-btn sm pri"
-              disabled={!extractInput.trim() || Boolean(busyText)}
-              onClick={handleExtractTokens}
-            >
-              提取令牌证据
-            </button>
           </div>
-        )}
+        </div>
 
         <div className="zw-ds-chat-list">
           {messages.map((m) => (
             <div key={m.id} className={`zw-ds-msg is-${m.role}${m.kind === 'error' ? ' is-error' : ''}`}>
               {m.pinLabel && (
                 <div className="zw-ds-msg-pin">
-                  <ZwIcon name="mouse-pointer-click" size={11} />
+                  <ZwIcon name="crosshair" size={11} />
                   <span>{m.pinLabel}</span>
                 </div>
               )}
+              {m.engineTag && (
+                <span className={`zw-ds-engine-badge${m.engineTag === '高速本地引擎' ? ' is-local' : ''}`}>
+                  {m.engineTag}
+                </span>
+              )}
               <div className="zw-ds-msg-body">{m.text}</div>
-              {m.kind === 'review' && reviewData?.fixList?.length > 0 && (
+              {m.kind === 'review' && reviewIssues.length > 0 && (
                 <button type="button" className="zw-btn sm pri" onClick={handleAutoFixReview}>
                   一键自动修复
                 </button>
@@ -880,9 +1152,78 @@ export default function DesignStudioPanel({
             </div>
           ))}
 
-          {!artifact && !loading && (
+          {streamState?.active && (
+            <div className="zw-ds-stream-card">
+              <div className="zw-ds-stream-head">
+                <span className="zw-ds-stream-title">
+                  <ZwIcon name="loader-circle" size={13} className="zw-ds-spin" />
+                  <span>{streamState.label}</span>
+                </span>
+                <span className={`zw-ds-engine-badge${streamState.usedLlm ? '' : ' is-local'}`}>
+                  {streamState.usedLlm ? 'AI 实时生成' : '高速本地引擎'}
+                </span>
+              </div>
+              <div className="zw-ds-progress-track">
+                <div className="zw-ds-progress-fill" style={{ width: `${Math.max(8, Math.min(100, streamState.progress || 15))}%` }} />
+              </div>
+              <div className="zw-ds-steps">
+                {STREAM_STEPS.map((st, idx) => (
+                  <span
+                    key={st.id}
+                    className={`zw-ds-step${idx < stageIdx ? ' is-done' : (idx === stageIdx ? ' is-active' : '')}`}
+                  >
+                    <i className="zw-ds-step-dot" />
+                    {st.label}
+                  </span>
+                ))}
+              </div>
+              <div className="zw-ds-stream-meta">
+                <span>{streamState.charCount > 0 ? `已生成 ${streamState.charCount} 字符` : '准备画布中'}</span>
+                <span>{streamState.progress || 15}%</span>
+              </div>
+            </div>
+          )}
+
+          {/* 10 类模板快捷入口 */}
+          <div className="zw-ds-tpl-strip">
+            <div className="zw-ds-section-label">
+              <span>商业模板（10 类）</span>
+              <button
+                type="button"
+                className="zw-ds-mini-btn"
+                onClick={() => setShowTplGrid((v) => !v)}
+              >
+                {showTplGrid ? '收起' : '展开'}
+              </button>
+            </div>
+            {showTplGrid && (
+              <div className="zw-ds-tpl-grid">
+                {TEMPLATE_ITEMS.map((tpl) => (
+                  <button
+                    key={tpl.id}
+                    type="button"
+                    className={`zw-ds-tpl-btn${selectedTemplateId === tpl.id ? ' is-on' : ''}`}
+                    onClick={() => {
+                      setSelectedTemplateId(tpl.id);
+                      appendMsg({ role: 'user', text: `帮我制作一份「${tpl.label}」` });
+                      createDesignFromPrompt({
+                        prompt: `按照当前品牌设计系统「${currentSystem?.name || ''}」生成高质量「${tpl.label}」`,
+                        templateId: tpl.id,
+                        title: tpl.label,
+                      });
+                    }}
+                  >
+                    <ZwIcon name={tpl.icon} size={12} />
+                    <span>{tpl.label}</span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {!artifact && !loading && !streamState?.active && (
             <div className="zw-ds-quick-list">
-              {QUICK_PROMPTS.map((qp) => (
+              {QUICK_PROMPTS.slice(0, 4).map((qp) => (
                 <button
                   key={qp.id}
                   type="button"
@@ -892,14 +1233,17 @@ export default function DesignStudioPanel({
                     createDesignFromPrompt(qp);
                   }}
                 >
-                  <b>{qp.label}</b>
+                  <div>
+                    <b>{qp.label}</b>
+                    <small>{qp.tag}</small>
+                  </div>
                   <ZwIcon name="arrow-right" size={13} />
                 </button>
               ))}
             </div>
           )}
 
-          {artifact && !busyText && (
+          {artifact && !busyText && !streamState?.active && (
             <div className="zw-ds-chip-row">
               {FOLLOWUP_CHIPS.map((chip) => (
                 <button
@@ -914,10 +1258,12 @@ export default function DesignStudioPanel({
             </div>
           )}
 
-          {busyText && (
-            <div className="zw-ds-msg is-assistant is-busy">
-              <ZwIcon name="loader" size={13} />
-              <span>{busyText}</span>
+          {busyText && !streamState?.active && (
+            <div className="zw-ds-msg is-assistant">
+              <span className="zw-ds-stream-title">
+                <ZwIcon name="loader-circle" size={13} className="zw-ds-spin" />
+                <span>{busyText}</span>
+              </span>
             </div>
           )}
           <div ref={chatEndRef} />
@@ -926,7 +1272,7 @@ export default function DesignStudioPanel({
         <div className="zw-ds-composer">
           {pickedElement && (
             <div className="zw-ds-pin-pill">
-              <ZwIcon name="mouse-pointer-click" size={12} />
+              <ZwIcon name="crosshair" size={12} />
               <span>已选中：{pickedElement.textPreview || pickedElement.selector}</span>
               <button type="button" onClick={() => setPickedElement(null)} aria-label="取消选中">
                 <ZwIcon name="x" size={12} />
@@ -942,10 +1288,10 @@ export default function DesignStudioPanel({
               onKeyDown={handleKeyDown}
               placeholder={
                 pickedElement
-                  ? '说说要怎么改这个选中区域…'
+                  ? '描述要怎么修改这个选中区域…'
                   : (artifact
-                    ? '继续描述你想调整的布局、文案、风格或说「导出 PPTX」…'
-                    : '描述你想做的网页、PPT、数据看板或海报矩阵…')
+                    ? '继续描述调整需求、切换风格或说「导出 PPTX」…'
+                    : '描述你想做的官网、路演 PPT、海报或定价页…')
               }
             />
             <button
@@ -960,12 +1306,12 @@ export default function DesignStudioPanel({
           </div>
           <div className="zw-ds-composer-hint">
             <span>Enter 发送 · Shift+Enter 换行</span>
-            {onClose && <span>按 Esc 返回创作台</span>}
+            <span>{systems.length} 套设计系统 · 10 类模板</span>
           </div>
         </div>
       </aside>
 
-      {/* 中央：实时活交互画布 */}
+      {/* 右侧：沉浸式设计画布舞台 */}
       <main className="zw-ds-canvas">
         <div className="zw-ds-toolbar">
           {artifacts.length > 0 && (
@@ -1011,12 +1357,12 @@ export default function DesignStudioPanel({
           <button
             type="button"
             className={`zw-btn sm${pinMode ? ' pri' : ' ghost'}`}
-            disabled={!artifact}
+            disabled={!artifact || Boolean(streamState?.active)}
             onClick={() => setPinMode((v) => !v)}
-            title="开启后点击画布任意元素，直接在左侧对话中定点修改"
+            title="开启后点击画布任意元素即可定点修改"
           >
-            <ZwIcon name="mouse-pointer-click" size={13} />
-            <span>{pinMode ? '正在点选元素…' : '点选修改'}</span>
+            <ZwIcon name="crosshair" size={13} />
+            <span>{pinMode ? '点选中…' : '点选改稿'}</span>
           </button>
 
           <span className="sp" />
@@ -1028,7 +1374,7 @@ export default function DesignStudioPanel({
               onClick={() => setDrawerTab((t) => (t === 'tweaks' ? '' : 'tweaks'))}
             >
               <ZwIcon name="sliders-horizontal" size={13} />
-              <span>调优</span>
+              <span>微调</span>
             </button>
             <button
               type="button"
@@ -1052,6 +1398,34 @@ export default function DesignStudioPanel({
         </div>
 
         <div className="zw-ds-stage" ref={stageRef}>
+          {streamState?.active && (
+            <div className="zw-ds-live-bar">
+              <span className="zw-ds-live-bar-text">
+                <ZwIcon name="loader-circle" size={13} className="zw-ds-spin" />
+                <span>{streamState.label}</span>
+              </span>
+              <div className="zw-ds-live-bar-track">
+                <div className="zw-ds-live-bar-fill" style={{ width: `${Math.max(8, Math.min(100, streamState.progress || 15))}%` }} />
+              </div>
+              <div className="zw-ds-vp-group" role="group" aria-label="预览模式">
+                <button
+                  type="button"
+                  className={`zw-ds-seg${stageViewMode === 'canvas' ? ' is-on' : ''}`}
+                  onClick={() => setStageViewMode('canvas')}
+                >
+                  实时画布
+                </button>
+                <button
+                  type="button"
+                  className={`zw-ds-seg${stageViewMode === 'code' ? ' is-on' : ''}`}
+                  onClick={() => setStageViewMode('code')}
+                >
+                  实时代码
+                </button>
+              </div>
+            </div>
+          )}
+
           {bridgeMissing && (
             <div className="zw-ds-empty">
               <ZwIcon name="triangle-alert" size={26} />
@@ -1060,11 +1434,17 @@ export default function DesignStudioPanel({
             </div>
           )}
 
-          {!bridgeMissing && !artifact && (
+          {!bridgeMissing && streamState?.active && stageViewMode === 'code' && (
+            <pre className="zw-ds-code-preview">
+              {streamState.partialSnippet || '正在接收实时代码流…'}
+            </pre>
+          )}
+
+          {!bridgeMissing && !artifact && !streamState?.active && (
             <div className="zw-ds-empty-grid-wrap">
               <div className="zw-ds-empty-head">
-                <h2>像聊天一样，自然完成设计稿</h2>
-                <p>点下面任意场景立即生成第 1 版，或在左侧输入框直接告诉我你的想法。</p>
+                <h2>像聊天一样，实时创作世界级设计稿</h2>
+                <p>内置 16 套顶级设计系统与 10 类商业模板，也支持随时导入任意 DESIGN.md。</p>
               </div>
               <div className="zw-ds-starter-grid">
                 {QUICK_PROMPTS.map((qp) => (
@@ -1077,6 +1457,7 @@ export default function DesignStudioPanel({
                       createDesignFromPrompt(qp);
                     }}
                   >
+                    <span className="zw-ds-starter-tag">{qp.tag}</span>
                     <b>{qp.label}</b>
                     <span>{qp.prompt}</span>
                     <em>点击立即生成</em>
@@ -1086,7 +1467,7 @@ export default function DesignStudioPanel({
             </div>
           )}
 
-          {!bridgeMissing && artifact && (
+          {!bridgeMissing && (artifact || (streamState?.active && streamState?.previewHtml)) && !(streamState?.active && stageViewMode === 'code') && (
             <div
               className={`zw-ds-frame-shell${pinMode ? ' is-pin' : ''}`}
               style={{
@@ -1096,9 +1477,9 @@ export default function DesignStudioPanel({
             >
               <iframe
                 ref={iframeRef}
-                title={artifact.title || 'design-artifact-preview'}
+                title={artifact?.title || 'design-artifact-preview'}
                 src={previewSrc || undefined}
-                srcDoc={!previewSrc ? fallbackSrcDoc : undefined}
+                srcDoc={!previewSrc ? liveSrcDoc : undefined}
                 sandbox="allow-scripts"
                 className="zw-ds-iframe"
                 style={{
@@ -1113,12 +1494,12 @@ export default function DesignStudioPanel({
         </div>
       </main>
 
-      {/* 右侧按需滑出抽屉（默认收起，保持界面极简清爽） */}
+      {/* 右侧按需滑出抽屉 */}
       {drawerTab && (
         <aside className="zw-ds-drawer">
           <div className="zw-ds-drawer-head">
             <b>
-              {drawerTab === 'tweaks' ? '实时调优（零 Token）' : (drawerTab === 'review' ? '五维设计自评审' : '工程交付与导出')}
+              {drawerTab === 'tweaks' ? '实时微调（零 Token）' : (drawerTab === 'review' ? '五维设计自评审' : '工程交付与导出')}
             </b>
             <button type="button" className="zw-ds-icon-btn" onClick={() => setDrawerTab('')} aria-label="关闭抽屉">
               <ZwIcon name="x" size={14} />
@@ -1128,42 +1509,31 @@ export default function DesignStudioPanel({
           {drawerTab === 'tweaks' && (
             <div className="zw-ds-drawer-body">
               {!artifact ? (
-                <p className="zw-ds-muted">先在左侧对话生成一份设计稿，这里会出现实时滑块。</p>
+                <p className="zw-ds-muted">先在左侧生成一份设计稿，这里会出现实时滑块与参数微调。</p>
               ) : (
                 <>
                   {tweakControls.map((ctrl) => {
-                    const currentVal = tweakValues[ctrl.cssVar] ?? ctrl.defaultValue ?? '';
+                    const varKey = ctrl.cssVar || (Array.isArray(ctrl.cssVars) ? ctrl.cssVars[0] : '');
+                    if (!varKey || ctrl.type === 'segmented' || ctrl.type === 'palette') return null;
+                    const currentVal = tweakValues[varKey] ?? `${ctrl.value ?? ''}${ctrl.unit || ''}`;
                     if (ctrl.type === 'range') {
                       return (
-                        <label key={ctrl.key || ctrl.cssVar} className="zw-ds-tweak-row">
+                        <label key={ctrl.id || varKey} className="zw-ds-tweak-row">
                           <span>{ctrl.label}</span>
                           <input
                             type="range"
                             min={ctrl.min ?? 0}
                             max={ctrl.max ?? 100}
                             step={ctrl.step ?? 1}
-                            value={parseFloat(currentVal) || 0}
-                            onChange={(e) => handleLiveTweak(ctrl.cssVar, `${e.target.value}${ctrl.unit || ''}`)}
+                            value={parseFloat(currentVal) || ctrl.min || 0}
+                            onChange={(e) => handleLiveTweak(varKey, `${e.target.value}${ctrl.unit === 'x' ? '' : (ctrl.unit || '')}`)}
                           />
                           <small>{currentVal}</small>
                         </label>
                       );
                     }
-                    return (
-                      <label key={ctrl.key || ctrl.cssVar} className="zw-ds-tweak-row">
-                        <span>{ctrl.label}</span>
-                        <input
-                          type="text"
-                          className="zw-input"
-                          value={currentVal}
-                          onChange={(e) => handleLiveTweak(ctrl.cssVar, e.target.value)}
-                        />
-                      </label>
-                    );
+                    return null;
                   })}
-                  {tweakControls.length === 0 && (
-                    <p className="zw-ds-muted">当前设计稿已就绪，可直接用左侧对话输入「圆角柔和一点」「留白更大」实时调整。</p>
-                  )}
                   <button
                     type="button"
                     className="zw-btn pri"
@@ -1185,10 +1555,10 @@ export default function DesignStudioPanel({
                 <>
                   <div className="zw-ds-score-box">
                     <strong>{reviewData.totalScore}</strong>
-                    <span>/ 50 分</span>
+                    <span>/ 50 分 · {reviewData.grade || ''}</span>
                   </div>
                   {(reviewData.dimensions || []).map((dim) => (
-                    <div key={dim.id || dim.label} className="zw-ds-dim-row">
+                    <div key={dim.key || dim.id || dim.label} className="zw-ds-dim-row">
                       <div className="zw-ds-dim-top">
                         <span>{dim.label}</span>
                         <b>{dim.score}/10</b>
@@ -1198,7 +1568,7 @@ export default function DesignStudioPanel({
                       </div>
                     </div>
                   ))}
-                  {reviewData.fixList?.length > 0 && (
+                  {reviewIssues.length > 0 && (
                     <button type="button" className="zw-btn pri" onClick={handleAutoFixReview}>
                       一键应用全部优化
                     </button>
@@ -1240,6 +1610,180 @@ export default function DesignStudioPanel({
             </div>
           )}
         </aside>
+      )}
+
+      {/* 3 页签导入 DESIGN.md 弹板 */}
+      {showImportModal && (
+        <div className="zw-ds-modal-backdrop" onClick={() => setShowImportModal(false)}>
+          <div className="zw-ds-modal" onClick={(e) => e.stopPropagation()} role="dialog" aria-label="导入 DESIGN.md 品牌规范">
+            <div className="zw-ds-modal-head">
+              <div>
+                <h3>导入 DESIGN.md 品牌规范</h3>
+                <p>智能兼容 awesome-design-md、Stitch、Tailwind CSS 变量与 Markdown 表格格式</p>
+              </div>
+              <button type="button" className="zw-ds-icon-btn" onClick={() => setShowImportModal(false)} aria-label="关闭导入弹板">
+                <ZwIcon name="x" size={16} />
+              </button>
+            </div>
+
+            <div className="zw-ds-modal-tabs">
+              <button
+                type="button"
+                className={`zw-ds-modal-tab${importTab === 'paste' ? ' is-on' : ''}`}
+                onClick={() => setImportTab('paste')}
+              >
+                <ZwIcon name="file-text" size={13} />
+                <span>粘贴文本</span>
+              </button>
+              <button
+                type="button"
+                className={`zw-ds-modal-tab${importTab === 'file' ? ' is-on' : ''}`}
+                onClick={() => setImportTab('file')}
+              >
+                <ZwIcon name="upload" size={13} />
+                <span>选择 / 拖入文件</span>
+              </button>
+              <button
+                type="button"
+                className={`zw-ds-modal-tab${importTab === 'url' ? ' is-on' : ''}`}
+                onClick={() => setImportTab('url')}
+              >
+                <ZwIcon name="link" size={13} />
+                <span>从网址拉取</span>
+              </button>
+            </div>
+
+            <div className="zw-ds-modal-body">
+              <div className="zw-ds-field">
+                <label htmlFor="zw-ds-import-name">规范名称（可选，留空自动识别）</label>
+                <input
+                  id="zw-ds-import-name"
+                  type="text"
+                  className="zw-input"
+                  placeholder="例如：我的品牌设计规范"
+                  value={importName}
+                  onChange={(e) => setImportName(e.target.value)}
+                />
+              </div>
+
+              {importTab === 'paste' && (
+                <div className="zw-ds-field">
+                  <label htmlFor="zw-ds-import-text">粘贴 DESIGN.md 内容</label>
+                  <textarea
+                    id="zw-ds-import-text"
+                    className="zw-ds-textarea"
+                    placeholder="直接粘贴任意格式的 DESIGN.md、CSS 变量、Markdown 表格或设计规范条款..."
+                    value={importText}
+                    onChange={(e) => setImportText(e.target.value)}
+                  />
+                </div>
+              )}
+
+              {importTab === 'file' && (
+                <div
+                  className={`zw-ds-dropzone${isDraggingMd ? ' is-drag' : ''}`}
+                  onClick={handlePickMarkdownFile}
+                  onDragOver={(e) => { e.preventDefault(); setIsDraggingMd(true); }}
+                  onDragLeave={() => setIsDraggingMd(false)}
+                  onDrop={handleDropFile}
+                  role="button"
+                  tabIndex={0}
+                  onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') handlePickMarkdownFile(); }}
+                >
+                  <ZwIcon name="file-up" size={26} />
+                  <b>{importFileName ? `已载入：${importFileName}` : '点击选择或拖入 .md / .markdown / .txt / .json 文件'}</b>
+                  <small>最大支持 2MB，载入后将即时预览提取的色板与字体</small>
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    accept=".md,.markdown,.txt,.json"
+                    style={{ display: 'none' }}
+                    onChange={handleBrowserFileChange}
+                  />
+                </div>
+              )}
+
+              {importTab === 'url' && (
+                <div className="zw-ds-field">
+                  <label htmlFor="zw-ds-import-url">DESIGN.md 在线网址（仅限安全公网 HTTPS/HTTP）</label>
+                  <input
+                    id="zw-ds-import-url"
+                    type="url"
+                    className="zw-input"
+                    placeholder="https://raw.githubusercontent.com/.../DESIGN.md"
+                    value={importUrl}
+                    onChange={(e) => setImportUrl(e.target.value)}
+                  />
+                </div>
+              )}
+
+              {parsedImportPreview && (parsedImportPreview.colors.length > 0 || parsedImportPreview.fontHint || parsedImportPreview.radiusHint) && (
+                <div className="zw-ds-preview-box">
+                  <div className="zw-ds-preview-head">
+                    <span>即时解析预览{parsedImportPreview.name ? ` · ${parsedImportPreview.name}` : ''}</span>
+                    <span>{parsedImportPreview.colors.length} 个色值</span>
+                  </div>
+                  {parsedImportPreview.colors.length > 0 && (
+                    <div className="zw-ds-preview-swatches">
+                      {parsedImportPreview.colors.map((hex) => (
+                        <span key={hex} className="zw-ds-preview-chip">
+                          <i style={{ background: hex }} />
+                          {hex}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                  {(parsedImportPreview.fontHint || parsedImportPreview.radiusHint) && (
+                    <div className="zw-ds-preview-meta">
+                      {parsedImportPreview.fontHint ? `字体：${parsedImportPreview.fontHint}` : ''}
+                      {parsedImportPreview.fontHint && parsedImportPreview.radiusHint ? ' · ' : ''}
+                      {parsedImportPreview.radiusHint ? `圆角：${parsedImportPreview.radiusHint}` : ''}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+
+            <div className="zw-ds-modal-foot">
+              <button type="button" className="zw-btn ghost" onClick={() => setShowImportModal(false)}>取消</button>
+              <button
+                type="button"
+                className="zw-btn pri"
+                disabled={importBusy || (importTab === 'url' ? !importUrl.trim() : !importText.trim())}
+                onClick={handleConfirmImport}
+              >
+                {importBusy ? '正在解析应用…' : '应用到当前工作区'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 查看 / 复制当前 DESIGN.md 弹板 */}
+      {showViewMdModal && (
+        <div className="zw-ds-modal-backdrop" onClick={() => setShowViewMdModal(false)}>
+          <div className="zw-ds-modal" onClick={(e) => e.stopPropagation()} role="dialog" aria-label="查看当前 DESIGN.md">
+            <div className="zw-ds-modal-head">
+              <div>
+                <h3>{viewingMdTitle || 'DESIGN.md'}</h3>
+                <p>可直接复制到其他设计或研发工具中保持品牌一致</p>
+              </div>
+              <button type="button" className="zw-ds-icon-btn" onClick={() => setShowViewMdModal(false)} aria-label="关闭查看弹板">
+                <ZwIcon name="x" size={16} />
+              </button>
+            </div>
+            <div className="zw-ds-modal-body">
+              <pre className="zw-ds-md-viewer">{viewingMdText}</pre>
+            </div>
+            <div className="zw-ds-modal-foot">
+              <button type="button" className="zw-btn ghost" onClick={() => setShowViewMdModal(false)}>关闭</button>
+              <button type="button" className="zw-btn pri" onClick={handleCopyMarkdown}>
+                <ZwIcon name="copy" size={13} />
+                <span>复制全文</span>
+              </button>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

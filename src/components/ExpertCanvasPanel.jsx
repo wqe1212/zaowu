@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
 import '@xyflow/react/dist/style.css';
 import { ReactFlow, Background } from '@xyflow/react';
 import { usePresence } from '../hooks/usePresence.js';
@@ -49,6 +49,11 @@ export default function ExpertCanvasPanel({
   onCancelRun,
   onChangeNode,
   onUpdateSopInputs,
+  sopInputs = null,
+  onInputsChange,
+  hasPendingHitl = false,
+  hitlDismissed = false,
+  onReopenHitl,
   onDeleteNode,
   onRerunFromNode,
   onRetryNodeWithOptions,
@@ -65,8 +70,9 @@ export default function ExpertCanvasPanel({
 }) {
   const [rfInstance, setRfInstance] = useState(null);
   const [zoomPct, setZoomPct] = useState(100);
-  const [sopMenuOpen, setSopMenuOpen] = useState(false);
-  const [addMenuOpen, setAddMenuOpen] = useState(false);
+  const [toolsMenuOpen, setToolsMenuOpen] = useState(false);
+  const [quickstartOpen, setQuickstartOpen] = useState(true);
+  const [localInputs, setLocalInputs] = useState({});
   const [ctxMenu, setCtxMenu] = useState(null);
   const [inspectorOpen, setInspectorOpen] = useState(false);
   const [formBuilderOpen, setFormBuilderOpen] = useState(false);
@@ -75,6 +81,109 @@ export default function ExpertCanvasPanel({
   const isEn = /^en(-|$)/i.test(String(language || uiPrefs?.language || ''));
   const tr = (zh, en) => (isEn ? en : zh);
   const validationErrors = activeItem && activeItem.ok === false ? (activeItem.errors || []) : [];
+
+  const sopInputDefs = Array.isArray(activeSop?.inputs) ? activeSop.inputs : [];
+  const effectiveInputs = sopInputs && typeof sopInputs === 'object' ? sopInputs : localInputs;
+  const setFieldValue = (key, value) => {
+    const next = { ...effectiveInputs, [key]: value };
+    setLocalInputs(next);
+    if (typeof onInputsChange === 'function') {
+      onInputsChange(next);
+    }
+  };
+  const showQuickstart = Boolean(quickstartOpen && !maximized && activeSop);
+
+  const activeNodeId = useMemo(() => {
+    if (!runState?.nodeStates) return '';
+    return Object.entries(runState.nodeStates).find(([, st]) => st === 'running' || st === 'waiting_review')?.[0] || '';
+  }, [runState?.nodeStates]);
+  const activeNodeObj = activeNodeId ? (activeSop?.nodes || []).find((n) => n.id === activeNodeId) : null;
+  const progressTotal = Math.max(flowNodes.length, Number(runState?.totalCount) || 0, 1);
+  const progressDone = Number(runState?.completedCount) || Object.values(runState?.nodeStates || {}).filter((st) => st === 'completed' || st === 'done').length;
+  const progressPct = runState?.status === 'completed'
+    ? 100
+    : Math.max(0, Math.min(100, Math.round((progressDone / progressTotal) * 100)));
+
+  const handlePickFileForField = async (field) => {
+    const isAssets = /assets|folder|material|media/i.test(String(field?.key || ''));
+    try {
+      let picked = '';
+      if (isAssets && typeof window.zaowuAPI?.pickAnyFiles === 'function') {
+        const res = await window.zaowuAPI.pickAnyFiles({ multi: true });
+        if (Array.isArray(res) && res.length > 0) picked = res.join('\n');
+        else if (Array.isArray(res?.filePaths) && res.filePaths.length > 0) picked = res.filePaths.join('\n');
+        else if (typeof res === 'string' && res.trim()) picked = res.trim();
+      } else if (!isAssets && typeof window.zaowuAPI?.pickDataFile === 'function') {
+        const res = await window.zaowuAPI.pickDataFile();
+        if (typeof res === 'string' && res.trim()) picked = res.trim();
+        else if (res?.filePath) picked = String(res.filePath);
+        else if (Array.isArray(res?.filePaths) && res.filePaths[0]) picked = String(res.filePaths[0]);
+      } else if (typeof window.zaowuAPI?.pickLocalFiles === 'function') {
+        const res = await window.zaowuAPI.pickLocalFiles();
+        if (Array.isArray(res) && res.length > 0) picked = res.join('\n');
+        else if (typeof res === 'string' && res.trim()) picked = res.trim();
+      } else if (typeof window.zaowuAPI?.pickDir === 'function') {
+        const res = await window.zaowuAPI.pickDir(field?.label || tr('选择素材或数据文件夹', 'Select folder'));
+        if (typeof res === 'string' && res.trim()) picked = res.trim();
+        else if (res?.dirPath) picked = String(res.dirPath);
+      }
+      if (picked) {
+        setFieldValue(field.key, picked);
+        onShowToast?.(tr('已填入本地路径', 'Local path added'), 'ok');
+      } else if (!window.zaowuAPI?.pickDataFile && !window.zaowuAPI?.pickAnyFiles && !window.zaowuAPI?.pickDir && !window.zaowuAPI?.pickLocalFiles) {
+        onShowToast?.(tr('当前环境不支持弹窗选文件，请直接粘贴本地绝对路径', 'File picker unavailable here; paste a local path directly'), 'info');
+      }
+    } catch (err) {
+      onShowToast?.(String(err?.message || err || tr('选择文件失败', 'Failed to pick file')), 'err');
+    }
+  };
+
+  const handlePickFolderForField = async (field) => {
+    try {
+      let picked = '';
+      if (typeof window.zaowuAPI?.pickFolder === 'function') {
+        const res = await window.zaowuAPI.pickFolder();
+        if (typeof res === 'string' && res.trim()) picked = res.trim();
+        else if (res?.folderPath || res?.dirPath || res?.path) picked = String(res.folderPath || res.dirPath || res.path);
+      } else if (typeof window.zaowuAPI?.pickDir === 'function') {
+        const res = await window.zaowuAPI.pickDir(field?.label || tr('选择素材文件夹', 'Select folder'));
+        if (typeof res === 'string' && res.trim()) picked = res.trim();
+        else if (res?.dirPath) picked = String(res.dirPath);
+      }
+      if (picked) {
+        setFieldValue(field.key, picked);
+        onShowToast?.(tr('已填入素材文件夹路径', 'Folder path added'), 'ok');
+      } else if (!window.zaowuAPI?.pickFolder && !window.zaowuAPI?.pickDir) {
+        onShowToast?.(tr('当前环境不支持选择文件夹，请直接粘贴路径', 'Folder picker unavailable here; paste a path directly'), 'info');
+      }
+    } catch (err) {
+      onShowToast?.(String(err?.message || err || tr('选择文件夹失败', 'Failed to pick folder')), 'err');
+    }
+  };
+
+  const handleFillSampleData = () => {
+    const next = { ...effectiveInputs };
+    for (const field of sopInputDefs) {
+      const k = String(field.key || '');
+      if (k === 'brandName') next[k] = tr('清岚生活 · 轻量手持吸尘器', 'QingLan · Handheld Vacuum');
+      else if (k === 'campaignId') next[k] = 'demo-launch-01';
+      else if (k === 'talentSpec') next[k] = tr('28岁干练女性出镜、自然窗光、生活化实拍感、快节奏清晰口播', 'Energetic female host in her late 20s, natural window light, crisp pacing');
+      else if (k === 'complianceNote') next[k] = tr('避免绝对化用语与未核实对比数据；保留 AI 生成标识。', 'Avoid superlatives and unverified claims; retain AI disclosure.');
+      else if (field.type === 'select' && Array.isArray(field.options) && field.options.length > 0 && !next[k]) next[k] = field.options[0];
+      else if (!next[k] && field.defaultValue) next[k] = field.defaultValue;
+      else if (!next[k] && /topic|title|product/i.test(k)) next[k] = tr('春季新品 30 秒种草短片', '30s spring launch promo');
+    }
+    setLocalInputs(next);
+    onInputsChange?.(next);
+    onShowToast?.(tr('已填入示例业务数据，点击下方按钮即可开跑体验', 'Sample data filled. Click Run to start'), 'ok');
+  };
+
+  const handleQuickstartRun = () => {
+    if (typeof onInputsChange === 'function') {
+      onInputsChange(effectiveInputs);
+    }
+    onStartRun?.('');
+  };
 
   const outputsMap = runState?.nodeOutputs || {};
   const finalVideoNode = runState?.status === 'completed'
@@ -133,23 +242,20 @@ export default function ExpertCanvasPanel({
   if (selectedNode) lastNodeRef.current = selectedNode;
   const activeInspectorNode = selectedNode || lastNodeRef.current;
 
-  const addMenuPresence = usePresence(addMenuOpen, 160);
-  const sopMenuPresence = usePresence(sopMenuOpen, 160);
+  const toolsMenuPresence = usePresence(toolsMenuOpen, 160);
   const ctxMenuPresence = usePresence(Boolean(ctxMenu), 160);
   const inspectorPresence = usePresence(Boolean(inspectorOpen && selectedNode), 170);
   const formBuilderPresence = usePresence(Boolean(formBuilderOpen && activeSop), 170);
-  const sopInputCount = Array.isArray(activeSop?.inputs) ? activeSop.inputs.length : 0;
+  const sopInputCount = sopInputDefs.length;
 
   useEffect(() => {
     const closeMenus = () => {
-      setSopMenuOpen(false);
-      setAddMenuOpen(false);
+      setToolsMenuOpen(false);
       setCtxMenu(null);
     };
     const onKeyDown = (e) => {
       if (e.key === 'Escape') {
-        setSopMenuOpen(false);
-        setAddMenuOpen(false);
+        setToolsMenuOpen(false);
         setCtxMenu(null);
       }
     };
@@ -228,161 +334,151 @@ export default function ExpertCanvasPanel({
 
   return (
     <div className="zw-pcard" onPointerDown={clearTextSelection}>
-      {/* 头部工具栏 (X-09 / X-10) */}
+      {/* 精简头部工具栏：小白一眼看懂，专家工具统一收进「编排工具」 */}
       <div className="zw-phead">
         <ZwIcon name="zw-expert" size={16} />
-        <b>{tr("专家画布", "Expert Canvas")}</b>
-        {activeSop?.meta?.name && (
+        <b>{activeSop?.meta?.name || tr('专家工作流', 'Expert Workflow')}</b>
+        {activeSop?.meta?.version && (
           <span className="s" title={activeSop.meta.name}>
-            {activeSop.meta.name}
-            {activeSop.meta.version ? ` · v${activeSop.meta.version}` : ''}
+            {`v${activeSop.meta.version}`}
+            {dirty ? tr(' · 未保存', ' · Unsaved') : ''}
           </span>
         )}
         <span className="sp" />
 
+        <button
+          type="button"
+          className={`zw-tbtn${showQuickstart ? ' on' : ''}`}
+          data-testid="workflow-quickstart-toggle-btn"
+          onClick={() => setQuickstartOpen((v) => !v)}
+          disabled={!activeSop || maximized}
+          title={tr('显示或收起任务启动台', 'Toggle quick-start task panel')}
+        >
+          <ZwIcon name="list-checks" size={14} />
+          <span className="lb">{tr('任务启动台', 'Quick Start')}</span>
+        </button>
+
+        {isRunning ? (
+          <button type="button" className="zw-tbtn zw-tbtn-danger" onClick={onCancelRun}>
+            <ZwIcon name="square" size={13} />
+            <span className="lb">{tr('中止', 'Stop')}</span>
+          </button>
+        ) : (
+          <button
+            type="button"
+            className="zw-tbtn zw-tbtn-pri"
+            onClick={handleQuickstartRun}
+            disabled={!activeSop}
+            title={tr('立即启动当前工作流', 'Start the current workflow')}
+          >
+            <ZwIcon name="play" size={14} />
+            <span className="lb">{tr('一键运行', 'Run')}</span>
+          </button>
+        )}
+
         <div className="u-rel">
           <button
             type="button"
-            className="zw-tbtn"
+            className={`zw-tbtn${toolsMenuOpen ? ' on' : ''}`}
+            data-testid="workflow-tools-menu-btn"
             onClick={(e) => {
               e.stopPropagation();
-              setAddMenuOpen((v) => !v);
-              setSopMenuOpen(false);
+              setToolsMenuOpen((v) => !v);
             }}
-            title={tr("新增工作流环节", "Add workflow step")}
+            title={tr('打开编排工具与 SOP 管理菜单', 'Open authoring tools & SOP menu')}
           >
-            <ZwIcon name="plus" size={14} />
-            <span className="lb">{tr("环节", "Step")}</span>
+            <ZwIcon name="sliders-horizontal" size={14} />
+            <span className="lb">{tr('编排工具', 'Tools')}</span>
+            <ZwIcon name="chevron-down" size={12} />
           </button>
-          {addMenuPresence.mounted && (
-            <div className="zw-menu u-abs u-top100 u-right0 u-mt4" data-state={addMenuPresence.state} onClick={(e) => e.stopPropagation()}>
-              <h6>{tr("选择新增环节类型", "Choose a step type")}</h6>
+          {toolsMenuPresence.mounted && (
+            <div className="zw-menu u-abs u-top100 u-right0 u-mt4 zw-tools-menu" data-state={toolsMenuPresence.state} onClick={(e) => e.stopPropagation()}>
+              <h6>{tr('新增环节', 'Add Step')}</h6>
               {ADD_NODE_PRESETS.map((p) => (
                 <button
                   key={p.title}
                   type="button"
                   onClick={() => {
                     onAddNodePreset?.(p);
-                    setAddMenuOpen(false);
+                    setToolsMenuOpen(false);
                   }}
                 >
                   <span>{p.title}</span>
                   <small>{p.roleLabel}</small>
                 </button>
               ))}
-            </div>
-          )}
-        </div>
-
-        <button
-          type="button"
-          className={`zw-tbtn${formBuilderOpen ? ' on' : ''}`}
-          onClick={() => {
-            setInspectorOpen(false);
-            setFormBuilderOpen((v) => !v);
-          }}
-          disabled={!activeSop}
-          title={tr("配置员工填单页看到的表单字段并绑定节点", "Configure the form fields employees see and bind them to a node")}
-        >
-          <ZwIcon name="sliders-horizontal" size={14} />
-          <span className="lb">{tr("表单配置", "Form fields")}</span>
-          {activeSop && (
-            <span className="zw-num u-fs11 u-c3">({sopInputCount})</span>
-          )}
-        </button>
-
-        <button
-          type="button"
-          className="zw-tbtn"
-          onClick={onOpenFormRun}
-          disabled={!activeSop}
-          title={tr("打开员工表单模式发起工单", "Open employee form mode to start a job")}
-        >
-          <ZwIcon name="list-checks" size={14} />
-          <span className="lb">{tr("表单运行", "Run form")}</span>
-        </button>
-
-        <button
-          type="button"
-          className="zw-tbtn"
-          onClick={() => onSyncToInfinite?.()}
-          disabled={!activeSop}
-          title={tr("把整条工作流同步到无限画布，改完自动回写", "Sync the whole workflow to the infinite canvas and write edits back")}
-        >
-          <ZwIcon name="columns-3" size={14} />
-          <span className="lb">{tr("同步画布", "To canvas")}</span>
-        </button>
-
-        {isRunning ? (
-          <button type="button" className="zw-tbtn" style={{ color: 'var(--err)' }} onClick={onCancelRun}>
-            <ZwIcon name="square" size={13} />
-            <span className="lb">{tr("中止", "Stop")}</span>
-          </button>
-        ) : (
-          <button
-            type="button"
-            className="zw-tbtn"
-            onClick={() => onStartRun?.('')}
-            disabled={!activeSop}
-            title={tr("立即启动当前工作流", "Start the current workflow")}
-          >
-            <ZwIcon name="play" size={14} />
-            <span className="lb">{tr("运行", "Run")}</span>
-          </button>
-        )}
-
-        <button
-          type="button"
-          className="zw-tbtn"
-          style={dirty ? { color: 'var(--warn)' } : undefined}
-          onClick={onSaveSop}
-          disabled={!activeSop || saving}
-          title={tr("保存 SOP 到本地文件 (Ctrl+S)", "Save SOP to a local file (Ctrl+S)")}
-        >
-          <ZwIcon name={dirty ? 'save' : 'check'} size={14} />
-          <span className="lb">{saving ? tr("保存中…", "Saving…") : dirty ? tr("未保存", "Unsaved") : tr("已保存", "Saved")}</span>
-        </button>
-
-        <div className="u-rel">
-          <button
-            type="button"
-            className="zw-ib"
-            onClick={(e) => {
-              e.stopPropagation();
-              setSopMenuOpen((v) => !v);
-              setAddMenuOpen(false);
-            }}
-            title={tr("SOP 菜单", "SOP menu")}
-          >
-            <ZwIcon name="more-horizontal" size={16} />
-          </button>
-          {sopMenuPresence.mounted && (
-            <div className="zw-menu u-abs u-top100 u-right0 u-mt4" data-state={sopMenuPresence.state} onClick={(e) => e.stopPropagation()}>
-              <h6>{tr("工作流与 SOP 管理", "Workflow & SOP")}</h6>
-              <button type="button" onClick={() => { setSopMenuOpen(false); onOpenMarket?.('new'); }}>
-                <ZwIcon name="plus" size={14} />
-                <span>{tr("新建空白 SOP", "New blank SOP")}</span>
+              <hr />
+              <h6>{tr('配置与画布', 'Config & Canvas')}</h6>
+              <button
+                type="button"
+                disabled={!activeSop}
+                onClick={() => {
+                  setToolsMenuOpen(false);
+                  setInspectorOpen(false);
+                  setFormBuilderOpen((v) => !v);
+                }}
+              >
+                <ZwIcon name="sliders-horizontal" size={14} />
+                <span>{tr('表单配置', 'Form fields')} ({sopInputCount})</span>
               </button>
-              <button type="button" onClick={() => { setSopMenuOpen(false); onCloneSop?.(); }}>
-                <ZwIcon name="copy" size={14} />
-                <span>{tr("复制为自定义副本", "Duplicate as custom")}</span>
+              <button
+                type="button"
+                disabled={!activeSop}
+                onClick={() => {
+                  setToolsMenuOpen(false);
+                  onOpenFormRun?.();
+                }}
+              >
+                <ZwIcon name="list-checks" size={14} />
+                <span>{tr('表单运行', 'Run form')}</span>
               </button>
-              <button type="button" onClick={() => { setSopMenuOpen(false); onImportLocalSop?.(); }}>
-                <ZwIcon name="file-up" size={14} />
-                <span>{tr("导入 .sop.json 文件", "Import .sop.json")}</span>
+              <button
+                type="button"
+                disabled={!activeSop}
+                onClick={() => {
+                  setToolsMenuOpen(false);
+                  onSyncToInfinite?.();
+                }}
+              >
+                <ZwIcon name="columns-3" size={14} />
+                <span>{tr('同步无限画布', 'Sync to canvas')}</span>
               </button>
-              <button type="button" onClick={() => { setSopMenuOpen(false); onExportSop?.(); }}>
-                <ZwIcon name="download" size={14} />
-                <span>{tr("导出 SOP 胶囊文件", "Export SOP capsule")}</span>
+              <button
+                type="button"
+                disabled={!activeSop || saving}
+                onClick={() => {
+                  setToolsMenuOpen(false);
+                  onSaveSop?.();
+                }}
+              >
+                <ZwIcon name={dirty ? 'save' : 'check'} size={14} />
+                <span>{saving ? tr('保存中…', 'Saving…') : dirty ? tr('保存 SOP (未保存)', 'Save SOP (unsaved)') : tr('保存 SOP (已保存)', 'Save SOP (saved)')}</span>
               </button>
               <hr />
-              <button type="button" onClick={() => { setSopMenuOpen(false); onPublishToTeam?.(); }}>
-                <ZwIcon name="users" size={14} />
-                <span>{tr("发布给团队全员", "Publish to team")}</span>
+              <h6>{tr('SOP 文件与分享', 'SOP Management')}</h6>
+              <button type="button" onClick={() => { setToolsMenuOpen(false); onOpenMarket?.('new'); }}>
+                <ZwIcon name="plus" size={14} />
+                <span>{tr('新建空白 SOP', 'New blank SOP')}</span>
               </button>
-              <button type="button" onClick={() => { setSopMenuOpen(false); onShareToCommunity?.(); }}>
+              <button type="button" onClick={() => { setToolsMenuOpen(false); onCloneSop?.(); }}>
+                <ZwIcon name="copy" size={14} />
+                <span>{tr('复制为自定义副本', 'Duplicate as custom')}</span>
+              </button>
+              <button type="button" onClick={() => { setToolsMenuOpen(false); onImportLocalSop?.(); }}>
+                <ZwIcon name="file-up" size={14} />
+                <span>{tr('导入 .sop.json 文件', 'Import .sop.json')}</span>
+              </button>
+              <button type="button" onClick={() => { setToolsMenuOpen(false); onExportSop?.(); }}>
+                <ZwIcon name="download" size={14} />
+                <span>{tr('导出 SOP 胶囊文件', 'Export SOP capsule')}</span>
+              </button>
+              <button type="button" onClick={() => { setToolsMenuOpen(false); onPublishToTeam?.(); }}>
+                <ZwIcon name="users" size={14} />
+                <span>{tr('发布给团队全员', 'Publish to team')}</span>
+              </button>
+              <button type="button" onClick={() => { setToolsMenuOpen(false); onShareToCommunity?.(); }}>
                 <ZwIcon name="share-2" size={14} />
-                <span>{tr("分享到 GitHub 社区市场", "Share to GitHub marketplace")}</span>
+                <span>{tr('分享到 GitHub 社区市场', 'Share to GitHub marketplace')}</span>
               </button>
             </div>
           )}
@@ -404,12 +500,198 @@ export default function ExpertCanvasPanel({
         )}
       </div>
 
-      {/* 主画布区：禁用画布内误触选中文本（截图 2 修复！） */}
+      {/* 主区域：左侧小白任务启动台 + 右侧流程图画布 */}
+      <div className={`zw-expert-split${showQuickstart ? ' has-quickstart' : ''}`}>
+        {showQuickstart && (
+          <aside className="zw-qs-panel" data-testid="workflow-quickstart-panel" aria-label={tr('任务启动台', 'Task Quick Start')}>
+            <div className="zw-qs-head">
+              <div className="zw-qs-title-wrap">
+                <div className="zw-qs-kicker">{tr('3 秒开跑 · 任务启动台', 'Quick Start')}</div>
+                <h3 className="zw-qs-title">{activeSop?.meta?.name || tr('未命名工作流', 'Untitled Workflow')}</h3>
+                <p className="zw-qs-desc">
+                  {activeSop?.meta?.description
+                    || tr('填写下方几项信息后点击启动，造物会自动帮你完成分析、脚本、画面、配音和成片合成。', 'Fill in the details below and click start to run the full automated production.')}
+                </p>
+              </div>
+              <button
+                type="button"
+                className="zw-ib zw-qs-close"
+                onClick={() => setQuickstartOpen(false)}
+                title={tr('收起启动台', 'Collapse quick start')}
+              >
+                <ZwIcon name="panel-left-close" size={15} />
+              </button>
+            </div>
+
+            <div className="zw-qs-body">
+              {sopInputDefs.length === 0 ? (
+                <div className="zw-qs-empty">
+                  {tr('当前流程无需额外填表，直接点下方按钮即可开跑。', 'No extra inputs needed. Click the button below to start.')}
+                </div>
+              ) : sopInputDefs.map((field) => {
+                const fKey = String(field.key || '');
+                const fVal = effectiveInputs[fKey] !== undefined ? String(effectiveInputs[fKey]) : String(field.defaultValue || '');
+                const isFileField = field.type === 'file' || /datasource|assetsinput|file|folder/i.test(fKey);
+                const isAssetsField = /assetsinput|folder|material|media/i.test(fKey);
+                return (
+                  <div className="zw-qs-field" key={fKey}>
+                    <label className="zw-qs-label" htmlFor={`qs-input-${fKey}`}>
+                      <span>{field.label || fKey}</span>
+                      {field.required && <span className="zw-qs-req">*</span>}
+                    </label>
+                    {field.type === 'select' && Array.isArray(field.options) ? (
+                      <select
+                        id={`qs-input-${fKey}`}
+                        className="zw-qs-control"
+                        value={fVal}
+                        onChange={(e) => setFieldValue(fKey, e.target.value)}
+                      >
+                        {field.options.map((opt) => (
+                          <option key={opt} value={opt}>{opt}</option>
+                        ))}
+                      </select>
+                    ) : field.type === 'textarea' ? (
+                      <textarea
+                        id={`qs-input-${fKey}`}
+                        className="zw-qs-control zw-qs-ta"
+                        rows={2}
+                        value={fVal}
+                        placeholder={field.placeholder || ''}
+                        onChange={(e) => setFieldValue(fKey, e.target.value)}
+                      />
+                    ) : isFileField ? (
+                      <div className="zw-qs-file-box">
+                        <input
+                          id={`qs-input-${fKey}`}
+                          type="text"
+                          className="zw-qs-control"
+                          value={fVal}
+                          placeholder={field.placeholder || tr('点击右侧选文件，或直接粘贴本地路径', 'Pick a file or paste a local path')}
+                          onChange={(e) => setFieldValue(fKey, e.target.value)}
+                        />
+                        <div className="zw-qs-file-acts">
+                          <button
+                            type="button"
+                            className="zw-btn sm"
+                            onClick={() => handlePickFileForField(field)}
+                          >
+                            <ZwIcon name="file-up" size={12} />
+                            <span>{tr('选择文件', 'Pick file')}</span>
+                          </button>
+                          {isAssetsField && (
+                            <button
+                              type="button"
+                              className="zw-btn sm"
+                              onClick={() => handlePickFolderForField(field)}
+                            >
+                              <ZwIcon name="folder-open" size={12} />
+                              <span>{tr('选文件夹', 'Pick folder')}</span>
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    ) : (
+                      <input
+                        id={`qs-input-${fKey}`}
+                        type="text"
+                        className="zw-qs-control"
+                        value={fVal}
+                        placeholder={field.placeholder || ''}
+                        onChange={(e) => setFieldValue(fKey, e.target.value)}
+                      />
+                    )}
+                  </div>
+                );
+              })}
+
+              <button
+                type="button"
+                className="zw-btn sm ghost zw-qs-sample-btn"
+                onClick={handleFillSampleData}
+              >
+                <ZwIcon name="sparkles" size={13} />
+                <span>{tr('填入示例业务数据', 'Fill sample data')}</span>
+              </button>
+            </div>
+
+            <div className="zw-qs-foot">
+              {(isRunning || runState?.status === 'completed' || (hasPendingHitl && hitlDismissed)) ? (
+                <div className="zw-qs-progress" role="status">
+                  <div className="zw-qs-prog-top">
+                    <b>
+                      {runState?.status === 'waiting_review'
+                        ? tr('等待你的确认', 'Waiting for review')
+                        : runState?.status === 'completed'
+                          ? tr('全部环节已完成', 'All steps completed')
+                          : tr('自动生产进行中', 'Running automatically')}
+                    </b>
+                    <span className="zw-num">{progressDone}/{progressTotal}</span>
+                  </div>
+                  <div className="zw-qs-prog-bar">
+                    <div className="zw-qs-prog-fill" style={{ width: `${progressPct}%` }} />
+                  </div>
+                  <div className="zw-qs-prog-sub">
+                    {activeNodeObj?.title
+                      ? `${tr('当前：', 'Current: ')}${activeNodeObj.title}`
+                      : (runState?.activeProgress?.label || (runState?.status === 'completed' ? tr('可点击右侧查看成片或重跑', 'Inspect the output on the right') : tr('正在调度下一步…', 'Scheduling next step…')))}
+                  </div>
+                  {hasPendingHitl && hitlDismissed && (
+                    <button
+                      type="button"
+                      className="zw-btn sm pri zw-qs-reopen-btn"
+                      data-testid="workflow-reopen-hitl-btn"
+                      onClick={() => onReopenHitl?.()}
+                    >
+                      <ZwIcon name="circle-check" size={13} />
+                      <span>{tr('继续确认', 'Continue review')}</span>
+                    </button>
+                  )}
+                  {isRunning && (
+                    <button
+                      type="button"
+                      className="zw-btn sm zw-qs-stop-btn"
+                      onClick={onCancelRun}
+                    >
+                      <ZwIcon name="square" size={12} />
+                      <span>{tr('中止本次运行', 'Stop run')}</span>
+                    </button>
+                  )}
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  className="zw-btn pri zw-qs-run-btn"
+                  data-testid="workflow-quickstart-run-btn"
+                  disabled={!activeSop}
+                  onClick={handleQuickstartRun}
+                >
+                  <ZwIcon name="play" size={14} />
+                  <span>{tr('一键启动自动生产', 'Start Automated Production')}</span>
+                </button>
+              )}
+            </div>
+          </aside>
+        )}
+
+      {/* 主画布区：禁用画布内误触选中文本 */}
       <div
         className="zw-pbody"
         onMouseDown={clearTextSelection}
         style={{ backgroundImage: 'radial-gradient(var(--line-strong) 1px, transparent 1px)', backgroundSize: '20px 20px' }}
       >
+        {!showQuickstart && hasPendingHitl && hitlDismissed && (
+          <div className="zw-qs-float-reopen">
+            <button
+              type="button"
+              className="zw-btn sm pri"
+              data-testid="workflow-reopen-hitl-btn"
+              onClick={() => onReopenHitl?.()}
+            >
+              <ZwIcon name="check-circle-2" size={13} />
+              <span>{tr('继续确认', 'Continue review')}</span>
+            </button>
+          </div>
+        )}
         {/* X-12 校验未通过顶部错误提示条 / 完成态定位成片横幅 / 正常情境微提示 */}
         {validationErrors.length > 0 ? (
           <ContextualHint
@@ -767,6 +1049,7 @@ export default function ExpertCanvasPanel({
             )}
           </div>
         )}
+      </div>
       </div>
 
       {/* 底部工具条（修掉原型 #tri 下放大按钮 `+` 被截断的问题） */}

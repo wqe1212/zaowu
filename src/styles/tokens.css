@@ -177,6 +177,7 @@
 [data-theme="dark"] {
   color-scheme: dark;
   --bg: #0E0F11;
+  --backdrop-dim: rgba(0, 0, 0, .62);
   --surface: #16171A;
   --surface-2: #1D1E22;
   --surface-3: #26272C;

@@ -102,15 +102,6 @@ test('VTT 与 SRT 字幕时间轴互不重叠', () => {
   }
 });
 
-test('首启向导：运行中或待审校时禁用导出交付包按钮', () => {
-  const src = fs.readFileSync(path.join(__dirname, '..', 'src', 'components', 'FirstRunWizard.jsx'), 'utf8');
-  assert.match(src, /const runInProgress = runInfo\.phase === 'running' \|\| runInfo\.phase === 'waiting_review'/);
-  assert.match(src, /disabled=\{deliveryBusy \|\| runInProgress\}/);
-  assert.match(src, /if \(!demo && \(runInfo\.phase === 'running' \|\| runInfo\.phase === 'waiting_review'\)\)/);
-  const i18n = require('../shared/i18n.cjs');
-  assert.ok(JSON.stringify(i18n).includes('onboarding.exportWaitHint'));
-});
-
 test('合成节点：数量对不上的上游占位图会被丢弃重渲染', () => {
   const src = fs.readFileSync(path.join(__dirname, '..', 'electron', 'services', 'node-executors.cjs'), 'utf8');
   assert.match(src, /const frameSetMismatch = visualFrames\.length !== shots\.length;/);

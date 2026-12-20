@@ -6,23 +6,21 @@ export const NAV_GROUPS = [
     groupKey: 'settings.group.basic',
     items: [
       { id: 'general', icon: 'sliders-horizontal', label: '常规与外观', labelKey: 'settings.nav.general' },
-      { id: 'model', icon: 'cpu', label: '模型与服务商', labelKey: 'settings.nav.model' },
-      { id: 'agent', icon: 'zw-agent', label: '创作偏好与规则', labelKey: 'settings.nav.agent' },
+      { id: 'model', icon: 'cpu', label: 'AI 模型配置', labelKey: 'settings.nav.model' },
     ],
   },
   {
     group: '连接与团队',
     groupKey: 'settings.group.connect',
     items: [
-      { id: 'ext', icon: 'puzzle', label: '扩展与外部资料', labelKey: 'settings.nav.ext' },
-      { id: 'team', icon: 'users', label: '团队协同', labelKey: 'settings.nav.team' },
+      { id: 'connect', icon: 'users', label: '创作偏好与团队', labelKey: 'settings.nav.connect' },
     ],
   },
   {
     group: '系统',
     groupKey: 'settings.group.system',
     items: [
-      { id: 'about', icon: 'heart', label: '关于与高级', labelKey: 'settings.nav.about' },
+      { id: 'about', icon: 'heart', label: '关于与更新', labelKey: 'settings.nav.about' },
     ],
   },
 ];

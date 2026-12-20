@@ -352,7 +352,26 @@ async function runRestOpenApiConnector(spec, options = {}) {
   };
 }
 
-/** 本地 CSV / JSON 全表读取与真聚合统计。 */
+/** 将 TSV 文本解析为带表头的行数组。 */
+function parseTsvRows(rawText, maxRows = 10000) {
+  const cleaned = String(rawText || '').replace(/^\uFEFF/, '');
+  const lines = cleaned.split(/\r?\n/).filter((l) => l.trim().length > 0);
+  if (lines.length === 0) return { headers: [], rows: [], totalLines: 0 };
+  const headers = lines[0].split('\t').map((h) => h.trim().replace(/^"|"$/g, ''));
+  const rows = [];
+  const limit = Math.min(lines.length, maxRows + 1);
+  for (let i = 1; i < limit; i++) {
+    const cells = lines[i].split('\t');
+    const obj = {};
+    headers.forEach((h, idx) => {
+      obj[h || `col_${idx + 1}`] = String(cells[idx] ?? '').trim().replace(/^"|"$/g, '');
+    });
+    rows.push(obj);
+  }
+  return { headers, rows, totalLines: Math.max(0, lines.length - 1) };
+}
+
+/** 本地 CSV / TSV / JSON / JSONL 全表读取与真聚合统计。 */
 function runLocalTabularConnector(spec) {
   const filePath = String(spec.filePath || spec.path || spec.dataSource || '').trim();
   if (!filePath || !fs.existsSync(filePath)) {
@@ -360,51 +379,84 @@ function runLocalTabularConnector(spec) {
   }
   const ext = path.extname(filePath).toLowerCase();
   const raw = fs.readFileSync(filePath, 'utf8');
-  if (ext === '.json') {
-    const parsed = JSON.parse(raw.replace(/^\uFEFF/, ''));
-    const rows = Array.isArray(parsed)
-      ? parsed
-      : (Array.isArray(parsed?.rows) ? parsed.rows : (Array.isArray(parsed?.data) ? parsed.data : []));
-    const headers = rows.length > 0 && typeof rows[0] === 'object' ? Object.keys(rows[0]) : [];
+  const maxRows = Math.max(1, Math.min(50000, Number(spec.maxRows) || 10000));
+
+  if (ext === '.json' || ext === '.jsonl' || ext === '.ndjson') {
+    let parsed;
+    let rows;
+    if (ext === '.jsonl' || ext === '.ndjson') {
+      const lines = raw.replace(/^\uFEFF/, '').split(/\r?\n/).map((l) => l.trim()).filter(Boolean).slice(0, maxRows);
+      rows = lines.map((line, idx) => {
+        try {
+          const obj = JSON.parse(line);
+          return obj && typeof obj === 'object' ? obj : { value: obj, _line: idx + 1 };
+        } catch {
+          return { raw: line, _line: idx + 1 };
+        }
+      });
+      parsed = rows;
+    } else {
+      parsed = JSON.parse(raw.replace(/^\uFEFF/, ''));
+      rows = Array.isArray(parsed)
+        ? parsed
+        : (Array.isArray(parsed?.rows) ? parsed.rows : (Array.isArray(parsed?.data) ? parsed.data : []));
+      if (!Array.isArray(rows) || rows.length === 0) {
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          rows = [parsed];
+        }
+      }
+      if (rows.length > maxRows) rows = rows.slice(0, maxRows);
+    }
+    const headers = Array.from(new Set(rows.flatMap((r) => (r && typeof r === 'object' ? Object.keys(r) : []))));
     const aggregates = computeTableAggregates(rows, headers);
+    const calibrationNotes = summarizeAdMetrics(rows, headers);
+    const summary = calibrationNotes.join('；') || `已从本地 JSON 文件读取 ${rows.length} 条记录。`;
     return {
       ok: true,
       connectorType: 'local_json',
-      mode: 'local',
+      mode: 'live_file',
       filePath,
       headers,
+      columns: headers,
       rows,
       recordCount: rows.length,
+      rowCount: rows.length,
       data: parsed,
       aggregates,
-      calibrationNotes: summarizeAdMetrics(rows, headers),
+      calibrationNotes,
+      summary,
     };
   }
-  const maxRows = Math.max(1, Math.min(50000, Number(spec.maxRows) || 10000));
-  const csv = parseCsvRows(raw, maxRows);
-  const aggregates = computeTableAggregates(csv.rows, csv.headers);
+
+  const parsedTable = ext === '.tsv' ? parseTsvRows(raw, maxRows) : parseCsvRows(raw, maxRows);
+  const aggregates = computeTableAggregates(parsedTable.rows, parsedTable.headers);
+  const calibrationNotes = summarizeAdMetrics(parsedTable.rows, parsedTable.headers);
+  const summary = calibrationNotes.join('；') || `已从本地表格文件读取 ${parsedTable.rows.length} 条记录。`;
   return {
     ok: true,
     connectorType: 'local_csv',
-    mode: 'local',
+    mode: 'live_file',
     filePath,
-    headers: csv.headers,
-    rows: csv.rows,
-    recordCount: csv.rows.length,
-    totalLines: csv.totalLines,
+    headers: parsedTable.headers,
+    columns: parsedTable.headers,
+    rows: parsedTable.rows,
+    recordCount: parsedTable.rows.length,
+    rowCount: parsedTable.rows.length,
+    totalLines: parsedTable.totalLines,
     aggregates,
-    calibrationNotes: summarizeAdMetrics(csv.rows, csv.headers),
+    calibrationNotes,
+    summary,
   };
 }
 
-/** 本地 SQLite 只读查询（优先使用 Node 内置 node:sqlite，不可用时返回明确提示）。 */
+/** 本地 SQLite 只读查询（未传 SQL 时自动读取首个业务表；优先使用 Node 内置 node:sqlite）。 */
 function runLocalSqliteConnector(spec) {
-  const dbPath = String(spec.dbPath || spec.filePath || spec.path || '').trim();
-  const sql = String(spec.sql || spec.query || '').trim();
+  const dbPath = String(spec.dbPath || spec.filePath || spec.path || spec.dataSource || '').trim();
+  const explicitSql = String(spec.sql || spec.query || '').trim();
   if (!dbPath || !fs.existsSync(dbPath)) {
     throw new Error(`本地 SQLite 文件不存在：${dbPath || '(未提供路径)'}`);
   }
-  if (!/^\s*select\b/i.test(sql)) {
+  if (explicitSql && !/^\s*select\b/i.test(explicitSql)) {
     throw new Error('安全策略：SQLite 连接器仅允许只读 SELECT 查询。');
   }
   let DatabaseSync = null;
@@ -415,20 +467,53 @@ function runLocalSqliteConnector(spec) {
   }
   const db = new DatabaseSync(dbPath, { open: true, readOnly: true });
   try {
+    let sql = explicitSql;
+    let tableName = '';
+    if (!sql) {
+      const tableRow = db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name LIMIT 1").get();
+      if (!tableRow || !tableRow.name) {
+        return {
+          ok: true,
+          connectorType: 'local_sqlite',
+          mode: 'live_file',
+          dbPath,
+          filePath: dbPath,
+          headers: [],
+          columns: [],
+          rows: [],
+          recordCount: 0,
+          rowCount: 0,
+          aggregates: computeTableAggregates([], []),
+          calibrationNotes: ['SQLite 数据库中未发现业务数据表。'],
+          summary: 'SQLite 数据库中未发现业务数据表。',
+        };
+      }
+      tableName = String(tableRow.name);
+      const safeIdent = tableName.replace(/"/g, '""');
+      const maxRows = Math.max(1, Math.min(50000, Number(spec.maxRows) || 5000));
+      sql = `SELECT * FROM "${safeIdent}" LIMIT ${maxRows}`;
+    }
     const stmt = db.prepare(sql);
     const rows = stmt.all();
     const headers = rows.length > 0 ? Object.keys(rows[0]) : [];
     const aggregates = computeTableAggregates(rows, headers);
+    const calibrationNotes = summarizeAdMetrics(rows, headers);
+    const summary = calibrationNotes.join('；') || `已从本地 SQLite${tableName ? `（表 ${tableName}）` : ''}读取 ${rows.length} 条记录。`;
     return {
       ok: true,
       connectorType: 'local_sqlite',
-      mode: 'local',
+      mode: 'live_file',
       dbPath,
+      filePath: dbPath,
+      ...(tableName ? { tableName } : {}),
       headers,
+      columns: headers,
       rows,
       recordCount: rows.length,
+      rowCount: rows.length,
       aggregates,
-      calibrationNotes: summarizeAdMetrics(rows, headers),
+      calibrationNotes,
+      summary,
     };
   } finally {
     try { db.close(); } catch {}

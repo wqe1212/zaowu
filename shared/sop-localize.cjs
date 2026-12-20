@@ -933,8 +933,18 @@ const EN_TEMPLATES = {
         defaultValue: 'Example Flagship Brand · New Series',
       },
       dataSource: {
-        label: 'Business or ad table (CSV/JSON or connector config)',
-        placeholder: 'Select exported campaign performance table',
+        label: 'Business or ad table (CSV/JSON/SQLite)',
+        placeholder: 'Select a local CSV/TSV/JSON/SQLite file (leave blank to use sample data)',
+        defaultValue: '',
+      },
+      assetsInput: {
+        label: 'Reference assets file or folder (optional: image/video/doc)',
+        placeholder: 'Pick footage, product images, videos, or a folder; separate multiple paths with commas or newlines',
+        defaultValue: '',
+      },
+      talentSpec: {
+        label: 'Talent & visual style requirements',
+        placeholder: 'e.g. Energetic female host in her late 20s, natural window light, crisp pacing',
         defaultValue: '',
       },
       adPlatformUrl: {
@@ -979,6 +989,8 @@ const EN_TEMPLATES = {
           rows: 'Full ad table rows',
           aggregates: 'Full-table aggregation stats',
           calibrationNotes: 'Aggregation summary',
+          assetsSummary: 'User reference assets summary',
+          talentSpec: 'Talent & style requirements',
         },
       },
       n3_attribution: {

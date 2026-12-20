@@ -48,30 +48,6 @@ test('首启门禁：缺 FFmpeg 与文本模型时阻止“一键跑通”，只
   assert.deepEqual(ready.blockingMissing, []);
 });
 
-test('首启文案：缺模型不再宣称仍可运行，演示包明确只含文档不含视频', () => {
-  const zhNoModel = i18n.translate('zh-CN', 'onboarding.noModelNote');
-  assert.doesNotMatch(zhNoModel, /仍可运行/, '禁用状态下不得再宣称仍可运行');
-  assert.match(zhNoModel, /锁定/);
-  assert.match(zhNoModel, /不含视频/);
-
-  const zhDemo = i18n.translate('zh-CN', 'onboarding.demoDesc');
-  assert.match(zhDemo, /不出视频/);
-  const zhDemoOnly = i18n.translate('zh-CN', 'onboarding.demoOnlyNote');
-  assert.match(zhDemoOnly, /不是成片/);
-  assert.match(zhDemoOnly, /不是你的首作/);
-
-  const enNoModel = i18n.translate('en-US', 'onboarding.noModelNote');
-  assert.match(enNoModel, /locked/i);
-  assert.match(enNoModel, /no video/i);
-  const enDemo = i18n.translate('en-US', 'onboarding.demoDesc');
-  assert.match(enDemo, /no video/i);
-
-  // 首屏定位目标人群，沿用市场官口径。
-  assert.match(i18n.translate('zh-CN', 'onboarding.audienceNote'), /Ollama/);
-  assert.match(i18n.translate('zh-CN', 'onboarding.audienceNote'), /Key/);
-  assert.match(i18n.translate('en-US', 'onboarding.audienceNote'), /Ollama/);
-});
-
 test('完成但无成片：结果摘要诚实说明未生成成片、列出产物并给出导出入口文案', () => {
   const sop = {
     nodes: [
@@ -366,39 +342,26 @@ test('音画与字幕时长对齐：末镜配音短于规划时长时收紧镜�
   assert.match(subs.srtText, /00:00:04,550 --> 00:00:07,880/);
 });
 
-test('一屏式 Studio 引导：模型设置与工作流市场弹层压在 Studio 之上，App 不再挂载旧探测向导与双弹窗沙盒', () => {
+test('弹层层级与旧壳拔除：设置/市场弹层高于常规弹层，App 不再挂载 OnboardingStudio / FirstRunWizard / OfflineSandboxModal', () => {
   const ROOT = path.resolve(__dirname, '..');
   const appSrc = fs.readFileSync(path.join(ROOT, 'src/App.jsx'), 'utf8');
   const cssSrc = fs.readFileSync(path.join(ROOT, 'src/styles/v3.css'), 'utf8');
-  const studioCss = fs.readFileSync(path.join(ROOT, 'src/styles/studio.css'), 'utf8');
-  const studioSrc = fs.readFileSync(path.join(ROOT, 'src/components/OnboardingStudio.jsx'), 'utf8');
   const settingsSrc = fs.readFileSync(path.join(ROOT, 'src/components/SettingsModal.jsx'), 'utf8');
   const marketSrc = fs.readFileSync(path.join(ROOT, 'src/components/SopMarketplaceModal.jsx'), 'utf8');
 
-  const idxStudio = appSrc.indexOf('<OnboardingStudio');
-  const idxMarket = appSrc.indexOf('<SopMarketplaceModal');
-  const idxSettings = appSrc.indexOf('<SettingsModal');
-  assert.ok(idxStudio > 0 && idxMarket > idxStudio && idxSettings > idxStudio,
-    'App.jsx 中 OnboardingStudio 必须渲染在 SopMarketplaceModal 与 SettingsModal 之前');
-  assert.doesNotMatch(appSrc, /<FirstRunWizard\b/, 'App.jsx 不再挂载 FirstRunWizard 首屏探测阻断墙');
-  assert.doesNotMatch(appSrc, /<OfflineSandboxModal\b/, 'App.jsx 不再挂载 OfflineSandboxModal 双弹窗套娃');
-  // 工单 47：OnboardingStudio 改为按需拆包（lazy import）后仍由 App 接入；静态 import 或动态 import() 均可。
-  assert.match(appSrc, /(?:from '\.\/components\/OnboardingStudio\.jsx'|import\('\.\/components\/OnboardingStudio\.jsx'\))/, 'App.jsx 必须接入一屏式 OnboardingStudio');
-  assert.match(appSrc, /is-studio/, '首屏 Studio 打开时必须标记根容器以隐藏后台主界面黑话');
+  assert.doesNotMatch(appSrc, /<FirstRunWizard\b/, 'App.jsx 不再挂载 FirstRunWizard');
+  assert.doesNotMatch(appSrc, /<OfflineSandboxModal\b/, 'App.jsx 不再挂载 OfflineSandboxModal');
+  assert.doesNotMatch(appSrc, /<OnboardingStudio\b/, 'App.jsx 不再挂载 OnboardingStudio 引导壳');
+  assert.ok(appSrc.indexOf('<SopMarketplaceModal') > 0 && appSrc.indexOf('<SettingsModal') > 0, '设置与市场弹层仍须由 App 接入');
 
   const baseZ = Number((cssSrc.match(/\.zw-ov\s*\{[\s\S]*?z-index:\s*(\d+)/) || [])[1]);
   const subZ = Number((cssSrc.match(/\.zw-ov\.is-submodal\s*\{[\s\S]*?z-index:\s*(\d+)/) || [])[1]);
   const topZ = Number((cssSrc.match(/\.zw-ov\.is-top\s*\{[\s\S]*?z-index:\s*(\d+)/) || [])[1]);
   const d3Z = Number((cssSrc.match(/\.zw-d3x\s*\{[\s\S]*?z-index:\s*(\d+)/) || [])[1]);
-  const studioZ = Number((studioCss.match(/\.zw-studio\s*\{[\s\S]*?z-index:\s*(\d+)/) || [])[1]);
   assert.ok(baseZ > d3Z, `常规弹层 z-index(${baseZ}) 必须高于 3D 导演台(${d3Z})`);
-  assert.ok(studioZ > 0 && studioZ < baseZ, `一屏 Studio z-index(${studioZ}) 必须低于设置/市场弹层(${baseZ})`);
   assert.ok(subZ > baseZ, `设置/市场弹层 z-index(${subZ}) 必须严格高于常规弹层(${baseZ})`);
   assert.ok(topZ > subZ, `二次确认弹层 z-index(${topZ}) 必须严格高于设置页(${subZ})`);
 
   assert.match(settingsSrc, /className="zw-ov is-submodal"/, 'SettingsModal 必须声明 is-submodal 提升层级');
   assert.match(marketSrc, /className="zw-ov is-submodal"/, 'SopMarketplaceModal 必须声明 is-submodal 提升层级');
-  assert.match(studioSrc, /data-testid="model-drawer-btn"/, '模型接入入口必须在右上角非阻塞抽屉按钮');
-  assert.match(studioSrc, /onOpenSettings\?\.\('model'/, '抽屉内模型预设必须可直达设置页的模型接入');
-  assert.match(studioCss, /\.zw-app\.is-studio > \.zw-sb[\s\S]*?display:\s*none/, 'Studio 打开时后台侧栏不可见，首屏文本不含后台黑话');
 });

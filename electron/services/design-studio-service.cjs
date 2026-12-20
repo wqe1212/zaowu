@@ -37,7 +37,206 @@ const TEMPLATE_CATALOG = Object.freeze([
   { id: 'deck', label: '杂志级 Web Deck', description: '6 页可键盘翻页的演示文稿，支持一键导出真实可编辑 PPTX' },
   { id: 'matrix', label: '电商/社媒视觉矩阵', description: '同屏联排 1:1 主图、9:16 竖屏、16:9 横幅与 3:4 图文卡' },
   { id: 'landing', label: '品牌营销落地页', description: '高审美 Hero、核心价值三栏、对比表、FAQ 手风琴与转化表单' },
+  { id: 'social-pack', label: '小红书/社媒多图套装', description: '4 页 3:4 高质感轮播卡片套装，支持一键切页与文案同步' },
+  { id: 'poster', label: '商业活动主视觉海报', description: '强冲击力排版结构、日期地点信息锚点与几何 SVG 装饰' },
+  { id: 'pricing', label: 'SaaS 阶梯定价页', description: '月付/年付动态切换、推荐方案高光、权益对比与常见问答' },
+  { id: 'email-edm', label: '高转化营销邮件 EDM', description: '邮件客户端兼容窄版高可读结构，适配新品发布与会员召回' },
+  { id: 'brand-guide', label: '可视化品牌规范手册', description: '活体展示色彩令牌、字阶比例、圆角间距与视频字幕安全区' },
 ]);
+
+let __zwLlmClient = null;
+function loadLlmClientSafe() {
+  if (__zwLlmClient) return __zwLlmClient;
+  try {
+    __zwLlmClient = require('./llm-client.cjs');
+    return __zwLlmClient;
+  } catch {
+    return null;
+  }
+}
+
+let __zwNetGuard = null;
+function loadNetGuardSafe() {
+  if (__zwNetGuard) return __zwNetGuard;
+  try {
+    __zwNetGuard = require('./net-guard.cjs');
+    return __zwNetGuard;
+  } catch {
+    return null;
+  }
+}
+
+function buildSystemSwatches(system) {
+  const tokens = normalizeTokens(system?.tokens || {});
+  return [
+    tokens.colors.bg,
+    tokens.colors.surface,
+    tokens.colors.primary,
+    tokens.colors.accent,
+    tokens.colors.text,
+  ].filter(Boolean);
+}
+
+function stripMarkdownCodeFence(rawText) {
+  let s = String(rawText || '').trim();
+  const fenced = s.match(/^```(?:html|htm|xml)?\s*\r?\n([\s\S]*?)```\s*$/i);
+  if (fenced) return fenced[1].trim();
+  if (/^```(?:html|htm|xml)?/i.test(s)) {
+    s = s.replace(/^```(?:html|htm|xml)?\s*\r?\n?/i, '');
+    s = s.replace(/\r?\n?```\s*$/, '');
+  }
+  const docIdx = s.search(/<!doctype\s+html|<html\b/i);
+  if (docIdx > 0) s = s.slice(docIdx);
+  return s.trim();
+}
+
+function buildStreamingPreviewHtml(rawBuffer, tokens, stageLabel = '正在实时绘制界面…') {
+  const cleaned = stripMarkdownCodeFence(rawBuffer);
+  const cssVars = tokensToCssVariables(tokens, ':root');
+  const charCount = cleaned.length;
+  const hasStyleEnd = /<\/style>/i.test(cleaned);
+  const hasBodyStart = /<body\b/i.test(cleaned);
+  if (hasStyleEnd || hasBodyStart) {
+    let safeFrag = cleaned;
+    const lastScriptOpen = safeFrag.lastIndexOf('<script');
+    const lastScriptClose = safeFrag.lastIndexOf('</script>');
+    if (lastScriptOpen > lastScriptClose) {
+      safeFrag = safeFrag.slice(0, lastScriptOpen);
+    }
+    const lastLt = safeFrag.lastIndexOf('<');
+    const lastGt = safeFrag.lastIndexOf('>');
+    if (lastLt > lastGt) {
+      safeFrag = safeFrag.slice(0, lastLt);
+    }
+    if (!/<html\b/i.test(safeFrag)) {
+      safeFrag = `<!DOCTYPE html><html lang="zh-CN"><head><meta charset="UTF-8"/><style>${cssVars}\nhtml,body{margin:0;background:var(--zw-ds-bg);color:var(--zw-ds-text);font-family:var(--zw-ds-font-sans);}</style></head><body>${safeFrag}`;
+    }
+    if (!/<\/body>/i.test(safeFrag)) safeFrag += '</body>';
+    if (!/<\/html>/i.test(safeFrag)) safeFrag += '</html>';
+    return safeFrag;
+  }
+  return `<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8"/>
+<style>
+${cssVars}
+* { box-sizing: border-box; }
+body {
+  margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center;
+  background: var(--zw-ds-bg); color: var(--zw-ds-text); font-family: var(--zw-ds-font-sans);
+  padding: 32px;
+}
+.shell {
+  width: min(640px, 100%); background: var(--zw-ds-surface); border: 1px solid var(--zw-ds-border);
+  border-radius: var(--zw-ds-r-lg); padding: 28px; box-shadow: var(--zw-ds-shadow-md);
+}
+.pill {
+  display: inline-flex; padding: 4px 10px; border-radius: 999px; font-size: 12px;
+  background: var(--zw-ds-surface-muted); color: var(--zw-ds-primary); font-weight: 600;
+}
+h2 { margin: 14px 0 8px; font-size: 20px; font-family: var(--zw-ds-font-display); }
+p { margin: 0 0 18px; color: var(--zw-ds-text-muted); font-size: 13px; }
+.sk { height: 14px; border-radius: 6px; background: var(--zw-ds-surface-muted); margin-bottom: 10px; }
+.sk.w80 { width: 80%; }
+.sk.w60 { width: 60%; }
+.grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin-top: 18px; }
+.card { height: 84px; border-radius: var(--zw-ds-r-md); background: var(--zw-ds-surface-muted); border: 1px solid var(--zw-ds-border); }
+</style>
+</head>
+<body>
+  <div class="shell">
+    <span class="pill">AI 实时构建 · 已接收 ${charCount} 字符</span>
+    <h2>${escapeHtml(stageLabel)}</h2>
+    <p>正在注入品牌色板、字体阶梯与响应式网格样式，即将开始实时渲染页面结构。</p>
+    <div class="sk w80"></div>
+    <div class="sk w60"></div>
+    <div class="grid"><div class="card"></div><div class="card"></div><div class="card"></div></div>
+  </div>
+</body>
+</html>`;
+}
+
+function finalizeLlmHtml(rawHtml, { title, tokens, designSystem }) {
+  let html = stripMarkdownCodeFence(rawHtml);
+  if (!html || html.length < 200) return '';
+  if (!/<(html|body|main|section|div|header|article)\b/i.test(html)) return '';
+  html = html.replace(/<script[^>]+src=["']https?:\/\/[^"']+["'][^>]*><\/script>/gi, '');
+  html = html.replace(/<link[^>]+href=["']https?:\/\/[^"']+["'][^>]*>/gi, '');
+
+  const cssVars = tokensToCssVariables(tokens, ':root');
+  if (!/<html\b/i.test(html)) {
+    html = `<!DOCTYPE html>\n<html lang="zh-CN">\n<head>\n<meta charset="UTF-8" />\n<meta name="viewport" content="width=device-width, initial-scale=1.0" />\n<title>${escapeHtml(title || 'ZaoWu Design')}</title>\n<style>\n${cssVars}\n</style>\n</head>\n<body>\n${html}\n</body>\n</html>`;
+  } else if (!html.includes('--zw-ds-primary')) {
+    const injectStyle = `<style data-zw-tokens="1">\n${cssVars}\n</style>\n`;
+    if (/<\/head>/i.test(html)) {
+      html = html.replace(/<\/head>/i, `${injectStyle}</head>`);
+    } else if (/<head[^>]*>/i.test(html)) {
+      html = html.replace(/<head[^>]*>/i, (m) => `${m}\n${injectStyle}`);
+    }
+  }
+  if (!html.includes('data-zw-bridge="1"')) {
+    const bridge = buildBridgeScript();
+    if (/<\/body>/i.test(html)) {
+      html = html.replace(/<\/body>/i, `${bridge}\n</body>`);
+    } else {
+      html += `\n${bridge}`;
+    }
+  }
+  if (!/<!--\s*zw-design-system:/i.test(html)) {
+    html = html.replace(/<body[^>]*>/i, (m) => `${m}\n<!-- zw-design-system: ${escapeHtml(designSystem?.id || 'custom')} -->`);
+  }
+  return html;
+}
+
+function buildDesignSystemPrompt({ templateId, title, brief, designSystem, tokens }) {
+  const tplMeta = TEMPLATE_CATALOG.find((t) => t.id === templateId) || TEMPLATE_CATALOG[0];
+  const cssVars = tokensToCssVariables(tokens, ':root');
+  const rulesList = Array.isArray(designSystem?.rules) && designSystem.rules.length > 0
+    ? designSystem.rules.map((r, i) => `${i + 1}. ${r}`).join('\n')
+    : '1. 保持克制留白、清晰字阶层级与高对比度可读性。\n2. 全部颜色、字号、圆角、阴影优先引用 CSS 变量。';
+
+  const systemPrompt = [
+    '你是世界顶级数字产品与品牌视觉设计师兼前端工程师，正在 ZaoWu Design Studio 中实时创作可交互单文件 HTML 设计稿。',
+    '',
+    '【硬性技术规范】',
+    '1. 只输出一份完整、可直接双击运行的单文件 HTML 文档（从 <!DOCTYPE html> 开始到 </html> 结束），不要输出任何额外解释或 Markdown 代码围栏以外的文字。',
+    '2. 严禁引用任何外部 CDN、外链 CSS/JS、Google Fonts 或远程图片 URL（沙盒 CSP connect-src none）。图形插画与图表统一用精致内联 SVG 与 CSS 几何质感呈现。',
+    '3. 必须在 <style> 中原样包含下方提供的 :root 设计令牌变量，并让页面背景、卡片、文字、按钮、强调色全部通过 var(--zw-ds-*) 驱动，不得随意偏离品牌色板。',
+    '4. 关键视觉模块、标题、按钮、卡片必须添加唯一语义化 data-zw-id 属性（如 data-zw-id="hero-title"），方便用户点击画布任意位置进行定点修改。',
+    '5. 全部界面文案使用自然高级的简体中文，严禁使用任何 Emoji 或装饰性符号字符，需要图标请用简洁几何内联 SVG。',
+    '6. 添加适度的轻量原生 JS 交互（如 Tab 切换、周期切换、翻页、FAQ 手风琴、年付/月付切换、复制色值等），确保作品是活的可交互设计稿。',
+    '7. 末尾保留 /* __ZW_SURGICAL_PATCHES__ */ 注释在 <style> 结尾，方便后续局部样式补丁精准注入。',
+    '8. 兼顾响应式（含 @media (max-width: 760px) 规则）与无障碍（按钮具备 aria-label）。',
+    '',
+    `【当前激活品牌设计系统：${designSystem?.name || '自定义品牌'}（${designSystem?.englishName || designSystem?.id || ''}）】`,
+    `品牌气质：${designSystem?.brandTone || '克制、精致、高辨识度'}`,
+    `设计原则：\n${rulesList}`,
+    '',
+    '【必须内联的 DESIGN.md CSS 令牌变量】',
+    cssVars,
+  ].join('\n');
+
+  const userPrompt = [
+    `产物类型：${tplMeta.label}（${tplMeta.id}）— ${tplMeta.description}`,
+    `作品标题：${title}`,
+    `创意需求与业务背景：${brief || title}`,
+    '',
+    '请直接开始输出高质量、杂志级审美、排版呼吸感极强、结构丰富饱满的单文件 HTML：',
+  ].join('\n');
+
+  return { systemPrompt, userPrompt };
+}
+
+function isUsableLlmConfig(cfg) {
+  if (!cfg || typeof cfg !== 'object') return false;
+  const baseUrl = String(cfg.baseUrl || '').trim();
+  const model = String(cfg.model || '').trim();
+  const apiKey = String(cfg.apiKey || '').trim();
+  const isAcp = cfg.providerType === 'acp' || cfg.apiProtocol === 'acp' || cfg.protocol === 'acp' || /^acp:\/\//i.test(baseUrl);
+  if (isAcp) return Boolean(baseUrl || cfg.providerId);
+  return Boolean(baseUrl && model && apiKey);
+}
 
 function loadBuiltinPresets() {
   try {
@@ -754,6 +953,279 @@ function renderArtifactHtml({ templateId, title, brief, designSystem }) {
       if (btn) btn.textContent = '已登记（本地演示）';
     });
   }
+})();
+</script>`;
+  } else if (templateId === 'social-pack') {
+    bodyHtml = `
+<div class="zw-shell">
+  <header data-zw-id="social-header" style="display:flex;align-items:flex-end;justify-content:space-between;gap:16px;flex-wrap:wrap;margin-bottom:22px;">
+    <div>
+      <span class="zw-pill">${safeBrand} · 社媒多图套装</span>
+      <h1 data-zw-id="social-title" style="font-size:calc(var(--zw-ds-fs-base)*2.0);margin-top:8px;">${safeTitle}</h1>
+      <p data-zw-id="social-sub" style="margin:6px 0 0;color:var(--zw-ds-text-muted);">${safeBrief}</p>
+    </div>
+    <div style="display:flex;gap:8px;">
+      <button type="button" class="zw-btn zw-btn-ghost" id="sp-prev" aria-label="上一张卡片">上一张</button>
+      <span class="zw-pill zw-num" id="sp-counter">1 / 4</span>
+      <button type="button" class="zw-btn zw-btn-primary" id="sp-next" aria-label="下一张卡片">下一张</button>
+    </div>
+  </header>
+  <section class="zw-grid-4" data-zw-id="social-grid" style="display:grid;grid-template-columns:repeat(4,1fr);gap:16px;">
+    <article class="zw-card sp-card" data-idx="0" data-zw-id="social-card-1" style="aspect-ratio:3/4;display:flex;flex-direction:column;justify-content:space-between;background:var(--zw-ds-primary);color:var(--zw-ds-on-primary);cursor:pointer;">
+      <div style="display:flex;justify-content:space-between;font-size:12px;opacity:0.85;"><span>封面 · 01</span><span>3:4</span></div>
+      <div>
+        <span style="display:inline-block;padding:3px 10px;border-radius:999px;background:var(--zw-ds-accent);color:var(--zw-ds-on-primary);font-size:11px;margin-bottom:12px;">精选企划</span>
+        <h2 style="font-size:24px;line-height:1.2;">${safeTitle}</h2>
+        <p style="font-size:13px;opacity:0.88;margin:10px 0 0;">滑动查看完整 4 张高转化种草卡片</p>
+      </div>
+      <div style="border-top:1px solid var(--zw-ds-border);opacity:0.75;padding-top:10px;font-size:12px;">${safeBrand}</div>
+    </article>
+    <article class="zw-card sp-card" data-idx="1" data-zw-id="social-card-2" style="aspect-ratio:3/4;display:flex;flex-direction:column;justify-content:space-between;cursor:pointer;">
+      <div style="display:flex;justify-content:space-between;font-size:12px;color:var(--zw-ds-text-subtle);"><span>痛点洞察 · 02</span><span>3:4</span></div>
+      <div>
+        <div class="zw-num" style="font-size:36px;font-weight:700;color:var(--zw-ds-accent);line-height:1;">78%</div>
+        <h3 style="font-size:19px;margin:10px 0 8px;">为什么视觉统一决定转化率？</h3>
+        <p style="margin:0;font-size:13px;color:var(--zw-ds-text-muted);">读者在 1.5 秒内判断品牌质感，零散配色与字号会显著降低信任感。</p>
+      </div>
+      <span class="zw-pill" style="align-self:flex-start;">点击高亮预览</span>
+    </article>
+    <article class="zw-card sp-card" data-idx="2" data-zw-id="social-card-3" style="aspect-ratio:3/4;display:flex;flex-direction:column;justify-content:space-between;background:var(--zw-ds-surface-muted);cursor:pointer;">
+      <div style="display:flex;justify-content:space-between;font-size:12px;color:var(--zw-ds-text-subtle);"><span>核心亮点 · 03</span><span>3:4</span></div>
+      <div style="display:grid;gap:10px;">
+        <div style="padding:12px;border-radius:var(--zw-ds-r-md);background:var(--zw-ds-surface);border:1px solid var(--zw-ds-border);"><strong style="color:var(--zw-ds-primary);">01 统一真源</strong><p style="margin:4px 0 0;font-size:12px;color:var(--zw-ds-text-muted);">一份 DESIGN.md 驱动图文与视频字幕</p></div>
+        <div style="padding:12px;border-radius:var(--zw-ds-r-md);background:var(--zw-ds-surface);border:1px solid var(--zw-ds-border);"><strong style="color:var(--zw-ds-primary);">02 快速出稿</strong><p style="margin:4px 0 0;font-size:12px;color:var(--zw-ds-text-muted);">同风格批量生成 4 联高颜值卡片</p></div>
+        <div style="padding:12px;border-radius:var(--zw-ds-r-md);background:var(--zw-ds-surface);border:1px solid var(--zw-ds-border);"><strong style="color:var(--zw-ds-primary);">03 定点微调</strong><p style="margin:4px 0 0;font-size:12px;color:var(--zw-ds-text-muted);">单张文案与色阶实时调整</p></div>
+      </div>
+      <span style="font-size:12px;color:var(--zw-ds-accent);font-weight:600;">${safeBrand}</span>
+    </article>
+    <article class="zw-card sp-card" data-idx="3" data-zw-id="social-card-4" style="aspect-ratio:3/4;display:flex;flex-direction:column;justify-content:space-between;border:2px solid var(--zw-ds-primary);cursor:pointer;">
+      <div style="display:flex;justify-content:space-between;font-size:12px;color:var(--zw-ds-text-subtle);"><span>行动号召 · 04</span><span>3:4</span></div>
+      <div style="text-align:center;">
+        <svg viewBox="0 0 120 120" width="92" height="92" role="img" aria-label="品牌徽记"><circle cx="60" cy="60" r="50" fill="none" stroke="var(--zw-ds-primary)" stroke-width="2" stroke-dasharray="6 4"/><circle cx="60" cy="60" r="28" fill="var(--zw-ds-accent)" opacity="0.22"/><path d="M46 60 L56 70 L76 48" fill="none" stroke="var(--zw-ds-primary)" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        <h3 style="font-size:20px;margin:12px 0 6px;">收藏这份高转化模板</h3>
+        <p style="margin:0;font-size:13px;color:var(--zw-ds-text-muted);">评论区留下你的行业，生成专属品牌套装</p>
+      </div>
+      <button type="button" class="zw-btn zw-btn-accent" style="width:100%;" aria-label="复制爆款配文">复制发布配文</button>
+    </article>
+  </section>
+</div>`;
+    inlineScript = `<script>
+(function () {
+  var cur = 0;
+  var cards = Array.prototype.slice.call(document.querySelectorAll('.sp-card'));
+  var counter = document.getElementById('sp-counter');
+  function sync() {
+    cards.forEach(function (c, i) {
+      c.style.outline = i === cur ? '3px solid var(--zw-ds-accent)' : 'none';
+      c.style.outlineOffset = '3px';
+      c.style.transform = i === cur ? 'translateY(-4px)' : '';
+    });
+    if (counter) counter.textContent = (cur + 1) + ' / ' + cards.length;
+  }
+  cards.forEach(function (c, i) { c.addEventListener('click', function () { cur = i; sync(); }); });
+  var prev = document.getElementById('sp-prev');
+  var next = document.getElementById('sp-next');
+  if (prev) prev.addEventListener('click', function () { cur = (cur - 1 + cards.length) % cards.length; sync(); });
+  if (next) next.addEventListener('click', function () { cur = (cur + 1) % cards.length; sync(); });
+  sync();
+})();
+</script>`;
+  } else if (templateId === 'poster') {
+    bodyHtml = `
+<div class="zw-shell" style="max-width:760px;">
+  <article data-zw-id="poster-canvas" style="position:relative;overflow:hidden;border-radius:var(--zw-ds-r-xl);background:var(--zw-ds-primary);color:var(--zw-ds-on-primary);padding:calc(48px * var(--zw-ds-density));min-height:680px;display:flex;flex-direction:column;justify-content:space-between;box-shadow:var(--zw-ds-shadow-lg);">
+    <svg viewBox="0 0 600 600" style="position:absolute;right:-120px;top:-80px;width:440px;height:440px;opacity:0.18;pointer-events:none;" aria-hidden="true">
+      <circle cx="300" cy="300" r="240" fill="none" stroke="currentColor" stroke-width="2"/>
+      <circle cx="300" cy="300" r="175" fill="none" stroke="var(--zw-ds-accent)" stroke-width="32"/>
+      <circle cx="300" cy="300" r="88" fill="currentColor"/>
+    </svg>
+    <header style="display:flex;justify-content:space-between;align-items:center;position:relative;z-index:1;">
+      <span class="zw-num" style="letter-spacing:0.16em;font-size:12px;text-transform:uppercase;opacity:0.9;">${safeBrand}</span>
+      <span class="zw-num" style="padding:5px 12px;border-radius:999px;background:var(--zw-ds-accent);color:var(--zw-ds-on-primary);font-size:12px;font-weight:600;">2026 年度特展</span>
+    </header>
+    <main style="position:relative;z-index:1;margin:48px 0;">
+      <div data-zw-id="poster-kicker" style="font-size:14px;letter-spacing:0.18em;text-transform:uppercase;color:var(--zw-ds-accent);font-weight:700;margin-bottom:16px;">KEYNOTE &amp; LAUNCH EVENT</div>
+      <h1 data-zw-id="poster-title" style="font-size:calc(var(--zw-ds-fs-base)*3.6);line-height:1.06;letter-spacing:-0.03em;max-width:560px;">${safeTitle}</h1>
+      <p data-zw-id="poster-desc" style="font-size:calc(var(--zw-ds-fs-base)*1.18);line-height:1.68;max-width:500px;margin:20px 0 0;opacity:0.88;">${safeBrief}</p>
+    </main>
+    <footer data-zw-id="poster-meta" style="position:relative;z-index:1;display:grid;grid-template-columns:repeat(3,1fr);gap:16px;padding-top:24px;border-top:1px solid var(--zw-ds-border);">
+      <div><div style="font-size:11px;opacity:0.7;letter-spacing:0.08em;">活动日期</div><div class="zw-num" style="font-size:16px;font-weight:700;margin-top:4px;">2026.10.24</div></div>
+      <div><div style="font-size:11px;opacity:0.7;letter-spacing:0.08em;">举办地点</div><div style="font-size:16px;font-weight:700;margin-top:4px;">上海 · 西岸艺术中心</div></div>
+      <div style="text-align:right;"><button type="button" class="zw-btn zw-btn-accent" id="poster-rsvp" aria-label="立即预约席位">立即预约席位</button></div>
+    </footer>
+  </article>
+</div>`;
+    inlineScript = `<script>
+(function () {
+  var btn = document.getElementById('poster-rsvp');
+  if (btn) {
+    btn.addEventListener('click', function () {
+      btn.textContent = btn.textContent === '已登记席位' ? '立即预约席位' : '已登记席位';
+    });
+  }
+})();
+</script>`;
+  } else if (templateId === 'pricing') {
+    bodyHtml = `
+<div class="zw-shell">
+  <header data-zw-id="pricing-header" style="text-align:center;max-width:680px;margin:0 auto 28px;">
+    <span class="zw-pill">${safeBrand} · 透明定价</span>
+    <h1 data-zw-id="pricing-title" style="font-size:calc(var(--zw-ds-fs-base)*2.5);margin:14px 0 10px;">${safeTitle}</h1>
+    <p data-zw-id="pricing-sub" style="margin:0 0 18px;color:var(--zw-ds-text-muted);">${safeBrief}</p>
+    <div style="display:inline-flex;gap:6px;padding:4px;border-radius:var(--zw-ds-r-pill);background:var(--zw-ds-surface-muted);border:1px solid var(--zw-ds-border);">
+      <button type="button" class="zw-btn zw-btn-ghost bill-btn" data-cycle="monthly" aria-label="按月计费" style="padding:6px 16px;border-radius:999px;border:none;">按月付</button>
+      <button type="button" class="zw-btn zw-btn-primary bill-btn" data-cycle="yearly" aria-label="按年计费立省20%" style="padding:6px 16px;border-radius:999px;">按年付 · 省 20%</button>
+    </div>
+  </header>
+  <section class="zw-grid-3" data-zw-id="pricing-grid" style="display:grid;grid-template-columns:repeat(3,1fr);gap:18px;align-items:stretch;">
+    <article class="zw-card" data-zw-id="plan-starter" style="display:flex;flex-direction:column;">
+      <div style="font-size:13px;color:var(--zw-ds-text-muted);font-weight:600;">入门版 Starter</div>
+      <div style="margin:14px 0;"><span class="zw-num price-val" data-monthly="¥ 199" data-yearly="¥ 159" style="font-size:38px;font-weight:700;">¥ 159</span><span style="color:var(--zw-ds-text-subtle);font-size:13px;"> / 月</span></div>
+      <p style="margin:0 0 18px;font-size:13px;color:var(--zw-ds-text-muted);">适合独立创作者与小型设计团队快速起步。</p>
+      <ul style="margin:0 0 24px;padding-left:18px;font-size:13px;line-height:1.9;color:var(--zw-ds-text-muted);flex:1;">
+        <li>内置 16 套品牌设计系统</li>
+        <li>每日 30 次实时生成与定点修改</li>
+        <li>支持单文件 HTML 与 PDF 规范导出</li>
+      </ul>
+      <button type="button" class="zw-btn zw-btn-ghost" aria-label="选择入门版">选择入门版</button>
+    </article>
+    <article class="zw-card" data-zw-id="plan-pro" style="display:flex;flex-direction:column;border:2px solid var(--zw-ds-primary);box-shadow:var(--zw-ds-shadow-md);position:relative;">
+      <span style="position:absolute;right:18px;top:18px;padding:3px 10px;border-radius:999px;background:var(--zw-ds-accent);color:var(--zw-ds-on-primary);font-size:11px;font-weight:600;">最受欢迎</span>
+      <div style="font-size:13px;color:var(--zw-ds-primary);font-weight:700;">专业版 Pro</div>
+      <div style="margin:14px 0;"><span class="zw-num price-val" data-monthly="¥ 599" data-yearly="¥ 479" style="font-size:38px;font-weight:700;color:var(--zw-ds-primary);">¥ 479</span><span style="color:var(--zw-ds-text-subtle);font-size:13px;"> / 月</span></div>
+      <p style="margin:0 0 18px;font-size:13px;color:var(--zw-ds-text-muted);">适合成长型品牌与全案营销交付团队。</p>
+      <ul style="margin:0 0 24px;padding-left:18px;font-size:13px;line-height:1.9;flex:1;">
+        <li>无限导入外部 DESIGN.md 品牌规范</li>
+        <li>无限次流式创作与 10 类商业模板</li>
+        <li>可编辑 PPTX / React / Vue 无损交付</li>
+        <li>五维设计自评审与一键自动修复</li>
+      </ul>
+      <button type="button" class="zw-btn zw-btn-primary" aria-label="立即升级专业版">立即升级专业版</button>
+    </article>
+    <article class="zw-card" data-zw-id="plan-enterprise" style="display:flex;flex-direction:column;">
+      <div style="font-size:13px;color:var(--zw-ds-text-muted);font-weight:600;">企业版 Enterprise</div>
+      <div style="margin:14px 0;"><span class="zw-num" style="font-size:34px;font-weight:700;">定制报价</span></div>
+      <p style="margin:0 0 18px;font-size:13px;color:var(--zw-ds-text-muted);">面向多品牌集团与私有化安全合规部署。</p>
+      <ul style="margin:0 0 24px;padding-left:18px;font-size:13px;line-height:1.9;color:var(--zw-ds-text-muted);flex:1;">
+        <li>私有化 LLM 网关与内网白名单</li>
+        <li>多团队品牌记忆库与权限审计</li>
+        <li>MCP 自动化接入研发与投放系统</li>
+      </ul>
+      <button type="button" class="zw-btn zw-btn-ghost" aria-label="联系企业顾问">联系企业顾问</button>
+    </article>
+  </section>
+</div>`;
+    inlineScript = `<script>
+(function () {
+  document.querySelectorAll('.bill-btn').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      var cycle = btn.getAttribute('data-cycle');
+      document.querySelectorAll('.bill-btn').forEach(function (b) {
+        b.className = b === btn ? 'zw-btn zw-btn-primary bill-btn' : 'zw-btn zw-btn-ghost bill-btn';
+        if (b !== btn) b.style.border = 'none';
+        else b.style.border = '';
+      });
+      document.querySelectorAll('.price-val').forEach(function (el) {
+        el.textContent = el.getAttribute('data-' + cycle) || el.textContent;
+      });
+    });
+  });
+})();
+</script>`;
+  } else if (templateId === 'email-edm') {
+    bodyHtml = `
+<div class="zw-shell" style="max-width:640px;">
+  <div class="zw-card" data-zw-id="edm-frame" style="padding:0;overflow:hidden;border-radius:var(--zw-ds-r-xl);">
+    <div data-zw-id="edm-hero" style="background:var(--zw-ds-primary);color:var(--zw-ds-on-primary);padding:40px 36px;text-align:center;">
+      <span style="display:inline-block;padding:4px 12px;border-radius:999px;background:var(--zw-ds-accent);color:var(--zw-ds-on-primary);font-size:12px;font-weight:600;margin-bottom:14px;">${safeBrand} · 会员专属</span>
+      <h1 data-zw-id="edm-title" style="font-size:30px;line-height:1.22;margin:0 0 12px;">${safeTitle}</h1>
+      <p data-zw-id="edm-sub" style="margin:0 auto;max-width:460px;font-size:14px;opacity:0.9;">${safeBrief}</p>
+    </div>
+    <div style="padding:32px 36px;">
+      <p style="margin:0 0 18px;font-size:14px;">你好，</p>
+      <p style="margin:0 0 22px;font-size:14px;color:var(--zw-ds-text-muted);">我们刚刚完成了本季度核心体验升级。现在，只需粘贴任意一份 DESIGN.md，即可让你的产品页面、海报与演示文稿保持完全一致的高级品牌调性。</p>
+      <div style="display:grid;gap:12px;margin-bottom:26px;">
+        <div style="padding:14px 16px;border-radius:var(--zw-ds-r-md);background:var(--zw-ds-surface-muted);border-left:3px solid var(--zw-ds-accent);">
+          <strong>亮点一 · 16 套顶级设计系统即选即用</strong>
+          <p style="margin:4px 0 0;font-size:13px;color:var(--zw-ds-text-muted);">覆盖极简科技、暗夜工具、奢华杂志与医疗健康全场景。</p>
+        </div>
+        <div style="padding:14px 16px;border-radius:var(--zw-ds-r-md);background:var(--zw-ds-surface-muted);border-left:3px solid var(--zw-ds-primary);">
+          <strong>亮点二 · 实时流式预览与无损交付</strong>
+          <p style="margin:4px 0 0;font-size:13px;color:var(--zw-ds-text-muted);">边生成边渲染，一键导出真实可编辑 PPTX 与代码包。</p>
+        </div>
+      </div>
+      <div style="text-align:center;">
+        <button type="button" class="zw-btn zw-btn-accent" id="edm-cta" aria-label="立即体验新版本" style="padding:12px 28px;font-size:15px;">立即体验新版本</button>
+      </div>
+    </div>
+    <footer style="padding:20px 36px;background:var(--zw-ds-surface-muted);border-top:1px solid var(--zw-ds-border);font-size:12px;color:var(--zw-ds-text-subtle);display:flex;justify-content:space-between;flex-wrap:wrap;gap:8px;">
+      <span>© 2026 ${safeBrand}</span>
+      <span>管理订阅偏好 · 取消订阅</span>
+    </footer>
+  </div>
+</div>`;
+    inlineScript = `<script>
+(function () {
+  var btn = document.getElementById('edm-cta');
+  if (btn) {
+    btn.addEventListener('click', function () { btn.textContent = '已记录点击事件（本地预览）'; });
+  }
+})();
+</script>`;
+  } else if (templateId === 'brand-guide') {
+    const colorEntries = Object.entries(tokens.colors).slice(0, 10);
+    const swatchesHtml = colorEntries.map(([k, hex]) => `
+      <button type="button" class="bg-swatch-btn" data-copy="${escapeHtml(hex)}" aria-label="复制 ${escapeHtml(k)} 色值 ${escapeHtml(hex)}" style="text-align:left;padding:0;border:1px solid var(--zw-ds-border);border-radius:var(--zw-ds-r-md);overflow:hidden;background:var(--zw-ds-surface);cursor:pointer;font-family:inherit;color:var(--zw-ds-text);">
+        <div style="height:64px;background:var(--zw-ds-${k.replace(/([A-Z])/g, '-$1').toLowerCase()}, ${escapeHtml(hex)});border-bottom:1px solid var(--zw-ds-border);"></div>
+        <div style="padding:10px 12px;"><div style="font-size:12px;font-weight:600;">${escapeHtml(k)}</div><div class="zw-num" style="font-size:11px;color:var(--zw-ds-text-muted);margin-top:2px;">${escapeHtml(hex)}</div></div>
+      </button>`).join('');
+    bodyHtml = `
+<div class="zw-shell">
+  <header data-zw-id="bg-header" class="zw-card" style="padding:calc(36px * var(--zw-ds-density));margin-bottom:20px;display:flex;justify-content:space-between;align-items:flex-end;gap:16px;flex-wrap:wrap;">
+    <div>
+      <span class="zw-pill">${safeBrand} · 品牌设计规范手册</span>
+      <h1 data-zw-id="bg-title" style="font-size:calc(var(--zw-ds-fs-base)*2.3);margin:12px 0 8px;">${safeTitle}</h1>
+      <p data-zw-id="bg-sub" style="margin:0;color:var(--zw-ds-text-muted);max-width:620px;">${safeBrief}</p>
+    </div>
+    <span class="zw-pill zw-num" id="copy-toast">点击任意色块复制 Hex</span>
+  </header>
+  <section class="zw-card" data-zw-id="bg-colors" style="margin-bottom:20px;">
+    <h2 style="font-size:calc(var(--zw-ds-fs-base)*1.3);margin-bottom:14px;">01 · 色彩语义令牌</h2>
+    <div style="display:grid;grid-template-columns:repeat(5,1fr);gap:12px;">${swatchesHtml}</div>
+  </section>
+  <section class="zw-grid-2" style="display:grid;grid-template-columns:1.2fr 1fr;gap:16px;">
+    <div class="zw-card" data-zw-id="bg-type">
+      <h2 style="font-size:calc(var(--zw-ds-fs-base)*1.3);margin-bottom:14px;">02 · 字阶与排版层级</h2>
+      <div style="display:grid;gap:12px;">
+        <div style="font-family:var(--zw-ds-font-display);font-size:32px;font-weight:700;line-height:1.15;">Display · 品牌主张大标题</div>
+        <div style="font-family:var(--zw-ds-font-display);font-size:22px;font-weight:600;">Heading · 模块核心导语</div>
+        <div style="font-size:var(--zw-ds-fs-base);color:var(--zw-ds-text-muted);line-height:var(--zw-ds-lh-body);">Body · 正文基准字号 ${tokens.typography.baseSize}px，行高 ${tokens.typography.lineHeightBody}，确保长文舒展清晰。</div>
+        <div class="zw-num" style="font-size:13px;color:var(--zw-ds-primary);">Mono · 0123456789 · ¥ 12,480.00 · +24.8%</div>
+      </div>
+    </div>
+    <div class="zw-card" data-zw-id="bg-video">
+      <h2 style="font-size:calc(var(--zw-ds-fs-base)*1.3);margin-bottom:14px;">03 · 视频安全区与字幕</h2>
+      <div style="position:relative;aspect-ratio:16/9;background:var(--zw-ds-surface-muted);border-radius:var(--zw-ds-r-md);border:1px solid var(--zw-ds-border);overflow:hidden;">
+        <div style="position:absolute;top:${tokens.videoSpec.safeMarginTopPct}%;bottom:${tokens.videoSpec.safeMarginBottomPct}%;left:${tokens.videoSpec.safeMarginSidePct}%;right:${tokens.videoSpec.safeMarginSidePct}%;border:1px dashed var(--zw-ds-primary);display:flex;align-items:flex-end;justify-content:center;padding:8px;">
+          <span style="background:var(--zw-ds-subtitle-bg);color:var(--zw-ds-subtitle-color);padding:5px 12px;border-radius:6px;font-size:12px;">字幕示例：保持品牌视觉高度统一</span>
+        </div>
+      </div>
+      <div class="zw-num" style="margin-top:10px;font-size:12px;color:var(--zw-ds-text-muted);">上 ${tokens.videoSpec.safeMarginTopPct}% · 下 ${tokens.videoSpec.safeMarginBottomPct}% · 左右 ${tokens.videoSpec.safeMarginSidePct}% · 单行最多 ${tokens.videoSpec.maxCharsPerLine} 字</div>
+    </div>
+  </section>
+</div>`;
+    inlineScript = `<script>
+(function () {
+  var toast = document.getElementById('copy-toast');
+  document.querySelectorAll('.bg-swatch-btn').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      var val = btn.getAttribute('data-copy');
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(val).catch(function () {});
+      }
+      if (toast) toast.textContent = '已复制：' + val;
+    });
+  });
 })();
 </script>`;
   } else {
@@ -1595,6 +2067,25 @@ function createDesignStudioService(options = {}) {
   const systemsDir = path.join(baseDir, 'systems');
   const artifactsDir = path.join(baseDir, 'artifacts');
   const exportsDir = path.join(baseDir, 'exports');
+  const getLlmConfig = typeof options.getLlmConfig === 'function' ? options.getLlmConfig : null;
+  const onStreamEvent = typeof options.onStreamEvent === 'function' ? options.onStreamEvent : null;
+
+  const emitStream = (ev) => {
+    if (!onStreamEvent) return;
+    try {
+      onStreamEvent({ timestamp: Date.now(), ...ev });
+    } catch {}
+  };
+
+  const resolveLlmConfigSafe = async () => {
+    if (!getLlmConfig) return null;
+    try {
+      const cfg = await getLlmConfig();
+      return isUsableLlmConfig(cfg) ? cfg : null;
+    } catch {
+      return null;
+    }
+  };
 
   const ensureWorkspace = () => {
     ensureDir(systemsDir);
@@ -1624,17 +2115,115 @@ function createDesignStudioService(options = {}) {
     const presets = loadBuiltinPresets().map((p) => ({
       ...p,
       builtin: true,
+      swatches: buildSystemSwatches(p),
       contrast: validateTokenContrast(p.tokens),
     }));
     const customs = getCustomSystems().map((c) => ({
       ...c,
       builtin: false,
+      swatches: buildSystemSwatches(c),
       contrast: validateTokenContrast(c.tokens),
     }));
     return {
       ok: true,
       systems: [...presets, ...customs],
       templates: TEMPLATE_CATALOG,
+    };
+  };
+
+  const importDesignMarkdown = async (payload = {}) => {
+    ensureWorkspace();
+    let rawMarkdown = String(payload.markdown || '').trim();
+    const sourceUrl = String(payload.sourceUrl || '').trim();
+    const fileName = String(payload.fileName || '').trim();
+
+    if (!rawMarkdown && sourceUrl) {
+      const guard = loadNetGuardSafe();
+      if (guard && typeof guard.assertSafeUrlAsync === 'function') {
+        await guard.assertSafeUrlAsync(sourceUrl);
+      } else {
+        let parsedUrl;
+        try {
+          parsedUrl = new URL(sourceUrl);
+        } catch {
+          return { ok: false, error: '无效的 DESIGN.md 网址格式' };
+        }
+        if (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') {
+          return { ok: false, error: '仅支持 http/https 协议的 DESIGN.md 链接' };
+        }
+      }
+      const fetchFn = options.fetchImpl || globalThis.fetch;
+      if (typeof fetchFn !== 'function') {
+        return { ok: false, error: '当前运行环境不支持网络拉取 DESIGN.md' };
+      }
+      const resp = await fetchFn(sourceUrl, {
+        method: 'GET',
+        headers: { Accept: 'text/markdown,text/plain,*/*' },
+        signal: AbortSignal.timeout ? AbortSignal.timeout(12000) : undefined,
+      });
+      if (!resp.ok) {
+        return { ok: false, error: `拉取 DESIGN.md 失败（HTTP ${resp.status}）` };
+      }
+      rawMarkdown = (await resp.text()).slice(0, 512 * 1024);
+    }
+
+    if (!rawMarkdown) {
+      return { ok: false, error: '请粘贴 DESIGN.md 内容、选择文件或输入有效网址' };
+    }
+
+    const parsed = parseDesignMarkdown(rawMarkdown);
+    const preferredName = String(payload.name || '').trim()
+      || (parsed.name && parsed.name !== '导入设计系统' ? parsed.name : '')
+      || (fileName ? path.basename(fileName, path.extname(fileName)) : '')
+      || '自定义品牌设计系统';
+    const sysId = safeId(payload.id || parsed.id || preferredName, `custom-${Date.now().toString(36)}`);
+    const tokens = normalizeTokens(parsed.tokens || {});
+    const contrast = validateTokenContrast(tokens);
+    const sysRecord = {
+      id: sysId,
+      name: preferredName,
+      englishName: parsed.id || sysId,
+      category: parsed.category || '外部导入',
+      brandTone: parsed.brandTone || '自 DESIGN.md 导入',
+      description: parsed.description || `从 ${fileName || sourceUrl || '粘贴文本'} 导入`,
+      rules: Array.isArray(parsed.rules) ? parsed.rules : [],
+      tokens,
+      paletteOptions: [
+        { id: 'imported-main', label: '导入主色', primary: tokens.colors.primary, accent: tokens.colors.accent },
+      ],
+      swatches: buildSystemSwatches({ tokens }),
+      sourceUrl: sourceUrl || '',
+      fileName: fileName || '',
+      parsedSummary: parsed.parsedSummary || {},
+      savedAt: new Date().toISOString(),
+      builtin: false,
+    };
+    const designMd = serializeDesignMarkdown(sysRecord);
+    writeJsonAtomic(path.join(systemsDir, `${sysId}.json`), sysRecord);
+    fs.writeFileSync(path.join(systemsDir, `${sysId}.DESIGN.md`), designMd, 'utf8');
+
+    return {
+      ok: true,
+      system: { ...sysRecord, contrast },
+      contrast,
+      parsedSummary: parsed.parsedSummary || {},
+      designMd,
+    };
+  };
+
+  const exportDesignMarkdown = async (payload = {}) => {
+    ensureWorkspace();
+    const targetId = payload.designSystemId || payload.id || '';
+    const sys = findSystemById(targetId);
+    if (!sys) {
+      return { ok: false, error: '未找到指定设计系统' };
+    }
+    const markdown = serializeDesignMarkdown(sys);
+    return {
+      ok: true,
+      id: sys.id,
+      name: sys.name,
+      markdown,
     };
   };
 
@@ -1726,7 +2315,8 @@ function createDesignStudioService(options = {}) {
       ? payload.designSystem
       : (findSystemById(payload.designSystemId) || { id: 'default', name: '默认设计系统', tokens: normalizeTokens({}) });
     const title = String(payload.title || `${TEMPLATE_CATALOG.find((t) => t.id === templateId).label}`).trim();
-    const brief = String(payload.brief || '').trim();
+    const brief = String(payload.brief || payload.prompt || '').trim();
+    const requestId = String(payload.requestId || `ds-${crypto.randomBytes(4).toString('hex')}`);
     const id = safeId(payload.id || `${templateId}-${crypto.randomBytes(3).toString('hex')}`, `art-${Date.now().toString(36)}`);
     const dir = getArtifactDir(id);
     ensureDir(dir);
@@ -1736,9 +2326,125 @@ function createDesignStudioService(options = {}) {
       ? String(payload.designMd)
       : serializeDesignMarkdown({ ...system, tokens });
     const tweaksManifest = buildTweaksManifest({ ...system, tokens });
-    const html = payload.html
-      ? String(payload.html)
-      : renderArtifactHtml({ templateId, title, brief, designSystem: { ...system, tokens } });
+
+    let html = '';
+    let usedLlm = false;
+    let mode = 'local-engine';
+    let modelUsed = '';
+    const wantsLlm = !payload.html && payload.offlineOnly !== true && Boolean(brief);
+    const llmCfg = wantsLlm ? await resolveLlmConfigSafe() : null;
+    const llmClient = llmCfg ? loadLlmClientSafe() : null;
+
+    if (payload.html) {
+      html = String(payload.html);
+      mode = 'custom-html';
+    } else if (llmCfg && llmClient && typeof llmClient.callChatCompletion === 'function') {
+      emitStream({
+        requestId,
+        artifactId: id,
+        stage: 'planning',
+        label: '正在解析创意需求并注入 DESIGN.md 品牌令牌…',
+        progress: 15,
+        usedLlm: true,
+        mode: 'llm-stream',
+        model: llmCfg.model || '',
+      });
+
+      const { systemPrompt, userPrompt } = buildDesignSystemPrompt({
+        templateId,
+        title,
+        brief,
+        designSystem: { ...system, tokens },
+        tokens,
+      });
+
+      let rawBuffer = '';
+      let lastEmitAt = 0;
+      let lastEmitChars = 0;
+      try {
+        const llmRes = await llmClient.callChatCompletion({
+          baseUrl: llmCfg.baseUrl,
+          apiKey: llmCfg.apiKey,
+          model: llmCfg.model,
+          apiProtocol: llmCfg.apiProtocol || llmCfg.protocol || 'auto',
+          providerType: llmCfg.providerType || '',
+          providerId: llmCfg.providerId || '',
+          customHeaders: llmCfg.customHeaders || '',
+          systemPrompt,
+          userPrompt,
+          expectJson: false,
+          preferStream: true,
+          maxTokens: 8192,
+          timeoutMs: 120000,
+          onStreamDelta: (ev) => {
+            if (!ev || ev.type !== 'text' || !ev.delta) return;
+            rawBuffer += ev.delta;
+            const nowMs = Date.now();
+            if ((rawBuffer.length - lastEmitChars) >= 400 || (nowMs - lastEmitAt) >= 300) {
+              lastEmitAt = nowMs;
+              lastEmitChars = rawBuffer.length;
+              const progress = Math.min(92, 22 + Math.round((rawBuffer.length / 6000) * 68));
+              emitStream({
+                requestId,
+                artifactId: id,
+                stage: 'streaming',
+                label: '正在实时绘制界面…',
+                progress,
+                charCount: rawBuffer.length,
+                partialSnippet: rawBuffer.slice(-600),
+                previewHtml: buildStreamingPreviewHtml(rawBuffer, tokens, 'AI 正在实时绘制界面…'),
+                usedLlm: true,
+                mode: 'llm-stream',
+                model: llmCfg.model || '',
+              });
+            }
+          },
+        });
+        const finalRaw = llmRes?.content || llmRes?.cleanText || rawBuffer;
+        const finalized = finalizeLlmHtml(finalRaw, { title, tokens, designSystem: system });
+        if (finalized) {
+          html = finalized;
+          usedLlm = true;
+          mode = 'llm-stream';
+          modelUsed = llmRes?.modelUsed || llmCfg.model || '';
+        }
+      } catch (err) {
+        emitStream({
+          requestId,
+          artifactId: id,
+          stage: 'fallback',
+          label: `模型生成暂不可用，已平滑切换本地高审美引擎（${String(err?.message || '').slice(0, 60)}）`,
+          progress: 60,
+          usedLlm: false,
+          mode: 'local-engine',
+        });
+      }
+    }
+
+    if (!html) {
+      emitStream({
+        requestId,
+        artifactId: id,
+        stage: 'planning',
+        label: '正在注入品牌令牌并匹配高审美商业模板…',
+        progress: 42,
+        usedLlm: false,
+        mode: 'local-engine',
+      });
+      html = renderArtifactHtml({ templateId, title, brief, designSystem: { ...system, tokens } });
+      emitStream({
+        requestId,
+        artifactId: id,
+        stage: 'streaming',
+        label: '正在装配交互脚本与响应式排版…',
+        progress: 82,
+        charCount: html.length,
+        partialSnippet: html.slice(0, 600),
+        previewHtml: html,
+        usedLlm: false,
+        mode: 'local-engine',
+      });
+    }
 
     const review = evaluateDesignArtifact({ html, tokens, designMd });
     const now = new Date().toISOString();
@@ -1752,8 +2458,16 @@ function createDesignStudioService(options = {}) {
       createdAt: now,
       updatedAt: now,
       version: 1,
+      usedLlm,
+      mode,
+      modelUsed,
       pins: [],
-      history: [{ version: 1, action: 'create', summary: `基于「${system.name || '预设'}」创建「${title}」`, at: now }],
+      history: [{
+        version: 1,
+        action: 'create',
+        summary: `基于「${system.name || '预设'}」创建「${title}」（${usedLlm ? 'AI 实时生成' : '高速本地引擎'}）`,
+        at: now,
+      }],
       latestReview: review,
     };
 
@@ -1764,7 +2478,19 @@ function createDesignStudioService(options = {}) {
     writeJsonAtomic(path.join(dir, 'reviews.json'), [review]);
     writeJsonAtomic(path.join(dir, 'meta.json'), meta);
 
-    return getArtifact({ artifactId: id });
+    const result = await getArtifact({ artifactId: id });
+    emitStream({
+      requestId,
+      artifactId: id,
+      stage: 'done',
+      label: usedLlm ? 'AI 实时生成已完成' : '本地高审美引擎已生成',
+      progress: 100,
+      usedLlm,
+      mode,
+      model: modelUsed,
+      artifact: result.artifact,
+    });
+    return { ...result, requestId, usedLlm, mode };
   };
 
   const patchElement = async (payload = {}) => {
@@ -1774,16 +2500,69 @@ function createDesignStudioService(options = {}) {
 
     const htmlPath = path.join(dir, 'index.html');
     const currentHtml = fs.readFileSync(htmlPath, 'utf8');
-    // 备份上一版本便于回滚
     const histDir = ensureDir(path.join(dir, 'history'));
     fs.writeFileSync(path.join(histDir, `v${meta.version}.html`), currentHtml, 'utf8');
+
+    let effectiveStylePatch = payload.stylePatch || null;
+    let effectiveTextPatch = payload.textPatch || '';
+    let patchSource = 'local-rule';
+
+    if (
+      payload.offlineOnly !== true
+      && !payload.stylePatch
+      && !payload.textPatch
+      && String(payload.instruction || '').trim()
+    ) {
+      const llmCfg = await resolveLlmConfigSafe();
+      const llmClient = llmCfg ? loadLlmClientSafe() : null;
+      if (llmCfg && llmClient && typeof llmClient.callChatCompletion === 'function') {
+        try {
+          const targetDesc = payload.dataZwId || payload.selector || '页面主区域';
+          const llmRes = await llmClient.callChatCompletion({
+            baseUrl: llmCfg.baseUrl,
+            apiKey: llmCfg.apiKey,
+            model: llmCfg.model,
+            apiProtocol: llmCfg.apiProtocol || llmCfg.protocol || 'auto',
+            customHeaders: llmCfg.customHeaders || '',
+            systemPrompt: '你是精准 DOM 局部补丁引擎。只输出合法 JSON：{"textPatch":"新的纯文本(不改则留空)","stylePatch":{"css属性名":"属性值"}}。严禁输出 script、外链 URL 或多余文字。',
+            userPrompt: `目标元素：${targetDesc}\n当前元素文本预览：${payload.pin?.textPreview || ''}\n用户修改要求：${payload.instruction}`,
+            expectJson: true,
+            preferStream: false,
+            maxTokens: 512,
+            timeoutMs: 25000,
+          });
+          const rawJson = String(llmRes?.cleanText || llmRes?.content || '').trim();
+          const mJson = rawJson.match(/\{[\s\S]*\}/);
+          if (mJson) {
+            const parsedPatch = JSON.parse(mJson[0]);
+            if (parsedPatch && typeof parsedPatch === 'object') {
+              if (typeof parsedPatch.textPatch === 'string' && parsedPatch.textPatch.trim() && parsedPatch.textPatch.length <= 240) {
+                effectiveTextPatch = parsedPatch.textPatch.trim();
+              }
+              if (parsedPatch.stylePatch && typeof parsedPatch.stylePatch === 'object') {
+                const safeStyles = {};
+                for (const [k, v] of Object.entries(parsedPatch.stylePatch)) {
+                  if (/^[a-z-]+$/i.test(k) && typeof v === 'string' && !/url\s*\(|expression|javascript:/i.test(v)) {
+                    safeStyles[k] = v.trim();
+                  }
+                }
+                if (Object.keys(safeStyles).length > 0) effectiveStylePatch = safeStyles;
+              }
+              patchSource = 'llm-surgical';
+            }
+          }
+        } catch {
+          patchSource = 'local-rule';
+        }
+      }
+    }
 
     const patchResult = applySurgicalPatchToHtml(currentHtml, {
       dataZwId: payload.dataZwId || '',
       selector: payload.selector || '',
       instruction: payload.instruction || '',
-      stylePatch: payload.stylePatch || null,
-      textPatch: payload.textPatch || '',
+      stylePatch: effectiveStylePatch,
+      textPatch: effectiveTextPatch,
     });
 
     const now = new Date().toISOString();
@@ -1796,6 +2575,7 @@ function createDesignStudioService(options = {}) {
       yPct: payload.pin?.yPct ?? 50,
       textPreview: payload.pin?.textPreview || '',
       status: 'applied',
+      patchSource,
       preservedPct: patchResult.preservedPct,
       appliedCss: patchResult.appliedCss,
       appliedText: patchResult.appliedText,
@@ -1826,7 +2606,7 @@ function createDesignStudioService(options = {}) {
     const loaded = await getArtifact({ artifactId: meta.id });
     return {
       ...loaded,
-      patch: patchResult,
+      patch: { ...patchResult, patchSource },
       pin: pinRecord,
     };
   };
@@ -2051,8 +2831,11 @@ function createDesignStudioService(options = {}) {
     baseDir,
     listSystems,
     extractTokens: handleExtractTokens,
+    importDesignMarkdown,
+    exportDesignMarkdown,
     listArtifacts,
     createArtifact,
+    generateStream: createArtifact,
     getArtifact,
     patchElement,
     applyTweaks,

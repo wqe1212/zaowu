@@ -339,149 +339,6 @@ test('验收包：compliance-report.json 入 ZIP 且计入 checksums，acceptanc
   } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
 });
 
-test('sandbox-service：strict 阻断不写 state、warn 通过并导出合规报告、redo/apply 阻断、undoShotAsset 恢复上一版、listShotAssets 扫描 A/B 账本', async () => {
-  const { createSandboxService } = require('../electron/services/sandbox-service.cjs');
-  const tmp = tmpRoot();
-  const oldAbDir = process.env.ZAOWU_AB_DIR;
-  try {
-    const ttsCalls = []; const renderCalls = []; const composeCalls = [];
-    const ttsEngine = { synthesizeShotAudio: async ({ shot, index, outDir }) => { ttsCalls.push(index); fs.mkdirSync(outDir, { recursive: true }); const p = path.join(outDir, `audio-0${index + 1}.wav`); fs.writeFileSync(p, Buffer.from('RIFF-fake-' + index + shot.narration)); return { ok: true, audioPath: p, durationSec: 2.4, text: shot.narration, engineUsed: 'fake-local-voice', voiceId: 'fake' }; } };
-    const frameRenderer = { renderSceneFrames: async ({ sceneId, inputs, outDir, onlyShotNos, shotAssets, fileSuffix }) => {
-      renderCalls.push({ sceneId, onlyShotNos: onlyShotNos || null, fileSuffix: fileSuffix || '', shotAssets: shotAssets || null });
-      fs.mkdirSync(outDir, { recursive: true });
-      const list = onlyShotNos && onlyShotNos.length ? onlyShotNos : [1, 2, 3, 4, 5, 6];
-      const frames = list.map((n) => {
-        const asset = shotAssets && (shotAssets[n] || shotAssets[String(n)]);
-        const p = path.join(outDir, `scene-${sceneId}-shot-0${n}${fileSuffix || ''}.png`);
-        const buf = Buffer.from(`PNG-${sceneId}-${n}-${asset ? asset.sha256 : 'base'}-${(inputs.lines || [])[n - 1] || ''}`);
-        fs.writeFileSync(p, buf);
-        return { shotNo: n, path: p, bytes: buf.length, sha256: sha256(buf), width: 1920, height: 1080, htmlSha256: 'h', maxFgBottom: 700, footer: { top: 1010, bottom: 1034 }, foreground: { ok: true, lumaStd: 42, colorBuckets: 300 }, foregroundAttempts: 1, asset: asset ? { version: asset.version, sha256: asset.sha256 } : null };
-      });
-      return { ok: true, sceneId, frames, elapsedMs: 1 };
-    } };
-    // 合成结果只由 6 张帧决定：撤销回到基线帧后成片字节应与基线完全一致
-    const ffmpegComposer = { composeFilm: async (payload) => { composeCalls.push(payload); fs.mkdirSync(payload.outDir, { recursive: true }); const mp4Path = path.join(payload.outDir, 'video-1080p.mp4'); fs.writeFileSync(mp4Path, Buffer.from('MP4|' + payload.visualFrames.map((f) => f.path).join('|'))); return { ok: true, mp4Path, vttPath: path.join(payload.outDir, 'v.vtt'), srtPath: path.join(payload.outDir, 's.srt'), callSheetPath: path.join(payload.outDir, 'c.html'), totalDurationSec: 16.8, width: 1920, height: 1080, audioMode: 'narration', fastLane: true, subtitleMode: 'per_shot_burn', motionMode: 'kenburns_push_1.04_bottom_anchor' }; } };
-    const svc = createSandboxService({ getFfmpegInfo: () => ({ ok: true, ffmpegPath: path.join(tmp, 'ffmpeg.exe'), ffprobePath: path.join(tmp, 'ffprobe.exe') }), templatesDir: path.join(ROOT, 'workflows'), framesDir: path.join(ROOT, 'electron', 'assets', 'sandbox'), sceneFramesDir: path.join(ROOT, 'electron', 'assets', 'scenes'), ttsEngine, ffmpegComposer, frameRenderer, getOutputBaseDir: () => path.join(tmp, 'outputs') });
-
-    // 1) strict 命中 block 词：在任何 state / 帧 / 配音 / 合成写入之前阻断
-    const blocked = await svc.quickCompose({ sceneId: 'ecommerce', inputs: { brand: '青禾', title: '晨露修护精华', spec: '350 毫升', lines: ['每个清晨都值得温柔以待。', BAD_LINE2] }, complianceMode: 'strict' });
-    assert.equal(blocked.ok, false); assert.equal(blocked.code, 'COMPLIANCE_BLOCKED');
-    assert.equal(blocked.compliance.status, 'blocked'); assert.equal(blocked.compliance.hits.length, 3);
-    assert.deepEqual(blocked.suggestions.map((s) => s.field), ['line2']);
-    assert.equal(ttsCalls.length, 0); assert.equal(renderCalls.length, 0); assert.equal(composeCalls.length, 0);
-    assert.equal(fs.existsSync(path.join(tmp, 'outputs')), false, 'strict 阻断不得写出任何 state/帧/成片文件');
-    // 非法模式 / 坏词表：报错不写盘
-    const badMode = await svc.quickCompose({ sceneId: 'ecommerce', inputs: {}, complianceMode: 'yolo' });
-    assert.equal(badMode.ok, false); assert.equal(badMode.code, 'BAD_COMPLIANCE_MODE');
-    const badDict = await svc.quickCompose({ sceneId: 'ecommerce', inputs: {}, complianceMode: 'strict', complianceDictPath: path.join(tmp, 'missing.json') });
-    assert.equal(badDict.ok, false); assert.equal(badDict.code, 'COMPLIANCE_DICT_INVALID');
-
-    // 2) warn 模式：放行并写入 state.compliance，导出包含 compliance-report.json 且 checksums 全过
-    const warned = await svc.quickCompose({ sceneId: 'ecommerce', inputs: { brand: '青禾', title: '晨露修护精华', spec: '350 毫升', lines: ['每个清晨都值得温柔以待。', BAD_LINE2] }, complianceMode: 'warn' });
-    assert.equal(warned.ok, true, warned.error);
-    const warnRunId = warned.state.runId;
-    assert.equal(warned.state.compliance.status, 'warn'); assert.equal(warned.state.compliance.totalHits, 3); assert.equal(warned.state.compliance.mode, 'warn');
-    const warnExported = await svc.exportPack({ runId: warnRunId });
-    assert.equal(warnExported.ok, true, warnExported.error);
-    const unpacked = warnExported.state.delivery.unpackDir;
-    assert.ok(fs.existsSync(path.join(unpacked, 'compliance-report.json')));
-    assert.ok(fs.existsSync(path.join(unpacked, 'acceptance-report.html')));
-    const unpackedReport = JSON.parse(fs.readFileSync(path.join(unpacked, 'compliance-report.json'), 'utf8'));
-    assert.equal(unpackedReport.status, 'warn'); assert.equal(unpackedReport.totalHits, 3);
-    assert.ok(fs.readFileSync(path.join(unpacked, 'acceptance-report.html'), 'utf8').includes('词库筛查提示'));
-    assert.ok(fs.readFileSync(path.join(unpacked, 'acceptance-report.html'), 'utf8').includes('未命中不代表合规'));
-    assert.equal(warnExported.state.delivery.checksum.ok, true, JSON.stringify(warnExported.state.delivery.checksum));
-    const unpackedFiles = (() => { const walk = (dir, rel = '') => fs.readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(path.join(dir, e.name), rel ? `${rel}/${e.name}` : e.name) : [rel ? `${rel}/${e.name}` : e.name])); return walk(unpacked); })();
-    assert.equal(unpackedFiles.length, 15, '标准验收包应为 15 个文件（含 compliance-report.json）');
-    assert.equal(warnExported.state.delivery.checksum.checked, 14, 'checksums.txt 应校验 14 项（含 compliance-report.json）');
-    // 该 run 的素材回灌在 strict 下被阻断（当前台词含违规词）
-    const assetBuf = Buffer.concat([Buffer.from([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]), Buffer.alloc(96, 9)]);
-    const assetSha = sha256(assetBuf); const assetFile = path.join(tmp, 'asset.png'); fs.writeFileSync(assetFile, assetBuf);
-    const histBefore = (svc.get({ runId: warnRunId }).state.shotAssetHistory || []).length;
-    const applyBlocked = await svc.applyShotAsset({ runId: warnRunId, shotNo: 2, assetPath: assetFile, assetSha256: assetSha, version: 'v2', reason: '严格合规阻断测试', complianceMode: 'strict' });
-    assert.equal(applyBlocked.ok, false); assert.equal(applyBlocked.code, 'COMPLIANCE_BLOCKED');
-    assert.equal((svc.get({ runId: warnRunId }).state.shotAssetHistory || []).length, histBefore);
-    // redoShot strict 命中违规词：不写 state、不调 TTS、不重合成
-    const beforeTts = ttsCalls.length; const beforeCompose = composeCalls.length; const beforeReview = svc.get({ runId: warnRunId }).state.reviewLog.length;
-    const redoBlocked = await svc.redoShot({ runId: warnRunId, shotNo: 3, line: '国家级品质，根治干燥', reason: '违规重做测试', complianceMode: 'strict' });
-    assert.equal(redoBlocked.ok, false); assert.equal(redoBlocked.code, 'COMPLIANCE_BLOCKED');
-    assert.equal(ttsCalls.length, beforeTts); assert.equal(composeCalls.length, beforeCompose); assert.equal(svc.get({ runId: warnRunId }).state.reviewLog.length, beforeReview);
-
-    // 3) 合规台词 strict 通过；本地图片回灌 → 撤销恢复上一版（原始帧 + 成片字节恢复）
-    const good = await svc.quickCompose({ sceneId: 'ecommerce', inputs: { brand: '青禾', title: '晨露修护精华', spec: '350 毫升', lines: [] }, complianceMode: 'strict' });
-    assert.equal(good.ok, true, good.error);
-    const runId = good.state.runId;
-    assert.equal(good.state.compliance.status, 'pass'); assert.equal(good.state.compliance.totalHits, 0);
-    const baseState = svc.get({ runId }).state;
-    const baseFrames = baseState.frames.dynamicFrames.map((f) => ({ path: f.path, sha256: f.sha256 }));
-    const baseVideoBuf = fs.readFileSync(baseState.compose.mp4Path); const baseVideoSha = sha256(baseVideoBuf);
-    const baseTts = ttsCalls.length;
-    const applied = await svc.applyShotAsset({ runId, shotNo: 2, assetPath: assetFile, assetSha256: assetSha, version: 'local-1', label: '本地素材 · asset.png', reason: '第 2 镜换用本地图片', action: 'ab-apply', complianceMode: 'strict' });
-    assert.equal(applied.ok, true, applied.error);
-    assert.equal(applied.apply.version, 'local-1'); assert.equal(applied.apply.ttsCallsDelta, 0); assert.equal(ttsCalls.length, baseTts, '素材回灌不得调用 TTS');
-    const afterApply = svc.get({ runId }).state;
-    assert.equal(afterApply.frames.dynamicFrames[1].assetVersion, 'local-1');
-    assert.notEqual(afterApply.frames.dynamicFrames[1].sha256, baseFrames[1].sha256);
-    for (let i = 0; i < 6; i += 1) { if (i !== 1) assert.equal(afterApply.frames.dynamicFrames[i].sha256, baseFrames[i].sha256); }
-    assert.notEqual(sha256(fs.readFileSync(afterApply.compose.mp4Path)), baseVideoSha);
-    const v2Buf = Buffer.concat([Buffer.from([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]), Buffer.alloc(80, 3)]);
-    const v2File = path.join(tmp, 'asset2.png'); fs.writeFileSync(v2File, v2Buf);
-    const applied2 = await svc.applyShotAsset({ runId, shotNo: 2, assetPath: v2File, assetSha256: sha256(v2Buf), version: 'local-2', reason: '第 2 镜再换一张', action: 'ab-apply', complianceMode: 'strict' });
-    assert.equal(applied2.ok, true, applied2.error);
-    // 撤销最近一次（local-2）→ 恢复到 local-1 帧
-    const undo1 = await svc.undoShotAsset({ runId, shotNo: 2, reason: 'local-2 不合适，恢复上一版', complianceMode: 'strict' });
-    assert.equal(undo1.ok, true, undo1.error);
-    assert.equal(undo1.undo.restoredVersion, 'local-1'); assert.equal(undo1.undo.undoneVersion, 'local-2');
-    assert.equal(svc.get({ runId }).state.frames.dynamicFrames[1].assetVersion, 'local-1');
-    assert.equal(svc.get({ runId }).state.frames.dynamicFrames[1].sha256, afterApply.frames.dynamicFrames[1].sha256);
-    const undoReject = svc.get({ runId }).state.reviewLog.filter((r) => r.decision === 'reject').slice(-1)[0];
-    assert.equal(undoReject.targetNodeId, 'shot_2'); assert.ok(undoReject.note.includes('驳回理由：local-2 不合适，恢复上一版')); assert.equal(undoReject.composeAction, 'undo-asset');
-    // 再撤销（local-1）→ 恢复为原始版式帧，成片字节与基线完全一致
-    const undo2 = await svc.undoShotAsset({ runId, shotNo: 2, reason: '恢复原始版式帧', complianceMode: 'strict' });
-    assert.equal(undo2.ok, true, undo2.error);
-    assert.equal(undo2.undo.restoredVersion, 'base'); assert.equal(undo2.undo.undoneVersion, 'local-1');
-    const restored = svc.get({ runId }).state;
-    assert.equal(restored.frames.dynamicFrames[1].path, baseFrames[1].path); assert.equal(restored.frames.dynamicFrames[1].sha256, baseFrames[1].sha256);
-    assert.equal(restored.frames.dynamicFrames[1].assetVersion || '', '');
-    assert.equal(sha256(fs.readFileSync(restored.compose.mp4Path)), baseVideoSha, '撤销全部回灌后成片应与基线字节一致');
-    const undo3 = await svc.undoShotAsset({ runId, shotNo: 2, reason: '没有更多可撤销' });
-    assert.equal(undo3.ok, false); assert.equal(undo3.code, 'NOTHING_TO_UNDO');
-    // 撤销必填理由
-    const applied3 = await svc.applyShotAsset({ runId, shotNo: 2, assetPath: assetFile, assetSha256: assetSha, version: 'local-3', reason: '再回灌一次', complianceMode: 'strict' });
-    assert.equal(applied3.ok, true, applied3.error);
-    const noReasonUndo = await svc.undoShotAsset({ runId, shotNo: 2, reason: '  ' });
-    assert.equal(noReasonUndo.ok, false); assert.equal(noReasonUndo.code, 'REASON_REQUIRED');
-
-    // 4) listShotAssets：扫描 ZAOWU_AB_DIR 的 A/B 账本 + 本 run 回灌历史
-    const abRoot = path.join(tmp, 'ab-project');
-    fs.mkdirSync(path.join(abRoot, 'ab'), { recursive: true });
-    const abPng = Buffer.concat([Buffer.from([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]), Buffer.alloc(64, 5)]);
-    const abFile1 = path.join(abRoot, 'ab', 'shot-02-v1.png'); fs.writeFileSync(abFile1, abPng);
-    const abFile2 = path.join(abRoot, 'ab', 'shot-02-v2.png'); fs.writeFileSync(abFile2, Buffer.concat([abPng, Buffer.from([1])]));
-    fs.writeFileSync(path.join(abRoot, 'ab-ledger.json'), JSON.stringify({ schema: 'zaowu-ab-ledger-v1', shots: { '2': { shotNo: 2, selected: 'v2', undoStack: [], versions: [
-      { version: 'v1', file: abFile1, sha256: sha256(abPng) },
-      { version: 'v2', file: abFile2, sha256: sha256(Buffer.concat([abPng, Buffer.from([1])])) },
-      { version: 'v3', file: path.join(abRoot, 'ab', 'shot-02-v3.png'), sha256: '0'.repeat(64) },
-    ] } } }), 'utf8');
-    process.env.ZAOWU_AB_DIR = abRoot;
-    const listed = await svc.listShotAssets({ runId, shotNo: 2 });
-    assert.equal(listed.ok, true);
-    const abOnes = listed.assets.filter((a) => a.source === 'ab-ledger');
-    assert.deepEqual(abOnes.map((a) => a.version).sort(), ['v1', 'v2'], '只列出磁盘存在且 SHA 与账本一致的 A/B 版本');
-    assert.equal(abOnes.find((a) => a.version === 'v2').selected, true);
-    const histOnes = listed.assets.filter((a) => a.source === 'history');
-    assert.ok(histOnes.some((a) => a.version === 'local-3'), '历史回灌素材也应可用');
-    const listedShot3 = await svc.listShotAssets({ runId, shotNo: 3 });
-    assert.equal(listedShot3.assets.filter((a) => a.source === 'ab-ledger').length, 0);
-    // 只读合规检查方法
-    const chk = await svc.checkCompliance({ sceneId: 'ecommerce', inputs: { brand: '青禾', title: '晨露修护精华', lines: ['国家级品质', 'x', 'y', 'z', 'w', 'v'] }, mode: 'strict' });
-    assert.equal(chk.ok, true); assert.equal(chk.compliance.status, 'blocked'); assert.equal(chk.compliance.hits[0].word, '国家级');
-  } finally {
-    if (oldAbDir === undefined) delete process.env.ZAOWU_AB_DIR; else process.env.ZAOWU_AB_DIR = oldAbDir;
-    fs.rmSync(tmp, { recursive: true, force: true });
-  }
-});
-
 test('CLI：compliance-check 只读、compose/redo/ab strict 阻断不改文件、改合规词通过、batch strict 隔离违规行、自定义词表', () => {
   const tmp = tmpRoot();
   try {
@@ -726,15 +583,6 @@ test('技能包 / 文档 / 视觉微调回归：10 工具与合规流程写进 S
   assert.ok(!docs.includes('一键采用建议词') && !docs.includes('合规预检通过：未命中违禁词') && !docs.includes('建议改为'), 'docs 不得残留旧版一键采用/建议改为/合规预检通过的措辞');
   assert.ok(!/共\s*9\s*个/.test(docs), 'docs 不应再写「共 9 个」');
   assert.ok(!/13\/13/.test(docs) && !/13\/13/.test(skill), '交付包校验数已升级为 14/14');
-  // 模板视觉：画框 top=216 height=528 → 底边 744 ≤ 790；电商斜徽章（.e-callout 含旋转）实测包围盒 y=131.14..197.66，
-  // 画框顶边与徽章下沿间距 18.34px；外阴影收窄为下沉式（blur 24 / spread -16），不再向上扩散到徽章区域
-  const tpl = fs.readFileSync(path.join(ROOT, 'shared', 'scene-frame-templates.cjs'), 'utf8');
-  const m = /\.shot-asset\{position:absolute;right:96px;top:(\d+)px;width:760px;height:(\d+)px[^}]*box-shadow:([^;]+);/.exec(tpl);
-  assert.ok(m, '未找到 .shot-asset 规则'); const top = Number(m[1]); const height = Number(m[2]); const shadow = String(m[3]);
-  assert.equal(top, 216); assert.equal(height, 528); assert.equal(top + height, 744); assert.ok(top + height <= 790, '素材画框底边必须 ≤ 790 字幕安全线');
-  assert.ok(top >= 210, '画框顶边须低于电商右上斜徽章实测下沿 197.66px 并留出 ≥8px 间距');
-  assert.ok(shadow.includes('-16px'), '画框外阴影必须收窄为下沉式，不得向上扩散覆盖徽章区域');
-  assert.ok(!/z-index:30[^}]*top:176/.test(tpl), '画框不得回退到会轻擦徽章的旧位置');
   // 全仓关键目录无内部工单黑话与公益站词（拼接关键字避免测试自命中）
   const forbidden = ['ZW-' + 'P1-', 'ZW-' + 'M1-', 'HEADLESS' + '-COMFY', 'VERTICAL' + '-3PACK', 'PSA' + '-EXP', 'psa-' + 'archive'];
   const scanRoots = ['docs', 'skills', 'mcp', 'bin', 'shared', 'scripts', 'test', path.join('electron', 'workers'), path.join('electron', 'services'), path.join('electron', 'ipc'), path.join('src', 'components'), path.join('src', 'styles')];
@@ -752,16 +600,5 @@ test('技能包 / 文档 / 视觉微调回归：10 工具与合规流程写进 S
     walk(dir);
   }
   assert.deepEqual(hits, [], '发现内部工单黑话或公益站残留：' + hits.join('; '));
-  // 桌面端接线回归：IPC / preload 新通道与 OnboardingStudio 关键交互锚点（真机 E2E 脚本见 scripts/desktop-compliance-e2e.cjs）
-  const ipc = fs.readFileSync(path.join(ROOT, 'electron', 'ipc', 'sandbox.cjs'), 'utf8');
-  for (const ch of ['sandbox:applyShotAsset', 'sandbox:undoShotAsset', 'sandbox:listShotAssets', 'sandbox:complianceCheck']) assert.ok(ipc.includes(ch), 'electron/ipc/sandbox.cjs 缺少通道：' + ch);
-  const preload = fs.readFileSync(path.join(ROOT, 'electron', 'preload.cjs'), 'utf8');
-  for (const api of ['sandboxApplyShotAsset', 'sandboxUndoShotAsset', 'sandboxListShotAssets', 'sandboxComplianceCheck']) assert.ok(preload.includes(api), 'preload.cjs 缺少桥接：' + api);
-  const studio = fs.readFileSync(path.join(ROOT, 'src', 'components', 'OnboardingStudio.jsx'), 'utf8');
-  for (const kw of ['complianceGuard.checkCompliance', 'complianceGuard.applyComplianceFixes', 'studio-compliance-summary', 'studio-compliance-disclaimer', 'studio-${keyPart}-hit-${idPart}', 'studio-${keyPart}-fix-${idPart}', 'studio-${keyPart}-manual-note-${idPart}', '仅一键替换', '需按证据手改', '不会纳入一键替换', 'handFixHint', 'data-hit-action', 'studio-compliance-strict', 'sandboxQuickCompose({', 'sandboxApplyShotAsset', 'sandboxUndoShotAsset', 'sandboxListShotAssets', 'studio-asset-btn-', 'studio-asset-panel-', 'studio-asset-file-', 'studio-asset-ab-', 'studio-asset-undo-', 'studio-asset-reason-', 'complianceMode']) {
-    assert.ok(studio.includes(kw), 'OnboardingStudio.jsx 缺少桌面交互锚点：' + kw);
-  }
-  for (const f of ['compliance-e2e.cjs', 'frame-visual-check.cjs', 'desktop-compliance-e2e.cjs', 'mcp-compliance-verify.cjs']) assert.ok(fs.existsSync(path.join(ROOT, 'scripts', f)), '缺少真机 E2E 脚本：' + f);
-  const desktopE2e = fs.readFileSync(path.join(ROOT, 'scripts', 'desktop-compliance-e2e.cjs'), 'utf8');
-  assert.ok(desktopE2e.includes('DOM.setFileInputFiles') && desktopE2e.includes('studio-line-fix-2') && desktopE2e.includes('studio-asset-undo-2'));
+  for (const f of ['compliance-e2e.cjs', 'frame-visual-check.cjs', 'mcp-compliance-verify.cjs']) assert.ok(fs.existsSync(path.join(ROOT, 'scripts', f)), '缺少真机 E2E 脚本：' + f);
 });

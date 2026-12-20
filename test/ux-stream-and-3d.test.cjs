@@ -223,7 +223,7 @@ test('UX-03: 风格卡仅 style_option 且无成片出现，探针图 purpose=pr
   }
 });
 
-test('UX-04: tri 布局迁移、左右互斥展开与 6 页设置收敛', () => {
+test('UX-04: tri 布局迁移、左右互斥展开与 4 页设置收敛', () => {
   const migrated = normalizeUiPrefs({}, { ideLayout: { layoutMode: 'tri' } });
   assert.equal(migrated.ideLayout.layoutMode, 'centered');
 
@@ -237,14 +237,17 @@ test('UX-04: tri 布局迁移、左右互斥展开与 6 页设置收敛', () => 
 
   const settingsSharedSrc = fs.readFileSync(path.join(ROOT, 'src/components/settings/settings-shared.jsx'), 'utf8');
   const pageIds = Array.from(settingsSharedSrc.matchAll(/\{\s*id:\s*'([^']+)',\s*icon:/g)).map((m) => m[1]);
-  assert.deepEqual(pageIds, ['general', 'model', 'agent', 'ext', 'team', 'about']);
+  assert.deepEqual(pageIds, ['general', 'model', 'connect', 'about']);
 
   const settingsModalSrc = fs.readFileSync(path.join(ROOT, 'src/components/SettingsModal.jsx'), 'utf8');
   assert.equal(settingsModalSrc.includes('resolveSettingsPage'), true, '应向后兼容旧设置 pageId');
   const resolveSettingsPage = extractJsFunction(path.join(ROOT, 'src/components/SettingsModal.jsx'), 'resolveSettingsPage');
   assert.equal(resolveSettingsPage('look'), 'general');
-  assert.equal(resolveSettingsPage('rules'), 'agent');
-  assert.equal(resolveSettingsPage('integr'), 'ext');
+  assert.equal(resolveSettingsPage('rules'), 'connect');
+  assert.equal(resolveSettingsPage('integr'), 'connect');
+  assert.equal(resolveSettingsPage('team'), 'connect');
+  assert.equal(resolveSettingsPage('agent'), 'connect');
+  assert.equal(resolveSettingsPage('ext'), 'connect');
   assert.equal(resolveSettingsPage('adv'), 'about');
 });
 
@@ -319,8 +322,8 @@ test('UX-05: 3D 挂载依赖修复、2D 标签防重叠与无限画布五列泳�
     assert.ok(rText2.node.position.y > rText1.node.position.y + 40, '同列节点应纵向自动间隔顺延不堆叠');
     assert.equal(rChar.node.position.x, 440);
     assert.equal(rImg.node.position.x, 820);
-    assert.equal(rVid.node.position.x, 1200);
-    assert.equal(rComp.node.position.x, 1580);
+    assert.equal(rVid.node.position.x, 1220);
+    assert.equal(rComp.node.position.x, 1620);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

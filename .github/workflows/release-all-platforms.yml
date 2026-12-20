@@ -52,6 +52,7 @@ jobs:
             release/*.AppImage
             release/*.blockmap
             release/latest*.yml
+            release/build-fingerprint.json
           if-no-files-found: warn
 
   publish:

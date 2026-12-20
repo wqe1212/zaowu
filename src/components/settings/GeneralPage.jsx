@@ -13,9 +13,10 @@ export default function GeneralPage({
   onApplyTier,
   onStateChange,
   onSaveUiPrefs,
-  onOpenOnboarding,
   onShowToast,
   onClose,
+  appearanceSlot = null,
+  extraSlot = null,
 }) {
   const t = typeof tProp === 'function' ? tProp : (k) => k;
   const rawLanguage = uiPrefs?.language || 'zh-CN';
@@ -193,127 +194,11 @@ export default function GeneralPage({
         </div>
       </div>
 
-      {isEn ? (
-        <div className="zw-note u-mt6 u-mb12" data-testid="translate-thinking-en-hint">
-          Thinking translation is available when UI language is Simplified Chinese.
+      {appearanceSlot && (
+        <div className="zw-set-sec u-mt16">
+          {appearanceSlot}
         </div>
-      ) : (
-        <>
-          <div className="zw-srow">
-            <div className="l">
-              <b>{t('settings.lang.translateTitle')}</b>
-              <span>{t('settings.lang.translateDesc')}</span>
-            </div>
-            <div className="r" data-testid="translate-thinking-switch-wrap">
-              {renderSwitch(translateThinkingOn, handleToggleTranslateThinking)}
-            </div>
-          </div>
-
-          <div className="zw-box zw-pack-card" data-testid="translator-pack-card">
-            {(() => {
-              const st = packStatus?.status || 'not_downloaded';
-              const pct = Math.max(0, Math.min(100, Number(packStatus?.percent) || 0));
-              const dlMb = ((Number(packStatus?.downloadedBytes) || 0) / (1024 * 1024)).toFixed(1);
-              const totalMb = ((Number(packStatus?.totalBytes) || 37439977) / (1024 * 1024)).toFixed(1);
-              const diskMb = Math.max(1, Math.round((Number(packStatus?.diskBytes) || 57000000) / (1024 * 1024)));
-
-              if (st === 'downloading') {
-                return (
-                  <>
-                    <div className="u-flex u-ac u-jb u-g8 u-wrap">
-                      <span className="u-fs12 u-c2" data-testid="translator-pack-downloading">
-                        正在下载本地翻译语言包 {pct}%（{dlMb} / {totalMb} MB）
-                      </span>
-                      <button
-                        type="button"
-                        className="zw-btn sm ghost"
-                        data-testid="translator-pack-cancel-btn"
-                        onClick={handleCancelPack}
-                      >
-                        取消
-                      </button>
-                    </div>
-                    <div className="zw-prog-track u-mt8" role="progressbar" aria-valuenow={pct} aria-valuemin={0} aria-valuemax={100}>
-                      <div
-                        className="zw-prog-fill"
-                        style={{ transform: `scaleX(${Math.max(0.02, pct / 100)})` }}
-                      />
-                    </div>
-                  </>
-                );
-              }
-
-              if (st === 'ready') {
-                return (
-                  <div className="u-flex u-ac u-jb u-g8 u-wrap">
-                    <span className="zw-badge ok" data-testid="translator-pack-ready">
-                      翻译语言包已就绪（{diskMb} MB · 纯本地 0 额度）
-                    </span>
-                    <button
-                      type="button"
-                      className="zw-btn sm ghost"
-                      data-testid="translator-pack-remove-btn"
-                      onClick={handleRemovePack}
-                    >
-                      删除语言包
-                    </button>
-                  </div>
-                );
-              }
-
-              if (st === 'error') {
-                return (
-                  <div className="u-flex u-ac u-jb u-g8 u-wrap">
-                    <span className="zw-badge warn" data-testid="translator-pack-error">
-                      离线包下载受阻：{packStatus?.error || '网络连接异常'}
-                    </span>
-                    <button
-                      type="button"
-                      className="zw-btn sm pri"
-                      data-testid="translator-pack-retry-btn"
-                      onClick={handleDownloadPack}
-                    >
-                      重试下载
-                    </button>
-                  </div>
-                );
-              }
-
-              return (
-                <div className="u-flex u-ac u-jb u-g8 u-wrap">
-                  <span className="u-fs12 u-c3" data-testid="translator-pack-not-downloaded">
-                    未下载 · 英译中语言包（约 36 MB · 永久免费离线）
-                  </span>
-                  <button
-                    type="button"
-                    className="zw-btn sm pri"
-                    data-testid="translator-pack-download-btn"
-                    onClick={handleDownloadPack}
-                  >
-                    下载翻译语言包
-                  </button>
-                </div>
-              );
-            })()}
-          </div>
-        </>
       )}
-
-      <h4><ZwIcon name="layers" size={15} />{t('settings.general.tiers')}</h4>
-      <div className="zw-tiersc">
-        {Object.values(TIER_PRESETS).map((preset) => (
-          <button
-            key={preset.id}
-            type="button"
-            className={`zw-tierc${uiPrefs?.tier === preset.id ? ' on' : ''}`}
-            onClick={() => onApplyTier?.(preset.id)}
-          >
-            <span className="zw-badge">{t(`tier.${preset.id}.badge`)}</span>
-            <b>{t(`tier.${preset.id}.name`)}</b>
-            <span>{t(`tier.${preset.id}.subtitle`)}</span>
-          </button>
-        ))}
-      </div>
 
       <h4><ZwIcon name="folder-open" size={15} />{t('settings.general.outputDir')}</h4>
       <div className="zw-box">
@@ -343,81 +228,200 @@ export default function GeneralPage({
         </div>
       </div>
 
-      <h4><ZwIcon name="clapperboard" size={15} />{t('settings.general.ffmpegTitle')}</h4>
-      <FfmpegSetupCard
-        appState={appState}
-        language={activeLanguage}
-        onStateChange={onStateChange}
-        onShowToast={onShowToast}
-      />
+      <details className="zw-set-more" data-testid="settings-general-more">
+        <summary>
+          <span>{t('settings.moreGeneral')}</span>
+          <ZwIcon name="chevron-down" size={14} />
+        </summary>
+        <div className="zw-set-more-body">
+          {isEn ? (
+            <div className="zw-note u-mt6 u-mb12" data-testid="translate-thinking-en-hint">
+              Thinking translation is available when UI language is Simplified Chinese.
+            </div>
+          ) : (
+            <div>
+              <div className="zw-srow">
+                <div className="l">
+                  <b>{t('settings.lang.translateTitle')}</b>
+                  <span>{t('settings.lang.translateDesc')}</span>
+                </div>
+                <div className="r" data-testid="translate-thinking-switch-wrap">
+                  {renderSwitch(translateThinkingOn, handleToggleTranslateThinking)}
+                </div>
+              </div>
+
+              <div className="zw-box zw-pack-card" data-testid="translator-pack-card">
+                {(() => {
+                  const st = packStatus?.status || 'not_downloaded';
+                  const pct = Math.max(0, Math.min(100, Number(packStatus?.percent) || 0));
+                  const dlMb = ((Number(packStatus?.downloadedBytes) || 0) / (1024 * 1024)).toFixed(1);
+                  const totalMb = ((Number(packStatus?.totalBytes) || 37439977) / (1024 * 1024)).toFixed(1);
+                  const diskMb = Math.max(1, Math.round((Number(packStatus?.diskBytes) || 57000000) / (1024 * 1024)));
+
+                  if (st === 'downloading') {
+                    return (
+                      <>
+                        <div className="u-flex u-ac u-jb u-g8 u-wrap">
+                          <span className="u-fs12 u-c2" data-testid="translator-pack-downloading">
+                            正在下载本地翻译语言包 {pct}%（{dlMb} / {totalMb} MB）
+                          </span>
+                          <button
+                            type="button"
+                            className="zw-btn sm ghost"
+                            data-testid="translator-pack-cancel-btn"
+                            onClick={handleCancelPack}
+                          >
+                            取消
+                          </button>
+                        </div>
+                        <div className="zw-prog-track u-mt8" role="progressbar" aria-valuenow={pct} aria-valuemin={0} aria-valuemax={100}>
+                          <div
+                            className="zw-prog-fill"
+                            style={{ transform: `scaleX(${Math.max(0.02, pct / 100)})` }}
+                          />
+                        </div>
+                      </>
+                    );
+                  }
+
+                  if (st === 'ready') {
+                    return (
+                      <div className="u-flex u-ac u-jb u-g8 u-wrap">
+                        <span className="zw-badge ok" data-testid="translator-pack-ready">
+                          翻译语言包已就绪（{diskMb} MB · 纯本地 0 额度）
+                        </span>
+                        <button
+                          type="button"
+                          className="zw-btn sm ghost"
+                          data-testid="translator-pack-remove-btn"
+                          onClick={handleRemovePack}
+                        >
+                          删除语言包
+                        </button>
+                      </div>
+                    );
+                  }
+
+                  if (st === 'error') {
+                    return (
+                      <div className="u-flex u-ac u-jb u-g8 u-wrap">
+                        <span className="zw-badge warn" data-testid="translator-pack-error">
+                          离线包下载受阻：{packStatus?.error || '网络连接异常'}
+                        </span>
+                        <button
+                          type="button"
+                          className="zw-btn sm pri"
+                          data-testid="translator-pack-retry-btn"
+                          onClick={handleDownloadPack}
+                        >
+                          重试下载
+                        </button>
+                      </div>
+                    );
+                  }
+
+                  return (
+                    <div className="u-flex u-ac u-jb u-g8 u-wrap">
+                      <span className="u-fs12 u-c3" data-testid="translator-pack-not-downloaded">
+                        未下载 · 英译中语言包（约 36 MB · 永久免费离线）
+                      </span>
+                      <button
+                        type="button"
+                        className="zw-btn sm pri"
+                        data-testid="translator-pack-download-btn"
+                        onClick={handleDownloadPack}
+                      >
+                        下载翻译语言包
+                      </button>
+                    </div>
+                  );
+                })()}
+              </div>
+            </div>
+          )}
+
+          <div>
+            <h4><ZwIcon name="clapperboard" size={15} />{t('settings.general.ffmpegTitle')}</h4>
+            <FfmpegSetupCard
+              appState={appState}
+              language={activeLanguage}
+              onStateChange={onStateChange}
+              onShowToast={onShowToast}
+            />
+          </div>
+
+          {extraSlot}
+
+          <div>
+            <h4><ZwIcon name="layers" size={15} />{t('settings.general.tiers')}</h4>
+            <div className="zw-tiersc">
+              {Object.values(TIER_PRESETS).map((preset) => (
+                <button
+                  key={preset.id}
+                  type="button"
+                  className={`zw-tierc${uiPrefs?.tier === preset.id ? ' on' : ''}`}
+                  onClick={() => onApplyTier?.(preset.id)}
+                >
+                  <span className="zw-badge">{t(`tier.${preset.id}.badge`)}</span>
+                  <b>{t(`tier.${preset.id}.name`)}</b>
+                  <span>{t(`tier.${preset.id}.subtitle`)}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="zw-srow">
+            <div className="l">
+              <b>{t('settings.general.hints')}</b>
+              <span>{t('settings.general.hintsDesc')}</span>
+            </div>
+            <div className="r">
+              <span className="zw-note u-ml4">{t('settings.general.noMoreHints')}</span>
+              {renderSwitch(Boolean(uiPrefs?.muteHints), (v) => onSaveUiPrefs?.({ muteHints: v }))}
+              <button
+                type="button"
+                className="zw-btn sm ghost"
+                onClick={() => {
+                  onSaveUiPrefs?.({ muteHints: false, dismissedHints: [] });
+                  onShowToast?.(isEn ? 'Contextual hints reset' : '已重置全部功能微提示', 'ok');
+                }}
+              >
+                {t('settings.general.resetHints')}
+              </button>
+            </div>
+          </div>
+
+          <div className="zw-srow">
+            <div className="l">
+              <b>{t('settings.general.startup')}</b>
+              <span>{t('settings.general.startupDesc')}</span>
+            </div>
+            <div className="r">
+              <div className="zw-seg">
+                <button
+                  type="button"
+                  className={(ideLayout.startupView || 'last') === 'last' ? 'on' : ''}
+                  onClick={() => onSaveUiPrefs?.({ ideLayout: { startupView: 'last' } })}
+                >
+                  {t('settings.general.startupLast')}
+                </button>
+                <button
+                  type="button"
+                  className={ideLayout.startupView === 'new' ? 'on' : ''}
+                  onClick={() => onSaveUiPrefs?.({ ideLayout: { startupView: 'new' } })}
+                >
+                  {t('settings.general.startupNew')}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </details>
 
       <div className="zw-srow u-mt12">
         <div className="l">
-          <b>{t('settings.general.onboarding')}</b>
-          <span>{t('settings.general.onboardingDesc')}</span>
-        </div>
-        <div className="r">
-          <button
-            type="button"
-            className="zw-btn sm"
-            onClick={() => { onClose?.(); onOpenOnboarding?.(); }}
-          >
-            <ZwIcon name="rotate-ccw" size={13} />
-            <span>{t('settings.general.reopenOnboarding')}</span>
-          </button>
-        </div>
-      </div>
-
-      <div className="zw-srow">
-        <div className="l">
-          <b>{t('settings.general.hints')}</b>
-          <span>{t('settings.general.hintsDesc')}</span>
-        </div>
-        <div className="r">
-          <span className="zw-note u-ml4">{t('settings.general.noMoreHints')}</span>
-          {renderSwitch(Boolean(uiPrefs?.muteHints), (v) => onSaveUiPrefs?.({ muteHints: v }))}
-          <button
-            type="button"
-            className="zw-btn sm ghost"
-            onClick={() => {
-              onSaveUiPrefs?.({ muteHints: false, dismissedHints: [] });
-              onShowToast?.(isEn ? 'Contextual hints reset' : '已重置全部功能微提示', 'ok');
-            }}
-          >
-            {t('settings.general.resetHints')}
-          </button>
-        </div>
-      </div>
-
-      <div className="zw-srow">
-        <div className="l">
-          <b>{t('settings.general.startup')}</b>
-          <span>{t('settings.general.startupDesc')}</span>
-        </div>
-        <div className="r">
-          <div className="zw-seg">
-            <button
-              type="button"
-              className={(ideLayout.startupView || 'last') === 'last' ? 'on' : ''}
-              onClick={() => onSaveUiPrefs?.({ ideLayout: { startupView: 'last' } })}
-            >
-              {t('settings.general.startupLast')}
-            </button>
-            <button
-              type="button"
-              className={ideLayout.startupView === 'new' ? 'on' : ''}
-              onClick={() => onSaveUiPrefs?.({ ideLayout: { startupView: 'new' } })}
-            >
-              {t('settings.general.startupNew')}
-            </button>
-          </div>
-        </div>
-      </div>
-
-      <div className="zw-srow">
-        <div className="l">
           <b>{t('settings.general.version')}</b>
-          <span>{t('app.brand')} {appState?.appVersion || '0.0.2'}</span>
+          <span>{t('app.brand')} {appState?.appVersion || '0.0.8'}</span>
         </div>
         <div className="r">
           <span className="zw-badge">{activeLanguage === 'en-US' ? 'Installed' : '已安装'}</span>

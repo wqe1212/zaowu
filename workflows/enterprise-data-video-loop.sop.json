@@ -21,9 +21,25 @@
     },
     {
       "key": "dataSource",
-      "label": "业务或投放数据表（CSV/JSON 或连接器配置）",
+      "label": "业务或投放数据表（CSV/JSON/SQLite）",
       "type": "file",
-      "placeholder": "选择导出的千川/抖店/小红书投放全表数据",
+      "placeholder": "选择本地 CSV/TSV/JSON/SQLite 真实数据文件（留空则用示例样本体验）",
+      "required": false,
+      "defaultValue": ""
+    },
+    {
+      "key": "assetsInput",
+      "label": "参考素材文件或文件夹（可选：图片/视频/文档）",
+      "type": "file",
+      "placeholder": "选择实拍图、产品图、参考视频或脚本文件夹，多个路径用逗号或换行分隔",
+      "required": false,
+      "defaultValue": ""
+    },
+    {
+      "key": "talentSpec",
+      "label": "人选与画面风格要求",
+      "type": "textarea",
+      "placeholder": "例如：28岁干练女性出镜、自然窗光、快节奏口播、生活化实拍感",
       "required": false,
       "defaultValue": ""
     },
@@ -97,12 +113,16 @@
       "inputMapping": [
         { "key": "url", "source": "{{inputs.adPlatformUrl}}" },
         { "key": "campaignId", "source": "{{inputs.campaignId}}" },
-        { "key": "dataSource", "source": "{{inputs.dataSource}}" }
+        { "key": "dataSource", "source": "{{inputs.dataSource}}" },
+        { "key": "assetsInput", "source": "{{inputs.assetsInput}}" },
+        { "key": "talentSpec", "source": "{{inputs.talentSpec}}" }
       ],
       "outputSchema": [
         { "key": "rows", "label": "全表投放数据行", "type": "array" },
         { "key": "aggregates", "label": "全表聚合统计结果", "type": "object" },
-        { "key": "calibrationNotes", "label": "聚合诊断摘要", "type": "array" }
+        { "key": "calibrationNotes", "label": "聚合诊断摘要", "type": "array" },
+        { "key": "assetsSummary", "label": "用户参考素材摘要", "type": "string" },
+        { "key": "talentSpec", "label": "人选与风格要求", "type": "string" }
       ]
     },
     {
@@ -118,6 +138,8 @@
         { "key": "brandName", "source": "{{inputs.brandName}}" },
         { "key": "aggregates", "source": "{{n2_fetch_data.aggregates}}" },
         { "key": "calibrationNotes", "source": "{{n2_fetch_data.calibrationNotes}}" },
+        { "key": "assetsSummary", "source": "{{n2_fetch_data.assetsSummary}}" },
+        { "key": "talentSpec", "source": "{{inputs.talentSpec}}" },
         { "key": "complianceNote", "source": "{{inputs.complianceNote}}" }
       ],
       "outputSchema": [
@@ -157,7 +179,9 @@
       "systemPrompt": "围绕审定主推提案输出 3 套视觉风格选项（色彩气质、镜头语言、排版节奏），供 Gate2 定调确认。",
       "inputMapping": [
         { "key": "shots", "source": "{{n4_gate1_proposal.shots}}" },
-        { "key": "proposals", "source": "{{n4_gate1_proposal.proposals}}" }
+        { "key": "proposals", "source": "{{n4_gate1_proposal.proposals}}" },
+        { "key": "assetsSummary", "source": "{{n2_fetch_data.assetsSummary}}" },
+        { "key": "talentSpec", "source": "{{inputs.talentSpec}}" }
       ],
       "outputSchema": [
         { "key": "styleOptions", "label": "视觉风格候选集", "type": "array" },
@@ -193,7 +217,9 @@
       "systemPrompt": "按 Gate2 审定视觉方案与目标画幅并发生成全量分镜画面，保留参考图一致性。",
       "inputMapping": [
         { "key": "shots", "source": "{{n6_gate2_style.shots}}" },
-        { "key": "ratio", "source": "{{inputs.ratio}}" }
+        { "key": "ratio", "source": "{{inputs.ratio}}" },
+        { "key": "assetsInput", "source": "{{inputs.assetsInput}}" },
+        { "key": "talentSpec", "source": "{{inputs.talentSpec}}" }
       ],
       "outputSchema": [
         { "key": "visualFrames", "label": "逐镜视觉画面", "type": "array" },
@@ -209,7 +235,8 @@
       "position": { "x": 340, "y": 540 },
       "systemPrompt": "与画面生成同层并行执行：按 Gate2 定稿分镜合成清晰口播并对齐 WebVTT 字幕。",
       "inputMapping": [
-        { "key": "shots", "source": "{{n6_gate2_style.shots}}" }
+        { "key": "shots", "source": "{{n6_gate2_style.shots}}" },
+        { "key": "talentSpec", "source": "{{inputs.talentSpec}}" }
       ],
       "outputSchema": [
         { "key": "voiceTracks", "label": "逐镜配音轨", "type": "array" },
@@ -267,7 +294,9 @@
         { "key": "shots", "source": "{{n6_gate2_style.shots}}" },
         { "key": "visualFrames", "source": "{{n7_batch_visuals.visualFrames}}" },
         { "key": "voiceTracks", "source": "{{n8_batch_voice.voiceTracks}}" },
-        { "key": "vttText", "source": "{{n8_batch_voice.vttText}}" }
+        { "key": "vttText", "source": "{{n8_batch_voice.vttText}}" },
+        { "key": "assetsInput", "source": "{{inputs.assetsInput}}" },
+        { "key": "talentSpec", "source": "{{inputs.talentSpec}}" }
       ],
       "outputSchema": [
         { "key": "mp4Path", "label": "成片路径", "type": "string" },

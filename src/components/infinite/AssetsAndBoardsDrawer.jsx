@@ -546,6 +546,7 @@ export function BoardHeader({
   onDeleteBoard,
   followAgent,
   onToggleFollowAgent,
+  onAutoLayout,
   drawerKind,
   setDrawerKind,
   completedCount,
@@ -560,6 +561,51 @@ export function BoardHeader({
   language = 'zh-CN',
 }) {
   const { isEn, t } = useI18n(language);
+  const [moreMenuOpen, setMoreMenuOpen] = useState(false);
+  const [moreMenuPos, setMoreMenuPos] = useState({ top: 44, right: 16 });
+  const moreBtnRef = useRef(null);
+  const moreMenuRef = useRef(null);
+
+  useEffect(() => {
+    if (!moreMenuOpen) return undefined;
+    const onPointerDown = (e) => {
+      if (moreMenuRef.current?.contains(e.target)) return;
+      if (moreBtnRef.current?.contains(e.target)) return;
+      setMoreMenuOpen(false);
+    };
+    const onKeyDown = (e) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setMoreMenuOpen(false);
+      }
+    };
+    const onResize = () => setMoreMenuOpen(false);
+    document.addEventListener('mousedown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('resize', onResize);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('resize', onResize);
+    };
+  }, [moreMenuOpen]);
+
+  const handleToggleMoreMenu = (e) => {
+    e.stopPropagation();
+    if (moreMenuOpen) {
+      setMoreMenuOpen(false);
+      return;
+    }
+    const rect = moreBtnRef.current?.getBoundingClientRect?.();
+    if (rect) {
+      setMoreMenuPos({
+        top: Math.round(rect.bottom + 6),
+        right: Math.max(12, Math.round(window.innerWidth - rect.right)),
+      });
+    }
+    setMoreMenuOpen(true);
+  };
+
   return (
     <>
       <div className="zw-phead">
@@ -582,9 +628,10 @@ export function BoardHeader({
         ) : (
           <select
             className="zw-sel xs"
-            style={{ maxWidth: 190, minWidth: 110 }}
+            style={{ maxWidth: 210, minWidth: 120 }}
             value={boardMeta.id}
             onChange={(e) => {
+              setMoreMenuOpen(false);
               if (e.target.value === '__new__') onCreateNewBoard();
               else onLoadBoard(e.target.value);
             }}
@@ -598,67 +645,126 @@ export function BoardHeader({
           </select>
         )}
 
-        <button
-          type="button"
-          className="zw-ib"
-          title={isEn ? 'Rename current board' : '重命名当前画板'}
-          onClick={(e) => {
-            e.stopPropagation();
-            setRenameDraft(boardMeta.title || '');
-            setRenamingBoardId(boardMeta.id);
-          }}
-        >
-          <ZwIcon name="square-pen" size={13} />
-        </button>
-
-        <button
-          type="button"
-          className="zw-ib"
-          title={isEn ? 'Delete current board' : '删除当前画板'}
-          onClick={(e) => {
-            e.stopPropagation();
-            onDeleteBoard(boardMeta.id);
-          }}
-        >
-          <ZwIcon name="trash" size={13} />
-        </button>
-
         <span className="sp" />
 
-        {onToggleFollowAgent && (
+        {onAutoLayout && (
           <button
             type="button"
-            className={`zw-tbtn${followAgent ? ' on' : ''}`}
-            title={isEn ? 'Follow Agent camera' : '跟随 Agent 视角：开启后操作任意画板或节点将自动切换并移动镜头聚焦'}
+            className="zw-tbtn"
+            data-testid="infinite-auto-layout-btn"
+            title={isEn ? 'Auto-arrange cards with zero overlap' : '一键防碰撞整齐排布所有卡片'}
             onClick={(e) => {
               e.stopPropagation();
-              onToggleFollowAgent();
+              setMoreMenuOpen(false);
+              onAutoLayout();
             }}
           >
-            <ZwIcon name="crosshair" size={13} />
-            <span className="lb">{t('infinite.follow')}</span>
+            <ZwIcon name="layout-grid" size={14} />
+            <span className="lb">{isEn ? 'Auto Layout' : '整理排版'}</span>
           </button>
         )}
 
         <button
+          ref={moreBtnRef}
           type="button"
-          className={`zw-tbtn${drawerKind === 'assets' ? ' on' : ''}`}
-          title={isEn ? 'Open Assets & Character Bank' : '打开跨画板素材资产库'}
-          onClick={() => setDrawerKind((k) => (k === 'assets' ? '' : 'assets'))}
+          className={`zw-tbtn${moreMenuOpen ? ' on' : ''}`}
+          aria-haspopup="menu"
+          aria-expanded={moreMenuOpen}
+          data-testid="infinite-header-more-btn"
+          title={isEn ? 'More board actions' : '更多画板操作'}
+          onClick={handleToggleMoreMenu}
         >
-          <ZwIcon name="folder-open" size={14} />
-          <span className="lb">{t('infinite.assets')}</span>
+          <ZwIcon name="more-horizontal" size={14} />
+          <span className="lb">{isEn ? 'More' : '更多'}</span>
+          <ZwIcon name="chevron-down" size={12} />
         </button>
 
-        <button
-          type="button"
-          className={`zw-tbtn${drawerKind === 'history' ? ' on' : ''}`}
-          title={isEn ? `Boards (${boardsList.length}) · Outputs (${completedCount})` : `画板与产出管理（共 ${boardsList.length} 块画板 · 本板 ${completedCount} 项产出）`}
-          onClick={() => setDrawerKind((k) => (k === 'history' ? '' : 'history'))}
-        >
-          <ZwIcon name="layers" size={14} />
-          <span className="lb">{t('infinite.boards')} (<span className="zw-num">{boardsList.length}</span>)</span>
-        </button>
+        {moreMenuOpen && (
+          <div
+            ref={moreMenuRef}
+            className="zw-menu"
+            role="menu"
+            style={{ top: moreMenuPos.top, right: moreMenuPos.right, minWidth: 228 }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <h6>{isEn ? 'Board & View' : '画板与视角'}</h6>
+            {onToggleFollowAgent && (
+              <button
+                type="button"
+                role="menuitemcheckbox"
+                aria-checked={Boolean(followAgent)}
+                onClick={() => {
+                  onToggleFollowAgent();
+                  setMoreMenuOpen(false);
+                }}
+              >
+                <span className="mi"><ZwIcon name="crosshair" size={14} /></span>
+                <span className="md">
+                  <b>{t('infinite.follow')}</b>
+                  <span>{followAgent ? (isEn ? 'On: auto switch & focus' : '已开启：自动切板并聚焦') : (isEn ? 'Off: keep current view' : '已关闭：保持当前视角')}</span>
+                </span>
+              </button>
+            )}
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                setDrawerKind((k) => (k === 'assets' ? '' : 'assets'));
+                setMoreMenuOpen(false);
+              }}
+            >
+              <span className="mi"><ZwIcon name="folder-open" size={14} /></span>
+              <span className="md">
+                <b>{t('infinite.assets')}</b>
+                <span>{isEn ? 'Cross-board assets & character bank' : '跨画板素材与角色库'}</span>
+              </span>
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                setDrawerKind((k) => (k === 'history' ? '' : 'history'));
+                setMoreMenuOpen(false);
+              }}
+            >
+              <span className="mi"><ZwIcon name="layers" size={14} /></span>
+              <span className="md">
+                <b>{t('infinite.boards')}</b>
+                <span>
+                  {isEn
+                    ? `${boardsList.length} boards · ${completedCount} outputs`
+                    : `${boardsList.length} 块画板 · 本板 ${completedCount} 项产出`}
+                </span>
+              </span>
+            </button>
+            <hr />
+            <h6>{isEn ? 'Current Board' : '当前画板'}</h6>
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                setRenameDraft(boardMeta.title || '');
+                setRenamingBoardId(boardMeta.id);
+                setMoreMenuOpen(false);
+              }}
+            >
+              <span className="mi"><ZwIcon name="square-pen" size={14} /></span>
+              <span>{isEn ? 'Rename current board' : '重命名当前画板'}</span>
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              style={{ color: 'var(--err)' }}
+              onClick={() => {
+                setMoreMenuOpen(false);
+                onDeleteBoard(boardMeta.id);
+              }}
+            >
+              <span className="mi"><ZwIcon name="trash" size={14} /></span>
+              <span>{isEn ? 'Delete current board' : '删除当前画板'}</span>
+            </button>
+          </div>
+        )}
 
         <button type="button" className="zw-ib" onClick={onToggleMax} title={maximized ? (isEn ? 'Restore' : '恢复大小') : (isEn ? 'Maximize' : '最大化无限画布')}>
           <ZwIcon name={maximized ? 'minimize' : 'maximize'} size={15} />

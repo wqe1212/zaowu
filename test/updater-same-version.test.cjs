@@ -135,6 +135,26 @@ test('parseLatestYml / hasSameVersionUpdate：同版本 sha512 与 releaseDate �
   assert.equal(hasSameVersionUpdate(null, { ...remote, version: '0.0.9' }, VERSION), false, '不同版本不走同版本通道');
 });
 
+test('同 commit 但 sha512 不同且远端发布时间晚于本机构建：绝不误报同版本热更新', () => {
+  const remote = parseLatestYml(buildLatestYml({
+    version: VERSION, fileName: 'a.exe', sha512: 'REMOTE_SHA==', size: 1, releaseDate: '2099-01-01T00:00:00.000Z',
+  }));
+  const local = { version: VERSION, commit: 'abc1234', sha512: 'LOCAL_SHA==', builtAt: '2026-01-01T00:00:00.000Z' };
+  // 同一 commit：即便 sha512 不同（重新打包产生不同哈希）且远端更晚，也必须判定为无更新
+  assert.equal(hasSameVersionUpdate(local, remote, VERSION, { commit: 'abc1234' }), false, '同 commit 不得误报');
+  // 对照：commit 不同才允许提示同版本更新
+  assert.equal(hasSameVersionUpdate(local, remote, VERSION, { commit: 'def5678' }), true, '不同 commit 且更晚应提示');
+  // 远端指纹缺失 + 仅 10 分钟构建抖动：不得误报
+  const jitterRemote = { ...remote, releaseDate: '2026-01-01T00:10:00.000Z' };
+  assert.equal(hasSameVersionUpdate(local, jitterRemote, VERSION, null), false, '20 分钟内构建抖动不得误报');
+  // commit 为 unknown 视为无指纹，不应误把它当作同 commit
+  assert.equal(
+    hasSameVersionUpdate({ ...local, commit: 'unknown' }, remote, VERSION, { commit: 'unknown' }),
+    true,
+    'unknown commit 不参与同 commit 判定'
+  );
+});
+
 test('同版本 0.0.8 热更新端到端：检测 -> 流式下载 -> SHA-512 校验 -> 记录指纹并启动安装', async () => {
   const installer = crypto.randomBytes(256 * 1024);
   const feed = await startFeedServer({ installer });

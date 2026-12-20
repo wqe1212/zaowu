@@ -101,18 +101,34 @@ function readLocalFingerprint(app, customPaths = null) {
   return null;
 }
 
-function hasSameVersionUpdate(localFp, remote, currentVersion) {
+const SAME_VERSION_JITTER_MS = 20 * 60 * 1000;
+
+function hasSameVersionUpdate(localFp, remote, currentVersion, remoteFp = null) {
   if (!remote || !remote.version || remote.version !== currentVersion) return false;
   if (!remote.path || !remote.sha512) return false;
   if (localFp) {
+    const localCommit = String(localFp.commit || '').trim();
+    const remoteCommit = String((remoteFp && remoteFp.commit) || '').trim();
+    const hasLocalCommit = Boolean(localCommit && localCommit !== 'unknown');
+    const hasRemoteCommit = Boolean(remoteCommit && remoteCommit !== 'unknown');
+    // 同一次提交的本地/云端构建，绝不误报同版本更新
+    if (hasLocalCommit && hasRemoteCommit && localCommit === remoteCommit) {
+      return false;
+    }
     if (localFp.sha512 && String(localFp.sha512).trim() === String(remote.sha512).trim()) {
       return false;
     }
     if (localFp.builtAt && remote.releaseDate) {
       const localTs = Date.parse(localFp.builtAt);
       const remoteTs = Date.parse(remote.releaseDate);
-      if (Number.isFinite(localTs) && Number.isFinite(remoteTs) && remoteTs <= localTs) {
-        return false;
+      if (Number.isFinite(localTs) && Number.isFinite(remoteTs)) {
+        if (remoteTs <= localTs) {
+          return false;
+        }
+        // 远端指纹缺失（无法证明是新提交）时，20 分钟内的同版本构建抖动不误报
+        if (hasLocalCommit && !hasRemoteCommit && (remoteTs - localTs) < SAME_VERSION_JITTER_MS) {
+          return false;
+        }
       }
     }
     return true;
@@ -231,6 +247,21 @@ function createUpdateService(options = {}) {
     });
   }
 
+  async function fetchRemoteFingerprint(doFetch) {
+    try {
+      const fpUrl = `${feedUrl}/build-fingerprint.json`;
+      const fpRes = await doFetch(fpUrl, {
+        headers: { 'Cache-Control': 'no-cache' },
+        signal: AbortSignal.timeout ? AbortSignal.timeout(5000) : undefined,
+      });
+      if (!fpRes || !fpRes.ok) return null;
+      const data = await fpRes.json();
+      return data && typeof data === 'object' ? data : null;
+    } catch {
+      return null;
+    }
+  }
+
   async function checkSameVersionFeed() {
     const doFetch = fetchImpl || globalThis.fetch;
     if (typeof doFetch !== 'function') return null;
@@ -246,10 +277,11 @@ function createUpdateService(options = {}) {
     if (!remote.version) return null;
     if (remote.version === currentVersion) {
       const localFp = readLocalFingerprint(app, fingerprintPaths);
-      if (hasSameVersionUpdate(localFp, remote, currentVersion)) {
-        return { kind: 'same-version-available', remote };
+      const remoteFp = await fetchRemoteFingerprint(doFetch);
+      if (hasSameVersionUpdate(localFp, remote, currentVersion, remoteFp)) {
+        return { kind: 'same-version-available', remote, remoteFp };
       }
-      return { kind: 'up-to-date', remote };
+      return { kind: 'up-to-date', remote, remoteFp };
     }
     return { kind: 'different-version', remote };
   }

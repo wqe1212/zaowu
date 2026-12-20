@@ -4,34 +4,34 @@ import { ZwIcon } from './Icons.jsx';
 const GATE_META = {
   1: {
     key: 'gate1',
-    zhLabel: 'Gate 1 · 创意提案拍板',
-    enLabel: 'Gate 1 · Creative Pitch',
-    zhDesc: '并排对比多组创意方案的预估成本、耗时与数据预期，一键选定推进。',
-    enDesc: 'Compare creative options side by side on cost, ETA, and projected performance.',
+    zhLabel: '第 1 步确认 · 选定创意方案',
+    enLabel: 'Step 1 · Choose Creative Option',
+    zhDesc: '并排对比几套方案的成本、耗时与预期效果，点选你最满意的一套继续。',
+    enDesc: 'Compare creative options side by side on cost, ETA, and expected impact.',
     icon: 'sparkles',
   },
   2: {
     key: 'gate2',
-    zhLabel: 'Gate 2 · 视觉与品牌定调',
-    enLabel: 'Gate 2 · Visual & DESIGN.md',
-    zhDesc: '确认色板、字阶、字幕安全区与品牌视觉 DNA，保持画面与设计稿同源。',
-    enDesc: 'Confirm palette, typography, subtitle safe zone, and brand DNA before batch rendering.',
+    zhLabel: '第 2 步确认 · 确认视觉风格',
+    enLabel: 'Step 2 · Confirm Visual Style',
+    zhDesc: '确认配色、字体、字幕位置和整体画面气质，确认后就开始批量生成素材。',
+    enDesc: 'Confirm palette, typography, subtitle safe zone, and brand look before batch rendering.',
     icon: 'palette',
   },
   3: {
     key: 'gate3',
-    zhLabel: 'Gate 3 · 异常镜头定点审校',
-    enLabel: 'Gate 3 · Shot QA & Pin Review',
-    zhDesc: '仅针对 VLM 质检异常或抽检镜头做空间与时间码批注，打回只重算该镜。',
-    enDesc: 'Pin spatial/timecode feedback only on flagged shots; rejecting recomputes only that shot.',
+    zhLabel: '第 3 步确认 · 复核异常镜头',
+    enLabel: 'Step 3 · Review Flagged Shots',
+    zhDesc: '只检查自动质检标出来的个别镜头，点画面即可标注问题，只重做这一镜。',
+    enDesc: 'Pin feedback only on flagged shots; rejecting recomputes only that shot.',
     icon: 'crosshair',
   },
   4: {
     key: 'gate4',
-    zhLabel: 'Gate 4 · 合规双水印与终审签字',
-    enLabel: 'Gate 4 · Compliance & Final Sign-off',
-    zhDesc: '核验 AIGC 显性角标、隐性 C2PA/XMP 元数据与真实成本账单，签字后生成签名交付包。',
-    enDesc: 'Verify dual AIGC watermarks and real cost ledger before final signed delivery.',
+    zhLabel: '最终确认 · 签字导出成片',
+    enLabel: 'Final Step · Sign & Export Film',
+    zhDesc: '核对成片标识与实际花费账单，勾选确认后即可生成最终交付包。',
+    enDesc: 'Verify AI disclosure marks and actual cost before exporting the final package.',
     icon: 'shield-check',
   },
 };
@@ -63,6 +63,7 @@ export default function HitlDecisionCard({
   onApprove,
   onRejectShot,
   onSignDelivery,
+  onDismiss,
 }) {
   const isEn = language === 'en-US';
   const normalizedGate = [1, 2, 3, 4].includes(Number(gate)) ? Number(gate) : 1;
@@ -140,7 +141,21 @@ export default function HitlDecisionCard({
             <ZwIcon name={meta.icon} size={13} />
             <span>{isEn ? meta.enLabel : meta.zhLabel}</span>
           </span>
-          {runId && <span className="zw-mono zw-hitl-meta">#{String(runId).slice(-8)}</span>}
+          <div className="zw-hitl-head-right">
+            {runId && <span className="zw-mono zw-hitl-meta">#{String(runId).slice(-8)}</span>}
+            {typeof onDismiss === 'function' && (
+              <button
+                type="button"
+                className="zw-btn sm ghost zw-hitl-close-btn"
+                data-testid="hitl-dismiss-btn"
+                onClick={onDismiss}
+                title={isEn ? 'Collapse to check progress' : '收起查看进度'}
+              >
+                <ZwIcon name="x" size={13} />
+                <span>{isEn ? 'Hide' : '收起查看进度'}</span>
+              </button>
+            )}
+          </div>
         </div>
         {title && <h4 className="zw-hitl-heading">{title}</h4>}
         <p className="zw-hitl-desc">{isEn ? meta.enDesc : meta.zhDesc}</p>

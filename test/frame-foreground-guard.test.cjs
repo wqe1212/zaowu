@@ -145,11 +145,3 @@ test('captureStableFrame：前两次空白、第三次正常自动重试成功�
   });
   assert.equal(okRes.attempts, 1); assert.equal(firstOkCaptures, 1); assert.equal(firstOkRetries, 0);
 });
-
-test('scene-frame-renderer 已真正接入共享守卫（导出同一实现）', () => {
-  const renderer = require('../electron/services/scene-frame-renderer.cjs');
-  assert.equal(renderer.validateForegroundImage, fg.validateForegroundImage);
-  assert.equal(renderer.captureStableFrame, fg.captureStableFrame);
-  assert.equal(typeof renderer.settlePaint, 'function');
-  assert.equal(typeof renderer.renderSceneFrames, 'function');
-});

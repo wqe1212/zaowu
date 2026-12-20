@@ -28,6 +28,8 @@ const TOOL_CATEGORY_LABELS = {
   infinite_connect_nodes: '无限画布连线',
   infinite_generate_node: '无限画布生成',
   infinite_read_node_result: '无限画布读产物',
+  infinite_build_storyboard: '无限画布建故事板',
+  infinite_auto_layout: '无限画布整理排版',
   get_workflow_run_status: '运行进度监控',
   read_workflow_run_outputs: '节点产出全量读取',
   generate_media: '模型生图/生视频直出',

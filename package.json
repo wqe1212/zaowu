@@ -53,6 +53,7 @@
     "appId": "dev.zaowu.canvas",
     "productName": "造物 ZaoWu",
     "icon": "build/icon.ico",
+    "compression": "maximum",
     "electronLanguages": [
       "zh-CN",
       "en-US"
@@ -65,11 +66,20 @@
       "dist/**/*",
       "!dist/**/*.map",
       "electron/**/*",
+      "!electron/assets/sandbox/**",
+      "!electron/assets/scenes/**",
       "shared/**/*",
       "bin/**/*",
       "build/icon.*",
       "LICENSE",
-      "README.md"
+      "!README.md",
+      "!node_modules/**/*.map",
+      "!node_modules/**/*.d.ts",
+      "!node_modules/**/*.md",
+      "!node_modules/**/README*",
+      "!node_modules/**/CHANGELOG*",
+      "!node_modules/**/test/**",
+      "!node_modules/**/tests/**"
     ],
     "extraResources": [
       {

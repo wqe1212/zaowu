@@ -19,11 +19,15 @@ import AdvancedPage from './settings/AdvancedPage.jsx';
 
 function resolveSettingsPage(rawPage) {
   if (rawPage === 'model') return 'model';
-  if (rawPage === 'agent' || rawPage === 'rules') return 'agent';
-  if (rawPage === 'ext' || rawPage === 'integr') return 'ext';
-  if (rawPage === 'team') return 'team';
+  if (rawPage === 'connect' || rawPage === 'agent' || rawPage === 'rules' || rawPage === 'ext' || rawPage === 'integr' || rawPage === 'team') return 'connect';
   if (rawPage === 'about' || rawPage === 'adv') return 'about';
   return 'general';
+}
+
+function resolveConnectTab(rawPage) {
+  if (rawPage === 'ext' || rawPage === 'integr') return 'ext';
+  if (rawPage === 'team') return 'team';
+  return 'prefs';
 }
 
 export default function SettingsModal({
@@ -44,7 +48,6 @@ export default function SettingsModal({
   onSaveFeishu,
   onApplyTier,
   onToggleBlock,
-  onOpenOnboarding,
   onAskAgentCreateExt,
   onRefreshState,
   onShowToast,
@@ -52,6 +55,7 @@ export default function SettingsModal({
   onClose,
 }) {
   const [page, setPage] = useState(() => resolveSettingsPage(initialPage));
+  const [connectTab, setConnectTab] = useState(() => resolveConnectTab(initialPage));
   const [toolsCatalog, setToolsCatalog] = useState(appState?.agentTools || []);
   const [dirtyMap, setDirtyMap] = useState({ model: false, rules: false, integr: false });
   const { mounted, state } = usePresence(open, 170);
@@ -80,6 +84,7 @@ export default function SettingsModal({
   useEffect(() => {
     if (!open) return;
     setPage(resolveSettingsPage(initialPage));
+    setConnectTab(resolveConnectTab(initialPage));
     setDirtyMap({ model: false, rules: false, integr: false });
     onRefreshCollab?.();
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -101,8 +106,7 @@ export default function SettingsModal({
 
   const isNavItemDirty = (id) => {
     if (id === 'model') return Boolean(dirtyMap.model);
-    if (id === 'agent') return Boolean(dirtyMap.rules);
-    if (id === 'ext') return Boolean(dirtyMap.integr);
+    if (id === 'connect') return Boolean(dirtyMap.rules || dirtyMap.integr);
     return false;
   };
 
@@ -147,7 +151,7 @@ export default function SettingsModal({
   return (
     <div className="zw-ov is-submodal" data-state={state} role="dialog" aria-modal="true" aria-label={t('settings.title')} onClick={handleRequestClose}>
       <div className="zw-sheet" data-state={state} onClick={(e) => e.stopPropagation()}>
-        {/* 左侧精简 6 页导航 */}
+        {/* 左侧精简 4 页导航 */}
         <aside className="zw-snav">
           <h5>
             {t('settings.heading')}
@@ -192,27 +196,27 @@ export default function SettingsModal({
                   onApplyTier={onApplyTier}
                   onStateChange={onStateChange}
                   onSaveUiPrefs={onSaveUiPrefs}
-                  onOpenOnboarding={onOpenOnboarding}
                   onShowToast={onShowToast}
                   onClose={onClose}
+                  extraSlot={(
+                    <>
+                      <LayoutCubePage
+                        ideLayout={ideLayout}
+                        language={language}
+                        onSaveUiPrefs={onSaveUiPrefs}
+                      />
+                      <ShortcutsPage />
+                    </>
+                  )}
+                  appearanceSlot={(
+                    <AppearancePage
+                      theme={theme}
+                      t={t}
+                      language={language}
+                      onSaveUiPrefs={onSaveUiPrefs}
+                    />
+                  )}
                 />
-              </div>
-              <div className="zw-set-sec">
-                <AppearancePage
-                  theme={theme}
-                  t={t}
-                  language={language}
-                  onSaveUiPrefs={onSaveUiPrefs}
-                />
-              </div>
-              <div className="zw-set-sec">
-                <LayoutCubePage
-                  ideLayout={ideLayout}
-                  onSaveUiPrefs={onSaveUiPrefs}
-                />
-              </div>
-              <div className="zw-set-sec">
-                <ShortcutsPage />
               </div>
             </div>
           )}
@@ -230,74 +234,117 @@ export default function SettingsModal({
             />
           </div>
 
-          <div className="zw-spane-keep" data-active={page === 'agent' ? 'true' : 'false'} style={{ display: page === 'agent' ? undefined : 'none' }}>
-            <div className="zw-set-sec">
-              <AgentPrefsPage
-                agentPrefs={agentPrefs}
-                toolsCatalog={toolsCatalog}
-                t={t}
-                language={language}
-                onSaveUiPrefs={onSaveUiPrefs}
-              />
+          <div className="zw-spane-keep" data-active={page === 'connect' ? 'true' : 'false'} style={{ display: page === 'connect' ? undefined : 'none' }}>
+            <div className="zw-set-tabs" role="tablist" aria-label={t('settings.nav.connect')}>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={connectTab === 'prefs'}
+                className={`zw-set-tab${connectTab === 'prefs' ? ' is-active' : ''}`}
+                data-testid="settings-connect-tab-prefs"
+                onClick={() => setConnectTab('prefs')}
+              >
+                {t('settings.connect.tabPrefs')}
+                {dirtyMap.rules ? ' *' : ''}
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={connectTab === 'ext'}
+                className={`zw-set-tab${connectTab === 'ext' ? ' is-active' : ''}`}
+                data-testid="settings-connect-tab-ext"
+                onClick={() => setConnectTab('ext')}
+              >
+                {t('settings.connect.tabExt')}
+                {dirtyMap.integr ? ' *' : ''}
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={connectTab === 'team'}
+                className={`zw-set-tab${connectTab === 'team' ? ' is-active' : ''}`}
+                data-testid="settings-connect-tab-team"
+                onClick={() => setConnectTab('team')}
+              >
+                {t('settings.connect.tabTeam')}
+              </button>
             </div>
-            <div className="zw-set-sec">
-              <CreatorRulesPage
-                savedProfile={savedProfile}
-                projects={projects}
-                activeProjectId={activeProjectId}
-                onSaveUiPrefs={onSaveUiPrefs}
-                onRefreshState={onRefreshState}
-                onDirtyChange={handleDirtyChange}
-              />
-            </div>
-          </div>
 
-          <div className="zw-spane-keep" data-active={page === 'ext' ? 'true' : 'false'} style={{ display: page === 'ext' ? undefined : 'none' }}>
-            <div className="zw-set-sec">
-              <ExtensionsPage
+            <div style={{ display: connectTab === 'prefs' ? undefined : 'none' }}>
+              <div className="zw-set-sec">
+                <AgentPrefsPage
+                  agentPrefs={agentPrefs}
+                  toolsCatalog={toolsCatalog}
+                  t={t}
+                  language={language}
+                  onSaveUiPrefs={onSaveUiPrefs}
+                />
+              </div>
+              <div className="zw-set-sec">
+                <CreatorRulesPage
+                  savedProfile={savedProfile}
+                  projects={projects}
+                  activeProjectId={activeProjectId}
+                  onSaveUiPrefs={onSaveUiPrefs}
+                  onRefreshState={onRefreshState}
+                  onDirtyChange={handleDirtyChange}
+                />
+              </div>
+            </div>
+
+            <div style={{ display: connectTab === 'ext' ? undefined : 'none' }}>
+              <div className="zw-set-sec">
+                <ExtensionsPage
+                  appState={appState}
+                  onStateChange={onStateChange}
+                  onRefreshState={onRefreshState}
+                  onShowToast={onShowToast}
+                  onAskAgentCreateExt={onAskAgentCreateExt}
+                  onClose={onClose}
+                />
+              </div>
+              <div className="zw-set-sec">
+                <IntegrationsPage
+                  appState={appState}
+                  onSaveFeishu={onSaveFeishu}
+                  onDirtyChange={handleDirtyChange}
+                />
+              </div>
+            </div>
+
+            <div style={{ display: connectTab === 'team' ? undefined : 'none' }}>
+              <TeamCollabPage
+                initialTeamTab={initialTeamTab}
                 appState={appState}
-                onStateChange={onStateChange}
-                onRefreshState={onRefreshState}
-                onShowToast={onShowToast}
-                onAskAgentCreateExt={onAskAgentCreateExt}
+                collabState={collabState}
+                activeSop={activeSop}
+                onSaveTeamCollab={onSaveTeamCollab}
+                onRefreshCollab={onRefreshCollab}
+                onUseSharedSop={onUseSharedSop}
                 onClose={onClose}
               />
             </div>
-            <div className="zw-set-sec">
-              <IntegrationsPage
-                appState={appState}
-                onSaveFeishu={onSaveFeishu}
-                onDirtyChange={handleDirtyChange}
-              />
-            </div>
-          </div>
-
-          <div className="zw-spane-keep" data-active={page === 'team' ? 'true' : 'false'} style={{ display: page === 'team' ? undefined : 'none' }}>
-            <TeamCollabPage
-              initialTeamTab={initialTeamTab}
-              appState={appState}
-              collabState={collabState}
-              activeSop={activeSop}
-              onSaveTeamCollab={onSaveTeamCollab}
-              onRefreshCollab={onRefreshCollab}
-              onUseSharedSop={onUseSharedSop}
-              onClose={onClose}
-            />
           </div>
 
           <div className="zw-spane-keep" data-active={page === 'about' ? 'true' : 'false'} style={{ display: page === 'about' ? undefined : 'none' }}>
             <div className="zw-set-sec">
               <AboutGiftPage appState={appState} onStateChange={onStateChange} />
             </div>
-            <div className="zw-set-sec">
-              <AdvancedPage
-                appState={appState}
-                agentPrefs={agentPrefs}
-                onStateChange={onStateChange}
-                onSaveUiPrefs={onSaveUiPrefs}
-                onShowToast={onShowToast}
-              />
-            </div>
+            <details className="zw-set-more" data-testid="settings-advanced-details">
+              <summary>
+                <span>{t('settings.moreAdvanced')}</span>
+                <ZwIcon name="chevron-down" size={14} />
+              </summary>
+              <div className="zw-set-more-body">
+                <AdvancedPage
+                  appState={appState}
+                  agentPrefs={agentPrefs}
+                  onStateChange={onStateChange}
+                  onSaveUiPrefs={onSaveUiPrefs}
+                  onShowToast={onShowToast}
+                />
+              </div>
+            </details>
           </div>
         </section>
       </div>

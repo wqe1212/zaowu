@@ -3,7 +3,6 @@ import { markStartup } from './startup-marks.js';
 import React from 'react';
 import ReactDOM from 'react-dom/client';
 import './styles/app.css';
-import './styles/studio.css';
 import App from './App.jsx';
 import ErrorBoundary from './components/ErrorBoundary.jsx';
 

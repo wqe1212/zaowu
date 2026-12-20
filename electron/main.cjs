@@ -52,8 +52,6 @@ const { createCollabClient } = require('./services/collab-client.cjs');
 const outputPaths = require('./services/output-paths.cjs');
 const { createLocalTranslatorEngine } = require('./services/local-translator-engine.cjs');
 const { createFfmpegInstaller } = require('./services/ffmpeg-installer.cjs');
-const { createSandboxService } = require('./services/sandbox-service.cjs');
-const { registerSandboxIpc } = require('./ipc/sandbox.cjs');
 const { createBatchManager } = require('./services/batch-runner.cjs');
 const { registerExtIpc } = require('./ipc/ext.cjs');
 const { registerSessionsIpc } = require('./ipc/sessions.cjs');
@@ -65,8 +63,6 @@ const { registerCollabIpc } = require('./ipc/collab.cjs');
 const { registerRunIpc } = require('./ipc/run.cjs');
 const { registerMediaIpc } = require('./ipc/media.cjs');
 const { registerOnboardingIpc } = require('./services/onboarding.cjs');
-const { createLongformWorkbenchService } = require('./services/longform-workbench-service.cjs');
-const { registerLongformIpc } = require('./ipc/longform.cjs');
 const { createUpdateService } = require('./services/updater.cjs');
 const netGuard = require('./services/net-guard.cjs');
 const { createDesignStudioService } = require('./services/design-studio-service.cjs');
@@ -914,24 +910,68 @@ function registerIpc() {
   registerCollabIpc(ipcCtx);
   registerRunIpc(ipcCtx);
   registerMediaIpc(ipcCtx);
-  const sandboxService = createSandboxService({
-    getFfmpegInfo,
-    getOutputBaseDir,
-    templatesDir: getSeedWorkflowsDir(),
-    framesDir: path.resolve(__dirname, 'assets/sandbox'),
-  });
-  registerSandboxIpc({ ipcMain, sandboxService });
   registerOnboardingIpc({ ipcMain, configStore, getConfigPath });
-  // 工单 35：长文口播切片桌面工作台（复用 shared/longform-clips.cjs + electron/services/longform-service.cjs；不新增模型调用/联网）
-  const longformWorkbenchService = createLongformWorkbenchService({
-    getFfmpegInfo,
-    outputRoot: path.join(getOutputBaseDir(), 'longform-workbench'),
-  });
-  registerLongformIpc({ ipcMain, workbench: longformWorkbenchService });
   const designStudioService = createDesignStudioService({
     baseDir: path.join(app.getPath('userData'), 'design-studio'),
+    getLlmConfig: () => {
+      try {
+        const rt = getRuntimeProvider();
+        if (!rt || rt.providerType === 'acp') return null;
+        const baseUrl = String(rt.baseUrl || '').trim();
+        const apiKey = String(rt.apiKey || '').trim();
+        const model = String(rt.llmModel || '').trim();
+        if (!baseUrl || !model) return null;
+        const isLocal = /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?(\/|$)/i.test(baseUrl);
+        if (!apiKey && !isLocal) return null;
+        return {
+          baseUrl,
+          apiKey,
+          model,
+          protocol: rt.apiProtocol || 'auto',
+          customHeaders: rt.customHeaders || '',
+        };
+      } catch {
+        return null;
+      }
+    },
+    onStreamEvent: (payload) => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('design:stream', payload);
+      }
+    },
   });
   registerDesignIpc({ ipcMain, service: designStudioService });
+  ipcMain.removeHandler('design:pickMarkdownFile');
+  ipcMain.handle('design:pickMarkdownFile', async () => {
+    try {
+      const parentWin = (mainWindow && !mainWindow.isDestroyed()) ? mainWindow : undefined;
+      const result = await dialog.showOpenDialog(parentWin, {
+        title: '导入设计规范文档（DESIGN.md）',
+        properties: ['openFile'],
+        filters: [
+          { name: 'Markdown / 文本 / JSON', extensions: ['md', 'markdown', 'txt', 'json'] },
+        ],
+      });
+      if (!result || result.canceled || !Array.isArray(result.filePaths) || result.filePaths.length === 0) {
+        return { ok: false, canceled: true };
+      }
+      const filePath = result.filePaths[0];
+      const stat = fs.statSync(filePath);
+      const maxBytes = 2 * 1024 * 1024;
+      if (!stat.isFile() || stat.size > maxBytes) {
+        return { ok: false, error: '文件过大或不是有效文件（最大支持 2MB）' };
+      }
+      const content = fs.readFileSync(filePath, 'utf8');
+      return {
+        ok: true,
+        fileName: path.basename(filePath),
+        filePath,
+        content,
+      };
+    } catch (err) {
+      return { ok: false, error: String(err?.message || err || '读取文件失败') };
+    }
+  });
   protocol.handle('zaowu-design', async (request) => {
     try {
       const parsed = new URL(request.url);

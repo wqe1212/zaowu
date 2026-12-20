@@ -336,8 +336,99 @@ function serializeDesignMarkdown(designSystem = {}) {
   return lines.join('\n');
 }
 
+const COLOR_ALIAS_ENTRIES = [
+  ['bg', ['bg', 'background', 'canvas', 'page-bg', 'pagebackground', 'color-bg', 'color-background', 'bgcolor', 'bg-primary', 'bg-canvas', 'backdrop', 'paper', '画布背景', '画布背景色', '背景色', '背景', '底色', '主背景', '页面背景']],
+  ['surface', ['surface', 'card', 'card-bg', 'cardbackground', 'panel', 'elevated', 'bg-surface', 'bg-card', 'bg-elevated', 'color-surface', 'surface-primary', '卡片表面', '卡片表面色', '卡片底色', '表面色', '容器背景', '面板背景']],
+  ['surfaceMuted', ['surfacemuted', 'surface-muted', 'surface2', 'surface-2', 'bg-muted', 'bg-secondary', 'muted-bg', 'subtle-bg', 'surface-alt', 'surface-secondary', 'tint', '次级表面', '次级表面色', '浅底色', '弱背景']],
+  ['border', ['border', 'line', 'divider', 'hairline', 'stroke', 'outline', 'color-border', 'border-color', 'border-default', '边框', '边框色', '边框分隔线', '边框分隔线色', '分割线', '分隔线', '描边']],
+  ['text', ['text', 'foreground', 'fg', 'ink', 'text-primary', 'color-text', 'text-default', 'body-text', 'content', '主文本', '主文本色', '正文色', '文字色', '主文字', '前景色', '标题色']],
+  ['textMuted', ['textmuted', 'text-muted', 'text2', 'text-2', 'text-secondary', 'muted-text', 'fg-muted', 'secondary-text', 'color-text-muted', '次要文本', '次要文本色', '辅助文字', '次文字', '副文本']],
+  ['textSubtle', ['textsubtle', 'text-subtle', 'text3', 'text-3', 'text-tertiary', 'subtle-text', 'placeholder', 'caption', 'muted', '弱化文本', '弱化文本色', '占位文字', '提示文字', '弱文字']],
+  ['primary', ['primary', 'brand', 'brand-primary', 'color-primary', 'main', 'theme', 'theme-color', 'cta', 'action', 'key-color', '品牌主色', '主色', '主题色', '主品牌色', '行动色', '主按钮色']],
+  ['primaryHover', ['primaryhover', 'primary-hover', 'brand-hover', 'color-primary-hover', 'hover', '主色悬停', '品牌主色悬停', '悬停色']],
+  ['onPrimary', ['onprimary', 'on-primary', 'primary-foreground', 'text-on-primary', 'on-brand', 'primary-text', '主色上文字', '主色上文字色', '反色文字', '按钮文字色']],
+  ['accent', ['accent', 'secondary', 'brand-accent', 'color-accent', 'highlight', 'warm', 'emphasis', 'brand-secondary', '辅助强调色', '强调色', '辅色', '辅助色', '点缀色', '高亮色']],
+  ['success', ['success', 'ok', 'positive', 'green', 'color-success', '成功色', '成功语义色', '正向色']],
+  ['warning', ['warning', 'warn', 'caution', 'amber', 'color-warning', '警示色', '警示语义色', '警告色']],
+  ['danger', ['danger', 'error', 'err', 'destructive', 'negative', 'red', 'color-danger', 'color-error', '危险色', '危险语义色', '错误色', '告警色']],
+];
+
+function normalizeAliasKey(rawKey) {
+  return String(rawKey || '')
+    .trim()
+    .replace(/^`+|`+$/g, '')
+    .replace(/^\*\*|\*\*$/g, '')
+    .replace(/^--(?:zw-ds-|color-|brand-|theme-)?/i, '')
+    .replace(/^colors?\./i, '')
+    .toLowerCase()
+    .replace(/[_\s]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+}
+
+function matchColorTokenKey(rawKey) {
+  const raw = String(rawKey || '').trim().replace(/^`+|`+$/g, '').replace(/^\*\*|\*\*$/g, '').trim();
+  if (!raw) return '';
+  const direct = raw.replace(/^colors?\./i, '').trim();
+  if (TOKEN_SCHEMA.colors[direct]) return direct;
+
+  const norm = normalizeAliasKey(raw);
+  const compact = norm.replace(/-/g, '');
+  for (const [tokenKey, aliases] of COLOR_ALIAS_ENTRIES) {
+    for (const alias of aliases) {
+      const aNorm = alias.toLowerCase();
+      if (norm === aNorm || compact === aNorm.replace(/-/g, '')) return tokenKey;
+    }
+  }
+  // 中文模糊键名兜底
+  const lower = raw.toLowerCase();
+  if (/主色|品牌色|theme|brand/.test(lower) && !/悬停|hover|文字|on-/.test(lower)) return 'primary';
+  if (/强调|辅色|点缀|accent|highlight/.test(lower)) return 'accent';
+  if (/背景|画布|底色|background|canvas/.test(lower) && !/卡片|card|次级|muted/.test(lower)) return 'bg';
+  if (/卡片|表面|surface|card/.test(lower) && !/次级|muted/.test(lower)) return 'surface';
+  if (/边框|分割|分隔|border|divider/.test(lower)) return 'border';
+  if (/主文|正文|文字色|foreground/.test(lower) && !/次|弱|muted|subtle|主色上/.test(lower)) return 'text';
+  if (/次要文|辅助文|副文|text-muted|text-secondary/.test(lower)) return 'textMuted';
+  if (/成功|正向|success/.test(lower)) return 'success';
+  if (/警示|警告|warning/.test(lower)) return 'warning';
+  if (/危险|错误|danger|error/.test(lower)) return 'danger';
+  return '';
+}
+
+function isDarkHex(hex) {
+  return relativeLuminance(hex) < 0.2;
+}
+
+function pickAutoOnPrimary(primaryHex) {
+  const lum = relativeLuminance(primaryHex);
+  return lum > 0.45 ? '#18181B' : '#FFFFFF';
+}
+
+function extractRgbOrHslHex(rawValue) {
+  const s = String(rawValue || '').trim();
+  const hexMatch = s.match(/#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})\b/);
+  if (hexMatch) return expandHex(hexMatch[0]);
+  const rgbMatch = s.match(/rgba?\s*\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})/i);
+  if (rgbMatch) {
+    const toHex = (n) => Math.max(0, Math.min(255, Number(n))).toString(16).padStart(2, '0');
+    return `#${toHex(rgbMatch[1])}${toHex(rgbMatch[2])}${toHex(rgbMatch[3])}`.toUpperCase();
+  }
+  return '';
+}
+
+function sanitizeFontStack(rawFont) {
+  const clean = String(rawFont || '')
+    .trim()
+    .replace(/^`+|`+$/g, '')
+    .replace(/[;]+$/g, '')
+    .replace(/\s*\(.*?\)\s*$/, '')
+    .trim();
+  if (!clean || clean.length > 140) return '';
+  if (/^#[0-9a-f]{3,8}$/i.test(clean)) return '';
+  return clean;
+}
+
 function parseDesignMarkdown(markdown = '') {
-  const text = String(markdown || '');
+  const text = String(markdown || '').trim();
   const meta = {};
   const fmMatch = text.match(/^---\r?\n([\s\S]*?)\r?\n---/);
   if (fmMatch) {
@@ -345,65 +436,296 @@ function parseDesignMarkdown(markdown = '') {
       const idx = line.indexOf(':');
       if (idx > 0) {
         const key = line.slice(0, idx).trim();
-        const val = line.slice(idx + 1).trim();
+        const val = line.slice(idx + 1).trim().replace(/^["']|["']$/g, '');
         if (key) meta[key] = val;
       }
     }
   }
 
   let parsedTokens = null;
+  let sourceFormat = 'auto-markdown';
   const jsonBlockMatch = text.match(/```json(?:\s+zaowu-tokens)?\r?\n([\s\S]*?)```/i);
   if (jsonBlockMatch) {
     try {
       const obj = JSON.parse(jsonBlockMatch[1]);
       if (obj && typeof obj === 'object') {
         parsedTokens = obj.tokens || obj;
+        sourceFormat = 'zaowu-json';
       }
     } catch {
       parsedTokens = null;
     }
   }
 
-  if (!parsedTokens) {
-    const colorMap = {};
-    const tableRowRe = /\|\s*`?colors\.([a-zA-Z0-9_]+)`?\s*\|[^|]*\|\s*`?(#[0-9a-fA-F]{3,8})`?\s*\|/g;
-    let m;
-    while ((m = tableRowRe.exec(text)) !== null) {
-      colorMap[m[1]] = expandHex(m[2]);
+  const colorMap = {};
+  const typographyMap = {};
+  const radiusMap = {};
+  const spacingMap = {};
+  const matchedSources = new Set();
+
+  if (parsedTokens && typeof parsedTokens === 'object') {
+    if (parsedTokens.colors && typeof parsedTokens.colors === 'object') {
+      Object.assign(colorMap, parsedTokens.colors);
+      matchedSources.add('json-tokens');
     }
-    const kvColorRe = /[-*]\s*([a-zA-Z0-9_.-]+)\s*[:：]\s*`?(#[0-9a-fA-F]{3,8})`?/g;
-    while ((m = kvColorRe.exec(text)) !== null) {
-      const key = m[1].replace(/^colors\./, '');
-      if (TOKEN_SCHEMA.colors[key] && !colorMap[key]) {
-        colorMap[key] = expandHex(m[2]);
+    if (parsedTokens.typography && typeof parsedTokens.typography === 'object') {
+      Object.assign(typographyMap, parsedTokens.typography);
+    }
+    if (parsedTokens.radius && typeof parsedTokens.radius === 'object') {
+      Object.assign(radiusMap, parsedTokens.radius);
+    }
+    if (parsedTokens.spacing && typeof parsedTokens.spacing === 'object') {
+      Object.assign(spacingMap, parsedTokens.spacing);
+    }
+  }
+
+  // 1. 解析 CSS 变量（兼容 :root { --color-primary: #xxx; } 或正文代码块中散落的 --xxx: #xxx）
+  const cssVarRe = /(--[a-zA-Z0-9_-]+)\s*:\s*([^;\r\n}]+)/g;
+  let m;
+  while ((m = cssVarRe.exec(text)) !== null) {
+    const varName = m[1];
+    const varVal = m[2].trim();
+    const colorKey = matchColorTokenKey(varName);
+    if (colorKey && !colorMap[colorKey]) {
+      const hex = extractRgbOrHslHex(varVal);
+      if (hex) {
+        colorMap[colorKey] = hex;
+        matchedSources.add('css-vars');
+        continue;
       }
     }
-    parsedTokens = { colors: colorMap };
-  }
-
-  const rules = [];
-  const rulesSection = text.match(/##\s*一[、. ]*品牌调性与核心规则\r?\n([\s\S]*?)(?:\r?\n##\s|$)/);
-  if (rulesSection) {
-    for (const line of rulesSection[1].split(/\r?\n/)) {
-      const trimmed = line.trim();
-      if (trimmed.startsWith('- ')) rules.push(trimmed.slice(2).trim());
+    if (/font-?(?:display|heading|title)/i.test(varName) && !typographyMap.fontDisplay) {
+      const f = sanitizeFontStack(varVal);
+      if (f) { typographyMap.fontDisplay = f; matchedSources.add('css-vars'); }
+    } else if (/font-?mono/i.test(varName) && !typographyMap.fontMono) {
+      const f = sanitizeFontStack(varVal);
+      if (f) typographyMap.fontMono = f;
+    } else if (/font-?(?:sans|body|family)/i.test(varName) && !typographyMap.fontSans) {
+      const f = sanitizeFontStack(varVal);
+      if (f) { typographyMap.fontSans = f; matchedSources.add('css-vars'); }
+    }
+    const rPx = varVal.match(/(\d+(?:\.\d+)?)\s*px/i);
+    if (rPx && /radius/i.test(varName)) {
+      const n = Number(rPx[1]);
+      if (/-sm\b/i.test(varName) && radiusMap.sm === undefined) radiusMap.sm = n;
+      else if (/-xl\b/i.test(varName) && radiusMap.xl === undefined) radiusMap.xl = n;
+      else if (/-lg\b/i.test(varName) && radiusMap.lg === undefined) radiusMap.lg = n;
+      else if (radiusMap.md === undefined) radiusMap.md = n;
     }
   }
 
-  const titleMatch = text.match(/^#\s+(.+?)(?:\s*·\s*DESIGN\.md)?\s*$/m);
+  // 2. 解析 Markdown 表格（支持 2 列/3 列/4 列任意排列，如 | Primary | #2563EB | ... | 或 | 令牌 | 说明 | #xxx |）
+  const lines = text.split(/\r?\n/);
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line.startsWith('|') || !line.includes('|')) continue;
+    if (/^\|[\s:|-]+\|?$/.test(line)) continue;
+    const cells = line.split('|').slice(1, -1).map((c) => c.trim());
+    if (cells.length < 2) continue;
+    const hexCellIdx = cells.findIndex((c) => Boolean(extractRgbOrHslHex(c)));
+    if (hexCellIdx === -1) continue;
+    const hex = extractRgbOrHslHex(cells[hexCellIdx]);
+    if (!hex) continue;
+    for (let i = 0; i < cells.length; i++) {
+      if (i === hexCellIdx) continue;
+      const key = matchColorTokenKey(cells[i]);
+      if (key && !colorMap[key]) {
+        colorMap[key] = hex;
+        matchedSources.add('md-table');
+        break;
+      }
+    }
+  }
+
+  // 3. 解析列表与键值行（兼容 `- Background: #F6F4EF`、`**Primary**: \`#3B82F6\``、`主色：#2C6E69`、`Primary — #5E6AD2`）
+  const kvLineRe = /^(?:[-*•]\s+|\d+\.\s+)?\*{0,2}`?([a-zA-Z0-9_\u4e00-\u9fa5.\s/-]{1,36})`?\*{0,2}\s*(?:[:：=]|—|–|-\s+)\s*([^\r\n]+)/;
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith('#') || line.startsWith('|') || line.startsWith('```')) continue;
+    const kv = line.match(kvLineRe);
+    if (!kv) continue;
+    const kRaw = kv[1].trim();
+    const vRaw = kv[2].trim();
+
+    const colorKey = matchColorTokenKey(kRaw);
+    if (colorKey && !colorMap[colorKey]) {
+      const hex = extractRgbOrHslHex(vRaw);
+      if (hex) {
+        colorMap[colorKey] = hex;
+        matchedSources.add('md-list');
+        continue;
+      }
+    }
+
+    // 字体识别
+    if (/展示字体|标题字体|display\s*font|heading\s*font|font[- ]?display/i.test(kRaw) && !typographyMap.fontDisplay) {
+      const f = sanitizeFontStack(vRaw);
+      if (f) { typographyMap.fontDisplay = f; matchedSources.add('typography'); }
+    } else if (/等宽字体|mono\s*font|code\s*font|font[- ]?mono/i.test(kRaw) && !typographyMap.fontMono) {
+      const f = sanitizeFontStack(vRaw);
+      if (f) { typographyMap.fontMono = f; matchedSources.add('typography'); }
+    } else if (/无衬线|正文字体|body\s*font|sans\s*font|font[- ]?family|primary\s*font|字体栈|字体/i.test(kRaw) && !typographyMap.fontSans) {
+      const f = sanitizeFontStack(vRaw);
+      if (f) { typographyMap.fontSans = f; matchedSources.add('typography'); }
+    }
+
+    // 基准字号 / 行高
+    if (/base\s*size|基准字号|正文字号|body\s*size/i.test(kRaw) && typographyMap.baseSize === undefined) {
+      const px = vRaw.match(/(\d{2})(?:\.\d+)?\s*px/i);
+      if (px) typographyMap.baseSize = Number(px[1]);
+    }
+    if (/line[- ]?height|正文行高|行高/i.test(kRaw) && typographyMap.lineHeightBody === undefined) {
+      const lh = vRaw.match(/(1\.\d{1,2})/);
+      if (lh) typographyMap.lineHeightBody = Number(lh[1]);
+    }
+
+    // 间距
+    if (/section\s*gap|区块间距/i.test(kRaw) && spacingMap.sectionGap === undefined) {
+      const px = vRaw.match(/(\d{2})\s*px/i);
+      if (px) spacingMap.sectionGap = Number(px[1]);
+    }
+    if (/card\s*padding|卡片内边距/i.test(kRaw) && spacingMap.cardPadding === undefined) {
+      const px = vRaw.match(/(\d{2})\s*px/i);
+      if (px) spacingMap.cardPadding = Number(px[1]);
+    }
+  }
+
+  // 4. 解析圆角行内写法（`sm=4px md=8px lg=14px` 或 `Border Radius: 12px`）
+  const rSm = text.match(/(?:radius[._-]?sm|\bsm\s*[:=]\s*)`?(\d{1,2})\s*px/i);
+  const rMd = text.match(/(?:radius[._-]?md|\bmd\s*[:=]\s*)`?(\d{1,2})\s*px/i);
+  const rLg = text.match(/(?:radius[._-]?lg|\blg\s*[:=]\s*)`?(\d{1,2})\s*px/i);
+  const rXl = text.match(/(?:radius[._-]?xl|\bxl\s*[:=]\s*)`?(\d{1,2})\s*px/i);
+  if (rSm && radiusMap.sm === undefined) radiusMap.sm = Number(rSm[1]);
+  if (rMd && radiusMap.md === undefined) radiusMap.md = Number(rMd[1]);
+  if (rLg && radiusMap.lg === undefined) radiusMap.lg = Number(rLg[1]);
+  if (rXl && radiusMap.xl === undefined) radiusMap.xl = Number(rXl[1]);
+  if (radiusMap.md === undefined) {
+    const genericR = text.match(/(?:border[- ]?radius|圆角(?:体系|大小|规范)?)[^\r\n\d]{0,16}(\d{1,2})\s*px/i);
+    if (genericR) {
+      const baseR = Number(genericR[1]);
+      radiusMap.md = baseR;
+      if (radiusMap.sm === undefined) radiusMap.sm = Math.max(0, Math.round(baseR * 0.5));
+      if (radiusMap.lg === undefined) radiusMap.lg = Math.min(32, Math.round(baseR * 1.4));
+    }
+  }
+
+  // 5. 解析 Tailwind theme.extend.colors 风格（`primary: '#xxx'` / `"accent": "#xxx"`）
+  const twColorRe = /["']?([a-zA-Z0-9_-]{2,24})["']?\s*:\s*["'](#[0-9a-fA-F]{3,8})["']/g;
+  while ((m = twColorRe.exec(text)) !== null) {
+    const key = matchColorTokenKey(m[1]);
+    if (key && !colorMap[key]) {
+      colorMap[key] = expandHex(m[2]);
+      matchedSources.add('tailwind-json');
+    }
+  }
+
+  // 6. 兜底提取文中出现的高频 Hex（当一份外部 DESIGN.md 写了非标准命名但包含色板时）
+  const extractedColorCount = Object.keys(colorMap).length;
+  if (extractedColorCount === 0) {
+    const hexes = [];
+    const anyHexRe = /#(?:[0-9a-fA-F]{6}|[0-9a-fA-F]{3})\b/g;
+    while ((m = anyHexRe.exec(text)) !== null) {
+      const norm = expandHex(m[0]);
+      if (norm && !hexes.includes(norm)) hexes.push(norm);
+      if (hexes.length >= 6) break;
+    }
+    if (hexes.length > 0) {
+      colorMap.primary = hexes[0];
+      if (hexes[1]) colorMap.accent = hexes[1];
+      if (hexes[2]) colorMap.bg = hexes[2];
+      if (hexes[3]) colorMap.surface = hexes[3];
+      if (hexes[4]) colorMap.text = hexes[4];
+      matchedSources.add('hex-fallback');
+    }
+  }
+
+  // 7. 智能派生缺失的伴生色，保证暗夜/浅色外部 DESIGN.md 渲染协调且可读
+  if (colorMap.bg && !colorMap.text) {
+    colorMap.text = isDarkHex(colorMap.bg) ? '#F2F4F8' : '#18181B';
+  }
+  if (colorMap.bg && !colorMap.surface) {
+    colorMap.surface = isDarkHex(colorMap.bg) ? '#151924' : '#FFFFFF';
+  }
+  if (colorMap.bg && !colorMap.textMuted) {
+    colorMap.textMuted = isDarkHex(colorMap.bg) ? '#A3ADC2' : '#52525B';
+  }
+  if (colorMap.bg && !colorMap.border) {
+    colorMap.border = isDarkHex(colorMap.bg) ? '#293042' : '#DFDFDA';
+  }
+  if (colorMap.primary && !colorMap.onPrimary) {
+    colorMap.onPrimary = pickAutoOnPrimary(colorMap.primary);
+  }
+  if (colorMap.primary && !colorMap.primaryHover) {
+    colorMap.primaryHover = colorMap.primary;
+  }
+
+  // 8. 提取设计原则/规范条款（兼容中英文小节名）
+  const rules = [];
+  const rulesSectionRe = /^##+\s*(?:[一二三四五六七八九十\d]+[、.\s]*)?(?:品牌调性|核心规则|设计原则|视觉规范|规范条款|design\s*principles?|rules?|guidelines?|do'?s?\s*&\s*don'?ts?|visual\s*direction|aesthetic|brand\s*voice)[^\r\n]*\r?\n([\s\S]*?)(?:\r?\n##+\s|$)/gim;
+  let secMatch;
+  while ((secMatch = rulesSectionRe.exec(text)) !== null) {
+    for (const line of secMatch[1].split(/\r?\n/)) {
+      const cleaned = line.trim().replace(/^[-*•]\s+/, '').replace(/^\d+\.\s+/, '').trim();
+      if (cleaned && cleaned.length >= 6 && cleaned.length <= 160 && !cleaned.startsWith('|') && !cleaned.startsWith('```')) {
+        if (!rules.includes(cleaned)) rules.push(cleaned);
+      }
+      if (rules.length >= 8) break;
+    }
+    if (rules.length >= 8) break;
+  }
+
+  if (rules.length === 0) {
+    for (const rawLine of lines) {
+      const line = rawLine.trim();
+      if (/^[-*•]\s+/.test(line)) {
+        const cleaned = line.replace(/^[-*•]\s+/, '').trim();
+        if (cleaned.length >= 12 && cleaned.length <= 120 && !/#[0-9a-f]{3,6}/i.test(cleaned) && !cleaned.includes('```')) {
+          rules.push(cleaned);
+          if (rules.length >= 5) break;
+        }
+      }
+    }
+  }
+
+  const titleMatch = text.match(/^#\s+(.+?)(?:\s*[·|—-]\s*DESIGN\.md)?\s*$/im);
   const descMatch = text.match(/^>\s+(.+)$/m);
-  const tokens = normalizeTokens(parsedTokens);
+
+  const mergedRawTokens = {
+    ...(parsedTokens && typeof parsedTokens === 'object' ? parsedTokens : {}),
+    colors: colorMap,
+    typography: typographyMap,
+    radius: radiusMap,
+    spacing: spacingMap,
+  };
+  const tokens = normalizeTokens(mergedRawTokens);
+  const contrast = validateTokenContrast(tokens);
+
+  const detectedName = meta.name || (titleMatch ? titleMatch[1].replace(/\s*DESIGN\.md$/i, '').trim() : '导入设计系统');
+  const safeSlug = String(meta.id || detectedName || 'imported-design')
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 36) || `imported-${Date.now().toString(36).slice(-6)}`;
 
   return {
-    id: meta.id || 'parsed-design-system',
-    name: meta.name || (titleMatch ? titleMatch[1].trim() : '解析设计系统'),
-    category: meta.category || '解析导入',
-    brandTone: meta.brandTone || '清晰克制',
-    description: descMatch ? descMatch[1].trim() : '',
+    id: meta.id || safeSlug,
+    name: detectedName,
+    category: meta.category || '外部导入',
+    brandTone: meta.brandTone || (isDarkHex(tokens.colors.bg) ? '深邃暗场 · 高对比现代质感' : '清晰克制 · 高可读品牌质感'),
+    description: descMatch ? descMatch[1].trim() : `自 DESIGN.md 智能解析（提取 ${Object.keys(colorMap).length} 个颜色令牌、${rules.length} 条设计规则）`,
     schemaVersion: meta.schemaVersion || TOKEN_SCHEMA.version,
     tokens,
     rules,
-    contrast: validateTokenContrast(tokens),
+    contrast,
+    parsedSummary: {
+      sourceFormat,
+      matchedSources: Array.from(matchedSources),
+      extractedColorCount: Object.keys(colorMap).length,
+      extractedColorKeys: Object.keys(colorMap),
+      extractedFontCount: Object.keys(typographyMap).length,
+      extractedRadiusCount: Object.keys(radiusMap).length,
+      rulesCount: rules.length,
+    },
   };
 }
 
