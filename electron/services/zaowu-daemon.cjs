@@ -15,7 +15,34 @@ const crypto = require('crypto');
 const { URL } = require('url');
 
 const { createSqliteStore } = require('./sqlite-store.cjs');
-const zaowuMcp = require('../../bin/zaowu-mcp.cjs');
+
+function loadZaowuMcp() {
+  const candidates = [
+    path.resolve(__dirname, '../../bin/zaowu-mcp.cjs'),
+    process.resourcesPath ? path.join(process.resourcesPath, 'bin', 'zaowu-mcp.cjs') : '',
+    path.resolve(__dirname, '../../../bin/zaowu-mcp.cjs'),
+  ].filter(Boolean);
+  let lastErr = null;
+  for (const candidate of candidates) {
+    try {
+      return require(candidate);
+    } catch (err) {
+      lastErr = err;
+    }
+  }
+  console.error('[zaowu-daemon] 加载 bin/zaowu-mcp.cjs 失败，已降级为空工具注册表：', lastErr && lastErr.message ? lastErr.message : lastErr);
+  return {
+    TOOLS: [],
+    handleJsonRpc: async (msg) => ({
+      jsonrpc: '2.0',
+      id: msg && msg.id !== undefined ? msg.id : null,
+      error: { code: -32603, message: 'MCP 模块未就绪' },
+    }),
+    callTool: async () => ({ isError: true, text: 'MCP 模块未就绪' }),
+  };
+}
+
+const zaowuMcp = loadZaowuMcp();
 
 const DEFAULT_DAEMON_HOST = '127.0.0.1';
 const DEFAULT_DAEMON_PORT = 47920;

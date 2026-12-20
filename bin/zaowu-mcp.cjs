@@ -14,12 +14,17 @@ const crypto = require('crypto');
 const { spawnSync } = require('child_process');
 
 function resolveProjectRoot() {
+  const resourcesPath = process.resourcesPath || '';
   const candidates = [
     path.resolve(__dirname, '..'),
+    resourcesPath ? path.join(resourcesPath, 'app.asar') : '',
+    resourcesPath ? path.join(resourcesPath, 'app.asar.unpacked') : '',
+    resourcesPath ? path.join(resourcesPath, 'app') : '',
+    resourcesPath,
     path.resolve(__dirname, '..', 'app.asar.unpacked'),
     path.resolve(__dirname, '..', 'app'),
     process.cwd(),
-  ];
+  ].filter(Boolean);
   for (const dir of candidates) {
     if (fs.existsSync(path.join(dir, 'package.json'))) return dir;
   }
@@ -39,10 +44,14 @@ try {
 function log(...args) { try { console.error('[zaowu-mcp]', ...args); } catch { /* ignore */ } }
 
 function tryRequire(relPath) {
+  const resourcesPath = process.resourcesPath || '';
   const candidates = [
     path.join(ROOT, relPath),
     path.resolve(__dirname, '..', relPath),
-  ];
+    resourcesPath ? path.join(resourcesPath, 'app.asar', relPath) : '',
+    resourcesPath ? path.join(resourcesPath, 'app.asar.unpacked', relPath) : '',
+    resourcesPath ? path.join(resourcesPath, relPath) : '',
+  ].filter(Boolean);
   for (const p of candidates) {
     try {
       if (fs.existsSync(p) || fs.existsSync(p + '.cjs') || fs.existsSync(p + '.js')) {
@@ -73,20 +82,26 @@ function loadWorkflowFileByIdOrPath(sopIdOrPath) {
   if (fs.existsSync(target)) {
     return { filePath: path.resolve(target), sop: JSON.parse(fs.readFileSync(target, 'utf8')) };
   }
-  const workflowsDir = path.join(ROOT, 'workflows');
+  const resourcesPath = process.resourcesPath || '';
+  const wfDirs = [
+    path.join(ROOT, 'workflows'),
+    resourcesPath ? path.join(resourcesPath, 'workflows') : '',
+  ].filter(Boolean);
   const cleanId = target.replace(/\.sop\.json$/i, '');
-  const candidate = path.join(workflowsDir, `${cleanId}.sop.json`);
-  if (fs.existsSync(candidate)) {
-    return { filePath: candidate, sop: JSON.parse(fs.readFileSync(candidate, 'utf8')) };
-  }
-  if (fs.existsSync(workflowsDir)) {
-    for (const f of fs.readdirSync(workflowsDir)) {
-      if (!f.endsWith('.sop.json')) continue;
-      const fp = path.join(workflowsDir, f);
-      try {
-        const sop = JSON.parse(fs.readFileSync(fp, 'utf8'));
-        if (sop.id === target || sop.id === cleanId) return { filePath: fp, sop };
-      } catch { /* ignore */ }
+  for (const workflowsDir of wfDirs) {
+    const candidate = path.join(workflowsDir, `${cleanId}.sop.json`);
+    if (fs.existsSync(candidate)) {
+      return { filePath: candidate, sop: JSON.parse(fs.readFileSync(candidate, 'utf8')) };
+    }
+    if (fs.existsSync(workflowsDir)) {
+      for (const f of fs.readdirSync(workflowsDir)) {
+        if (!f.endsWith('.sop.json')) continue;
+        const fp = path.join(workflowsDir, f);
+        try {
+          const sop = JSON.parse(fs.readFileSync(fp, 'utf8'));
+          if (sop.id === target || sop.id === cleanId) return { filePath: fp, sop };
+        } catch { /* ignore */ }
+      }
     }
   }
   return null;

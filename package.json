@@ -66,6 +66,7 @@
       "!dist/**/*.map",
       "electron/**/*",
       "shared/**/*",
+      "bin/**/*",
       "build/icon.*",
       "LICENSE",
       "README.md"

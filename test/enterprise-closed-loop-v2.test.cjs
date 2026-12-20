@@ -379,3 +379,12 @@ test('MCP 工具注册表：40+ 工具、旧工具名向后兼容、全部带 in
   const bad = await mcp.handleJsonRpc({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'zaowu_nope', arguments: {} } });
   assert.ok(bad.error || bad.result?.isError, '未知工具应返回错误');
 });
+
+test('打包态路径契约：package.json 包含 bin/**/* 且 zaowu-daemon 具备 resourcesPath 回退', () => {
+  const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
+  assert.equal(pkg.version, '0.0.8');
+  assert.ok(Array.isArray(pkg.build?.files) && pkg.build.files.includes('bin/**/*'), 'build.files 必须包含 bin/**/* 供 app.asar 主进程加载');
+  const daemonSrc = fs.readFileSync(path.join(ROOT, 'electron/services/zaowu-daemon.cjs'), 'utf8');
+  assert.match(daemonSrc, /process\.resourcesPath/, 'zaowu-daemon.cjs 必须具备 process.resourcesPath 回退加载');
+  assert.doesNotMatch(daemonSrc, /^const zaowuMcp = require\(['"]\.\.\/\.\.\/bin\/zaowu-mcp\.cjs['"]\);/m, '禁止顶层裸 require 跨目录模块');
+});
