@@ -22,6 +22,8 @@ import {
   DirectorMinimalVideoCard,
   DirectorFallbackNoticeCard,
   DirectorErrorGuideCard,
+  VerticalSkillLaunchpad,
+  Grid9PrevisApprovalCard,
 } from './DirectorGuidedCards.jsx';
 import { sanitizeUiText } from '../utils/markdown-sanitize.js';
 import { estimateWorkflowCalls } from '../app/flow-helpers.js';
@@ -797,6 +799,46 @@ export default function DirectorPanel({
     }
     window.zaowuAPI?.dispatchCommand?.('view.switch', { viewMode: 'form' }).catch(() => {});
   }, [onOpenSopForm, onApplyBlueprint, onApplyPatchedSop]);
+
+  const handleOpenDesignFromFeed = useCallback((artifact) => {
+    if (!onOpenDesignStudio) return;
+    const summary = typeof artifact === 'string'
+      ? artifact
+      : String(artifact?.summary || artifact?.title || '').trim();
+    onOpenDesignStudio(summary || (isEn ? 'Refine generated design artifact' : '精修执行流中生成的设计活产物'));
+  }, [onOpenDesignStudio, isEn]);
+
+  const handleInvokeVerticalSkill = useCallback(async (skill) => {
+    if (!skill?.id) return;
+    const prompt = String(skill.prompt || '').trim();
+    try {
+      if (window.zaowuAPI?.dispatchCommand) {
+        const res = await window.zaowuAPI.dispatchCommand('skill.invoke', {
+          skillId: skill.id,
+          title: skill.title,
+          prompt,
+          source: 'director_launchpad',
+        });
+        if (res?.ok && res?.handled) {
+          onShowToast?.(
+            isEn ? `Launched ${skill.titleEn || skill.title}` : `已启动「${skill.title}」`,
+            'ok',
+          );
+          return;
+        }
+      }
+    } catch {
+      // 命令通道未接通时优雅回退至结构化引导会话
+    }
+    if (onToggleDirectorSkill && !safeActiveSkillIds.includes(skill.id) && safeDirectorSkills.some((s) => s.id === skill.id)) {
+      onToggleDirectorSkill(skill.id);
+    }
+    if (prompt) {
+      setChatInput(prompt);
+      stickToBottomRef.current = true;
+      submitMessageRef.current?.(prompt, false);
+    }
+  }, [isEn, onShowToast, onToggleDirectorSkill, safeActiveSkillIds, safeDirectorSkills]);
 
   const activeLiveCards = useMemo(() => {
     const list = Array.isArray(liveGuidedCards) ? liveGuidedCards.slice() : [];
@@ -1663,9 +1705,12 @@ export default function DirectorPanel({
               }
               if (it.kind === 'tool_group') {
                 return (
-                  <MemoToolGroupCard language={language}
+                  <MemoToolGroupCard
+                    language={language}
                     steps={it.steps || []}
                     activeStreaming={isStreaming}
+                    hideRawNodeIds={true}
+                    onOpenDesignStudio={onOpenDesignStudio ? handleOpenDesignFromFeed : null}
                     t={t}
                   />
                 );
@@ -1709,6 +1754,17 @@ export default function DirectorPanel({
                       disabled={!canInteract}
                       onApprove={canInteract ? () => handleCardRespond(card, { approved: true }) : undefined}
                       onRequestChanges={canInteract ? (feedback) => handleCardRespond(card, { approved: false, feedback }) : undefined}
+                    />
+                  );
+                }
+                if (card.kind === 'grid9_previs_approval' || card.kind === 'previs_grid9' || card.kind === 'grid9_approval') {
+                  return (
+                    <Grid9PrevisApprovalCard
+                      card={card}
+                      disabled={!canInteract}
+                      language={language}
+                      onApprove={canInteract ? () => handleCardRespond(card, { approved: true, stage: 'grid9_previs' }) : undefined}
+                      onAdjust={canInteract ? (feedback) => handleCardRespond(card, { approved: false, feedback, stage: 'grid9_previs' }) : undefined}
                     />
                   );
                 }
@@ -1936,9 +1992,12 @@ export default function DirectorPanel({
 
                       {steps.length > 0 && (
                         <div className="zw-tl">
-                          <MemoToolGroupCard language={language}
+                          <MemoToolGroupCard
+                            language={language}
                             steps={steps}
                             activeStreaming={false}
+                            hideRawNodeIds={true}
+                            onOpenDesignStudio={onOpenDesignStudio ? handleOpenDesignFromFeed : null}
                             t={t}
                           />
                         </div>
@@ -1982,6 +2041,13 @@ export default function DirectorPanel({
                         key={card.interactionId || `arch_plan_${idx}_${cIdx}`}
                         card={card}
                         disabled={true}
+                      />
+                    ) : (card.kind === 'grid9_previs_approval' || card.kind === 'previs_grid9' || card.kind === 'grid9_approval') ? (
+                      <Grid9PrevisApprovalCard
+                        key={card.interactionId || `arch_grid9_${idx}_${cIdx}`}
+                        card={card}
+                        disabled={true}
+                        language={language}
                       />
                     ) : (
                       <DirectorAskChoicesCard
@@ -2238,9 +2304,12 @@ export default function DirectorPanel({
 
                       {liveTools.length > 0 && (
                         <div className="zw-tl">
-                          <MemoToolGroupCard language={language}
+                          <MemoToolGroupCard
+                            language={language}
                             steps={liveTools}
                             activeStreaming={true}
+                            hideRawNodeIds={true}
+                            onOpenDesignStudio={onOpenDesignStudio ? handleOpenDesignFromFeed : null}
                             t={t}
                           />
                         </div>
@@ -2260,6 +2329,14 @@ export default function DirectorPanel({
                         card={card}
                         onApprove={() => handleCardRespond(card, { approved: true })}
                         onRequestChanges={(feedback) => handleCardRespond(card, { approved: false, feedback })}
+                      />
+                    ) : (card.kind === 'grid9_previs_approval' || card.kind === 'previs_grid9' || card.kind === 'grid9_approval') ? (
+                      <Grid9PrevisApprovalCard
+                        key={card.interactionId || `live_grid9_${cIdx}`}
+                        card={card}
+                        language={language}
+                        onApprove={() => handleCardRespond(card, { approved: true, stage: 'grid9_previs' })}
+                        onAdjust={(feedback) => handleCardRespond(card, { approved: false, feedback, stage: 'grid9_previs' })}
                       />
                     ) : (
                       <DirectorAskChoicesCard
@@ -2415,9 +2492,12 @@ export default function DirectorPanel({
         </button>
       )}
 
-      {/* 极简净化首页：居中大气标题 + 一句副标 + 4 枚轻盈的一行式灵感胶囊 */}
+      {/* 极简净化首页：居中大气标题 + 一句副标 + 4 枚轻盈的一行式灵感胶囊 + 3 条标杆垂直场景引导台 */}
       {isEmpty && (
-        <div className="zw-hero zw-hero-clean">
+        <div
+          className="zw-hero zw-hero-clean"
+          style={{ overflowX: 'hidden', boxSizing: 'border-box', justifyContent: 'safe center' }}
+        >
           <BrandTile size={46} />
           <h1>{isEn ? 'What would you like to create today?' : '今天想创作什么？'}</h1>
           <p className="zw-hero-lead">
@@ -2472,6 +2552,12 @@ export default function DirectorPanel({
               <span>{isEn ? 'Design a social visual matrix' : '设计一套小红书多图视觉矩阵'}</span>
             </button>
           </div>
+
+          <VerticalSkillLaunchpad
+            onSelectSkill={handleInvokeVerticalSkill}
+            language={language}
+            disabled={assisting}
+          />
 
           {resumeSession && (
             <div className="zw-resume">
