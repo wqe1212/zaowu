@@ -12,6 +12,8 @@
   },
   "scripts": {
     "test": "node --test test/*.test.cjs",
+    "lint:ui-drc": "eslint \"src/**/*.{js,jsx}\"",
+    "verify:ui-gate": "node scripts/verify-ui-gate.cjs",
     "cli": "node bin/zaowu-cli.cjs",
     "mcp": "node bin/zaowu-mcp.cjs",
     "mcp:check": "node scripts/mcp-verify.cjs",
@@ -34,6 +36,9 @@
     "pack:linux": "npm run build && electron-builder --linux"
   },
   "dependencies": {
+    "@radix-ui/react-dropdown-menu": "^2.3.1",
+    "@radix-ui/react-popover": "^1.4.1",
+    "@radix-ui/react-select": "^2.5.1",
     "electron-updater": "^6.8.11",
     "jszip": "^3.10.2",
     "ws": "^8.23.0"
@@ -43,7 +48,9 @@
     "@xyflow/react": "^13.0.2",
     "electron": "^41.3.0",
     "electron-builder": "^26.18.0",
+    "eslint": "^10.17.0",
     "lucide-react": "^1.76.0",
+    "playwright-core": "^1.66.1",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "three": "^0.187.0",
