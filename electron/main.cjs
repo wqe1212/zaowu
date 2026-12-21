@@ -391,8 +391,13 @@ function applyThemeOverlay(payload = {}, win = mainWindow) {
     height: 44,
   };
   try {
-    if (win && !win.isDestroyed() && typeof win.setTitleBarOverlay === 'function') {
-      win.setTitleBarOverlay(overlay);
+    if (win && !win.isDestroyed()) {
+      if (typeof win.setBackgroundColor === 'function') {
+        win.setBackgroundColor(overlay.color);
+      }
+      if (typeof win.setTitleBarOverlay === 'function') {
+        win.setTitleBarOverlay(overlay);
+      }
     }
   } catch {}
   return { ok: true, isDark, overlay };
@@ -823,14 +828,30 @@ function registerIpc() {
     getLlmConfig: () => {
       try {
         const rt = getRuntimeProvider();
-        if (!rt || rt.providerType === 'acp') return null;
+        if (!rt) return null;
+        const providerType = String(rt.providerType || '').trim().toLowerCase();
         const baseUrl = String(rt.baseUrl || '').trim();
         const apiKey = String(rt.apiKey || '').trim();
-        const model = String(rt.llmModel || '').trim();
+        const model = String(rt.llmModel || rt.model || '').trim();
+        const isAcpOrCli = providerType === 'acp' || baseUrl.startsWith('acp://') || baseUrl.startsWith('cli://');
+        if (isAcpOrCli) {
+          return {
+            providerType: providerType || 'acp',
+            providerId: String(rt.providerId || rt.id || '').trim(),
+            baseUrl: baseUrl || (rt.providerId ? `acp://${rt.providerId}` : ''),
+            apiKey: '',
+            model,
+            binaryPath: String(rt.binaryPath || '').trim(),
+            args: Array.isArray(rt.args) ? rt.args : [],
+            protocol: rt.apiProtocol || 'acp',
+          };
+        }
         if (!baseUrl || !model) return null;
         const isLocal = /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?(\/|$)/i.test(baseUrl);
         if (!apiKey && !isLocal) return null;
         return {
+          providerType: providerType || 'api',
+          providerId: String(rt.providerId || rt.id || '').trim(),
           baseUrl,
           apiKey,
           model,
@@ -841,6 +862,17 @@ function registerIpc() {
         return null;
       }
     },
+    capturePngBuffer: async (html, { width = 1280, height = 800 } = {}) => {
+      const tmpPng = path.join(os.tmpdir(), `zw-ds-cap-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.png`);
+      try {
+        await renderHtmlToPng(html, tmpPng, Math.max(320, Number(width) || 1280), Math.max(240, Number(height) || 800));
+        return fs.readFileSync(tmpPng);
+      } finally {
+        try { fs.unlinkSync(tmpPng); } catch {}
+      }
+    },
+    captureAnimationFrames,
+    getFfmpegPath: () => String(getFfmpegInfo()?.ffmpegPath || '').trim(),
     onStreamEvent: (payload) => {
       if (mainWindow && !mainWindow.isDestroyed()) {
         mainWindow.webContents.send('design:stream', payload);
@@ -861,7 +893,64 @@ function registerIpc() {
     assetsDir: path.join(getOutputBaseDir(), 'handoff-assets'),
     writeClipboardText: (txt) => clipboard.writeText(String(txt || '')),
     openExternalUrl: (url) => shell.openExternal(String(url || '')),
+    onBindCardAsset: async ({ cardId, boardId = '', assetPath = '', mediaKind = 'image', handoffId = '' } = {}) => {
+      if (!assetPath || !cardId) return { ok: false, reason: 'MISSING_ASSET_OR_CARD' };
+      try {
+        mediaAllowlist.allowMediaRoot(path.dirname(assetPath));
+        const boardsDir = getInfiniteBoardsDir();
+        const candidateIds = [];
+        if (boardId) candidateIds.push(boardId);
+        const listed = infiniteBoardRepo.listBoards(boardsDir);
+        const summaries = Array.isArray(listed?.boards) ? listed.boards : (Array.isArray(listed) ? listed : []);
+        for (const b of summaries) {
+          if (b?.id && !candidateIds.includes(b.id)) candidateIds.push(b.id);
+        }
+        const isVideo = mediaKind === 'video' || /\.(mp4|webm|mov)$/i.test(assetPath);
+        for (const bid of candidateIds) {
+          const board = infiniteBoardRepo.loadBoard(boardsDir, bid);
+          if (!board || !Array.isArray(board.nodes)) continue;
+          const idx = board.nodes.findIndex((n) => n && n.id === cardId);
+          if (idx < 0) continue;
+          const node = board.nodes[idx];
+          const prevData = node.data && typeof node.data === 'object' ? node.data : {};
+          const prevVariants = Array.isArray(prevData.variants) ? prevData.variants : [];
+          const nextVariant = {
+            id: `handoff_${Date.now().toString(36)}`,
+            path: assetPath,
+            createdAt: new Date().toISOString(),
+            source: 'external_handoff',
+            handoffId,
+          };
+          const nextData = {
+            ...prevData,
+            status: 'done',
+            updatedAt: new Date().toISOString(),
+            ...(isVideo
+              ? { videoUrl: assetPath, videoPath: assetPath }
+              : { imagePath: assetPath, previewPath: assetPath }),
+            variants: [nextVariant, ...prevVariants.filter((v) => v?.path !== assetPath)].slice(0, 12),
+          };
+          board.nodes[idx] = { ...node, data: nextData };
+          infiniteBoardRepo.saveBoard(boardsDir, board);
+          if (mainWindow && !mainWindow.isDestroyed()) {
+            mainWindow.webContents.send('infinite:boardUpdated', {
+              boardId: bid,
+              cardId,
+              assetPath,
+              source: 'external_handoff',
+            });
+          }
+          return { ok: true, boardId: bid, cardId, assetPath };
+        }
+        return { ok: false, reason: 'CARD_NOT_FOUND', cardId };
+      } catch (err) {
+        return { ok: false, error: String(err?.message || err) };
+      }
+    },
     onIngested: (evt) => {
+      if (evt?.assetPath) {
+        try { mediaAllowlist.allowMediaRoot(path.dirname(evt.assetPath)); } catch {}
+      }
       if (mainWindow && !mainWindow.isDestroyed()) {
         mainWindow.webContents.send('handoff:ingested', evt);
       }
@@ -977,8 +1066,8 @@ function registerIpc() {
   registerRunIpc(ipcCtx);
   registerMediaIpc(ipcCtx);
   registerOnboardingIpc({ ipcMain, configStore, getConfigPath });
-  registerDesignIpc({ ipcMain, service: designStudioService });
-  registerHandoffIpc({ ipcMain, service: externalHandoffService, clipboard, shell });
+  registerDesignIpc({ ipcMain, service: designStudioService, commandBus });
+  registerHandoffIpc({ ipcMain, service: externalHandoffService, clipboard, shell, commandBus });
   ipcMain.removeHandler('design:pickMarkdownFile');
   ipcMain.handle('design:pickMarkdownFile', async () => {
     try {

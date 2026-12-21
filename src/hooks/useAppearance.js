@@ -76,7 +76,10 @@ export function useAppearance({ appState, setAppState, hasElectron, showToast })
   }, [hasElectron, uiPrefs?.language, themePrefs.mode, themePrefs.accent, themePrefs.fontSize]);
 
   const handleToggleTheme = useCallback(() => {
-    const next = themePrefs.mode === 'dark' ? 'light' : 'dark';
+    const currentResolved = themePrefs.mode === 'system'
+      ? (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light')
+      : (themePrefs.mode || 'light');
+    const next = currentResolved === 'dark' ? 'light' : 'dark';
     updateUiPrefs({ themePrefs: { mode: next } });
     showToast(`已切换为「${next === 'dark' ? '沉浸暗夜' : '清透浅色'}」模式`, 'ok');
   }, [themePrefs.mode, updateUiPrefs, showToast]);
