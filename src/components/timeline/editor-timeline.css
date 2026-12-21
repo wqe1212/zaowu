@@ -1,0 +1,435 @@
+/*
+ * 造物 ZaoWu 多轨时间线样式（严格复用 src/styles/tokens.css 设计变量，兼容深浅主题）。
+ */
+
+.zw-tl-root {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  background: var(--bg);
+  color: var(--text);
+  border-top: 1px solid var(--border, var(--line));
+  font-family: var(--zw-font, system-ui, sans-serif);
+  font-size: var(--fs-12, 12px);
+  user-select: none;
+  overflow: hidden;
+}
+
+.zw-tl-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 12px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border, var(--line));
+  flex-wrap: wrap;
+}
+
+.zw-tl-tool-group {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.zw-tl-timecode {
+  font-family: var(--zw-font-mono, monospace);
+  font-size: var(--fs-12, 12px);
+  font-weight: 600;
+  color: var(--text);
+  background: var(--surface-2);
+  border: 1px solid var(--border, var(--line));
+  border-radius: var(--r-sm, 6px);
+  padding: 2px 8px;
+  min-width: 78px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.zw-tl-duration-pill,
+.zw-tl-fps-pill {
+  font-family: var(--zw-font-mono, monospace);
+  font-size: var(--fs-11, 11px);
+  color: var(--text-muted, var(--text-2));
+  background: var(--surface-2);
+  border-radius: var(--r-pill, 999px);
+  padding: 1px 6px;
+  font-variant-numeric: tabular-nums;
+}
+
+.zw-tl-divider {
+  width: 1px;
+  height: 16px;
+  background: var(--border, var(--line-strong));
+  margin: 0 2px;
+}
+
+.zw-tl-btn,
+.zw-tl-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: 26px;
+  padding: 0 8px;
+  border: 1px solid transparent;
+  border-radius: var(--r-sm, 6px);
+  background: transparent;
+  color: var(--text);
+  font-size: var(--fs-12, 12px);
+  cursor: pointer;
+  transition: background 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+
+.zw-tl-icon-btn {
+  width: 26px;
+  padding: 0;
+}
+
+.zw-tl-btn:hover:not(:disabled),
+.zw-tl-icon-btn:hover:not(:disabled) {
+  background: var(--surface-2);
+}
+
+.zw-tl-btn.is-active,
+.zw-tl-icon-btn.is-active {
+  background: var(--accent-soft, rgba(44, 110, 105, 0.12));
+  color: var(--accent);
+  border-color: var(--accent-ring, rgba(44, 110, 105, 0.28));
+}
+
+.zw-tl-btn:disabled,
+.zw-tl-icon-btn:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+}
+
+.zw-tl-zoom-range {
+  width: 88px;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.zw-tl-missing-banner {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  background: var(--err-soft, rgba(194, 80, 63, 0.12));
+  color: var(--err, #c2503f);
+  border-bottom: 1px solid var(--err, #c2503f);
+  font-size: var(--fs-12, 12px);
+}
+
+.zw-tl-missing-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.zw-tl-missing-jump {
+  border: 1px solid currentColor;
+  background: transparent;
+  color: inherit;
+  border-radius: var(--r-sm, 6px);
+  padding: 2px 8px;
+  font-size: var(--fs-11, 11px);
+  cursor: pointer;
+}
+
+.zw-tl-scroll {
+  position: relative;
+  overflow-x: auto;
+  overflow-y: auto;
+  background: var(--bg);
+}
+
+.zw-tl-grid {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+}
+
+.zw-tl-tracks {
+  display: flex;
+  flex-direction: column;
+}
+
+.zw-tl-row {
+  display: flex;
+  min-height: 44px;
+  border-bottom: 1px solid var(--border, var(--line));
+}
+
+.zw-tl-row.is-ruler {
+  min-height: 28px;
+  background: var(--surface);
+}
+
+.zw-tl-row.is-video {
+  min-height: 52px;
+}
+
+.zw-tl-track-header {
+  position: sticky;
+  left: 0;
+  z-index: 6;
+  width: 168px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 0 10px;
+  background: var(--surface);
+  border-right: 1px solid var(--border, var(--line));
+  color: var(--text-muted, var(--text-2));
+}
+
+.zw-tl-track-header.is-ruler {
+  font-weight: 500;
+}
+
+.zw-tl-track-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--fs-11, 11px);
+  font-weight: 500;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.zw-tl-track-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.zw-tl-ruler-lane {
+  position: relative;
+  height: 28px;
+  cursor: ew-resize;
+  background: var(--surface);
+}
+
+.zw-tl-ruler-tick {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background: var(--border, var(--line-strong));
+  pointer-events: none;
+}
+
+.zw-tl-ruler-tick > span {
+  position: absolute;
+  top: 3px;
+  left: 4px;
+  font-family: var(--zw-font-mono, monospace);
+  font-size: 10px;
+  color: var(--text-muted, var(--text-2));
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.zw-tl-ruler-subtick {
+  position: absolute;
+  bottom: 0;
+  height: 6px;
+  width: 1px;
+  background: var(--border, var(--line));
+  pointer-events: none;
+}
+
+.zw-tl-track-lane {
+  position: relative;
+  flex-shrink: 0;
+  background: var(--bg);
+}
+
+.zw-tl-clip {
+  position: absolute;
+  top: 4px;
+  bottom: 4px;
+  display: flex;
+  align-items: stretch;
+  border-radius: var(--r-sm, 6px);
+  border: 1px solid var(--border, var(--line-strong));
+  background: var(--surface-2);
+  color: var(--text);
+  overflow: hidden;
+  cursor: grab;
+  transition: border-color 120ms ease, box-shadow 120ms ease;
+}
+
+.zw-tl-clip:active {
+  cursor: grabbing;
+}
+
+.zw-tl-clip.is-video {
+  background: var(--k-video-soft, rgba(62, 127, 166, 0.14));
+  border-color: rgba(62, 127, 166, 0.42);
+}
+
+.zw-tl-clip.is-audio {
+  background: var(--k-compose-soft, rgba(63, 140, 98, 0.14));
+  border-color: rgba(63, 140, 98, 0.42);
+}
+
+.zw-tl-clip.is-voice {
+  background: var(--k-tts-soft, rgba(147, 100, 159, 0.14));
+  border-color: rgba(147, 100, 159, 0.42);
+}
+
+.zw-tl-clip.is-subtitle {
+  background: var(--k-data-soft, rgba(79, 116, 168, 0.14));
+  border-color: rgba(79, 116, 168, 0.42);
+}
+
+.zw-tl-clip.is-muted {
+  opacity: 0.5;
+}
+
+.zw-tl-clip.is-selected {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-ring, rgba(44, 110, 105, 0.28));
+  z-index: 3;
+}
+
+.zw-tl-clip.is-missing {
+  border-color: var(--err, #c2503f);
+  background: var(--err-soft, rgba(194, 80, 63, 0.14));
+  box-shadow: 0 0 0 1px var(--err, #c2503f);
+}
+
+.zw-tl-clip-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  padding: 4px 8px;
+  pointer-events: none;
+}
+
+.zw-tl-clip-header {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+
+.zw-tl-clip-tag {
+  font-family: var(--zw-font-mono, monospace);
+  font-size: 9px;
+  font-weight: 600;
+  padding: 1px 4px;
+  border-radius: 3px;
+  background: var(--surface);
+  color: var(--text-muted, var(--text-2));
+  flex-shrink: 0;
+}
+
+.zw-tl-clip-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--fs-11, 11px);
+  font-weight: 500;
+}
+
+.zw-tl-clip-dur {
+  font-family: var(--zw-font-mono, monospace);
+  font-size: 10px;
+  color: var(--text-muted, var(--text-2));
+  flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.zw-tl-clip.is-compact .zw-tl-clip-tag,
+.zw-tl-clip.is-compact .zw-tl-clip-dur {
+  display: none;
+}
+
+.zw-tl-clip-meta {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  overflow: hidden;
+}
+
+.zw-tl-badge {
+  font-size: 10px;
+  line-height: 1.2;
+  padding: 1px 5px;
+  border-radius: 3px;
+  background: var(--surface);
+  color: var(--text-muted, var(--text-2));
+  white-space: nowrap;
+}
+
+.zw-tl-badge.is-err {
+  background: var(--err, #c2503f);
+  color: var(--text-inverse, #fff);
+}
+
+.zw-tl-waveform {
+  width: 100%;
+  height: 18px;
+  color: var(--accent);
+  opacity: 0.65;
+}
+
+.zw-tl-trim-handle {
+  width: 6px;
+  flex-shrink: 0;
+  cursor: col-resize;
+  background: transparent;
+  transition: background 120ms ease;
+}
+
+.zw-tl-clip:hover .zw-tl-trim-handle,
+.zw-tl-clip.is-selected .zw-tl-trim-handle {
+  background: var(--accent-soft, rgba(44, 110, 105, 0.25));
+}
+
+.zw-tl-playhead-head {
+  position: absolute;
+  top: 0;
+  left: -6px;
+  width: 12px;
+  height: 28px;
+  cursor: ew-resize;
+  z-index: 8;
+  will-change: transform;
+}
+
+.zw-tl-playhead-head::before {
+  content: '';
+  position: absolute;
+  top: 10px;
+  left: 1px;
+  width: 10px;
+  height: 12px;
+  background: var(--accent);
+  clip-path: polygon(0 0, 100% 0, 100% 60%, 50% 100%, 0 60%);
+}
+
+.zw-tl-playhead-needle {
+  position: absolute;
+  top: 28px;
+  bottom: 0;
+  left: 0;
+  width: 1.5px;
+  background: var(--accent);
+  pointer-events: none;
+  z-index: 7;
+  will-change: transform;
+}
