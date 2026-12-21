@@ -37,6 +37,7 @@ function renderMenuItems(items = [], onAfterSelect, isDropdown = true) {
           key={item.key || item.id || `mi-${idx}`}
           disabled={Boolean(item.disabled)}
           className={`zw-ui-menu-item ${dangerClass} ${activeClass}`.trim()}
+          data-action={item.dataAction || undefined}
           onSelect={handleClick}
         >
           {item.icon ? <span className="zw-ui-menu-item-icon">{item.icon}</span> : null}
@@ -53,6 +54,7 @@ function renderMenuItems(items = [], onAfterSelect, isDropdown = true) {
         role="menuitem"
         disabled={Boolean(item.disabled)}
         className={`zw-ui-menu-item ${dangerClass} ${activeClass}`.trim()}
+        data-action={item.dataAction || undefined}
         onClick={handleClick}
       >
         {item.icon ? <span className="zw-ui-menu-item-icon">{item.icon}</span> : null}

@@ -808,7 +808,7 @@ export default function PromptToolbar({
                   const groups = [
                     {
                       id: '__default__',
-                      label: language === 'en-US' ? 'Default' : '默认槽位',
+                      label: t('toolbar.defaultSlotGroup'),
                       items: [
                         {
                           value: '',
@@ -820,7 +820,7 @@ export default function PromptToolbar({
                     },
                   ];
                   for (const opt of activeModelOptions) {
-                    const pvName = opt.providerName || (language === 'en-US' ? 'Available Models' : '可用模型');
+                    const pvName = opt.providerName || t('toolbar.availableModelsGroup');
                     if (!byGroup.has(pvName)) {
                       byGroup.set(pvName, { id: `pv_${opt.providerId || pvName}`, label: pvName, items: [] });
                     }
@@ -832,7 +832,7 @@ export default function PromptToolbar({
                             const vc = resolveVideoModelCapabilities(opt.id, pvObj);
                             return [
                               vc?.resolutions?.includes('1080p') ? '1080p' : '',
-                              vc?.supportsAudio ? (language === 'en-US' ? 'Audio' : '伴音') : '',
+                              vc?.supportsAudio ? t('toolbar.audioBadge') : '',
                             ].filter(Boolean);
                           })()
                         : [];
@@ -847,7 +847,7 @@ export default function PromptToolbar({
                   groups.push(...byGroup.values());
                   groups.push({
                     id: '__custom_group__',
-                    label: language === 'en-US' ? 'Custom' : '自定义',
+                    label: t('toolbar.customGroup'),
                     items: [{ value: '__custom__', label: t('toolbar.customModelOption'), modelId: '__custom__' }],
                   });
                   return groups;

@@ -147,12 +147,44 @@ test('Design Studio：网上常见格式 DESIGN.md（Markdown 表格 + CSS 变�
   }
 });
 
+function createMockDesignLlm() {
+  return {
+    getLlmConfig: () => ({
+      providerId: 'claude',
+      providerType: 'acp',
+      baseUrl: 'acp://claude',
+      model: 'claude-sonnet-4-5',
+      apiKey: '',
+    }),
+    llmClient: {
+      async callChatCompletion(req = {}) {
+        const { messages = [], onStreamDelta, userPrompt = '', systemPrompt = '' } = req;
+        const userText = String((messages || []).map((m) => m.content || '').join('\n'));
+        const allUser = `${userText}\n${String(userPrompt || '')}\n${String(systemPrompt || '')}`;
+        const titleMatch = allUser.match(/(?:标题|Title|产物名称|需求标题|主题)[：:]\s*([^\n]{2,40})/)
+          || allUser.match(/「([^」]{2,40})」/)
+          || allUser.match(/品牌焕新发布会汇报/);
+        const title = titleMatch ? (titleMatch[1] || titleMatch[0]).trim() : '造物设计演示';
+        const html = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/><style>:root{--zw-ds-bg:#F6F6F4;--zw-ds-surface:#FFFFFF;--zw-ds-text:#18181B;--zw-ds-primary:#2C6E69;--zw-ds-accent:#D9774F;--zw-ds-r-lg:16px;--zw-ds-density:1;}body{margin:0;background:var(--zw-ds-bg);color:var(--zw-ds-text);font-family:sans-serif;line-height:1.6;}main{display:grid;gap:24px;padding:32px;}@media(max-width:768px){main{padding:16px;}}</style></head><body><header><h1 data-zw-id="hero-title">${title}</h1><p data-zw-id="hero-sub">全渠道视觉规范与品牌增长复盘</p></header><main><section data-zw-id="sec-1"><h2>核心指标</h2><p>品牌视觉一致性与数据增长表现</p><button data-zw-id="cta-1" aria-label="立即体验">立即体验</button></section><section data-zw-id="sec-2"><h2>执行方案</h2><p>模块化设计系统驱动多端同步落地</p></section><section data-zw-id="sec-3"><h2>交付路线</h2><p>端到端交付与持续优化闭环</p></section></main><script>document.querySelectorAll('button').forEach(b=>b.addEventListener('click',()=>{}));</script></body></html>`;
+        if (typeof onStreamDelta === 'function') {
+          const mid = Math.floor(html.length / 2);
+          onStreamDelta({ type: 'text', delta: html.slice(0, mid) });
+          await new Promise((r) => setTimeout(r, 15));
+          onStreamDelta({ type: 'text', delta: html.slice(mid) });
+        }
+        return { text: html };
+      },
+    },
+  };
+}
+
 test('Design Studio：onStreamEvent 流式回调按序推送 planning -> streaming -> done 且进度单调不减', async () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'zaowu-ds-stream-'));
   try {
     const events = [];
     const svc = createDesignStudioService({
       baseDir: tmpDir,
+      ...createMockDesignLlm(),
       onStreamEvent: (ev) => events.push(ev),
     });
     const res = await svc.createArtifact({
@@ -185,6 +217,7 @@ test('Design Studio：onStreamEvent 流式回调按序推送 planning -> streami
     // 回调抛错不得影响主流程
     const svc2 = createDesignStudioService({
       baseDir: tmpDir,
+      ...createMockDesignLlm(),
       onStreamEvent: () => { throw new Error('boom'); },
     });
     const res2 = await svc2.createArtifact({ title: '容错', brief: 'x', templateId: 'poster' });
@@ -233,7 +266,7 @@ test('Design Studio：Token 证据链支持本地目录、截图色板提取并�
 test('Design Studio：5 类活产物创建、DOM 定点 Patch、Tweaks 与五维评审一键修复', async () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'zaowu-ds-test-'));
   try {
-    const svc = createDesignStudioService({ baseDir: tmpDir });
+    const svc = createDesignStudioService({ baseDir: tmpDir, ...createMockDesignLlm() });
     const systems = await svc.listSystems();
     assert.equal(systems.ok, true);
     assert.ok(systems.systems.length >= 16);
@@ -303,7 +336,7 @@ test('Design Studio：5 类活产物创建、DOM 定点 Patch、Tweaks 与五维
 test('Design Studio：Handoff 导出真实可编辑 OpenXML PPTX、React/Vue 与 MCP Payload', async () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'zaowu-ds-export-'));
   try {
-    const svc = createDesignStudioService({ baseDir: tmpDir });
+    const svc = createDesignStudioService({ baseDir: tmpDir, ...createMockDesignLlm() });
     const created = await svc.createArtifact({
       title: '品牌焕新发布会汇报',
       brief: '全渠道视觉规范与投放复盘',

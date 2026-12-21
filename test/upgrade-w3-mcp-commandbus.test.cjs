@@ -118,7 +118,17 @@ test('W3-MCP-WIRING: CommandRegistry & unified-tool-catalog expose all new Desig
     const { createSkillRegistry } = require('../electron/services/skill-registry.cjs');
     const { createDirectorPrevisService } = require('../electron/services/director-previs-service.cjs');
 
-    const ds = createDesignStudioService({ baseDir: path.join(tmpDir, 'ds') });
+    const ds = createDesignStudioService({
+      baseDir: path.join(tmpDir, 'ds'),
+      getLlmConfig: () => ({ providerId: 'claude', providerType: 'acp', baseUrl: 'acp://claude', model: 'claude-sonnet-4-5', apiKey: '' }),
+      llmClient: {
+        async callChatCompletion() {
+          return {
+            text: '<!doctype html><html><head><style>:root{--zw-ds-accent:#2C6E69;}</style></head><body><section data-zw-id="hf-1" data-start="0" data-duration="2" data-track-index="0"><h1>Bus 活产物验证</h1></section><script>window.__timelines={main:{duration:function(){return 2;},seek:function(){}}};</script></body></html>',
+          };
+        },
+      },
+    });
     const handoff = createExternalHandoffService({ baseDir: path.join(tmpDir, 'ho'), assetsDir: path.join(tmpDir, 'assets') });
     const skills = createSkillRegistry({ skillsDir: path.join(ROOT, 'skills') });
     const previs = createDirectorPrevisService({ baseDir: path.join(tmpDir, 'previs') });

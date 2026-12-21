@@ -615,8 +615,10 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 8px;
   font-size: var(--fs-11);
   color: var(--text-3);
+  flex-wrap: wrap;
 }
 
 /* ==================== 右侧沉浸式画布舞台 ==================== */

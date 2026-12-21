@@ -355,7 +355,6 @@ export function BoardSwitcher({
       alive = false;
     };
     // visibleLoadKey 已覆盖 visibleBoards 的 id/updatedAt/nodeCount 变化
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, visibleLoadKey, currentBoardId]);
 
   const startTitleRename = () => {

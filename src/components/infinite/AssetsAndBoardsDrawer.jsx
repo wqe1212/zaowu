@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useMemo } from 'react';
+import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import { usePresence } from '../../hooks/usePresence.js';
 import { useI18n } from '../../hooks/useI18n.js';
 import { toMediaUrl } from '../../utils/output-format.js';
@@ -793,6 +793,7 @@ export function BoardFloatingMenus({
       items.push({ type: 'separator' });
       items.push({
         key: 'download',
+        dataAction: 'download-node',
         icon: <ZwIcon name="download" size={14} />,
         label: ctxDownloadable.isTextOnly ? t('infinite.menu.exportText') : t('infinite.menu.downloadFile'),
         onSelect: () => { onDownloadNode(ctxTargetNode); onCloseCtx(); },
@@ -800,6 +801,7 @@ export function BoardFloatingMenus({
       if (ctxDownloadable.filePath && onRevealNodeFile && typeof window !== 'undefined' && window.zaowuAPI?.showInFolder) {
         items.push({
           key: 'reveal',
+          dataAction: 'reveal-node',
           icon: <ZwIcon name="folder-open" size={14} />,
           label: t('infinite.menu.showInFolder'),
           onSelect: () => { onRevealNodeFile(ctxTargetNode); onCloseCtx(); },
@@ -808,6 +810,7 @@ export function BoardFloatingMenus({
       if (canPreviewCtxNode && onOpenViewer) {
         items.push({
           key: 'fullscreen',
+          dataAction: 'fullscreen-node',
           icon: <ZwIcon name="maximize" size={14} />,
           label: t('infinite.menu.fullscreen'),
           onSelect: () => { onOpenViewer(ctxMenu.nodeId); onCloseCtx(); },

@@ -173,6 +173,7 @@ async function auditDomGeometry(page, sceneName, options = {}) {
       '.zw-top',
       '.zw-pfoot',
       '.zw-inf-tools-dock',
+      '.zw-inf-tl-head',
     ];
     for (const sel of checkSelectors) {
       for (const el of document.querySelectorAll(sel)) {
@@ -218,7 +219,7 @@ async function auditDomGeometry(page, sceneName, options = {}) {
 
     // 4. 所有可见按钮/药丸/徽章不能被压成畸形或超宽裁切
     const pillEls = document.querySelectorAll(
-      '.zw-set-tab, .zw-pv-slot-meta button, .zw-pv-model-acts button, .zw-ds-toolbar button, .zw-ds-kind-grid button, .zw-ds-left button',
+      '.zw-set-tab, .zw-pv-slot-meta button, .zw-pv-model-acts button, .zw-ds-toolbar button, .zw-ds-kind-grid button, .zw-ds-left button, .zw-inf-tl-head button',
     );
     for (const el of pillEls) {
       if (!isVisible(el)) continue;
@@ -477,8 +478,11 @@ async function main() {
       await page.waitForTimeout(250);
     }
     await runScene('03-settings-modelhub-1080', '03-settings-modelhub-1080.png');
-    await page.keyboard.press('Escape').catch(() => {});
-    await page.waitForTimeout(200);
+    // 关闭已打开的模型选择器，保持设置弹窗开启
+    if (await firstTrigger.count()) {
+      await firstTrigger.click().catch(() => {});
+      await page.waitForTimeout(200);
+    }
 
     // 点开一个服务商详情（检测 4 按钮行 + 长 URL + .zw-seg 分段条）
     const pvRow = page.locator('.zw-pv-row').first();
@@ -506,12 +510,12 @@ async function main() {
     await setWinSize(1440, 900);
     const infBtn = page.locator('.zw-top button').filter({ hasText: /无限画布|Infinite/i }).first();
     await infBtn.click();
-    await page.waitForSelector('.react-flow', { timeout: 8000 });
-    await page.waitForTimeout(450);
+    await page.waitForSelector('.react-flow, .zw-inf-tools-dock', { timeout: 12000 });
+    await page.waitForTimeout(500);
     const cardNode = page.locator('.react-flow__node').first();
     if (await cardNode.count()) {
       await cardNode.click().catch(() => {});
-      await page.waitForTimeout(350);
+      await page.waitForTimeout(400);
     }
     await runScene('05-canvas-card-selected-1440', '05-canvas-card-selected-1440.png', {
       checkCanvasPromptTimeline: true,
@@ -522,7 +526,7 @@ async function main() {
     const tlBtn = page.locator('.zw-inf-tools-dock button, .zw-phead button, button').filter({ hasText: /时间线|Timeline/i }).first();
     if (await tlBtn.count()) {
       await tlBtn.click().catch(() => {});
-      await page.waitForTimeout(350);
+      await page.waitForTimeout(400);
     }
     await runScene('06-canvas-prompt-timeline-1080', '06-canvas-prompt-timeline-1080.png', {
       checkCanvasPromptTimeline: true,

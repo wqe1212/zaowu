@@ -188,9 +188,9 @@ test('DL-05: 无限画布右键菜单、工具栏、全屏预览与 IPC 桥接�
 
   assert.match(preloadSrc, /saveFileAs:\s*\(payload\)\s*=>\s*ipcRenderer\.invoke\('app:saveFileAs'/);
   assert.match(configIpcSrc, /ipcMain\.handle\('app:saveFileAs'/);
-  assert.match(menusSrc, /data-action="download-node"/);
-  assert.match(menusSrc, /data-action="reveal-node"/);
-  assert.match(menusSrc, /data-action="fullscreen-node"/);
+  assert.match(menusSrc, /data-action="download-node"|dataAction:\s*'download-node'/);
+  assert.match(menusSrc, /data-action="reveal-node"|dataAction:\s*'reveal-node'/);
+  assert.match(menusSrc, /data-action="fullscreen-node"|dataAction:\s*'fullscreen-node'/);
   assert.match(toolbarSrc, /data-action="toolbar-download"/);
   assert.match(canvasSrc, /handleDownloadNode/);
   assert.match(canvasSrc, /zw-inf-toast/);

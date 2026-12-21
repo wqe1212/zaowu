@@ -136,6 +136,8 @@ export default function SettingsModal({
     const onKey = (e) => {
       if (e.key === 'Escape') {
         if (document.querySelector('[role="alertdialog"]')) return;
+        // 如果当前弹窗内有打开的 Radix Popover / Select / Menu，先交由浮层自身消费 Escape，绝不连带把整个设置窗口关掉
+        if (document.querySelector('[data-radix-popper-content-wrapper], [role="listbox"], [role="menu"]')) return;
         e.preventDefault();
         e.stopPropagation();
         handleRequestClose();

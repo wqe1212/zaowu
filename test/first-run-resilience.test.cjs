@@ -354,10 +354,24 @@ test('弹层层级与旧壳拔除：设置/市场弹层高于常规弹层，App 
   assert.doesNotMatch(appSrc, /<OnboardingStudio\b/, 'App.jsx 不再挂载 OnboardingStudio 引导壳');
   assert.ok(appSrc.indexOf('<SopMarketplaceModal') > 0 && appSrc.indexOf('<SettingsModal') > 0, '设置与市场弹层仍须由 App 接入');
 
-  const baseZ = Number((cssSrc.match(/\.zw-ov\s*\{[\s\S]*?z-index:\s*(\d+)/) || [])[1]);
-  const subZ = Number((cssSrc.match(/\.zw-ov\.is-submodal\s*\{[\s\S]*?z-index:\s*(\d+)/) || [])[1]);
-  const topZ = Number((cssSrc.match(/\.zw-ov\.is-top\s*\{[\s\S]*?z-index:\s*(\d+)/) || [])[1]);
-  const d3Z = Number((cssSrc.match(/\.zw-d3x\s*\{[\s\S]*?z-index:\s*(\d+)/) || [])[1]);
+  const tokensCss = fs.readFileSync(path.join(ROOT, 'src/styles/tokens.css'), 'utf8');
+  const readZ = (selectorRe) => {
+    const m = cssSrc.match(selectorRe);
+    if (!m) return NaN;
+    const raw = m[1].trim();
+    if (/^\d+$/.test(raw)) return Number(raw);
+    const varMatch = raw.match(/var\(\s*(--[\w-]+)(?:\s*,\s*(\d+))?\s*\)/);
+    if (varMatch) {
+      const tok = tokensCss.match(new RegExp(`${varMatch[1]}\\s*:\\s*(\\d+)`));
+      if (tok) return Number(tok[1]);
+      if (varMatch[2]) return Number(varMatch[2]);
+    }
+    return NaN;
+  };
+  const baseZ = readZ(/\.zw-ov\s*\{[\s\S]*?z-index:\s*([^;]+);/);
+  const subZ = readZ(/\.zw-ov\.is-submodal\s*\{[\s\S]*?z-index:\s*([^;]+);/);
+  const topZ = readZ(/\.zw-ov\.is-top\s*\{[\s\S]*?z-index:\s*([^;]+);/);
+  const d3Z = readZ(/\.zw-d3x\s*\{[\s\S]*?z-index:\s*([^;]+);/);
   assert.ok(baseZ > d3Z, `常规弹层 z-index(${baseZ}) 必须高于 3D 导演台(${d3Z})`);
   assert.ok(subZ > baseZ, `设置/市场弹层 z-index(${subZ}) 必须严格高于常规弹层(${baseZ})`);
   assert.ok(topZ > subZ, `二次确认弹层 z-index(${topZ}) 必须严格高于设置页(${subZ})`);

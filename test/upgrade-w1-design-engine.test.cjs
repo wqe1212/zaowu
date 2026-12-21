@@ -16,7 +16,24 @@ const { createDesignStudioService } = require('../electron/services/design-studi
 test('W1-DS-ENGINE: supports 4 first-class live artifacts, 4-tool lifecycle, 6-dim tweaksManifest, and HyperFrames contract', async () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'zw-w1-ds-'));
   try {
-    const svc = createDesignStudioService({ baseDir: tmpDir });
+    const svc = createDesignStudioService({
+      baseDir: tmpDir,
+      getLlmConfig: () => ({ providerId: 'claude', providerType: 'acp', baseUrl: 'acp://claude', model: 'claude-sonnet-4-5', apiKey: '' }),
+      llmClient: {
+        async callChatCompletion(req = {}) {
+          const allText = `${(req.messages || []).map((m) => m.content || '').join('\n')}\n${String(req.systemPrompt || '')}\n${String(req.userPrompt || '')}`;
+          const isHf = /hyperframes|动效|timeline/i.test(allText);
+          if (isHf) {
+            return {
+              text: '<!doctype html><html><head><style>:root{--zw-ds-accent:#D9774F;--zw-ds-primary:#2C6E69;}</style></head><body><section data-zw-id="hf-1" data-start="0" data-duration="4" data-track-index="0"><h1>HyperFrames 动效</h1></section><script>window.__timelines={main:{duration:function(){return 4;},seek:function(){}}};</script></body></html>',
+            };
+          }
+          return {
+            text: '<!doctype html><html><head><style>:root{--zw-ds-accent:#D9774F;--zw-ds-primary:#2C6E69;}</style></head><body><main><h1 data-zw-id="hero-title">商业活产物</h1><p data-zw-id="hero-sub">实时设计系统预览</p></main></body></html>',
+          };
+        },
+      },
+    });
     assert.equal(typeof svc.updateArtifact, 'function', 'must expose updateArtifact');
     assert.equal(typeof svc.refreshArtifact, 'function', 'must expose refreshArtifact');
     assert.equal(typeof svc.applyTouchEditQueue, 'function', 'must expose applyTouchEditQueue');
@@ -144,9 +161,14 @@ test('W1-DS-ENGINE: OpenDesign A1/A2/B token contract evaluation & deterministic
       },
     };
 
+    const TINY_PNG = Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+      'base64',
+    );
     const svc = createDesignStudioService({
       baseDir: tmpDir,
       llmClient: mockLlmClient,
+      capturePngBuffer: async () => TINY_PNG,
       getLlmConfig: () => ({
         providerId: 'claude',
         baseUrl: 'acp://claude',

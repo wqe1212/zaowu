@@ -122,6 +122,7 @@ test('卡片工具栏与 3D 导演台：不存在未接入词典的可见中文'
       if (s.startsWith('//') || s.startsWith('*') || s.startsWith('/*') || s.startsWith('{/*')) return;
       if (line.includes('labelKey')) return;
       if (/<option value="[^"]*[\u4e00-\u9fff]/.test(line)) return;
+      if (/\{\s*value:\s*'[^']*[\u4e00-\u9fff][^']*',\s*label:\s*t\(/.test(line)) return;
       if (s.includes("includes('") || s.includes('setCameraMove(') || s.includes("useState('") || s.includes('setFraming(')) return;
       offenders.push(`${idx + 1}: ${s.slice(0, 100)}`);
     });

@@ -2792,7 +2792,7 @@
 .zw-d3x {
   position: fixed;
   inset: 0;
-  z-index: 90;
+  z-index: var(--z-studio, 85);
   background: var(--d3-panel-bg);
   color: var(--d3-ink);
   display: flex;
