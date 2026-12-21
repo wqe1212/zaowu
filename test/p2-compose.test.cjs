@@ -1,0 +1,18 @@
+﻿const fs=require('fs'),path=require('path'),svc=n=>require('../electron/services/'+n+'.cjs')
+const dir=fs.mkdtempSync(path.join(require('os').tmpdir(),'zw-compose-')),get=()=>dir, bin=process.env.ZAOWU_FFMPEG_BIN || ''
+const tool=name=>path.join(bin,name+(process.platform==='win32'?'.exe':''))
+const handlers=svc('command-handlers').createM2CommandHandlers({getInfiniteBoardsDir:get,getProjectsDir:get,getSessionsDir:get,getUserWorkflowsDir:get,infiniteBoardRepo:svc('infinite-board-repo'),projectStore:svc('project-store'),infiniteRunner:svc('infinite-runner'),getFfmpegInfo:()=>({ok:true,ffmpegPath:tool('ffmpeg'),ffprobePath:tool('ffprobe')}),onProjectsChanged:()=>{}})
+const bus=svc('command-bus').createCommandBus({handlers,onCommandExecuted:()=>{}})
+const go=(cmd,args)=>bus.dispatch('infinite.'+cmd,{boardId:'sword',...args})
+require('node:test')('真实合成命令显式请求1080p',async t=>{
+ t.after(()=>fs.rmSync(dir,{recursive:true,force:true}))
+ const {execFileSync}=require('node:child_process')
+ const clip=path.join(dir,'in.mp4')
+ execFileSync(tool('ffmpeg'),['-loglevel','error','-f','lavfi','-i','color=s=320x180:d=0.5',clip])
+await go('addNode',{node:{id:'final',type:'compose',data:{title:'film',audioMode:'keep_native'}}})
+await go('addNode',{node:{id:'one',type:'video',data:{title:'one',videoPath:clip}}})
+ await go('connectNodes',{sourceNodeId:'one',targetNodeId:'final'})
+ const res=await go('generateNode',{nodeId:'final',mode:'compose',resolution:'1080p'})
+ const dims=execFileSync(tool('ffprobe'),['-v','error','-select_streams','v:0','-show_entries','stream=width,height','-of','csv=p=0',res.data.videoPath],{encoding:'utf8'})
+ require('node:assert/strict').equal(dims.trim(),'1920,1080')
+})

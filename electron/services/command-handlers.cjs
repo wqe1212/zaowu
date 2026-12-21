@@ -949,13 +949,15 @@ function createM2CommandHandlers({
             || linkedProject?.audioMode
             || board?.audioMode
             || '';
+          const hdSize = { '16:9': '1920x1080', '9:16': '1080x1920', '1:1': '1080x1080',
+            '4:3': '1440x1080', '3:4': '1080x1440' }[effectiveRatio];
           const res = await infiniteRunner.runInfiniteComposeGen({
             boardId: board.id,
             nodeId,
             videoPaths: up.videoPaths,
             audioPaths: up.audioPaths,
             audioMode: composeAudioMode,
-            aspectRatio: effectiveRatio,
+            aspectRatio: /^1080p$/i.test(effectiveResolution) && hdSize ? hdSize : effectiveRatio,
             outDir: boardsDir,
             ffmpegInfo: getFfmpegInfo ? getFfmpegInfo() : { ok: false },
             ...(effAbortSignal ? { abortSignal: effAbortSignal } : {}),
