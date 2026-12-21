@@ -44,6 +44,23 @@ const TOOL_CATEGORY_LABELS = {
   tts_upsert_cast_voice: '角色音色绑定',
   tts_preview_voice: '角色音色试听',
   tts_synthesize_shot: '按角色音色合成分镜配音',
+  zaowu_live_artifact_create: '创建活交互设计产物',
+  zaowu_live_artifact_list: '列出活交互设计产物',
+  zaowu_live_artifact_update: '增量更新设计产物',
+  zaowu_live_artifact_refresh: '刷新设计产物并同步品牌套件',
+  zaowu_design_touch_edit_queue: '应用局部点选修改队列',
+  zaowu_brand_kit_get: '读取品牌设计系统套件',
+  zaowu_brand_kit_update: '更新品牌设计系统与字幕规范',
+  zaowu_timeline_get: '读取多轨剪辑时间线',
+  zaowu_timeline_mutate: '编辑剪辑时间线片段',
+  zaowu_timeline_preflight: '时间线缺素材预检',
+  zaowu_timeline_export: '导出时间线非编工程与成片',
+  zaowu_director_grid9_previs: '9 宫格构图预演与审批门禁',
+  zaowu_character_turnaround_lock: '角色三视图锁角锚点',
+  zaowu_external_handoff_prepare: '发起合规外部网页会员接力',
+  zaowu_external_handoff_ingest: '回流外部网页产出并绑定卡片',
+  zaowu_skills_list: '列出声明式垂直创作技能',
+  zaowu_skills_invoke: '调用垂直导演创作技能',
 };
 
 const TOOL_ALIAS_LABELS = {

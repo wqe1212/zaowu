@@ -1,0 +1,70 @@
+{
+  "startedAt": "2026-12-21T12:54:47.585Z",
+  "gates": {
+    "windowAnd1080px": {
+      "ok": true,
+      "viewport": "1082x762",
+      "overflowPx": 0,
+      "titleBarOverlayAligned": true,
+      "fatalErrors": 2
+    },
+    "designStudio": {
+      "ok": true,
+      "kindsCreated": [
+        "prototype",
+        "poster",
+        "deck",
+        "hyperframes"
+      ],
+      "tweakMs": 2.8,
+      "domPatchMs": 32.4,
+      "zeroReload": true,
+      "tokenScore": 100,
+      "exports": {
+        "png": true,
+        "svg": true,
+        "pdf": true,
+        "pptx": true,
+        "mp4": "real-mp4 (10116B via FFmpeg)"
+      }
+    },
+    "canvasAndTimeline": {
+      "ok": true,
+      "cardCount": 56,
+      "fps": 60,
+      "avgFrameMs": 16.66,
+      "undoRedoVerified": true
+    },
+    "verticalShortDrama": {
+      "ok": true,
+      "skillId": "vertical-short-drama-director",
+      "turnaroundViews": 3,
+      "grid9GateVerified": true,
+      "resumeMemorySurvived": true,
+      "timelinePreflightOk": true,
+      "timeout900sRemoved": true
+    },
+    "dualTrackCompliance": {
+      "ok": true,
+      "trackAEndpoint": "acp://claude",
+      "trackBTarget": "google-flow",
+      "autoIngestBoundCardId": "card_shot_01"
+    }
+  },
+  "screenshots": [
+    {
+      "file": "docs/audit/screenshots/01-desktop-1080px.png",
+      "bytes": 213830
+    },
+    {
+      "file": "docs/audit/screenshots/02-design-studio-live.png",
+      "bytes": 27317
+    },
+    {
+      "file": "docs/audit/screenshots/03-canvas-timeline-56cards.png",
+      "bytes": 55185
+    }
+  ],
+  "ok": true,
+  "finishedAt": "2026-12-21T12:56:02.290Z"
+}

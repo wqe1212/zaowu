@@ -138,10 +138,15 @@ test('W3-MCP-WIRING: CommandRegistry & unified-tool-catalog expose all new Desig
       brief: 'CommandBus 真实链路测试',
     });
     assert.equal(created.ok, true);
+    const createdData = created.data || created;
+    assert.equal(createdData.ok, true);
+    assert.ok(createdData.artifact?.id, 'created artifact must have an id');
 
     const listed = await bus.dispatch('skill.list', {});
     assert.equal(listed.ok, true);
-    assert.ok(listed.skills.length >= 4);
+    const listedData = listed.data || listed;
+    assert.equal(listedData.ok, true);
+    assert.ok(Array.isArray(listedData.skills) && listedData.skills.length >= 4);
 
     await handoff.dispose();
   } finally {

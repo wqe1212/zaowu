@@ -645,28 +645,35 @@ function buildBridgeScript() {
     }
     if (data.type === '${BRIDGE_MESSAGE_TYPES.APPLY_DOM_PATCH}') {
       var t0 = (window.performance && window.performance.now) ? window.performance.now() : Date.now();
-      var pSel = data.selector || (data.dataZwId ? '[data-zw-id="' + data.dataZwId + '"]' : '');
+      var patchList = Array.isArray(data.patches) ? data.patches : [data];
       var patchedOk = false;
+      var appliedCount = 0;
       try {
-        if (data.vars && typeof data.vars === 'object') {
-          Object.keys(data.vars).forEach(function (vk) {
-            if (vk.indexOf('--') === 0) document.documentElement.style.setProperty(vk, String(data.vars[vk]));
-          });
-          patchedOk = true;
-        }
-        var pEl = pSel ? document.querySelector(pSel) : null;
-        if (pEl) {
-          if (data.textContent !== undefined && data.textContent !== null) pEl.textContent = String(data.textContent);
-          else if (data.textPatch) pEl.textContent = String(data.textPatch);
-          if (data.innerHTML !== undefined && data.innerHTML !== null) pEl.innerHTML = String(data.innerHTML);
-          var pStyle = data.style || data.stylePatch;
-          if (pStyle && typeof pStyle === 'object') {
-            Object.keys(pStyle).forEach(function (sk) {
-              var cssKey = sk.replace(/[A-Z]/g, function (m) { return '-' + m.toLowerCase(); });
-              pEl.style.setProperty(cssKey, String(pStyle[sk]));
+        for (var pi = 0; pi < patchList.length; pi++) {
+          var item = patchList[pi];
+          if (!item || typeof item !== 'object') continue;
+          if (item.vars && typeof item.vars === 'object') {
+            Object.keys(item.vars).forEach(function (vk) {
+              if (vk.indexOf('--') === 0) document.documentElement.style.setProperty(vk, String(item.vars[vk]));
             });
+            patchedOk = true;
           }
-          patchedOk = true;
+          var pSel = item.selector || (item.dataZwId ? '[data-zw-id="' + item.dataZwId + '"]' : '');
+          var pEl = pSel ? document.querySelector(pSel) : null;
+          if (pEl) {
+            if (item.textContent !== undefined && item.textContent !== null) pEl.textContent = String(item.textContent);
+            else if (item.textPatch) pEl.textContent = String(item.textPatch);
+            if (item.innerHTML !== undefined && item.innerHTML !== null) pEl.innerHTML = String(item.innerHTML);
+            var pStyle = item.style || item.stylePatch;
+            if (pStyle && typeof pStyle === 'object') {
+              Object.keys(pStyle).forEach(function (sk) {
+                var cssKey = sk.replace(/[A-Z]/g, function (m) { return '-' + m.toLowerCase(); });
+                pEl.style.setProperty(cssKey, String(pStyle[sk]));
+              });
+            }
+            patchedOk = true;
+            appliedCount++;
+          }
         }
       } catch (_err) {}
       var t1 = (window.performance && window.performance.now) ? window.performance.now() : Date.now();
@@ -2970,10 +2977,18 @@ function createDesignStudioService(options = {}) {
 
   const extractZwNodeContents = (htmlStr) => {
     const map = new Map();
-    const re = /<([a-zA-Z0-9-]+)[^>]*\bdata-zw-id=["']([^"']+)["'][^>]*>([\s\S]*?)<\/\1>/gi;
+    const src = String(htmlStr || '');
+    const openRe = /<([a-zA-Z0-9-]+)[^>]*\bdata-zw-id=["']([^"']+)["'][^>]*>/gi;
     let m;
-    while ((m = re.exec(String(htmlStr || ''))) !== null) {
-      map.set(m[2], m[3]);
+    while ((m = openRe.exec(src)) !== null) {
+      const tag = m[1];
+      const id = m[2];
+      const startContent = m.index + m[0].length;
+      const closeTag = `</${tag}>`;
+      const endIdx = src.toLowerCase().indexOf(closeTag.toLowerCase(), startContent);
+      if (endIdx >= startContent) {
+        map.set(id, src.slice(startContent, endIdx));
+      }
     }
     return map;
   };
@@ -3147,6 +3162,18 @@ function createDesignStudioService(options = {}) {
     let lockedIntact = true;
     for (const [nodeId, beforeContent] of beforeNodes.entries()) {
       if (touchedIds.has(nodeId)) continue;
+      // 跳过包含目标修改节点的祖先容器，只严格锁定所有非目标兄弟/独立节点
+      let isAncestorOfTouched = false;
+      for (const tid of touchedIds) {
+        if (
+          beforeContent.includes(`data-zw-id="${tid}"`)
+          || beforeContent.includes(`data-zw-id='${tid}'`)
+        ) {
+          isAncestorOfTouched = true;
+          break;
+        }
+      }
+      if (isAncestorOfTouched) continue;
       if (afterNodes.get(nodeId) !== beforeContent) {
         lockedIntact = false;
         break;

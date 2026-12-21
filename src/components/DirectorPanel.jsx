@@ -808,6 +808,23 @@ export default function DirectorPanel({
     onOpenDesignStudio(summary || (isEn ? 'Refine generated design artifact' : '精修执行流中生成的设计活产物'));
   }, [onOpenDesignStudio, isEn]);
 
+  const activeLiveCards = useMemo(() => {
+    const list = Array.isArray(liveGuidedCards) ? liveGuidedCards.slice() : [];
+    if (pendingInteraction?.interactionId && !list.some((c) => c && c.interactionId === pendingInteraction.interactionId)) {
+      list.push(pendingInteraction);
+    }
+    return list;
+  }, [liveGuidedCards, pendingInteraction]);
+
+  const safeDirectorSkills = useMemo(
+    () => (Array.isArray(directorSkills) ? directorSkills.filter((s) => s && s.id) : []),
+    [directorSkills],
+  );
+  const safeActiveSkillIds = useMemo(
+    () => (Array.isArray(activeDirectorSkillIds) ? activeDirectorSkillIds : []),
+    [activeDirectorSkillIds],
+  );
+
   const handleInvokeVerticalSkill = useCallback(async (skill) => {
     if (!skill?.id) return;
     const prompt = String(skill.prompt || '').trim();
@@ -839,23 +856,6 @@ export default function DirectorPanel({
       submitMessageRef.current?.(prompt, false);
     }
   }, [isEn, onShowToast, onToggleDirectorSkill, safeActiveSkillIds, safeDirectorSkills]);
-
-  const activeLiveCards = useMemo(() => {
-    const list = Array.isArray(liveGuidedCards) ? liveGuidedCards.slice() : [];
-    if (pendingInteraction?.interactionId && !list.some((c) => c && c.interactionId === pendingInteraction.interactionId)) {
-      list.push(pendingInteraction);
-    }
-    return list;
-  }, [liveGuidedCards, pendingInteraction]);
-
-  const safeDirectorSkills = useMemo(
-    () => (Array.isArray(directorSkills) ? directorSkills.filter((s) => s && s.id) : []),
-    [directorSkills],
-  );
-  const safeActiveSkillIds = useMemo(
-    () => (Array.isArray(activeDirectorSkillIds) ? activeDirectorSkillIds : []),
-    [activeDirectorSkillIds],
-  );
   const mountedDirectorSkills = useMemo(
     () => safeActiveSkillIds
       .map((id) => safeDirectorSkills.find((s) => s.id === id))
