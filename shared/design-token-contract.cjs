@@ -2,6 +2,14 @@
 /**
  * 品牌设计系统契约（DESIGN.md 解析/序列化器 与 TOKEN_SCHEMA）。
  * 同时约束 UI 设计产物（Web/App/Deck/矩阵）与视频画面/字幕安全区规范。
+ *
+ * Adapted from:
+ * - nexu-io/open-design (Apache-2.0): apps/daemon/src/design-systems/token-contract.ts
+ *   TOKEN_SCHEMA A1/A2/B layered coverage evaluation, self-check errors/warnings,
+ *   grade thresholds (excellent/usable/needs-review/needs-rebuild), and recommendRebuild.
+ * Modifications for ZaoWu:
+ * - Unified with ZaoWu TOKEN_SCHEMA sections (colors/typography/spacing/radius/shadows/motion/videoSpec)
+ *   and WCAG contrast scoring for both UI and video subtitle safe zones.
  */
 
 const TOKEN_SCHEMA = Object.freeze({
@@ -729,6 +737,119 @@ function parseDesignMarkdown(markdown = '') {
   };
 }
 
+function isValidColorValue(val) {
+  if (typeof val !== 'string') return false;
+  const trimmed = val.trim();
+  return Boolean(expandHex(trimmed)) || /^(?:rgb[a]?\(|hsl[a]?\(|oklch\(|color-mix\(|var\()/i.test(trimmed);
+}
+
+function evaluateLayerItems(rawSrc, specs) {
+  const missing = [];
+  const fallback = [];
+  const invalid = [];
+  const items = specs.map((spec) => {
+    const val = spec.read(rawSrc);
+    const present = val !== undefined && val !== null && val !== '';
+    const ok = present && spec.validate(val);
+    if (!present) {
+      missing.push(spec.key);
+      fallback.push(spec.key);
+    } else if (!ok) {
+      invalid.push(spec.key);
+    }
+    return { key: spec.key, label: spec.label, present, ok, confidence: ok ? 'high' : (present ? 'low' : 'fallback') };
+  });
+  const total = items.length;
+  const valid = items.filter((it) => it.ok).length;
+  const coverage = total === 0 ? 1 : valid / total;
+  return { total, valid, missing, fallback, invalid, coverage: Number(coverage.toFixed(4)), items };
+}
+
+/**
+ * 评估品牌设计 Token 契约完整度（A1 核心必需 / A2 结构与层级 / B 增强语义与动效视频规范）。
+ * 返回 { ok, score, grade, recommendRebuild, layers: { A1, A2, B }, errors, warnings, contrast }。
+ */
+function evaluateTokenContract(rawTokens = {}, options = {}) {
+  const src = rawTokens && typeof rawTokens === 'object' ? rawTokens : {};
+  const colors = src.colors || src.color || {};
+  const typography = src.typography || src.font || {};
+  const radius = src.radius;
+  const spacing = src.spacing;
+  const shadows = src.shadows || src.shadow;
+  const motion = src.motion;
+  const videoSpec = src.videoSpec || src.video;
+
+  const isNonEmptyStr = (v) => typeof v === 'string' && v.trim().length > 0;
+  const isNonEmptyObj = (v) => Boolean(v && typeof v === 'object' && Object.keys(v).length > 0);
+  const isValidSectionObj = (v, keys) => isNonEmptyObj(v) && keys.some((k) => v[k] !== undefined && v[k] !== null && v[k] !== '');
+
+  const A1 = evaluateLayerItems({ colors, typography }, [
+    { key: 'colors.bg', label: '画布背景色', read: (s) => s.colors.bg, validate: isValidColorValue },
+    { key: 'colors.surface', label: '卡片表面色', read: (s) => s.colors.surface, validate: isValidColorValue },
+    { key: 'colors.text', label: '主文本色', read: (s) => s.colors.text, validate: isValidColorValue },
+    { key: 'colors.primary', label: '品牌主色', read: (s) => s.colors.primary, validate: isValidColorValue },
+    { key: 'colors.onPrimary', label: '主色上文字色', read: (s) => s.colors.onPrimary, validate: isValidColorValue },
+    { key: 'colors.accent', label: '辅助强调色', read: (s) => s.colors.accent, validate: isValidColorValue },
+    { key: 'typography.fontSans', label: '无衬线字体栈', read: (s) => s.typography.fontSans, validate: isNonEmptyStr },
+  ]);
+
+  const A2 = evaluateLayerItems({ colors, typography, radius, spacing }, [
+    { key: 'colors.border', label: '边框分隔线色', read: (s) => s.colors.border, validate: isValidColorValue },
+    { key: 'colors.textMuted', label: '次要文本色', read: (s) => s.colors.textMuted, validate: isValidColorValue },
+    { key: 'typography.fontDisplay', label: '标题展示字体栈', read: (s) => s.typography.fontDisplay, validate: isNonEmptyStr },
+    { key: 'radius', label: '圆角体系', read: (s) => s.radius, validate: (v) => isValidSectionObj(v, ['sm', 'md', 'lg', 'xl']) },
+    { key: 'spacing', label: '间距密度体系', read: (s) => s.spacing, validate: (v) => isValidSectionObj(v, ['unit', 'density', 'sectionGap', 'cardPadding']) },
+  ]);
+
+  const B = evaluateLayerItems({ colors, shadows, motion, videoSpec }, [
+    { key: 'colors.success', label: '成功语义色', read: (s) => s.colors.success, validate: isValidColorValue },
+    { key: 'colors.warning', label: '警示语义色', read: (s) => s.colors.warning, validate: isValidColorValue },
+    { key: 'colors.danger', label: '危险语义色', read: (s) => s.colors.danger, validate: isValidColorValue },
+    { key: 'shadows', label: '阴影层级', read: (s) => s.shadows, validate: (v) => isValidSectionObj(v, ['sm', 'md', 'lg']) },
+    { key: 'motion', label: '动效曲线与时长', read: (s) => s.motion, validate: (v) => isValidSectionObj(v, ['easeStandard', 'durationFast', 'durationBase']) },
+    { key: 'videoSpec', label: '视频安全区与字幕规范', read: (s) => s.videoSpec, validate: (v) => isValidSectionObj(v, ['safeMarginTopPct', 'safeMarginBottomPct', 'subtitleFont', 'subtitleSizePx']) },
+  ]);
+
+  const normalized = normalizeTokens(src);
+  const contrast = validateTokenContrast(normalized);
+  const errors = [];
+  const warnings = [];
+
+  for (const key of A1.invalid) errors.push(`A1 核心令牌格式非法: ${key}`);
+  for (const key of A1.missing) {
+    if (options.strictA1) errors.push(`缺少 A1 核心必需令牌: ${key}`);
+    else warnings.push(`缺少 A1 核心令牌 ${key}，已使用保守默认值`);
+  }
+  for (const key of A2.missing) warnings.push(`缺少 A2 结构令牌 ${key}，建议补齐`);
+  for (const key of A2.invalid) warnings.push(`A2 结构令牌格式异常: ${key}`);
+  for (const key of B.missing) warnings.push(`缺少 B 增强令牌 ${key}，动效/视频联动将采用默认规范`);
+  for (const key of B.invalid) warnings.push(`B 增强令牌格式异常: ${key}`);
+
+  if (contrast.score < 60) {
+    errors.push(`WCAG 对比度评分过低 (${contrast.score}%)，请修正背景/文字配色`);
+  } else if (contrast.score < 80) {
+    warnings.push(`WCAG 对比度评分偏低 (${contrast.score}%)，建议优化主次文字对比`);
+  }
+
+  const rawScore = (A1.coverage * 0.65 + A2.coverage * 0.2 + B.coverage * 0.15) * 100;
+  const contrastPenalty = contrast.score < 80 ? Math.round((80 - contrast.score) * 0.25) : 0;
+  const score = Math.max(0, Math.min(100, Math.round(rawScore) - contrastPenalty));
+  const grade = score >= 80 ? 'excellent' : score >= 60 ? 'usable' : score >= 40 ? 'needs-review' : 'needs-rebuild';
+  const ok = errors.length === 0;
+  const recommendRebuild = grade === 'needs-review' || grade === 'needs-rebuild' || !ok;
+
+  return {
+    ok,
+    score,
+    grade,
+    recommendRebuild,
+    layers: { A1, A2, B },
+    errors,
+    warnings,
+    contrast,
+  };
+}
+
 module.exports = {
   TOKEN_SCHEMA,
   expandHex,
@@ -736,6 +857,7 @@ module.exports = {
   getDefaultTokens,
   normalizeTokens,
   validateTokenContrast,
+  evaluateTokenContract,
   tokensToCssVariables,
   tokensToSubtitleStyle,
   serializeDesignMarkdown,
