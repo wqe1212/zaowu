@@ -1211,6 +1211,7 @@ async function callChatCompletion({
   disableInnerRetry = false,
   abortSignal = null,
   timeoutMs = 0,
+  maxTotalMs = 0,
   streamIdleTimeoutMs = 45000,
   fetchImpl = globalThis.fetch,
 }) {
@@ -1245,6 +1246,7 @@ async function callChatCompletion({
         permissionMode,
         abortSignal,
         timeoutMs: Math.max(Number(timeoutMs) || 0, 240000),
+        maxTotalMs: Number(maxTotalMs) > 0 ? Number(maxTotalMs) : 0,
         onStreamDelta,
         onToolEvent,
         onPermissionRequest,
@@ -1271,6 +1273,22 @@ async function callChatCompletion({
       if (/\b429\b|rate.?limit|quota|too many requests|usage limit|limit reached|exceeded/i.test(msg)) {
         quotaProbe.recordRateLimit(rt.providerId, 60, msg.slice(0, 140));
         err.isRateLimited = true;
+      }
+      if (err && typeof err === 'object') {
+        const code = String(err.code || '');
+        if (code === 'ACP_IDLE_TIMEOUT') {
+          err.isStalled = true;
+          err.errorCode = err.errorCode || 'ACP_IDLE_TIMEOUT';
+          err.errorCategory = err.errorCategory || 'timeout';
+        } else if (code === 'ACP_TOTAL_TIMEOUT') {
+          err.isStalled = true;
+          err.errorCode = err.errorCode || 'ACP_TIMEOUT';
+          err.errorCategory = err.errorCategory || 'timeout';
+        } else if (code === 'ACP_NETWORK_ERROR' || err.isNetworkError) {
+          err.isNetworkError = true;
+          err.errorCode = err.errorCode || 'NETWORK_ERROR';
+          err.errorCategory = err.errorCategory || 'network';
+        }
       }
       throw err;
     }

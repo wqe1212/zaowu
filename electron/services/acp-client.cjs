@@ -49,6 +49,27 @@ function buildAcpChildEnv(binPath = '') {
   return env;
 }
 
+const ACP_ERROR_CODES = {
+  IDLE_TIMEOUT: 'ACP_IDLE_TIMEOUT',
+  TOTAL_TIMEOUT: 'ACP_TOTAL_TIMEOUT',
+  NETWORK_ERROR: 'ACP_NETWORK_ERROR',
+};
+
+function createAcpError(message, code, extra = {}) {
+  const err = new Error(message);
+  if (code) err.code = code;
+  if (code === ACP_ERROR_CODES.IDLE_TIMEOUT || code === ACP_ERROR_CODES.TOTAL_TIMEOUT) {
+    err.isStalled = true;
+  }
+  if (code === ACP_ERROR_CODES.NETWORK_ERROR) {
+    err.isNetworkError = true;
+  }
+  for (const [key, value] of Object.entries(extra)) {
+    if (value !== undefined) err[key] = value;
+  }
+  return err;
+}
+
 class AcpConnection {
   constructor({ binaryPath, args = [], cwd = os.tmpdir(), env = null, idleTimeoutMs = 120000 }) {
     this.binaryPath = binaryPath;
@@ -111,7 +132,6 @@ class AcpConnection {
 
     this.child.stdout.on('data', (chunk) => {
       this.touchIdleTimer();
-      this.refreshActivityTimers();
       lineBuf += Buffer.isBuffer(chunk) ? stdoutDecoder.write(chunk) : String(chunk || '');
       let nl;
       while ((nl = lineBuf.indexOf('\n')) >= 0) {
@@ -130,7 +150,11 @@ class AcpConnection {
     });
 
     this.child.on('error', (err) => {
-      this.rejectAllPending(new Error(`ACP 进程启动失败：${err?.message || '未知错误'}`));
+      this.rejectAllPending(createAcpError(
+        `ACP 进程启动失败：${err?.message || '未知错误'}`,
+        ACP_ERROR_CODES.NETWORK_ERROR,
+        { cause: err },
+      ));
       this.close();
     });
 
@@ -139,7 +163,10 @@ class AcpConnection {
       if (tail.trim()) this.handleLine(tail.trim());
       if (lineBuf.trim()) this.handleLine(lineBuf.trim());
       const hint = this.stderrRing.join('').trim().slice(-280);
-      this.rejectAllPending(new Error(`ACP 进程已退出（code=${code}）${hint ? `：${hint}` : ''}`));
+      this.rejectAllPending(createAcpError(
+        `ACP 进程已退出（code=${code}）${hint ? `：${hint}` : ''}`,
+        ACP_ERROR_CODES.NETWORK_ERROR,
+      ));
       this.closed = true;
       this.child = null;
     });
@@ -147,18 +174,30 @@ class AcpConnection {
     this.touchIdleTimer();
   }
 
-  refreshActivityTimers() {
+  armActivityIdleTimer(id, entry) {
+    if (entry.timer) clearTimeout(entry.timer);
+    entry.timer = setTimeout(() => {
+      if (!this.pending.has(id)) return;
+      this.pending.delete(id);
+      if (entry.maxTimer) clearTimeout(entry.maxTimer);
+      entry.reject(createAcpError(
+        `ACP 请求长时间无响应（${entry.method} > ${Math.round(entry.idleMs / 1000)}s）`,
+        ACP_ERROR_CODES.IDLE_TIMEOUT,
+      ));
+    }, entry.idleMs);
+  }
+
+  refreshActivityTimers(sessionId = '') {
+    const targetSessionId = String(sessionId || '');
+    if (!targetSessionId) return 0;
+    let refreshed = 0;
     for (const [id, entry] of this.pending.entries()) {
       if (!entry.resetOnActivity || !entry.idleMs) continue;
-      clearTimeout(entry.timer);
-      entry.timer = setTimeout(() => {
-        if (this.pending.has(id)) {
-          this.pending.delete(id);
-          if (entry.maxTimer) clearTimeout(entry.maxTimer);
-          entry.reject(new Error(`ACP 请求长时间无响应（${entry.method} > ${Math.round(entry.idleMs / 1000)}s）`));
-        }
-      }, entry.idleMs);
+      if (entry.sessionId !== targetSessionId) continue;
+      this.armActivityIdleTimer(id, entry);
+      refreshed += 1;
     }
+    return refreshed;
   }
 
   rejectAllPending(err) {
@@ -176,6 +215,11 @@ class AcpConnection {
       msg = JSON.parse(rawLine);
     } catch {
       return;
+    }
+
+    // 仅携带明确 sessionId 的消息可为对应会话的活跃请求续期，非本会话活动不得续命。
+    if (msg && msg.method && typeof msg.params?.sessionId === 'string' && msg.params.sessionId) {
+      this.refreshActivityTimers(msg.params.sessionId);
     }
 
     // 1. 服务端对客户端发起的反向 RPC 请求（如 session/request_permission）
@@ -257,22 +301,26 @@ class AcpConnection {
 
   sendRaw(obj) {
     if (!this.child || !this.child.stdin || this.child.stdin.destroyed) {
-      throw new Error('ACP 进程 stdin 不可写');
+      throw createAcpError('ACP 进程 stdin 不可写', ACP_ERROR_CODES.NETWORK_ERROR);
     }
     this.child.stdin.write(`${JSON.stringify(obj)}\n`, 'utf8');
   }
 
-  request(method, params = {}, timeoutMs = 45000, { resetOnActivity = false, maxTotalMs = 600000 } = {}) {
+  request(method, params = {}, timeoutMs = 45000, { resetOnActivity = false, maxTotalMs = 0, activitySessionId = '' } = {}) {
     this.ensureStarted();
     this.touchIdleTimer();
     const id = this.nextId++;
     const idleMs = Math.max(2000, timeoutMs);
+    const paramSessionId = params && typeof params === 'object' && typeof params.sessionId === 'string'
+      ? params.sessionId
+      : '';
     return new Promise((resolve, reject) => {
       const entry = {
         resolve,
         reject,
         method,
         resetOnActivity,
+        sessionId: String(activitySessionId || paramSessionId || ''),
         idleMs,
         timer: null,
         maxTimer: null,
@@ -281,17 +329,24 @@ class AcpConnection {
         if (this.pending.has(id)) {
           this.pending.delete(id);
           if (entry.maxTimer) clearTimeout(entry.maxTimer);
-          reject(new Error(`ACP 请求超时（${method} > ${Math.round(idleMs / 1000)}s）`));
+          reject(createAcpError(
+            `ACP 请求超时（${method} > ${Math.round(idleMs / 1000)}s）`,
+            ACP_ERROR_CODES.IDLE_TIMEOUT,
+          ));
         }
       }, idleMs);
-      if (resetOnActivity && maxTotalMs > idleMs) {
+      const totalMs = Number(maxTotalMs);
+      if (resetOnActivity && Number.isFinite(totalMs) && totalMs > 0) {
         entry.maxTimer = setTimeout(() => {
           if (this.pending.has(id)) {
             this.pending.delete(id);
             clearTimeout(entry.timer);
-            reject(new Error(`ACP 任务总时长超过上限（${method} > ${Math.round(maxTotalMs / 1000)}s）`));
+            reject(createAcpError(
+              `ACP 任务总时长超过上限（${method} > ${Math.round(totalMs / 1000)}s）`,
+              ACP_ERROR_CODES.TOTAL_TIMEOUT,
+            ));
           }
-        }, maxTotalMs);
+        }, totalMs);
       }
       this.pending.set(id, entry);
       try {
@@ -300,7 +355,14 @@ class AcpConnection {
         this.pending.delete(id);
         clearTimeout(entry.timer);
         if (entry.maxTimer) clearTimeout(entry.maxTimer);
-        reject(err);
+        const sendErr = err && err.code === ACP_ERROR_CODES.NETWORK_ERROR
+          ? err
+          : createAcpError(
+              `ACP 请求发送失败（${method}）：${err?.message || '未知错误'}`,
+              ACP_ERROR_CODES.NETWORK_ERROR,
+              { cause: err },
+            );
+        reject(sendErr);
       }
     });
   }
@@ -337,7 +399,7 @@ class AcpConnection {
     }
     this.closed = true;
     this.initialized = false;
-    this.rejectAllPending(new Error('ACP 连接已关闭'));
+    this.rejectAllPending(createAcpError('ACP 连接已关闭', ACP_ERROR_CODES.NETWORK_ERROR));
     if (this.child) {
       const c = this.child;
       this.child = null;
@@ -620,7 +682,7 @@ async function runAcpPrompt({
   timeoutMs = 240000,
   promptIdleTimeoutMs = 0,
   toolKeepaliveIntervalMs = 10000,
-  maxTotalMs = 900000,
+  maxTotalMs = 0,
   onStreamDelta = null,
   onToolEvent = null,
   onPermissionRequest = null,
@@ -767,10 +829,10 @@ async function runAcpPrompt({
         name: 'zaowu-tools',
         tools,
         executeTool: async (tName, tArgs) => {
-          conn.refreshActivityTimers();
+          conn.refreshActivityTimers(sessionId);
           conn.touchIdleTimer();
           const keepaliveTimer = setInterval(() => {
-            conn.refreshActivityTimers();
+            conn.refreshActivityTimers(sessionId);
             conn.touchIdleTimer();
           }, keepaliveMs);
           keepaliveTimer.unref?.();
@@ -794,12 +856,12 @@ async function runAcpPrompt({
           } finally {
             afterToolBoundary = true;
             clearInterval(keepaliveTimer);
-            conn.refreshActivityTimers();
+            conn.refreshActivityTimers(sessionId);
             conn.touchIdleTimer();
           }
         },
         onToolActivity: (act) => {
-          conn.refreshActivityTimers();
+          conn.refreshActivityTimers(sessionId);
           conn.touchIdleTimer();
           onToolEvent?.({ source: 'mcp_bridge', ...act });
         },
@@ -869,12 +931,17 @@ async function runAcpPrompt({
     const effectiveIdleTimeoutMs = Number(promptIdleTimeoutMs) > 0
       ? Number(promptIdleTimeoutMs)
       : Math.max(120000, timeoutMs);
-    const effectiveMaxTotalMs = Number(maxTotalMs) > 0 ? Number(maxTotalMs) : 900000;
+    // 默认不设置固定总时限；仅当调用方显式传入正值 maxTotalMs 时启用上限。
+    const effectiveMaxTotalMs = Number(maxTotalMs) > 0 ? Number(maxTotalMs) : 0;
     const promptBlocks = buildMultimodalPromptBlocks(promptText, [...(Array.isArray(images) ? images : []), ...(Array.isArray(attachments) ? attachments : [])]);
     const promptRes = await conn.request('session/prompt', {
       sessionId,
       prompt: promptBlocks,
-    }, effectiveIdleTimeoutMs, { resetOnActivity: true, maxTotalMs: effectiveMaxTotalMs });
+    }, effectiveIdleTimeoutMs, {
+      resetOnActivity: true,
+      maxTotalMs: effectiveMaxTotalMs,
+      activitySessionId: sessionId,
+    });
 
     if (aborted) {
       throw new Error('已由用户中止当前 ACP 执行。');
@@ -897,12 +964,13 @@ async function runAcpPrompt({
     };
   } catch (err) {
     shouldEvictFromPool = true;
-    if (err && typeof err === 'object') {
-      err.executedMcpTools = executedMcpTools;
-      err.partialContent = accText.trim();
-      err.acpSessionId = sessionId;
+    const finalErr = aborted ? new Error('已由用户中止当前 ACP 执行。') : err;
+    if (finalErr && typeof finalErr === 'object') {
+      finalErr.executedMcpTools = executedMcpTools;
+      finalErr.partialContent = accText.trim();
+      finalErr.acpSessionId = sessionId;
     }
-    throw err;
+    throw finalErr;
   } finally {
     if (abortSignal) abortSignal.removeEventListener('abort', onAbort);
     conn.notificationHandlers.delete(notifHandler);
@@ -924,6 +992,7 @@ async function runAcpPrompt({
 }
 
 module.exports = {
+  ACP_ERROR_CODES,
   AcpConnection,
   getOrCreateConnection,
   pruneIdleConnections,
