@@ -1,3 +1,6 @@
+import ExecutionFeed from './director/ExecutionFeed.jsx';
+import DirectorComposer from './director/DirectorComposer.jsx';
+const MemoToolGroupCard = React.memo(ExecutionFeed);
 import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { usePresence, prefersReducedMotion } from '../hooks/usePresence.js';
 import { useI18n } from '../hooks/useI18n.js';
@@ -148,20 +151,6 @@ function AttachmentKindIcon({ kind, size = 12 }) {
   if (kind === 'video') return <ZwIcon name="video" size={size} />;
   if (kind === 'url') return <ZwIcon name="link" size={size} />;
   return <ZwIcon name="file-text" size={size} />;
-}
-
-function extractThinkingTailPreview(rawText) {
-  const normalized = String(rawText || '').replace(/\s+/g, ' ').trim();
-  if (!normalized) return '';
-  return normalized.length > 80 ? `…${normalized.slice(-80)}` : normalized;
-}
-
-function formatToolDuration(ms) {
-  if (ms === null || ms === undefined || ms === '') return '';
-  const n = Number(ms);
-  if (!Number.isFinite(n) || n < 0) return '';
-  if (n < 1000) return `${Math.max(1, Math.round(n))}ms`;
-  return `${(n / 1000).toFixed(1)}s`;
 }
 
 function ThinkingFold({
@@ -324,7 +313,6 @@ function ThinkingFold({
     && !showOriginal,
   );
   const displayText = canUseTranslation ? translatedText : text;
-  const preview = extractThinkingTailPreview(displayText);
 
   return (
     <div className={`zw-tl-think${expanded ? ' is-open' : ''}`}>
@@ -340,7 +328,7 @@ function ThinkingFold({
           </span>
           <ZwIcon name="brain" size={13} />
           <b>{t('thinking.title')}</b>
-          <span className="fold-preview">{preview || t('thinking.placeholderPreview')}</span>
+          <span className="fold-preview">{t('thinking.placeholderPreview')}</span>
           <span className="fold-meta">
             {activeStreaming
               ? t('thinking.streaming')
@@ -404,254 +392,9 @@ function LiveElapsedTimer({ startedAt, active }) {
     return () => clearInterval(timer);
   }, [active, startedAt]);
 
-  return <span className="zw-live-time">{elapsedSec}s</span>;
+  return <span className="zw-live-time">整轮 {elapsedSec}s</span>;
 }
 
-/** 独立步骤运行秒数标签，避免 ToolGroupCard 整卡每秒重渲染。 */
-function RunningElapsedText({ label, startedAt }) {
-  const [elapsedSec, setElapsedSec] = useState(() => (
-    startedAt ? Math.max(0, Math.floor((Date.now() - Number(startedAt)) / 1000)) : 0
-  ));
-
-  useEffect(() => {
-    if (!startedAt) return undefined;
-    const baseMs = Number(startedAt);
-    const updateSec = () => {
-      setElapsedSec(Math.max(0, Math.floor((Date.now() - baseMs) / 1000)));
-    };
-    updateSec();
-    const timer = setInterval(updateSec, 1000);
-    return () => clearInterval(timer);
-  }, [startedAt]);
-
-  return <>{`${label}${elapsedSec > 0 ? ` · ${elapsedSec}s` : ''}`}</>;
-}
-
-function ToolGroupCard({ steps = [], activeStreaming = false, t: tProp }) {
-  const [showAllFinished, setShowAllFinished] = useState(false);
-  const [expandedDetailIds, setExpandedDetailIds] = useState(() => new Set());
-
-  const t = typeof tProp === 'function' ? tProp : (k, vars) => {
-    if (k === 'tools.running') return '执行中';
-    if (k === 'tools.waitingApproval') return '待授权';
-    if (k === 'tools.done') return '已完成';
-    if (k === 'tools.error') return '失败';
-    if (k === 'tools.aborted') return '已中止';
-    if (k === 'tools.summaryAborted') return `${vars?.total ?? 0} 步 · ${vars?.aborted ?? 0} 已中止`;
-    if (k === 'tools.expandAll') return `展开其余 ${vars?.count ?? 0} 步`;
-    if (k === 'tools.collapseExtra') return '收起中间步骤';
-    if (k === 'tools.stepDetail') return '查看详情';
-    if (k === 'tools.stepCollapse') return '收起';
-    return k;
-  };
-
-  const safeSteps = Array.isArray(steps) ? steps.filter(Boolean) : [];
-  const normalizedSteps = safeSteps.map((st) => {
-    const rawStatus = String(st.status || '').toLowerCase();
-    const isRunningRaw = rawStatus === 'running' || rawStatus === 'waiting_approval';
-    const isAbortedRaw = rawStatus === 'cancelled' || rawStatus === 'canceled' || rawStatus === 'aborted';
-    const effectiveStatus = (isRunningRaw && !activeStreaming) || isAbortedRaw
-      ? 'aborted'
-      : (rawStatus || 'done');
-    return {
-      ...st,
-      effectiveStatus,
-    };
-  });
-
-  const hasActiveRunning = activeStreaming && normalizedSteps.some(
-    (st) => st.effectiveStatus === 'running' || st.effectiveStatus === 'waiting_approval',
-  );
-
-  if (normalizedSteps.length === 0) return null;
-
-  const runningSteps = normalizedSteps.filter(
-    (st) => st.effectiveStatus === 'running' || st.effectiveStatus === 'waiting_approval',
-  );
-  const finishedSteps = normalizedSteps.filter(
-    (st) => st.effectiveStatus !== 'running' && st.effectiveStatus !== 'waiting_approval',
-  );
-  const errorCount = finishedSteps.filter((st) => st.effectiveStatus === 'error' || st.effectiveStatus === 'denied').length;
-  const abortedCount = finishedSteps.filter((st) => st.effectiveStatus === 'aborted').length;
-
-  // 默认透明展示所有工具步骤；当且仅当全部结束且数量 > 5 时，默认折叠中间步骤
-  const shouldCompactMiddle = !hasActiveRunning && runningSteps.length === 0 && finishedSteps.length > 0 && !showAllFinished;
-  const visibleFinishedSteps = shouldCompactMiddle
-    ? [finishedSteps[finishedSteps.length - 1]]
-    : finishedSteps;
-  const hiddenCount = shouldCompactMiddle ? Math.max(0, finishedSteps.length - visibleFinishedSteps.length) : 0;
-
-  const toggleDetail = (stepKey) => {
-    setExpandedDetailIds((prev) => {
-      const next = new Set(prev);
-      if (next.has(stepKey)) next.delete(stepKey);
-      else next.add(stepKey);
-      return next;
-    });
-  };
-
-  const renderStatusBadge = (st) => {
-    if (st.effectiveStatus === 'waiting_approval') return t('tools.waitingApproval');
-    if (st.effectiveStatus === 'running') {
-      return <RunningElapsedText label={t('tools.running')} startedAt={st.startedAt} />;
-    }
-    if (st.effectiveStatus === 'aborted') {
-      const dur = formatToolDuration(st.durationMs);
-      return dur ? `${t('tools.aborted')} · ${dur}` : t('tools.aborted');
-    }
-    if (st.effectiveStatus === 'error' || st.effectiveStatus === 'denied') return t('tools.error');
-    const dur = formatToolDuration(st.durationMs);
-    return dur || t('tools.done');
-  };
-
-  return (
-    <div className="zw-tl-tools" data-testid="tool-group-card">
-      <div className="zw-tl-tools-head">
-        <ZwIcon name={errorCount > 0 ? 'triangle-alert' : (abortedCount > 0 ? 'circle-x' : 'terminal')} size={13} />
-        <b>
-          {hasActiveRunning
-            ? `${t('tools.running')} (${finishedSteps.length}/${normalizedSteps.length})`
-            : errorCount > 0
-              ? `${normalizedSteps.length} · ${errorCount} ${t('tools.error')}`
-              : abortedCount > 0
-                ? t('tools.summaryAborted', { total: normalizedSteps.length, aborted: abortedCount })
-                : `${normalizedSteps.length} ${t('tools.done')}`}
-        </b>
-        {shouldCompactMiddle && (
-          <span className="fold-preview">
-            {(runningSteps[0] || finishedSteps[finishedSteps.length - 1])?.thoughtSummary
-              || getToolDisplayLabel(
-                (runningSteps[0] || finishedSteps[finishedSteps.length - 1])?.tool,
-                (runningSteps[0] || finishedSteps[finishedSteps.length - 1])?.toolLabel,
-              )}
-          </span>
-        )}
-      </div>
-
-      {/* 进行中步骤：实时显示指令预览 / 进度文案 / 进度条 / 输出尾行 */}
-      {runningSteps.map((st, idx) => {
-        const pct = typeof st.progressPercent === 'number' && Number.isFinite(st.progressPercent)
-          ? Math.max(0, Math.min(100, Math.round(st.progressPercent)))
-          : null;
-        const previewCmd = st.command || st.argsPreview || '';
-        const tailText = Array.isArray(st.outputTail) ? st.outputTail.join('\n').trim() : String(st.outputTail || '').trim();
-        const stepLabel = getToolDisplayLabel(st.tool, st.toolLabel);
-        return (
-          <div key={st.id || `live_${idx}`} className="zw-tl-tool-live is-expanded" data-testid="tool-step-live">
-            <div className="zw-tl-tool-live-row">
-              <ZwIcon name="loader-circle" size={13} className="zw-spin" />
-              <b>{st.thoughtSummary || stepLabel}</b>
-              {st.tool && <code className="zw-tool-code">{stepLabel}</code>}
-              <span className="zw-mono u-fs11 u-c3 u-ml-a">
-                {pct !== null ? `${pct}% · ${renderStatusBadge(st)}` : renderStatusBadge(st)}
-              </span>
-            </div>
-            {previewCmd && (
-              <div className="zw-tl-tool-cmd zw-mono" title={previewCmd}>{previewCmd}</div>
-            )}
-            {st.progressText && (
-              <div className="zw-tl-tool-prog">{st.progressText}</div>
-            )}
-            {pct !== null ? (
-              <div className="zw-tl-tool-bar" role="progressbar" aria-valuenow={pct} aria-valuemin={0} aria-valuemax={100}>
-                <div className="zw-tl-tool-bar-fill" style={{ width: `${pct}%` }} />
-              </div>
-            ) : (
-              <div className="zw-tl-tool-bar is-indeterminate">
-                <div className="zw-tl-tool-bar-fill" />
-              </div>
-            )}
-            {tailText && (
-              <pre className="zw-tl-tool-tail">{tailText}</pre>
-            )}
-          </div>
-        );
-      })}
-
-      {/* 已结束 / 已中止步骤：默认逐行透明呈现，仅超过 5 步且全完成时折叠中间 */}
-      {visibleFinishedSteps.length > 0 && (
-        <div className="zw-tl-tools-list">
-          {visibleFinishedSteps.map((st, vi) => {
-            const stepKey = st.id || `fin_${vi}`;
-            const isDetailOpen = expandedDetailIds.has(stepKey);
-            const previewCmd = st.command || st.argsPreview || '';
-            const cleanSummary = st.summary ? stripIpcErrorText(st.summary) : '';
-            const tailText = Array.isArray(st.outputTail) ? st.outputTail.join('\n').trim() : String(st.outputTail || '').trim();
-            const hasMoreDetail = Boolean(
-              tailText
-              || (cleanSummary && cleanSummary.length > 100)
-              || (previewCmd && previewCmd.length > 80),
-            );
-            const iconName = (st.effectiveStatus === 'error' || st.effectiveStatus === 'denied' || st.effectiveStatus === 'aborted')
-              ? 'circle-x'
-              : 'circle-check';
-            const statusClass = st.effectiveStatus === 'aborted'
-              ? 'is-aborted'
-              : (st.effectiveStatus === 'error' || st.effectiveStatus === 'denied' ? 'is-err' : 'is-done');
-            const showHiddenInsert = shouldCompactMiddle && vi === 0 && hiddenCount > 0;
-
-            return (
-              <React.Fragment key={stepKey}>
-                <div className={`zw-tl-tool-row ${statusClass}`} data-testid="tool-step-row">
-                  <div className="zw-tl-tool-row-main">
-                    <span className={`zw-tl-tool-ic ${statusClass}`}>
-                      <ZwIcon name={iconName} size={13} />
-                    </span>
-                    <span className="zw-tl-tool-title">{st.thoughtSummary || getToolDisplayLabel(st.tool, st.toolLabel)}</span>
-                    {st.tool && <code className="zw-tool-code">{getToolDisplayLabel(st.tool, st.toolLabel)}</code>}
-                    <span className="zw-tl-tool-meta zw-mono">{renderStatusBadge(st)}</span>
-                  </div>
-                  {previewCmd && (
-                    <div className={`zw-tl-tool-cmd zw-mono${isDetailOpen ? ' is-expanded' : ''}`} title={previewCmd}>{previewCmd}</div>
-                  )}
-                  {cleanSummary && (
-                    <div className={`zw-tl-tool-summary${isDetailOpen ? ' is-open' : ''}`}>
-                      {isDetailOpen || cleanSummary.length <= 120 ? cleanSummary : `${cleanSummary.slice(0, 120)}…`}
-                    </div>
-                  )}
-                  {isDetailOpen && tailText && (
-                    <pre className="zw-tl-tool-tail">{tailText}</pre>
-                  )}
-                  {hasMoreDetail && (
-                    <button
-                      type="button"
-                      className="zw-tl-tool-detail-btn"
-                      onClick={() => toggleDetail(stepKey)}
-                    >
-                      {isDetailOpen ? t('tools.stepCollapse') : t('tools.stepDetail')}
-                    </button>
-                  )}
-                </div>
-                {showHiddenInsert && (
-                  <button
-                    type="button"
-                    className="zw-tl-tools-more"
-                    onClick={() => setShowAllFinished(true)}
-                  >
-                    <ZwIcon name="chevron-down" size={12} />
-                    <span>{t('tools.expandAll', { count: hiddenCount })}</span>
-                  </button>
-                )}
-              </React.Fragment>
-            );
-          })}
-          {!hasActiveRunning && finishedSteps.length > 5 && showAllFinished && (
-            <button
-              type="button"
-              className="zw-tl-tools-more"
-              onClick={() => setShowAllFinished(false)}
-            >
-              <ZwIcon name="chevron-up" size={12} />
-              <span>{t('tools.collapseExtra')}</span>
-            </button>
-          )}
-        </div>
-      )}
-    </div>
-  );
-}
-
-const MemoToolGroupCard = React.memo(ToolGroupCard);
 
 function buildMessageArtifacts(m, language = 'zh-CN') {
   const isEn = language === 'en-US';
@@ -1920,7 +1663,7 @@ export default function DirectorPanel({
               }
               if (it.kind === 'tool_group') {
                 return (
-                  <MemoToolGroupCard
+                  <MemoToolGroupCard language={language}
                     steps={it.steps || []}
                     activeStreaming={isStreaming}
                     t={t}
@@ -2193,7 +1936,7 @@ export default function DirectorPanel({
 
                       {steps.length > 0 && (
                         <div className="zw-tl">
-                          <MemoToolGroupCard
+                          <MemoToolGroupCard language={language}
                             steps={steps}
                             activeStreaming={false}
                             t={t}
@@ -2495,7 +2238,7 @@ export default function DirectorPanel({
 
                       {liveTools.length > 0 && (
                         <div className="zw-tl">
-                          <MemoToolGroupCard
+                          <MemoToolGroupCard language={language}
                             steps={liveTools}
                             activeStreaming={true}
                             t={t}
@@ -3127,7 +2870,7 @@ export default function DirectorPanel({
             }}
           />
 
-          <div className="zw-crow">
+          <DirectorComposer>
             <button
               type="button"
               className="zw-cchip"
@@ -3236,7 +2979,7 @@ export default function DirectorPanel({
             >
               <ZwIcon name={isRunning ? 'square' : 'arrow-up'} size={16} />
             </button>
-          </div>
+          </DirectorComposer>
         </div>
       </div>
 
