@@ -1,5 +1,6 @@
 import React, { useState, useCallback, useEffect } from 'react';
 import { ZwIcon } from '../Icons.jsx';
+import { ZwSelect } from '../ui/index.js';
 
 export default function CreatorRulesPage({
   savedProfile,
@@ -100,18 +101,20 @@ export default function CreatorRulesPage({
       <div className="zw-box soft">
         <div className="zw-fld">
           <label>选择要配置规则的项目</label>
-          <select
-            className="zw-sel"
+          <ZwSelect
             value={selectedRuleProjectId}
-            onChange={(e) => handlePickRuleProject(e.target.value)}
-          >
-            {(projects || []).length === 0 && <option value="">暂无项目</option>}
-            {(projects || []).map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.name}{p.id === activeProjectId ? '（当前活跃项目）' : ''}
-              </option>
-            ))}
-          </select>
+            onValueChange={handlePickRuleProject}
+            ariaLabel="选择要配置规则的项目"
+            placeholder="暂无项目"
+            options={
+              (projects || []).length === 0
+                ? [{ value: '', label: '暂无项目' }]
+                : (projects || []).map((p) => ({
+                  value: p.id,
+                  label: `${p.name}${p.id === activeProjectId ? '（当前活跃项目）' : ''}`,
+                }))
+            }
+          />
         </div>
         <div className="zw-fld u-mt10">
           <label>该项目内 Agent 必须额外遵循的创作规范（写入 project.json）</label>

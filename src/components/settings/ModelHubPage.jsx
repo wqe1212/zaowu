@@ -1,11 +1,16 @@
 import React, { useState, useMemo, useEffect, useCallback } from 'react';
 import { SLOT_META, FALLBACK_SLOT_META } from '../../constants.js';
 import { ZwIcon } from '../Icons.jsx';
+import { ZwSelect, ZwModelPicker } from '../ui/index.js';
 import FfmpegSetupCard from '../FfmpegSetupCard.jsx';
 import { renderSwitch } from './settings-shared.jsx';
 import ProviderDetailPanel, { getProviderIconName, cleanIpcError } from './ProviderDetailPanel.jsx';
 import { useI18n } from '../../hooks/useI18n.js';
 import { translate as translateMessage } from '../../../shared/i18n.cjs';
+import {
+  resolveImageModelCapabilities,
+  resolveVideoModelCapabilities,
+} from '../../../shared/media-capabilities.cjs';
 
 const SLOT_ICONS = {
   llm: 'brain',
@@ -468,6 +473,95 @@ export default function ModelHubPage({
             ? (groups.length === 0 ? t('modelHub.pickTtsNone') : t('modelHub.pickTts'))
             : t('modelHub.pickModel');
 
+    const buildModelItem = (pv, m) => {
+      const val = encodeSlotValue(pv.id, m.id);
+      const isFree = Boolean(m.isFree) || /free/i.test(m.id);
+      const badges = [];
+      let desc = '';
+      if (slotMeta.key === 'image') {
+        const caps = resolveImageModelCapabilities(m.id, pv);
+        if (Array.isArray(caps.badges) && caps.badges.length > 0) {
+          badges.push(...caps.badges);
+        } else {
+          if (Array.isArray(caps.resolutions) && caps.resolutions.includes('4K')) badges.push('4K');
+          if (caps.maxRefImages > 0) badges.push(`参考图×${caps.maxRefImages}`);
+        }
+        desc = caps.note || '';
+      } else if (slotMeta.key === 'video') {
+        const caps = resolveVideoModelCapabilities(m.id, pv);
+        if (Array.isArray(caps.badges) && caps.badges.length > 0) {
+          badges.push(...caps.badges);
+        } else {
+          if (Array.isArray(caps.resolutions) && caps.resolutions.includes('1080p')) badges.push('1080p');
+          if (caps.supportsAudio) badges.push('伴音');
+        }
+        desc = caps.note || '';
+      } else {
+        if (pv.type === 'acp') badges.push('ACP');
+        if (isFree) badges.push(t('modelHub.free').replace(/[()（）\s]/g, '') || '免费');
+      }
+      return {
+        value: val,
+        label: m.name && m.name !== m.id ? `${m.name} (${m.id})` : m.id,
+        modelId: m.id,
+        providerName: pv.name || pv.id,
+        badges: [...new Set(badges)].slice(0, 3),
+        desc,
+      };
+    };
+
+    const pickerGroups = [];
+    if (slotMeta.key !== 'llm') {
+      pickerGroups.push({
+        id: '__clear__',
+        label: '',
+        items: [
+          {
+            value: '',
+            label: emptyOptionLabel,
+            modelId: '',
+            providerName: '',
+            badges: [],
+            desc: '',
+          },
+        ],
+      });
+    }
+    if (
+      binding.modelId
+      && !groups.some((g) => g.provider.id === binding.providerId && g.models.some((m) => m.id === binding.modelId))
+    ) {
+      const currentBadges = [];
+      if (slotMeta.key === 'image') {
+        const caps = resolveImageModelCapabilities(binding.modelId, boundProvider || {});
+        if (Array.isArray(caps.badges)) currentBadges.push(...caps.badges);
+      } else if (slotMeta.key === 'video') {
+        const caps = resolveVideoModelCapabilities(binding.modelId, boundProvider || {});
+        if (Array.isArray(caps.badges)) currentBadges.push(...caps.badges);
+      }
+      pickerGroups.push({
+        id: '__current__',
+        label: boundProvider?.name || t('modelHub.selected'),
+        items: [
+          {
+            value: encodedCur,
+            label: boundProvider?.name ? `[${boundProvider.name}] ${binding.modelId}` : binding.modelId,
+            modelId: binding.modelId,
+            providerName: boundProvider?.name || '',
+            badges: [...new Set(currentBadges)].slice(0, 3),
+          },
+        ],
+      });
+    }
+    for (const g of groups) {
+      pickerGroups.push({
+        id: g.provider.id,
+        label: g.provider.name,
+        badge: g.provider.type === 'acp' ? 'ACP' : (g.provider.type === 'local' ? 'LOCAL' : ''),
+        items: g.models.map((m) => buildModelItem(g.provider, m)),
+      });
+    }
+
     return (
       <div key={slotMeta.key} className="zw-pv-slot-card">
         <div className="h">
@@ -478,30 +572,17 @@ export default function ModelHubPage({
           </span>
         </div>
 
-        <select
-          className="zw-sel"
+        <ZwModelPicker
           value={encodedCur}
-          onChange={(e) => handleQuickSelectSlot(slotMeta.key, e.target.value)}
-        >
-          <option value="">{emptyOptionLabel}</option>
-          {binding.modelId && !groups.some((g) => g.provider.id === binding.providerId && g.models.some((m) => m.id === binding.modelId)) && (
-            <option value={encodedCur}>
-              {boundProvider?.name ? `[${boundProvider.name}] ` : ''}{binding.modelId}
-            </option>
-          )}
-          {groups.map((g) => (
-            <optgroup key={g.provider.id} label={g.provider.name}>
-              {g.models.map((m) => (
-                <option key={`${g.provider.id}::${m.id}`} value={encodeSlotValue(g.provider.id, m.id)}>
-                  {m.id}{Boolean(m.isFree) || /free/i.test(m.id) ? t('modelHub.free') : ''}
-                </option>
-              ))}
-            </optgroup>
-          ))}
-        </select>
+          onValueChange={(nextVal) => handleQuickSelectSlot(slotMeta.key, nextVal)}
+          groups={pickerGroups}
+          placeholder={emptyOptionLabel}
+          size="sm"
+          ariaLabel={slotLabelOf(slotMeta.key)}
+        />
 
         <div className="zw-pv-slot-meta">
-          <span className="u-ellipsis">
+          <span className="u-ellipsis u-minw0 u-f1" title={binding.modelId ? (activeThoughtLabel ? t('modelHub.thinking', { name: activeThoughtLabel }) : (quotaHint || slotPlaceholderOf(slotMeta.key))) : slotPlaceholderOf(slotMeta.key)}>
             {binding.modelId
               ? (activeThoughtLabel ? t('modelHub.thinking', { name: activeThoughtLabel }) : (quotaHint || slotPlaceholderOf(slotMeta.key)))
               : (slotMeta.key === 'image' || slotMeta.key === 'video' ? t('modelHub.optionalHint') : slotPlaceholderOf(slotMeta.key))}
@@ -509,8 +590,7 @@ export default function ModelHubPage({
           {boundProvider ? (
             <button
               type="button"
-              className="zw-btn sm ghost"
-              style={{ height: 22, padding: '0 6px', fontSize: 'var(--fs-11)' }}
+              className="zw-btn sm ghost zw-pv-slot-action"
               onClick={() => setSelectedProviderId(boundProvider.id)}
             >
               {t('modelHub.manage')}
@@ -518,8 +598,7 @@ export default function ModelHubPage({
           ) : (slotMeta.key === 'image' || slotMeta.key === 'video') ? (
             <button
               type="button"
-              className="zw-btn sm ghost"
-              style={{ height: 22, padding: '0 6px', fontSize: 'var(--fs-11)' }}
+              className="zw-btn sm ghost zw-pv-slot-action"
               onClick={() => {
                 setShowNewPvForm(true);
                 if (!newPvName.trim()) {
@@ -670,10 +749,15 @@ export default function ModelHubPage({
           </div>
           <div className="zw-fld" style={{ maxWidth: 260 }}>
             <label>{t('modelHub.providerType')}</label>
-            <select className="zw-sel" value={newPvType} onChange={(e) => setNewPvType(e.target.value)}>
-              <option value="api">{t('modelHub.typeApi')}</option>
-              <option value="tts">{t('modelHub.typeTts')}</option>
-            </select>
+            <ZwSelect
+              value={newPvType}
+              onValueChange={setNewPvType}
+              ariaLabel={t('modelHub.providerType')}
+              options={[
+                { value: 'api', label: t('modelHub.typeApi') },
+                { value: 'tts', label: t('modelHub.typeTts') },
+              ]}
+            />
           </div>
           <div className="zw-grid2">
             <div className="zw-fld">
@@ -790,11 +874,11 @@ export default function ModelHubPage({
           {(localDetection.extraServerUrls || []).length > 0 && (
             <div className="zw-chips u-mt6">
               {localDetection.extraServerUrls.map((url) => (
-                <span key={url} className="zw-chip zw-mono">
-                  <span>{url}</span>
+                <span key={url} className="zw-chip zw-mono" title={url}>
+                  <span className="u-ellipsis u-minw0">{url}</span>
                   <button
                     type="button"
-                    className="u-b0 u-bg-none u-ptr u-c3"
+                    className="u-b0 u-bg-none u-ptr u-c3 u-shrink0"
                     onClick={() => handleRemoveExtraServerUrl(url)}
                     title={t('modelHub.removeAddress')}
                   >
@@ -877,12 +961,12 @@ export default function ModelHubPage({
           {(localDetection.customAcpAgents || []).length > 0 && (
             <div className="zw-chips u-mt6">
               {localDetection.customAcpAgents.map((ca) => (
-                <span key={ca.id} className="zw-chip">
-                  <span>{ca.name}</span>
-                  <span className="zw-mono u-fs11 u-c3">{ca.binaryPath}</span>
+                <span key={ca.id} className="zw-chip" title={`${ca.name}: ${ca.binaryPath}`}>
+                  <span className="u-shrink0">{ca.name}</span>
+                  <span className="zw-mono u-fs11 u-c3 u-ellipsis u-minw0">{ca.binaryPath}</span>
                   <button
                     type="button"
-                    className="u-b0 u-bg-none u-ptr u-c3"
+                    className="u-b0 u-bg-none u-ptr u-c3 u-shrink0"
                     onClick={() => handleRemoveCustomAcpAgent(ca.id)}
                   >
                     <ZwIcon name="x" size={11} />

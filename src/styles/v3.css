@@ -166,7 +166,7 @@
   transition: width var(--dur-panel) var(--ease-spring);
   overflow: hidden;
   user-select: none;
-  z-index: 25;
+  z-index: var(--z-sidebar, 35);
 }
 
 .zw-app.sb-open .zw-sb {
@@ -876,7 +876,7 @@
   background: var(--surface);
   overflow: visible;
   position: relative;
-  z-index: 20;
+  z-index: var(--z-panel-head, 20);
 }
 
 .zw-phead .zw-tbtn {
@@ -1587,7 +1587,7 @@
 /* ---------- 通用下拉菜单 / 弹窗 / 设置 / 命令面板 / Toast ---------- */
 .zw-menu {
   position: fixed;
-  z-index: 80;
+  z-index: var(--z-menu, 130);
   min-width: 224px;
   max-width: 320px;
   padding: 6px;
@@ -2049,16 +2049,20 @@
 
 .zw-seg {
   display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px;
   padding: 2px;
   border-radius: 9px;
   background: var(--surface-2);
-  flex: none;
+  flex: 0 1 auto;
+  max-width: 100%;
 }
 
 .zw-seg button {
   border: 0;
   background: transparent;
-  padding: 4px 11px;
+  padding: 4px 10px;
   border-radius: 7px;
   font-size: var(--fs-12);
   color: var(--text-2);
@@ -2080,21 +2084,21 @@
   backdrop-filter: blur(6px);
   display: grid;
   place-items: center;
-  z-index: 95;
+  z-index: var(--z-modal, 95);
   animation: zw-in var(--dur-enter) var(--ease-out) both;
 }
 
 /* 可从引导或任意一级弹层唤起的配置中心/市场弹层，始终压在一级弹层之上 */
 .zw-ov.is-submodal {
-  z-index: 105;
+  z-index: var(--z-submodal, 105);
 }
 
 .zw-ov.is-palette {
-  z-index: 112;
+  z-index: var(--z-popover, 120);
 }
 
 .zw-ov.is-top {
-  z-index: 120;
+  z-index: var(--z-menu, 130);
 }
 
 .zw-ov[data-state="open"] {
@@ -2175,6 +2179,14 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.zw-pal-hl {
+  background: var(--accent-soft);
+  color: var(--accent);
+  border-radius: 3px;
+  padding: 0 2px;
+  font-weight: 600;
 }
 
 .zw-pal-f {
@@ -2432,7 +2444,7 @@
   font-size: var(--fs-13);
   font-weight: 500;
   box-shadow: var(--shadow-lg);
-  z-index: 130;
+  z-index: var(--z-toast, 160);
   pointer-events: none;
   animation: zw-toast-in var(--dur-enter) var(--ease-apple) both;
 }
@@ -2477,7 +2489,7 @@
 .zw-dropov {
   position: fixed;
   inset: 0;
-  z-index: 105;
+  z-index: var(--z-submodal, 105);
   display: grid;
   place-items: center;
   background: color-mix(in srgb, var(--bg) 82%, transparent);
@@ -2685,7 +2697,7 @@
   background: var(--surface);
   border-left: 1px solid var(--line);
   box-shadow: var(--shadow-lg);
-  z-index: 25;
+  z-index: var(--z-drawer, 30);
   display: flex;
   flex-direction: column;
   animation: zw-drawer-in var(--dur-enter) var(--ease-apple) both;
@@ -2735,7 +2747,7 @@
   left: 50%;
   bottom: 54px;
   transform: translate3d(-50%, 0, 0);
-  z-index: 18;
+  z-index: var(--z-canvas-prompt, 22);
   width: min(640px, calc(100% - 24px));
   display: grid;
   gap: 6px;
@@ -2756,6 +2768,8 @@
   bottom: 12px;
   transform: translateX(-50%);
   display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
   align-items: center;
   gap: 2px;
   padding: 4px;
@@ -2763,13 +2777,12 @@
   background: var(--surface);
   border: 1px solid var(--line);
   box-shadow: var(--shadow-md);
-  z-index: 15;
+  z-index: var(--z-canvas-dock, 15);
   max-width: calc(100% - 16px);
-  overflow-x: auto;
 }
 .zw-inf-tools-dock button { height: 28px; padding: 0 8px; border: 0; background: transparent; border-radius: 8px; display: inline-flex; align-items: center; gap: 5px; color: var(--text-2); font-size: var(--fs-12); white-space: nowrap; flex: none; }
 .zw-inf-tools-dock button:hover, .zw-inf-tools-dock button.on { background: var(--surface-2); color: var(--text); }
-@container zwpc (max-width: 440px) {
+@container zwpc (max-width: 520px) {
   .zw-inf-tools-dock { gap: 1px; padding: 3px; }
   .zw-inf-tools-dock button { padding: 0 6px; gap: 3px; font-size: var(--fs-11); }
   .zw-inf-tools-dock button > span { display: none; }
@@ -2813,14 +2826,22 @@
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  height: 26px;
-  padding: 0 10px;
+  min-height: 26px;
+  max-width: 100%;
+  min-width: 0;
+  padding: 2px 10px;
   border-radius: var(--r-pill);
   background: var(--surface-2);
   border: 1px solid transparent;
   font-size: var(--fs-12);
   color: var(--text-2);
+  overflow: hidden;
   white-space: nowrap;
+}
+.zw-chip > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .zw-chip.pick:hover { color: var(--text); background: var(--surface-3); }
 .zw-chip.pick.on { background: var(--accent-soft); border-color: var(--accent-ring); color: var(--accent); font-weight: 500; }
@@ -3274,8 +3295,8 @@
 
 .zw-art-modal { width: min(860px, 94vw); height: auto; max-height: 88vh; display: flex; flex-direction: column; }
 
-/* 服务商中心（OpenBot 极简列表 + 详情 + 槽位 + 额度） */
-.zw-pv-slots { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+/* 服务商中心（Linear 风格 2x2 对称槽位 + 零溢出列表 + 额度） */
+.zw-pv-slots { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
 .zw-pv-slot-card {
   border: 1px solid var(--line);
   border-radius: var(--r-lg);
@@ -3305,26 +3326,31 @@
 }
 .zw-pv-slot-card .h .zw-badge {
   margin-left: auto;
-  flex: none;
-  max-width: 46%;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 52%;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-@media (max-width: 1180px) {
-  .zw-pv-slots { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-}
-@media (max-width: 760px) {
+@media (max-width: 680px) {
   .zw-pv-slots { grid-template-columns: 1fr; }
 }
 .zw-pv-slot-meta {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 6px;
+  gap: 8px;
   font-size: var(--fs-11);
   color: var(--text-3);
-  min-height: 18px;
+  min-height: 22px;
+  min-width: 0;
+}
+.zw-pv-slot-action {
+  height: 24px;
+  padding: 0 8px;
+  font-size: var(--fs-11);
+  flex: none;
 }
 .zw-pv-fold {
   margin-top: 10px;
@@ -3421,9 +3447,17 @@
   display: flex;
   align-items: center;
   gap: 8px;
+  min-width: 0;
+  overflow: hidden;
   font-size: var(--fs-13);
   font-weight: 600;
   color: var(--text);
+}
+.zw-pv-row-title > span:first-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .zw-pv-row-sub {
   font-size: var(--fs-12);
@@ -3435,8 +3469,11 @@
 .zw-pv-row-right {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
-  flex: none;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 6px;
+  flex: 0 1 auto;
+  max-width: 48%;
   color: var(--text-3);
 }
 
@@ -3481,19 +3518,21 @@
 .zw-pv-model-item {
   display: flex;
   align-items: center;
-  gap: 10px;
+  flex-wrap: wrap;
+  gap: 8px 10px;
   padding: 8px 12px;
   border-bottom: 1px solid var(--line);
   font-size: var(--fs-12);
 }
 .zw-pv-model-item:last-child { border-bottom: 0; }
 .zw-pv-model-item:hover { background: var(--bg); }
-.zw-pv-model-info { flex: 1; min-width: 0; display: grid; gap: 3px; }
+.zw-pv-model-info { flex: 1 1 200px; min-width: 0; display: grid; gap: 3px; }
 .zw-pv-model-name {
   display: flex;
   align-items: center;
   gap: 6px;
   flex-wrap: wrap;
+  min-width: 0;
   font-family: var(--zw-font-mono);
   font-weight: 500;
   color: var(--text);
@@ -3511,7 +3550,7 @@
 }
 .zw-pv-tag.free { background: var(--ok-soft); color: var(--ok); font-weight: 500; }
 .zw-pv-tag.think { background: var(--accent-soft); color: var(--accent); }
-.zw-pv-model-acts { display: flex; align-items: center; gap: 4px; flex: none; flex-wrap: wrap; }
+.zw-pv-model-acts { display: flex; align-items: center; justify-content: flex-end; gap: 4px; flex: 0 1 auto; flex-wrap: wrap; }
 
 .zw-pv-reg-list {
   border: 1px solid var(--line);
@@ -3673,20 +3712,10 @@ details.zw-ide-fold[open] > .zw-ide-fold-sum .zw-chev {
   white-space: nowrap;
 }
 
-/* 阶段六：无限画布 Agent 视角跟随焦点节点高亮与画板管理列表 */
+/* 阶段六：无限画布 Agent 视角跟随焦点节点高亮与画板管理列表（.zw-inf-agent-tag 样式统一收口至 CardNode.agent-tag.css） */
 .zw-inf-card.is-agent-focus {
   border-color: var(--accent);
   box-shadow: 0 0 0 3px var(--accent-ring), var(--shadow-md);
-}
-.zw-inf-agent-tag {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  padding: 3px 10px;
-  font-size: var(--fs-11);
-  font-weight: 600;
-  background: var(--accent);
-  color: var(--text-inverse);
 }
 .zw-board-mgr-item {
   display: flex;
@@ -3894,9 +3923,9 @@ details.zw-ide-fold[open] > .zw-ide-fold-sum .zw-chev {
     border-bottom: 1px solid var(--line);
     padding: 10px 12px;
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: 6px;
-    overflow-x: auto;
     flex: none;
   }
   .zw-snav > div {

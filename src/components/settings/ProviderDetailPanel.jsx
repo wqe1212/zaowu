@@ -2,6 +2,7 @@ import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { API_PROTOCOL_OPTIONS } from '../../constants.js';
 import { toMediaUrl } from '../../utils/output-format.js';
 import { ZwIcon } from '../Icons.jsx';
+import { ZwSelect } from '../ui/index.js';
 import { useI18n } from '../../hooks/useI18n.js';
 
 export function cleanIpcError(errOrMsg, fallback = '操作失败') {
@@ -564,7 +565,7 @@ export default function ProviderDetailPanel({
           {provider.subtitle && <div className="zw-note">{provider.subtitle}</div>}
         </div>
 
-        <div className="zw-inline">
+        <div className="zw-inline u-wrap">
           {consoleUrl && (
             <button
               type="button"
@@ -690,7 +691,7 @@ export default function ProviderDetailPanel({
                     <span className="zw-badge ok">{t('provider.keySaved', { hint: provider.keyHint })}</span>
                   )}
                 </label>
-                <div className="zw-inline">
+                <div className="zw-inline u-wrap">
                   <input
                     type={showKey ? 'text' : 'password'}
                     className="zw-inp zw-mono"
@@ -751,12 +752,17 @@ export default function ProviderDetailPanel({
               <div className="zw-grid2">
                 <div className="zw-fld">
                   <label>TTS 协议</label>
-                  <select className="zw-sel" value={ttsProtocol} onChange={(e) => setTtsProtocol(e.target.value)}>
-                    <option value="openai_tts">OpenAI 兼容 TTS (/v1/audio/speech)</option>
-                    <option value="fish_audio">Fish Audio 原生 (/v1/tts)</option>
-                    <option value="minimax_tts">MiniMax Speech</option>
-                    <option value="edge_tts_free">Edge TTS 免费兜底</option>
-                  </select>
+                  <ZwSelect
+                    value={ttsProtocol}
+                    onValueChange={setTtsProtocol}
+                    ariaLabel="TTS 协议"
+                    options={[
+                      { value: 'openai_tts', label: 'OpenAI 兼容 TTS (/v1/audio/speech)' },
+                      { value: 'fish_audio', label: 'Fish Audio 原生 (/v1/tts)' },
+                      { value: 'minimax_tts', label: 'MiniMax Speech' },
+                      { value: 'edge_tts_free', label: 'Edge TTS 免费兜底' },
+                    ]}
+                  />
                 </div>
                 <div className="zw-fld">
                   <label>默认音色 ID（voice / reference_id）</label>
@@ -822,15 +828,12 @@ export default function ProviderDetailPanel({
             <div className="zw-pv-fold-body">
               <div className="zw-fld">
                 <label>{t('provider.apiProtocol')}</label>
-                <select
-                  className="zw-sel"
+                <ZwSelect
                   value={apiProtocol}
-                  onChange={(e) => setApiProtocol(e.target.value)}
-                >
-                  {API_PROTOCOL_OPTIONS.map((opt) => (
-                    <option key={opt.value} value={opt.value}>{opt.label}</option>
-                  ))}
-                </select>
+                  onValueChange={setApiProtocol}
+                  ariaLabel={t('provider.apiProtocol')}
+                  options={API_PROTOCOL_OPTIONS}
+                />
               </div>
               <div className="zw-grid2">
                 <div className="zw-fld">
@@ -1024,7 +1027,7 @@ export default function ProviderDetailPanel({
                 <div key={m.id} className="zw-pv-model-item">
                   <div className="zw-pv-model-info">
                     <div className="zw-pv-model-name">
-                      <span>{m.id}</span>
+                      <span className="u-ellipsis u-minw0" title={m.id}>{m.id}</span>
                       {isFree && <span className="zw-pv-tag free">{t('provider.kindFree')}</span>}
                       {m.manual && <span className="zw-pv-tag">{t('provider.tagManual')}</span>}
                       <span className="zw-pv-tag">

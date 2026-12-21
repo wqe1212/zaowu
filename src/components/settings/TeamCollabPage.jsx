@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { ZwIcon } from '../Icons.jsx';
+import { ZwSelect } from '../ui/index.js';
 
 export default function TeamCollabPage({
   initialTeamTab = 'connect',
@@ -218,17 +219,27 @@ export default function TeamCollabPage({
             </div>
             <div className="zw-fld">
               <label>我本次认领的岗位角色</label>
-              <input
-                type="text"
-                className="zw-inp"
-                list="zw-collab-roles-dl"
-                value={teamForm.memberRole || ''}
-                onChange={(e) => setTeamForm({ ...teamForm, memberRole: e.target.value })}
-                placeholder="如：编导审核 / 法务终审"
-              />
-              <datalist id="zw-collab-roles-dl">
-                {roles.map((r) => <option key={r.id} value={r.name}>{r.group}</option>)}
-              </datalist>
+              <div className="zw-inline u-wrap">
+                <input
+                  type="text"
+                  className="zw-inp"
+                  value={teamForm.memberRole || ''}
+                  onChange={(e) => setTeamForm({ ...teamForm, memberRole: e.target.value })}
+                  placeholder="如：编导审核 / 法务终审"
+                />
+                {roles.length > 0 && (
+                  <ZwSelect
+                    value={roles.some((r) => r.name === teamForm.memberRole) ? teamForm.memberRole : ''}
+                    onValueChange={(nextRole) => {
+                      if (nextRole) setTeamForm({ ...teamForm, memberRole: nextRole });
+                    }}
+                    placeholder="快捷选岗"
+                    size="sm"
+                    ariaLabel="快捷选择团队岗位角色"
+                    options={roles.map((r) => ({ value: r.name, label: r.name, desc: r.group }))}
+                  />
+                )}
+              </div>
             </div>
           </div>
 
