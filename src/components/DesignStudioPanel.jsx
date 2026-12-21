@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { ZwIcon } from './Icons.jsx';
+import { ZwSelect } from './ui/index.js';
 import DirectManipulationCanvas from './design/DirectManipulationCanvas.jsx';
 import BrandKitDrawer from './design/BrandKitDrawer.jsx';
 import TouchEditQueueBar from './design/TouchEditQueueBar.jsx';
@@ -72,6 +73,30 @@ const TWEAK_CATEGORY_LABELS = {
 };
 
 const HYPERFRAMES_RATES = [0.5, 1, 1.5, 2];
+
+const ZOOM_OPTIONS = [
+  { value: 'fit', label: '适应' },
+  { value: '0.5', label: '50%' },
+  { value: '0.75', label: '75%' },
+  { value: '1', label: '100%' },
+];
+
+// 与 6 维内置精修控件一一对应的变量集合，避免与 tweaksManifest.controls 重复渲染双份滑块
+const BUILTIN_TWEAK_VARS = new Set([
+  '--zw-ds-primary',
+  '--zw-ds-accent',
+  '--zw-ds-bg',
+  '--zw-ds-surface',
+  '--zw-ds-fs-base',
+  '--zw-ds-lh-body',
+  '--zw-ds-r-md',
+  '--zw-ds-r-lg',
+  '--zw-ds-density',
+  '--zw-ds-section-gap',
+  '--zw-ds-motion-scale',
+  '--zw-ds-duration-base',
+  '--zw-ds-dur-base',
+]);
 
 const QUICK_PROMPTS = [
   {
@@ -166,6 +191,7 @@ function resolveDesignApi() {
     onStream: api.onDesignStream,
     listArtifacts: api.designListArtifacts,
     createArtifact: api.designCreateArtifact,
+    updateArtifact: api.designUpdateArtifact,
     getArtifact: api.designGetArtifact,
     patchElement: api.designPatchElement,
     applyTouchEditQueue: api.designApplyTouchEditQueue,
@@ -178,8 +204,16 @@ function resolveDesignApi() {
   };
 }
 
+function stripUrlsFromPrompt(text) {
+  return String(text || '')
+    .replace(/https?:\/\/[^\s，。；;、！？!?"'<>()（）【】]+/gi, ' ')
+    .replace(/\bwww\.[a-z0-9.-]+\.[a-z]{2,}(?:\/[^\s，。；;、！？!?"'<>()（）【】]*)?/gi, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 function inferTemplateFromPrompt(text) {
-  const s = String(text || '').toLowerCase();
+  const s = stripUrlsFromPrompt(text).toLowerCase();
   if (/hyperframes|动效|片头|动画短片|转场|60fps|motion/.test(s)) return 'hyperframes';
   if (/小红书|多图|轮播|种草卡片|social/.test(s)) return 'social-pack';
   if (/海报|主视觉|特展|峰会|poster/.test(s)) return 'poster';
@@ -194,18 +228,22 @@ function inferTemplateFromPrompt(text) {
 }
 
 function inferTitleFromPrompt(text, templateId) {
-  const raw = String(text || '').trim()
-    .replace(/^(请|帮我|给我|我要|想|麻烦|生成|设计|做|制作|创建)(一个|一份|一套|个|张|款)?/g, '')
-    .split(/[，。,.;；\n]/)[0]
+  const cleaned = stripUrlsFromPrompt(text)
+    .replace(/^(请|帮我|给我|我要|想|麻烦|参考|仿照|模仿|照着|根据|按照|基于|生成|设计|做|制作|创建)+/g, '')
+    .replace(/^(一个|一份|一套|个|张|款|的)+/g, '')
+    .trim();
+  const raw = cleaned
+    .split(/[，。；;\n！？!?]/)[0]
     .trim();
   if (raw && raw.length >= 2 && raw.length <= 24) return raw;
+  if (raw && raw.length > 24) return raw.slice(0, 24).trim();
   const found = TEMPLATE_ITEMS.find((t) => t.id === templateId);
   return found ? found.label : '活交互设计稿';
 }
 
 function matchSystemByHint(systems, hint, text) {
   if (!Array.isArray(systems) || systems.length === 0) return null;
-  const query = `${hint || ''} ${text || ''}`.toLowerCase();
+  const query = `${hint || ''} ${stripUrlsFromPrompt(text)}`.toLowerCase();
   const findBy = (re) => systems.find((s) => re.test(`${s.id} ${s.name} ${s.englishName || ''} ${s.category || ''} ${s.description || ''}`.toLowerCase()));
   if (/apple|苹果|发布|极简新品/.test(query)) return findBy(/apple|极简产品/);
   if (/linear|极客暗夜|研发工具/.test(query)) return findBy(/linear|极客暗夜/);
@@ -354,13 +392,48 @@ function injectIframeBridge(rawHtml, pinEnabled) {
             el.style.setProperty(cssKey, String(styleObj[sk]));
           });
         }
+        if(Array.isArray(p.appliedCss)){
+          p.appliedCss.forEach(function(decl){
+            var idx = String(decl || '').indexOf(':');
+            if(idx > 0){
+              var k = String(decl).slice(0, idx).trim();
+              var v = String(decl).slice(idx + 1).replace(/;\\s*$/, '').trim();
+              if(k && v) el.style.setProperty(k, v);
+            }
+          });
+        }
         patched = true;
       }
       return patched;
     }
+    function applyStreamHtml(nextHtml){
+      if(!nextHtml || typeof nextHtml !== 'string') return;
+      try {
+        var doc = new DOMParser().parseFromString(nextHtml, 'text/html');
+        var nextStyles = Array.prototype.map.call(doc.querySelectorAll('style'), function(s){ return s.textContent || ''; }).join('\\n');
+        var hostStyle = document.getElementById('__zw_stream_style');
+        if(!hostStyle){
+          hostStyle = document.createElement('style');
+          hostStyle.id = '__zw_stream_style';
+          document.head.appendChild(hostStyle);
+        }
+        if(nextStyles) hostStyle.textContent = nextStyles;
+        if(doc.body){
+          var prevHl = hl;
+          var prevPin = pinLayer;
+          document.body.innerHTML = doc.body.innerHTML;
+          if(prevHl) document.body.appendChild(prevHl);
+          if(prevPin) document.body.appendChild(prevPin);
+        }
+      } catch (e) {}
+    }
     window.addEventListener('message', function(ev){
       var d = ev && ev.data;
       if(!d || typeof d !== 'object') return;
+      if(d.type === 'zw-design:stream-html'){
+        applyStreamHtml(d.html);
+        return;
+      }
       if(d.type === 'zw-pin-mode' || d.type === 'zw-design:set-pin-mode'){
         pinOn = !!d.enabled;
         if(!pinOn && hl) hl.style.display = 'none';
@@ -574,18 +647,25 @@ export default function DesignStudioPanel({
   onSelectDesignSystem,
   onSyncBrandKitToStoryboard,
   onArtifactChange,
+  onOpenSettings,
   onToast,
   onClose,
   className = '',
 }) {
   const iframeRef = useRef(null);
   const stageRef = useRef(null);
+  const bottomBarsRef = useRef(null);
   const chatEndRef = useRef(null);
   const composerRef = useRef(null);
   const fileInputRef = useRef(null);
   const consumedPromptRef = useRef('');
   const pendingPatchTsRef = useRef(new Map());
   const iframeHtmlKeyRef = useRef('');
+  const directPersistTimerRef = useRef(null);
+  const streamIframeMountedRef = useRef(false);
+  const [streamBaseDoc, setStreamBaseDoc] = useState('');
+  const [bottomBarsHeight, setBottomBarsHeight] = useState(0);
+  const [stageError, setStageError] = useState(null);
 
   const [systems, setSystems] = useState([]);
   const [artifacts, setArtifacts] = useState([]);
@@ -705,6 +785,19 @@ export default function DesignStudioPanel({
     });
   }, []);
 
+  const openModelSettings = useCallback(() => {
+    if (typeof onOpenSettings === 'function') {
+      onOpenSettings('models');
+      return;
+    }
+    try {
+      window.zaowuAPI?.dispatchCommand?.('view.openSettings', { tab: 'models' });
+    } catch {}
+    try {
+      window.dispatchEvent(new CustomEvent('zaowu:open-settings', { detail: { tab: 'models' } }));
+    } catch {}
+  }, [onOpenSettings]);
+
   const dispatchDomPatch = useCallback((patchInput) => {
     const win = iframeRef.current?.contentWindow;
     const patches = (Array.isArray(patchInput) ? patchInput : [patchInput]).filter(Boolean);
@@ -729,15 +822,12 @@ export default function DesignStudioPanel({
             patches,
           }, '*');
         } else {
-          // 兼容单条监听与批量 patches 监听的桥接脚本
-          patches.forEach((item, idx) => {
-            win.postMessage({
-              ...item,
-              type: BRIDGE_MESSAGE_TYPES.APPLY_DOM_PATCH,
-              id: String(item.id || `${batchId}_${idx}`),
-              patches: idx === 0 ? patches : undefined,
-            }, '*');
-          });
+          // 批量一次原子派发，彻底修复 1..n-1 条被重复派发两次的缺陷
+          win.postMessage({
+            type: BRIDGE_MESSAGE_TYPES.APPLY_DOM_PATCH,
+            id: batchId,
+            patches,
+          }, '*');
         }
       } catch {}
     }
@@ -810,6 +900,7 @@ export default function DesignStudioPanel({
           lockIframeForArtifact(loaded);
           setPins(Array.isArray(loaded.pins) ? loaded.pins : []);
           setTweakValues(loaded.tweaks?.currentVars || {});
+          setTweakCopyDrafts(loaded.tweaks?.copy && typeof loaded.tweaks.copy === 'object' ? loaded.tweaks.copy : {});
           setReviewData(loaded.latestReview || null);
         }
       }
@@ -820,17 +911,36 @@ export default function DesignStudioPanel({
     }
   }, [initialDesignSystemId, initialArtifactId, selectedArtifactId, lockIframeForArtifact, notify]);
 
+  const workspaceLoadedRef = useRef(false);
   useEffect(() => {
-    if (active) loadWorkspace();
-  }, [active]); // eslint-disable-line react-hooks/exhaustive-deps
+    if (active && !workspaceLoadedRef.current) {
+      workspaceLoadedRef.current = true;
+      loadWorkspace();
+    } else if (!active) {
+      workspaceLoadedRef.current = false;
+    }
+  }, [active, loadWorkspace]);
 
-  // 订阅真实 LLM 流式进度事件
+  // 订阅真实 LLM 流式进度事件（无闪白 postMessage 增量热更）
   useEffect(() => {
     const api = resolveDesignApi();
     if (!api || typeof api.onStream !== 'function') return undefined;
     const dispose = api.onStream((ev) => {
       if (!ev || typeof ev !== 'object') return;
+      if (ev.stage === 'error') {
+        streamIframeMountedRef.current = false;
+        setStreamBaseDoc('');
+        setStreamState(null);
+        setStageError({
+          errorCode: ev.errorCode || 'LLM_GENERATION_FAILED',
+          error: ev.error || ev.label || '生成失败，请检查模型配置后重试。',
+        });
+        return;
+      }
       if (ev.stage === 'done') {
+        streamIframeMountedRef.current = false;
+        setStreamBaseDoc('');
+        setStageError(null);
         setStreamState({
           ...ev,
           progress: 100,
@@ -842,9 +952,24 @@ export default function DesignStudioPanel({
           setSelectedArtifactId(ev.artifact.id);
           lockIframeForArtifact(ev.artifact, { forceReload: true });
           setPins(Array.isArray(ev.artifact.pins) ? ev.artifact.pins : []);
+          setTweakValues(ev.artifact.tweaks?.currentVars || {});
+          setTweakCopyDrafts(ev.artifact.tweaks?.copy && typeof ev.artifact.tweaks.copy === 'object' ? ev.artifact.tweaks.copy : {});
           setReviewData(ev.artifact.latestReview || null);
         }
         return;
+      }
+      if (ev.previewHtml) {
+        if (!streamIframeMountedRef.current) {
+          streamIframeMountedRef.current = true;
+          setStreamBaseDoc(injectIframeBridge(ev.previewHtml, false));
+        } else {
+          try {
+            iframeRef.current?.contentWindow?.postMessage({
+              type: 'zw-design:stream-html',
+              html: ev.previewHtml,
+            }, '*');
+          } catch {}
+        }
       }
       setStreamState((prev) => ({
         requestId: ev.requestId || prev?.requestId || '',
@@ -856,7 +981,7 @@ export default function DesignStudioPanel({
         partialSnippet: ev.partialSnippet !== undefined ? ev.partialSnippet : (prev?.partialSnippet || ''),
         previewHtml: ev.previewHtml || prev?.previewHtml || '',
         usedLlm: ev.usedLlm !== undefined ? Boolean(ev.usedLlm) : Boolean(prev?.usedLlm),
-        mode: ev.mode || prev?.mode || 'local-engine',
+        mode: ev.mode || prev?.mode || 'llm',
         model: ev.model || prev?.model || '',
         active: true,
       }));
@@ -864,7 +989,7 @@ export default function DesignStudioPanel({
     return () => {
       if (typeof dispose === 'function') dispose();
     };
-  }, []);
+  }, [lockIframeForArtifact]);
 
   useEffect(() => {
     chatEndRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'end' });
@@ -882,6 +1007,24 @@ export default function DesignStudioPanel({
     ro.observe(el);
     return () => ro.disconnect();
   }, []);
+
+  // 实时监测底部 HyperFrames 播控条 + TouchEditQueueBar 高度，彻底消灭预览底边裁切
+  useEffect(() => {
+    const el = bottomBarsRef.current;
+    if (!el) {
+      setBottomBarsHeight(0);
+      return undefined;
+    }
+    const updateH = () => {
+      const rect = el.getBoundingClientRect();
+      setBottomBarsHeight(Math.ceil(rect.height || 0));
+    };
+    updateH();
+    if (typeof ResizeObserver === 'undefined') return undefined;
+    const ro = new ResizeObserver(updateH);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [artifact?.id, Boolean(streamState?.active), Boolean(pickedElement), pins.length, queueItems.length]);
 
   // 监听 iframe 元素拾取、DOM Patch Ack、HyperFrames 状态、高亮与 Esc 退出消息
   useEffect(() => {
@@ -958,6 +1101,37 @@ export default function DesignStudioPanel({
     [artifact?.tokens],
   );
 
+  const persistDirectHtml = useCallback((targetArtifactId, nextHtml) => {
+    const api = resolveDesignApi();
+    if (!targetArtifactId || !nextHtml || typeof api?.updateArtifact !== 'function') return;
+    if (directPersistTimerRef.current) clearTimeout(directPersistTimerRef.current);
+    directPersistTimerRef.current = setTimeout(async () => {
+      try {
+        const res = await api.updateArtifact({ artifactId: targetArtifactId, html: nextHtml });
+        const saved = res?.artifact || null;
+        if (saved) {
+          setArtifact(saved);
+          setReviewData(saved.latestReview || null);
+        }
+      } catch (err) {
+        notify(String(err?.message || err || '精修画布保存失败'), true);
+      }
+    }, 280);
+  }, [notify]);
+
+  const persistPins = useCallback((nextPins) => {
+    setPins(nextPins);
+    const api = resolveDesignApi();
+    if (!artifact?.id || typeof api?.updateArtifact !== 'function') return;
+    api.updateArtifact({ artifactId: artifact.id, pins: nextPins }).catch((err) => {
+      notify(String(err?.message || err || '批注保存失败'), true);
+    });
+  }, [artifact?.id, notify]);
+
+  useEffect(() => () => {
+    if (directPersistTimerRef.current) clearTimeout(directPersistTimerRef.current);
+  }, []);
+
   const openOrToggleDirectEdit = useCallback(() => {
     setDirectEditOpen((prev) => {
       const nextOpen = !prev;
@@ -1002,10 +1176,30 @@ export default function DesignStudioPanel({
         });
         setDirectScene(initialScene);
         setDirectHistoryMeta({ canUndo: false, canRedo: false });
+      } else if (!nextOpen && artifact?.id) {
+        // 退出精修画布后同步强制刷新 iframe，确保展示已落盘的最新精修画面
+        if (directPersistTimerRef.current && artifact.html) {
+          clearTimeout(directPersistTimerRef.current);
+          directPersistTimerRef.current = null;
+          const api = resolveDesignApi();
+          if (typeof api?.updateArtifact === 'function') {
+            api.updateArtifact({ artifactId: artifact.id, html: artifact.html })
+              .then((res) => {
+                const saved = res?.artifact || artifact;
+                setArtifact(saved);
+                lockIframeForArtifact(saved, { forceReload: true });
+              })
+              .catch(() => lockIframeForArtifact(artifact, { forceReload: true }));
+          } else {
+            lockIframeForArtifact(artifact, { forceReload: true });
+          }
+        } else {
+          lockIframeForArtifact(artifact, { forceReload: true });
+        }
       }
       return nextOpen;
     });
-  }, [artifact, currentViewport.width, currentViewport.height, activeDtcgTokens]);
+  }, [artifact, currentViewport.width, currentViewport.height, activeDtcgTokens, lockIframeForArtifact]);
 
   const handleDirectSceneChange = useCallback((nextScene, label = '精修画布微调') => {
     if (!nextScene) return;
@@ -1028,8 +1222,12 @@ export default function DesignStudioPanel({
       canRedo: directTxRef.current.canRedo(),
     });
     const recompiled = compileSceneToCode(nextScene, { dtcgTokens: activeDtcgTokens });
-    setArtifact((cur) => (cur ? { ...cur, html: recompiled } : cur));
-  }, [activeDtcgTokens]);
+    setArtifact((cur) => {
+      if (!cur) return cur;
+      persistDirectHtml(cur.id, recompiled);
+      return { ...cur, html: recompiled };
+    });
+  }, [activeDtcgTokens, persistDirectHtml]);
 
   const handleDirectUndo = useCallback(() => {
     const tx = directTxRef.current;
@@ -1039,8 +1237,12 @@ export default function DesignStudioPanel({
     setDirectScene(res.doc.scene);
     setDirectHistoryMeta({ canUndo: tx.canUndo(), canRedo: tx.canRedo() });
     const recompiled = compileSceneToCode(res.doc.scene, { dtcgTokens: activeDtcgTokens });
-    setArtifact((cur) => (cur ? { ...cur, html: recompiled } : cur));
-  }, [activeDtcgTokens]);
+    setArtifact((cur) => {
+      if (!cur) return cur;
+      persistDirectHtml(cur.id, recompiled);
+      return { ...cur, html: recompiled };
+    });
+  }, [activeDtcgTokens, persistDirectHtml]);
 
   const handleDirectRedo = useCallback(() => {
     const tx = directTxRef.current;
@@ -1050,15 +1252,21 @@ export default function DesignStudioPanel({
     setDirectScene(res.doc.scene);
     setDirectHistoryMeta({ canUndo: tx.canUndo(), canRedo: tx.canRedo() });
     const recompiled = compileSceneToCode(res.doc.scene, { dtcgTokens: activeDtcgTokens });
-    setArtifact((cur) => (cur ? { ...cur, html: recompiled } : cur));
-  }, [activeDtcgTokens]);
+    setArtifact((cur) => {
+      if (!cur) return cur;
+      persistDirectHtml(cur.id, recompiled);
+      return { ...cur, html: recompiled };
+    });
+  }, [activeDtcgTokens, persistDirectHtml]);
 
   const iframeScale = useMemo(() => {
     if (zoomMode !== 'fit') return Number(zoomMode) || 1;
-    const availW = Math.max(240, stageSize.width - 48);
-    const availH = Math.max(240, stageSize.height - (streamState?.active ? 92 : 48));
-    return Math.max(0.28, Math.min(1, availW / currentViewport.width, availH / currentViewport.height));
-  }, [zoomMode, stageSize, currentViewport, streamState?.active]);
+    const liveBarH = streamState?.active ? 56 : 0;
+    const reservedBottom = Math.max(bottomBarsHeight, artifact ? 64 : 0);
+    const availW = Math.max(220, stageSize.width - 40);
+    const availH = Math.max(180, stageSize.height - reservedBottom - liveBarH - 44);
+    return Math.max(0.24, Math.min(1, availW / currentViewport.width, availH / currentViewport.height));
+  }, [zoomMode, stageSize, currentViewport, streamState?.active, bottomBarsHeight, artifact]);
 
   const isHyperframesArtifact = useMemo(() => {
     const kind = normalizeArtifactKind(artifact?.kind || artifact?.templateId || '');
@@ -1067,29 +1275,29 @@ export default function DesignStudioPanel({
 
   const hasDesktopDesignBridge = Boolean(resolveDesignApi()?.createArtifact);
   const iframeHtmlKey = useMemo(() => {
-    if (streamState?.active && streamState?.previewHtml) return `stream:${streamState.requestId || 'live'}`;
+    if (streamState?.active && streamBaseDoc) return `stream:${streamState.requestId || 'live'}`;
     if (iframeDocState.key) return iframeDocState.key;
     if (artifact?.id) return `${artifact.id}:init`;
     return 'empty';
-  }, [streamState?.active, streamState?.previewHtml, streamState?.requestId, iframeDocState.key, artifact?.id]);
+  }, [streamState?.active, streamBaseDoc, streamState?.requestId, iframeDocState.key, artifact?.id]);
 
   const previewSrc = useMemo(() => {
-    if (streamState?.active && streamState?.previewHtml) return '';
+    if (streamState?.active && streamBaseDoc) return '';
     if (iframeDocState.src) return iframeDocState.src;
     if (!hasDesktopDesignBridge || !artifact?.id) return '';
     return `zaowu-design://artifact/${encodeURIComponent(artifact.id)}?k=${encodeURIComponent(iframeHtmlKey)}`;
-  }, [hasDesktopDesignBridge, artifact?.id, iframeDocState.src, iframeHtmlKey, streamState?.active, streamState?.previewHtml]);
+  }, [hasDesktopDesignBridge, artifact?.id, iframeDocState.src, iframeHtmlKey, streamState?.active, streamBaseDoc]);
 
   const liveSrcDoc = useMemo(() => {
-    if (streamState?.active && streamState?.previewHtml) {
-      return streamState.previewHtml;
+    if (streamState?.active && streamBaseDoc) {
+      return streamBaseDoc;
     }
     if (iframeDocState.srcDoc) return iframeDocState.srcDoc;
     if (!hasDesktopDesignBridge && artifact?.html) {
       return injectIframeBridge(artifact.html, false);
     }
     return '';
-  }, [hasDesktopDesignBridge, artifact?.html, iframeDocState.srcDoc, streamState?.active, streamState?.previewHtml]);
+  }, [hasDesktopDesignBridge, artifact?.html, iframeDocState.srcDoc, streamState?.active, streamBaseDoc]);
 
   const tweakControls = useMemo(() => {
     const list = artifact?.tweaksManifest?.controls || artifact?.tweaks?.controls;
@@ -1119,11 +1327,13 @@ export default function DesignStudioPanel({
       if (loaded) {
         setSelectedArtifactId(loaded.id);
         setArtifact(loaded);
+        setStageError(null);
         lockIframeForArtifact(loaded);
         setPins(Array.isArray(loaded.pins) ? loaded.pins : []);
         setQueueItems([]);
         setSelectedSystemId(loaded.designSystemId || selectedSystemId);
         setTweakValues(loaded.tweaks?.currentVars || {});
+        setTweakCopyDrafts(loaded.tweaks?.copy && typeof loaded.tweaks.copy === 'object' ? loaded.tweaks.copy : {});
         setReviewData(loaded.latestReview || null);
         setPickedElement(null);
         setStreamState(null);
@@ -1147,6 +1357,9 @@ export default function DesignStudioPanel({
     const sysId = matchedSys?.id || selectedSystemId || systems[0]?.id || '';
     const resolvedTitle = title || inferTitleFromPrompt(prompt, resolvedTpl);
 
+    setStageError(null);
+    streamIframeMountedRef.current = false;
+    setStreamBaseDoc('');
     setBusyText('正在创作设计稿…');
     setStageViewMode('canvas');
     setStreamState({
@@ -1156,8 +1369,8 @@ export default function DesignStudioPanel({
       charCount: 0,
       partialSnippet: '',
       previewHtml: '',
-      usedLlm: false,
-      mode: 'pending',
+      usedLlm: true,
+      mode: 'llm',
       active: true,
     });
 
@@ -1169,10 +1382,19 @@ export default function DesignStudioPanel({
         brief: prompt,
         prompt,
       });
+      if (res && res.ok === false) {
+        const errCode = res.errorCode || res.code || 'LLM_GENERATION_FAILED';
+        const errText = res.error || '生成失败，请检查模型配置后重试。';
+        setStageError({ errorCode: errCode, error: errText });
+        appendMsg({ role: 'assistant', kind: 'error', errorCode: errCode, text: errText });
+        notify(errText, true);
+        return null;
+      }
       const created = res?.artifact || (res?.html ? res : null);
       if (!created) {
         throw new Error(res?.error || '生成失败，请重试');
       }
+      setStageError(null);
       setArtifact(created);
       setSelectedArtifactId(created.id);
       lockIframeForArtifact(created, { forceReload: true });
@@ -1180,6 +1402,7 @@ export default function DesignStudioPanel({
       setQueueItems([]);
       if (created.designSystemId) setSelectedSystemId(created.designSystemId);
       setTweakValues(created.tweaks?.currentVars || {});
+      setTweakCopyDrafts(created.tweaks?.copy && typeof created.tweaks.copy === 'object' ? created.tweaks.copy : {});
       setReviewData(created.latestReview || null);
       setArtifacts((prev) => [created, ...prev.filter((a) => a.id !== created.id)]);
       if (resolvedTpl === 'deck' || resolvedTpl === 'hyperframes') setViewportId('deck');
@@ -1187,21 +1410,30 @@ export default function DesignStudioPanel({
       else if (resolvedTpl === 'social-pack' || resolvedTpl === 'poster' || resolvedTpl === 'email-edm') setViewportId('desktop');
       else setViewportId('desktop');
       onArtifactChange?.(created);
-      const engineTag = (res.usedLlm || created.usedLlm) ? 'AI 实时生成' : '高速本地引擎';
+      const urlWarnings = res?.urlContextWarnings || created?.urlContextWarnings || [];
+      const warnSuffix = Array.isArray(urlWarnings) && urlWarnings.length > 0
+        ? `（注意：${urlWarnings.join('；')}）`
+        : '';
+      const engineTag = (res.usedLlm || created.usedLlm)
+        ? (res.model || created.model ? `AI 实时生成 · ${res.model || created.model}` : 'AI 实时生成')
+        : '离线脚手架';
       appendMsg({
         role: 'assistant',
         kind: 'created',
         engineTag,
-        text: `已按「${created.designSystemName || '当前风格'}」生成第 1 版「${created.title}」（${created.latestReview?.totalScore ?? '--'}/50 分）。开启右上角「点选改稿」可指着画布任意区域微调或加入队列。`,
+        text: `已按「${created.designSystemName || '当前风格'}」生成第 1 版「${created.title}」（真实自检 ${created.latestReview?.totalScore ?? '--'}/50 分）。${warnSuffix}开启右上角「点选改稿」可指着画布任意区域微调或加入队列。`,
       });
       return created;
     } catch (err) {
       const msg = String(err?.message || err || '创建失败');
-      appendMsg({ role: 'assistant', kind: 'error', text: msg });
+      setStageError({ errorCode: 'LLM_GENERATION_FAILED', error: msg });
+      appendMsg({ role: 'assistant', kind: 'error', errorCode: 'LLM_GENERATION_FAILED', text: msg });
       notify(msg, true);
       return null;
     } finally {
       setBusyText('');
+      streamIframeMountedRef.current = false;
+      setStreamBaseDoc('');
       setStreamState((prev) => (prev ? { ...prev, active: false } : null));
     }
   }, [systems, selectedSystemId, lockIframeForArtifact, appendMsg, onArtifactChange, notify]);
@@ -1277,10 +1509,14 @@ export default function DesignStudioPanel({
         });
         notify(`已导出 ${res.fileName || format}`);
       } else {
-        throw new Error(res?.error || '导出失败');
+        const errMsg = res?.error || `导出 ${format} 失败`;
+        appendMsg({ role: 'assistant', kind: 'error', errorCode: res?.errorCode || '', text: errMsg });
+        notify(errMsg, true);
       }
     } catch (err) {
-      notify(String(err?.message || err), true);
+      const errMsg = String(err?.message || err);
+      appendMsg({ role: 'assistant', kind: 'error', text: errMsg });
+      notify(errMsg, true);
     } finally {
       setBusyText('');
     }
@@ -1355,22 +1591,29 @@ export default function DesignStudioPanel({
     setTweakValues((prev) => ({ ...prev, ...vars }));
   }, [dispatchDomPatch, recordPerfMetric]);
 
-  const handleSyncBrandKit = useCallback(async ({ tokens, subtitleStyle, designMd, name }) => {
+  const handleSyncBrandKit = useCallback(async ({ tokens, rawTokens, subtitleStyle, designMd, name }) => {
     const api = resolveDesignApi();
     const vars = tokensToCssVarMap(tokens);
     dispatchDomPatch({ id: `bk_sync_${Date.now()}`, vars });
 
+    let syncedCount = 1;
     if (artifact?.id) {
       try {
         if (typeof api?.refreshArtifact === 'function') {
           const res = await api.refreshArtifact({
             artifactId: artifact.id,
             designSystemId: selectedSystemId || artifact.designSystemId,
+            tokens,
+            designMd,
             syncBrandKit: true,
+            syncAllArtifacts: true,
           });
           if (res?.artifact) {
             setArtifact({ ...res.artifact, tokens });
             setReviewData(res.artifact.latestReview || null);
+          }
+          if (Number.isFinite(Number(res?.syncedCount)) && Number(res.syncedCount) > 0) {
+            syncedCount = Number(res.syncedCount);
           }
         } else if (typeof api?.applyTweaks === 'function') {
           const res = await api.applyTweaks({ artifactId: artifact.id, vars });
@@ -1388,7 +1631,9 @@ export default function DesignStudioPanel({
 
     if (selectedSystemId) {
       setSystems((prev) => prev.map((sys) => (
-        sys.id === selectedSystemId ? { ...sys, tokens, name: name || sys.name } : sys
+        sys.id === selectedSystemId
+          ? { ...sys, tokens, rawTokens: rawTokens || tokens, name: name || sys.name }
+          : sys
       )));
     }
     onSyncBrandKitToStoryboard?.(tokens, subtitleStyle);
@@ -1396,7 +1641,7 @@ export default function DesignStudioPanel({
       role: 'assistant',
       kind: 'patched',
       engineTag: 'Brand Kit',
-      text: `已将「${name || currentSystem?.name || '当前规范'}」同步至全项目活产物与分镜字幕安全区（subtitleSize=${subtitleStyle?.subtitle?.fontSizePx ?? 42}px）。`,
+      text: `已将「${name || currentSystem?.name || '当前规范'}」同步至 ${syncedCount} 份项目活产物与分镜字幕安全区（subtitleSize=${subtitleStyle?.subtitle?.fontSizePx ?? 42}px）。`,
     });
     notify('已同步 Brand Kit 至全项目产物与分镜标题卡');
   }, [artifact, selectedSystemId, currentSystem?.name, dispatchDomPatch, onSyncBrandKitToStoryboard, appendMsg, notify]);
@@ -1411,7 +1656,12 @@ export default function DesignStudioPanel({
 
       if (typeof api?.applyTouchEditQueue === 'function') {
         const res = await api.applyTouchEditQueue({ artifactId: artifact.id, items: itemsToApply });
-        if (!res?.ok) throw new Error(res?.error || '队列应用失败');
+        if (!res?.ok) {
+          const errMsg = res?.error || '队列应用失败';
+          appendMsg({ role: 'assistant', kind: 'error', errorCode: res?.errorCode || '', text: errMsg });
+          notify(errMsg, true);
+          return;
+        }
         updatedArtifact = res.artifact || null;
         appliedPatches = Array.isArray(res.domPatches) ? res.domPatches : [];
       } else if (typeof api?.patchElement === 'function') {
@@ -1424,13 +1674,17 @@ export default function DesignStudioPanel({
             textPatch: item.textPatch || '',
             stylePatch: item.stylePatch || undefined,
           });
+          if (res && res.ok === false) {
+            throw new Error(res.error || '局部修改失败');
+          }
           if (res?.artifact) updatedArtifact = res.artifact;
           appliedPatches.push({
             id: item.id,
             dataZwId: item.dataZwId || '',
             selector: res?.patch?.targetSelector || item.selector || '',
-            textContent: item.textPatch || undefined,
-            stylePatch: item.stylePatch || null,
+            textContent: item.textPatch || res?.patch?.appliedText || undefined,
+            stylePatch: res?.patch?.stylePatch || item.stylePatch || null,
+            appliedCss: res?.patch?.appliedCss || [],
           });
         }
       }
@@ -1462,7 +1716,9 @@ export default function DesignStudioPanel({
       });
       notify(`已原子应用 ${itemsToApply.length} 条修改`);
     } catch (err) {
-      notify(String(err?.message || err || '应用修改队列失败'), true);
+      const msg = String(err?.message || err || '应用修改队列失败');
+      appendMsg({ role: 'assistant', kind: 'error', text: msg });
+      notify(msg, true);
     } finally {
       setBusyText('');
     }
@@ -1474,11 +1730,18 @@ export default function DesignStudioPanel({
     const vars = overrideVars || tweakValues;
     setBusyText('正在保存视觉参数…');
     try {
-      const res = await api.applyTweaks({ artifactId: artifact.id, vars });
+      const res = await api.applyTweaks({
+        artifactId: artifact.id,
+        vars,
+        copy: tweakCopyDrafts,
+      });
       const updated = res?.artifact || (res?.html ? res : null);
       if (updated) {
         setArtifact(updated);
-        setTweakValues(vars);
+        setTweakValues(updated.tweaks?.currentVars || vars);
+        if (updated.tweaks?.copy && typeof updated.tweaks.copy === 'object') {
+          setTweakCopyDrafts(updated.tweaks.copy);
+        }
         setReviewData(updated.latestReview || null);
       }
       return updated;
@@ -1488,7 +1751,7 @@ export default function DesignStudioPanel({
     } finally {
       setBusyText('');
     }
-  }, [artifact?.id, tweakValues, notify]);
+  }, [artifact?.id, tweakValues, tweakCopyDrafts, notify]);
 
   const handleSendChat = useCallback(async (rawText = null) => {
     const text = String(rawText !== null ? rawText : chatInput).trim();
@@ -1559,6 +1822,12 @@ export default function DesignStudioPanel({
         textPatch: quoted || '',
         pin: pickedElement || undefined,
       });
+      if (res && res.ok === false) {
+        const errMsg = res.error || '局部修改未成功';
+        appendMsg({ role: 'assistant', kind: 'error', errorCode: res.errorCode || '', text: errMsg });
+        notify(errMsg, true);
+        return;
+      }
       const updated = res?.artifact || (res?.html ? res : null);
       if (updated) {
         setArtifact(updated);
@@ -1570,6 +1839,7 @@ export default function DesignStudioPanel({
           selector: res?.patch?.targetSelector || pickedElement?.selector || '',
           textContent: quoted || res?.patch?.appliedText || undefined,
           stylePatch: res?.patch?.stylePatch || null,
+          appliedCss: res?.patch?.appliedCss || [],
         });
         setPickedElement(null);
         appendMsg({
@@ -1754,6 +2024,36 @@ export default function DesignStudioPanel({
       ? [currentSystem.tokens.colors.bg, currentSystem.tokens.colors.primary, currentSystem.tokens.colors.accent, currentSystem.tokens.colors.text].filter(Boolean)
       : []);
 
+  const systemSelectOptions = useMemo(() => {
+    const groups = [];
+    if (builtinSystems.length > 0) {
+      groups.push({
+        id: 'builtin',
+        group: `内置设计系统（${builtinSystems.length} 套）`,
+        items: builtinSystems.map((sys) => ({ value: sys.id, label: sys.name })),
+      });
+    }
+    if (customSystems.length > 0) {
+      groups.push({
+        id: 'custom',
+        group: `已导入规范（${customSystems.length} 套）`,
+        items: customSystems.map((sys) => ({ value: sys.id, label: sys.name })),
+      });
+    }
+    if (groups.length === 0) {
+      return [{ value: '', label: '默认设计系统' }];
+    }
+    return groups;
+  }, [builtinSystems, customSystems]);
+
+  const artifactSelectOptions = useMemo(
+    () => artifacts.map((item) => ({
+      value: item.id,
+      label: `${item.title} · v${item.version || 1}`,
+    })),
+    [artifacts],
+  );
+
   return (
     <div className={`zw-ds-ide${drawerTab ? ' has-drawer' : ''}${className ? ` ${className}` : ''}`} data-testid="design-studio-panel">
       {/* 左侧：AI 设计对话栏（~368px） */}
@@ -1763,33 +2063,19 @@ export default function DesignStudioPanel({
             <span className="zw-ds-sys-icon">
               <ZwIcon name="palette" size={14} />
             </span>
-            <select
-              className="zw-ds-sys-select"
+            <ZwSelect
+              size="sm"
+              triggerClassName="zw-ds-sys-select"
               value={selectedSystemId}
-              aria-label="选择品牌设计系统"
-              onChange={(e) => {
-                const nextId = e.target.value;
+              ariaLabel="选择品牌设计系统"
+              placeholder="选择品牌设计系统"
+              options={systemSelectOptions}
+              onValueChange={(nextId) => {
                 setSelectedSystemId(nextId);
                 const found = systems.find((s) => s.id === nextId);
                 if (found) onSelectDesignSystem?.(found);
               }}
-            >
-              {builtinSystems.length > 0 && (
-                <optgroup label={`内置设计系统（${builtinSystems.length} 套）`}>
-                  {builtinSystems.map((sys) => (
-                    <option key={sys.id} value={sys.id}>{sys.name}</option>
-                  ))}
-                </optgroup>
-              )}
-              {customSystems.length > 0 && (
-                <optgroup label={`已导入规范（${customSystems.length} 套）`}>
-                  {customSystems.map((sys) => (
-                    <option key={sys.id} value={sys.id}>{sys.name}</option>
-                  ))}
-                </optgroup>
-              )}
-              {systems.length === 0 && <option value="">默认设计系统</option>}
-            </select>
+            />
           </div>
 
           <div className="zw-ds-head-actions">
@@ -1837,11 +2123,17 @@ export default function DesignStudioPanel({
                 </div>
               )}
               {m.engineTag && (
-                <span className={`zw-ds-engine-badge${m.engineTag === '高速本地引擎' ? ' is-local' : ''}`}>
+                <span className={`zw-ds-engine-badge${m.engineTag === '离线脚手架' ? ' is-local' : ''}`}>
                   {m.engineTag}
                 </span>
               )}
               <div className="zw-ds-msg-body">{m.text}</div>
+              {m.kind === 'error' && m.errorCode === 'LLM_NOT_CONFIGURED' && (
+                <button type="button" className="zw-btn sm pri" onClick={openModelSettings}>
+                  <ZwIcon name="settings" size={12} />
+                  <span>前往设置 → 模型中心</span>
+                </button>
+              )}
               {m.kind === 'review' && reviewIssues.length > 0 && (
                 <button type="button" className="zw-btn sm pri" onClick={handleAutoFixReview}>
                   一键自动修复
@@ -1857,8 +2149,8 @@ export default function DesignStudioPanel({
                   <ZwIcon name="loader-circle" size={13} className="zw-ds-spin" />
                   <span>{streamState.label}</span>
                 </span>
-                <span className={`zw-ds-engine-badge${streamState.usedLlm ? '' : ' is-local'}`}>
-                  {streamState.usedLlm ? 'AI 实时生成' : '高速本地引擎'}
+                <span className="zw-ds-engine-badge">
+                  {streamState.model ? `AI 实时生成 · ${streamState.model}` : 'AI 实时生成'}
                 </span>
               </div>
               <div className="zw-ds-progress-track">
@@ -2035,18 +2327,15 @@ export default function DesignStudioPanel({
       <main className="zw-ds-canvas">
         <div className="zw-ds-toolbar">
           {artifacts.length > 0 && (
-            <select
-              className="zw-ds-art-select"
+            <ZwSelect
+              size="xs"
+              triggerClassName="zw-ds-art-select"
               value={selectedArtifactId}
-              aria-label="切换设计稿"
-              onChange={(e) => selectArtifact(e.target.value)}
-            >
-              {artifacts.map((item) => (
-                <option key={item.id} value={item.id}>
-                  {item.title} · v{item.version || 1}
-                </option>
-              ))}
-            </select>
+              ariaLabel="切换设计稿"
+              placeholder="选择设计稿"
+              options={artifactSelectOptions}
+              onValueChange={(nextId) => selectArtifact(nextId)}
+            />
           )}
 
           <div className="zw-ds-vp-group" role="group" aria-label="画布视口">
@@ -2062,17 +2351,14 @@ export default function DesignStudioPanel({
             ))}
           </div>
 
-          <select
-            className="zw-ds-zoom-select"
+          <ZwSelect
+            size="xs"
+            triggerClassName="zw-ds-zoom-select"
             value={zoomMode}
-            aria-label="缩放比例"
-            onChange={(e) => setZoomMode(e.target.value)}
-          >
-            <option value="fit">适应</option>
-            <option value="0.5">50%</option>
-            <option value="0.75">75%</option>
-            <option value="1">100%</option>
-          </select>
+            ariaLabel="缩放比例"
+            options={ZOOM_OPTIONS}
+            onValueChange={(nextZoom) => setZoomMode(nextZoom)}
+          />
 
           <button
             type="button"
@@ -2182,6 +2468,28 @@ export default function DesignStudioPanel({
 
           {!bridgeMissing && !artifact && !streamState?.active && (
             <div className="zw-ds-empty-grid-wrap">
+              {stageError && (
+                <div className="zw-ds-error-card" role="alert" data-testid="design-studio-error-card">
+                  <ZwIcon name="triangle-alert" size={18} />
+                  <div className="zw-ds-error-card-body">
+                    <b>{stageError.errorCode === 'LLM_NOT_CONFIGURED' ? '尚未配置可用大模型或官方 CLI 订阅' : '设计稿生成未完成'}</b>
+                    <p>{stageError.error}</p>
+                  </div>
+                  {stageError.errorCode === 'LLM_NOT_CONFIGURED' && (
+                    <button type="button" className="zw-btn sm pri" onClick={openModelSettings}>
+                      前往模型中心
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="zw-ds-icon-btn"
+                    onClick={() => setStageError(null)}
+                    aria-label="关闭错误提示"
+                  >
+                    <ZwIcon name="x" size={13} />
+                  </button>
+                </div>
+              )}
               <div className="zw-ds-empty-head">
                 <h2>像聊天一样，实时创作世界级设计稿</h2>
                 <p>内置 16 套顶级设计系统与 10 类商业模板，也支持随时导入任意 DESIGN.md。</p>
@@ -2251,71 +2559,73 @@ export default function DesignStudioPanel({
                 />
               </div>
 
-              {isHyperframesArtifact && (
-                <div className="zw-ds-hf-bar" data-testid="hyperframes-player-bar">
-                  <button
-                    type="button"
-                    className="zw-btn sm pri"
-                    onClick={() => sendHyperframesControl(hfState.playing ? 'pause' : 'play')}
-                    aria-label={hfState.playing ? '暂停动效' : '播放动效'}
-                  >
-                    <ZwIcon name={hfState.playing ? 'pause' : 'play'} size={12} />
-                    <span>{hfState.playing ? '暂停' : '播放'}</span>
-                  </button>
-                  <button
-                    type="button"
-                    className="zw-ds-icon-btn"
-                    onClick={() => sendHyperframesControl('seek', { timeSec: 0 })}
-                    title="回到首帧"
-                    aria-label="回到首帧"
-                  >
-                    <ZwIcon name="rotate-ccw" size={13} />
-                  </button>
-                  <input
-                    type="range"
-                    className="zw-ds-hf-scrubber"
-                    min={0}
-                    max={hfState.duration || 4}
-                    step={1 / Math.max(12, hfState.fps || 60)}
-                    value={Math.min(hfState.currentTime || 0, hfState.duration || 4)}
-                    aria-label="HyperFrames 播放进度"
-                    onChange={(e) => sendHyperframesControl('seek', { timeSec: Number(e.target.value) })}
-                  />
-                  <span className="zw-ds-hf-time">
-                    {formatTimeSec(hfState.currentTime)} / {formatTimeSec(hfState.duration)} · F{hfState.frame}/{hfState.totalFrames} · {hfState.fps}fps
-                  </span>
-                  <div className="zw-ds-vp-group" role="group" aria-label="播放倍速">
-                    {HYPERFRAMES_RATES.map((rate) => (
-                      <button
-                        key={rate}
-                        type="button"
-                        className={`zw-ds-seg${Number(hfState.rate) === rate ? ' is-on' : ''}`}
-                        onClick={() => sendHyperframesControl('setRate', { rate })}
-                      >
-                        {rate}x
-                      </button>
-                    ))}
+              <div className="zw-ds-stage-bottom" ref={bottomBarsRef}>
+                {isHyperframesArtifact && (
+                  <div className="zw-ds-hf-bar" data-testid="hyperframes-player-bar">
+                    <button
+                      type="button"
+                      className="zw-btn sm pri"
+                      onClick={() => sendHyperframesControl(hfState.playing ? 'pause' : 'play')}
+                      aria-label={hfState.playing ? '暂停动效' : '播放动效'}
+                    >
+                      <ZwIcon name={hfState.playing ? 'pause' : 'play'} size={12} />
+                      <span>{hfState.playing ? '暂停' : '播放'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="zw-ds-icon-btn"
+                      onClick={() => sendHyperframesControl('seek', { timeSec: 0 })}
+                      title="回到首帧"
+                      aria-label="回到首帧"
+                    >
+                      <ZwIcon name="rotate-ccw" size={13} />
+                    </button>
+                    <input
+                      type="range"
+                      className="zw-ds-hf-scrubber"
+                      min={0}
+                      max={hfState.duration || 4}
+                      step={1 / Math.max(12, hfState.fps || 60)}
+                      value={Math.min(hfState.currentTime || 0, hfState.duration || 4)}
+                      aria-label="HyperFrames 播放进度"
+                      onChange={(e) => sendHyperframesControl('seek', { timeSec: Number(e.target.value) })}
+                    />
+                    <span className="zw-ds-hf-time">
+                      {formatTimeSec(hfState.currentTime)} / {formatTimeSec(hfState.duration)} · F{hfState.frame}/{hfState.totalFrames} · {hfState.fps}fps
+                    </span>
+                    <div className="zw-ds-vp-group" role="group" aria-label="播放倍速">
+                      {HYPERFRAMES_RATES.map((rate) => (
+                        <button
+                          key={rate}
+                          type="button"
+                          className={`zw-ds-seg${Number(hfState.rate) === rate ? ' is-on' : ''}`}
+                          onClick={() => sendHyperframesControl('setRate', { rate })}
+                        >
+                          {rate}x
+                        </button>
+                      ))}
+                    </div>
                   </div>
-                </div>
-              )}
+                )}
 
-              <TouchEditQueueBar
-                artifactId={artifact?.id || ''}
-                pickedElement={pickedElement}
-                pins={pins}
-                queueItems={queueItems}
-                busy={Boolean(busyText)}
-                onClearPicked={() => setPickedElement(null)}
-                onAddPin={(nextPin) => setPins((prev) => [...prev, nextPin])}
-                onTogglePinResolved={(pinId) => setPins((prev) => prev.map((p) => (p.id === pinId ? { ...p, resolved: !p.resolved } : p)))}
-                onRemovePin={(pinId) => setPins((prev) => prev.filter((p) => p.id !== pinId))}
-                onHighlightElement={highlightElementInIframe}
-                onAddToQueue={(item) => setQueueItems((prev) => [...prev, item])}
-                onRemoveQueueItem={(itemId) => setQueueItems((prev) => prev.filter((it) => it.id !== itemId))}
-                onClearQueue={() => setQueueItems([])}
-                onApplyQueue={handleApplyQueue}
-                onSyncPins={syncPinsToIframe}
-              />
+                <TouchEditQueueBar
+                  artifactId={artifact?.id || ''}
+                  pickedElement={pickedElement}
+                  pins={pins}
+                  queueItems={queueItems}
+                  busy={Boolean(busyText)}
+                  onClearPicked={() => setPickedElement(null)}
+                  onAddPin={(nextPin) => persistPins([...pins, nextPin])}
+                  onTogglePinResolved={(pinId) => persistPins(pins.map((p) => (p.id === pinId ? { ...p, resolved: !p.resolved } : p)))}
+                  onRemovePin={(pinId) => persistPins(pins.filter((p) => p.id !== pinId))}
+                  onHighlightElement={highlightElementInIframe}
+                  onAddToQueue={(item) => setQueueItems((prev) => [...prev, item])}
+                  onRemoveQueueItem={(itemId) => setQueueItems((prev) => prev.filter((it) => it.id !== itemId))}
+                  onClearQueue={() => setQueueItems([])}
+                  onApplyQueue={handleApplyQueue}
+                  onSyncPins={syncPinsToIframe}
+                />
+              </div>
             </>
           )}
         </div>
@@ -2541,7 +2851,8 @@ export default function DesignStudioPanel({
 
                   {tweakControls.map((ctrl) => {
                     const varKey = ctrl.cssVar || (Array.isArray(ctrl.cssVars) ? ctrl.cssVars[0] : '');
-                    if (!varKey || ctrl.type === 'segmented' || ctrl.type === 'palette') return null;
+                    // 去重：避免与上方 6 维内置精修控件渲染双份重复滑块
+                    if (!varKey || BUILTIN_TWEAK_VARS.has(varKey) || ctrl.type === 'segmented' || ctrl.type === 'palette') return null;
                     if (ctrl.category && ctrl.category !== tweakCategory) return null;
                     const currentVal = tweakValues[varKey] ?? `${ctrl.value ?? ''}${ctrl.unit || ''}`;
                     if (ctrl.type === 'range') {

@@ -49,10 +49,24 @@ function cloneNormalized(input) {
   return safeInput;
 }
 
+function cloneRawTokens(input) {
+  if (!input || typeof input !== 'object') return {};
+  const out = {};
+  for (const [k, v] of Object.entries(input)) {
+    if (v && typeof v === 'object' && !Array.isArray(v)) {
+      out[k] = { ...v };
+    } else if (v !== undefined) {
+      out[k] = v;
+    }
+  }
+  return out;
+}
+
 /**
  * 项目级可编辑 Brand Kit / DESIGN.md 面板。
- * 支持实时 Token 契约评分（A1/A2/B）、可视化编辑六大维度与视频字幕安全区、
- * 切换编辑原始 DESIGN.md，并一键同步至全项目产物与分镜标题卡。
+ * 支持基于真实原始 Token 的实时契约评分（A1/A2/B，不再用默认值注水）、
+ * 可视化编辑六大维度与视频字幕安全区、切换编辑原始 DESIGN.md，
+ * 并一键同步至全项目产物与分镜标题卡。
  */
 export default function BrandKitDrawer({
   system = null,
@@ -64,8 +78,8 @@ export default function BrandKitDrawer({
   onSyncBrandKitToStoryboard,
   onToast,
 }) {
-  const sourceTokens = system?.tokens || artifact?.tokens || {};
-  const [draftTokens, setDraftTokens] = useState(() => cloneNormalized(sourceTokens));
+  const sourceRawTokens = system?.rawTokens || system?.tokens || artifact?.tokens || {};
+  const [rawTokens, setRawTokens] = useState(() => cloneRawTokens(sourceRawTokens));
   const [viewMode, setViewMode] = useState('visual'); // 'visual' | 'markdown'
   const [sectionTab, setSectionTab] = useState('colors');
   const [markdownDraft, setMarkdownDraft] = useState('');
@@ -73,10 +87,12 @@ export default function BrandKitDrawer({
   const [syncing, setSyncing] = useState(false);
 
   const systemKey = system?.id || artifact?.designSystemId || artifact?.id || 'default';
+  const draftTokens = useMemo(() => cloneNormalized(rawTokens), [rawTokens]);
 
   useEffect(() => {
-    const next = cloneNormalized(system?.tokens || artifact?.tokens || {});
-    setDraftTokens(next);
+    const incomingRaw = cloneRawTokens(system?.rawTokens || system?.tokens || artifact?.tokens || {});
+    const normalized = cloneNormalized(incomingRaw);
+    setRawTokens(incomingRaw);
     if (typeof serializeDesignMarkdown === 'function') {
       setMarkdownDraft(serializeDesignMarkdown({
         id: system?.id || 'project-brand-kit',
@@ -84,31 +100,32 @@ export default function BrandKitDrawer({
         category: system?.category || '项目规范',
         brandTone: system?.brandTone || '克制、清晰、高可读性',
         description: system?.description || '统一约束 UI 活产物、HyperFrames 动效与分镜字幕安全区。',
-        tokens: next,
+        tokens: normalized,
       }));
     }
     setMarkdownDirty(false);
-  }, [systemKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [systemKey, system, artifact?.designSystemName, artifact?.tokens]);
 
+  // 关键：直接针对未补全默认值的 rawTokens 评分，如实暴露缺失项，告别永远 100% 假满分
   const contract = useMemo(() => {
     if (typeof evaluateTokenContract !== 'function') {
       return {
-        ok: true,
-        score: 100,
-        grade: 'excellent',
-        recommendRebuild: false,
+        ok: false,
+        score: 0,
+        grade: 'needs-rebuild',
+        recommendRebuild: true,
         layers: {
-          A1: { valid: 0, total: 0, coverage: 1 },
-          A2: { valid: 0, total: 0, coverage: 1 },
-          B: { valid: 0, total: 0, coverage: 1 },
+          A1: { valid: 0, total: 0, coverage: 0 },
+          A2: { valid: 0, total: 0, coverage: 0 },
+          B: { valid: 0, total: 0, coverage: 0 },
         },
         errors: [],
         warnings: [],
-        contrast: { score: 100, passedCount: 0, totalCount: 0, checks: [] },
+        contrast: { score: 0, passedCount: 0, totalCount: 0, checks: [] },
       };
     }
-    return evaluateTokenContract(draftTokens);
-  }, [draftTokens]);
+    return evaluateTokenContract(rawTokens);
+  }, [rawTokens]);
 
   const subtitleStyle = useMemo(() => {
     if (typeof tokensToSubtitleStyle === 'function') {
@@ -134,16 +151,17 @@ export default function BrandKitDrawer({
   }, [draftTokens]);
 
   const updateField = useCallback((section, key, value) => {
-    setDraftTokens((prev) => {
-      const next = {
+    setRawTokens((prev) => {
+      const nextRaw = {
         ...prev,
         [section]: {
           ...(prev[section] || {}),
           [key]: value,
         },
       };
-      onApplyTokens?.(next, { section, key, value, previewOnly: true });
-      return next;
+      const normalized = cloneNormalized(nextRaw);
+      onApplyTokens?.(normalized, { section, key, value, previewOnly: true });
+      return nextRaw;
     });
     setMarkdownDirty(false);
   }, [onApplyTokens]);
@@ -174,10 +192,11 @@ export default function BrandKitDrawer({
     try {
       const parsed = parseDesignMarkdown(markdownDraft);
       if (parsed?.tokens) {
-        const next = cloneNormalized(parsed.tokens);
-        setDraftTokens(next);
+        const nextRaw = cloneRawTokens(parsed.rawTokens || parsed.tokens);
+        const normalized = cloneNormalized(nextRaw);
+        setRawTokens(nextRaw);
         setMarkdownDirty(false);
-        onApplyTokens?.(next, { source: 'markdown', previewOnly: true });
+        onApplyTokens?.(normalized, { source: 'markdown', previewOnly: true });
         onToast?.(`已从 DESIGN.md 解析 ${parsed.parsedSummary?.extractedColorCount ?? 0} 个色值`);
       }
     } catch (err) {
@@ -222,18 +241,23 @@ export default function BrandKitDrawer({
 
     setSyncing(true);
     try {
-      await onSyncBrandKit?.({
-        tokens: finalTokens,
-        subtitleStyle: finalSubtitleStyle,
-        designMd: finalMd,
-        name: system?.name || artifact?.designSystemName || '项目品牌规范',
-      });
-      onSyncBrandKitToStoryboard?.(finalTokens, finalSubtitleStyle);
+      if (typeof onSyncBrandKit === 'function') {
+        await onSyncBrandKit({
+          tokens: finalTokens,
+          rawTokens: cloneRawTokens(rawTokens),
+          subtitleStyle: finalSubtitleStyle,
+          designMd: finalMd,
+          name: system?.name || artifact?.designSystemName || '项目品牌规范',
+        });
+      } else {
+        onSyncBrandKitToStoryboard?.(finalTokens, finalSubtitleStyle);
+      }
     } finally {
       setSyncing(false);
     }
   }, [
     draftTokens,
+    rawTokens,
     subtitleStyle,
     markdownDirty,
     markdownDraft,

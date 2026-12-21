@@ -70,23 +70,7 @@
 .zw-ds-sys-select {
   flex: 1;
   min-width: 0;
-  height: 30px;
-  padding: 0 10px;
-  border-radius: var(--r-sm);
-  border: 1px solid var(--line-strong);
-  background: var(--surface-2);
-  color: var(--text);
-  font-family: inherit;
-  font-size: var(--fs-12);
-  font-weight: 500;
-  outline: none;
-  cursor: pointer;
-  transition: border-color var(--dur-fast) var(--ease-out);
-}
-
-.zw-ds-sys-select:hover,
-.zw-ds-sys-select:focus {
-  border-color: var(--accent);
+  width: 100%;
 }
 
 .zw-ds-head-actions {
@@ -417,15 +401,18 @@
 
 .zw-ds-tpl-grid {
   display: grid;
-  grid-template-columns: repeat(2, 1fr);
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 6px;
 }
 
 .zw-ds-tpl-btn {
   display: flex;
   align-items: center;
-  gap: 6px;
-  padding: 7px 9px;
+  gap: 5px;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  padding: 6px 8px;
   border-radius: var(--r-sm);
   border: 1px solid var(--line);
   background: var(--surface-2);
@@ -436,6 +423,10 @@
   cursor: pointer;
   text-align: left;
   transition: border-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out), background var(--dur-fast) var(--ease-out);
+}
+
+.zw-ds-tpl-btn svg {
+  flex: 0 0 auto;
 }
 
 .zw-ds-tpl-btn:hover {
@@ -644,8 +635,8 @@
 .zw-ds-toolbar {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 8px 14px;
+  gap: 6px;
+  padding: 8px 12px;
   margin: 12px 16px 0;
   border-radius: var(--r-md);
   border: 1px solid var(--line-strong);
@@ -654,31 +645,24 @@
   -webkit-backdrop-filter: blur(14px);
   box-shadow: var(--shadow-sm);
   z-index: 4;
-  flex-wrap: nowrap;
-  overflow-x: auto;
+  flex-shrink: 0;
+  flex-wrap: wrap;
+  overflow: visible;
 }
 
 .zw-ds-toolbar .sp {
-  flex: 1 1 auto;
-  min-width: 8px;
-}
-
-.zw-ds-art-select,
-.zw-ds-zoom-select {
-  height: 28px;
-  padding: 0 8px;
-  border-radius: var(--r-sm);
-  border: 1px solid var(--line-strong);
-  background: var(--surface-2);
-  color: var(--text);
-  font-family: inherit;
-  font-size: var(--fs-12);
-  outline: none;
-  cursor: pointer;
+  flex: 1 1 8px;
+  min-width: 4px;
 }
 
 .zw-ds-art-select {
   max-width: 210px;
+  min-width: 110px;
+}
+
+.zw-ds-zoom-select {
+  width: 76px;
+  min-width: 72px;
 }
 
 .zw-ds-vp-group {
@@ -688,6 +672,7 @@
   border-radius: var(--r-sm);
   background: var(--surface-2);
   border: 1px solid var(--line);
+  flex-shrink: 0;
 }
 
 .zw-ds-seg {
@@ -719,6 +704,7 @@
 .zw-ds-drawer-toggles {
   display: inline-flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 6px;
 }
 
@@ -729,9 +715,55 @@
   display: flex;
   flex-direction: column;
   align-items: center;
-  justify-content: center;
-  padding: 18px 20px 24px;
+  justify-content: safe center;
+  gap: 8px;
+  padding: 14px 18px 18px;
   position: relative;
+}
+
+.zw-ds-stage-bottom {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  flex: 0 0 auto;
+}
+
+.zw-ds-error-card {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: var(--r-md);
+  border: 1px solid var(--err);
+  background: var(--err-soft);
+  color: var(--text);
+}
+
+.zw-ds-error-card > svg {
+  color: var(--err);
+  flex: 0 0 auto;
+  margin-top: 2px;
+}
+
+.zw-ds-error-card-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.zw-ds-error-card-body b {
+  font-size: var(--fs-13);
+  color: var(--err);
+}
+
+.zw-ds-error-card-body p {
+  margin: 0;
+  font-size: var(--fs-12);
+  color: var(--text-2);
+  line-height: 1.5;
 }
 
 /* 实时创作悬浮阶段条 */
@@ -1075,7 +1107,7 @@
 .zw-ds-modal-backdrop {
   position: fixed;
   inset: 0;
-  z-index: 90;
+  z-index: var(--z-modal);
   background: var(--backdrop-dim);
   backdrop-filter: blur(8px);
   -webkit-backdrop-filter: blur(8px);
@@ -1097,7 +1129,7 @@
   overflow: hidden;
   animation: zwDsFadeUp var(--dur-enter) var(--ease-spring);
   position: relative;
-  z-index: 91;
+  z-index: var(--z-submodal);
 }
 
 .zw-ds-modal-head {
@@ -1324,12 +1356,13 @@
   font-style: normal;
   font-size: 9px;
   font-weight: 700;
-  padding: 1px 5px;
+  padding: 1px 4px;
   border-radius: var(--r-pill);
   background: var(--accent-soft);
   color: var(--accent);
   border: 1px solid var(--accent-ring);
   flex: 0 0 auto;
+  white-space: nowrap;
 }
 
 /* 性能遥测小徽章 */
@@ -1833,15 +1866,18 @@
   .zw-ds-ide.has-drawer {
     grid-template-columns: 280px minmax(0, 1fr) 268px;
   }
+  .zw-ds-tpl-grid {
+    grid-template-columns: 1fr;
+  }
   .zw-ds-starter-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
   .zw-ds-toolbar {
     margin: 10px 10px 0;
     padding: 6px 10px;
-    gap: 6px;
+    gap: 5px;
   }
   .zw-ds-stage {
-    padding: 12px 10px 16px;
+    padding: 12px 10px 14px;
   }
 }
