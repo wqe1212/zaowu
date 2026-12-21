@@ -1,0 +1,32 @@
+/* 无限画布 Agent 焦点标签：由 CardNode 经 portal 挂载到当前画布底部固定状态条，避免随画布缩放遮挡卡片标题 */
+.zw-pfoot:has(.zw-inf-agent-tag) .opt {
+  display: none;
+}
+.zw-pfoot .zw-inf-agent-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: min(60%, 420px);
+  height: 22px;
+  min-height: 22px;
+  padding: 0 10px;
+  border-radius: var(--r-pill);
+  background: var(--accent);
+  color: var(--text-inverse);
+  font-size: var(--fs-11);
+  font-weight: 600;
+  line-height: 1;
+  letter-spacing: 0.01em;
+  overflow: hidden;
+}
+.zw-pfoot .zw-inf-agent-tag > svg {
+  flex: none;
+}
+.zw-pfoot .zw-inf-agent-tag > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
