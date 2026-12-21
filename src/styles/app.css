@@ -918,21 +918,23 @@ html, body, #root {
   -webkit-app-region: no-drag;
 }
 
-/* 设置中心精简 4 页：顶部轻 Tab 与默认折叠区 */
+/* 设置中心精简 4 页：顶部轻 Tab 与默认折叠区（允许折行防 1080px / en-US 溢出） */
 .zw-set-tabs {
   display: inline-flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 4px;
+  max-width: 100%;
   padding: 3px;
   margin-bottom: 18px;
-  border-radius: var(--r-pill);
+  border-radius: var(--r-lg);
   border: 1px solid var(--line);
   background: var(--surface-2);
 }
 
 .zw-set-tab {
-  height: 28px;
-  padding: 0 14px;
+  min-height: 28px;
+  padding: 4px 12px;
   border: 0;
   border-radius: var(--r-pill);
   background: transparent;
@@ -941,6 +943,7 @@ html, body, #root {
   font-weight: 500;
   cursor: pointer;
   white-space: nowrap;
+  max-width: 100%;
   transition: background var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
 }
 
@@ -1066,13 +1069,28 @@ html, body, #root {
   flex-direction: column;
   flex: 0 0 296px;
   width: 296px;
-  min-width: 248px;
+  min-width: 224px;
   max-width: 36vw;
   min-height: 0;
   border-right: 1px solid var(--line);
   background: var(--surface);
   color: var(--text);
   z-index: 4;
+}
+
+@container zwpc (max-width: 560px) {
+  .zw-expert-split {
+    flex-direction: column;
+  }
+  .zw-qs-panel {
+    flex: 0 0 auto;
+    width: 100%;
+    min-width: 0;
+    max-width: 100%;
+    max-height: 44%;
+    border-right: 0;
+    border-bottom: 1px solid var(--line);
+  }
 }
 
 .zw-qs-head {

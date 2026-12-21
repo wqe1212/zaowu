@@ -87,7 +87,6 @@ export default function SettingsModal({
     setConnectTab(resolveConnectTab(initialPage));
     setDirtyMap({ model: false, rules: false, integr: false });
     onRefreshCollab?.();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, initialPage]);
 
   // 随授权模式切换刷新工具列表（ST-15）
