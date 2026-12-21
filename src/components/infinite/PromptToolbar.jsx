@@ -3,6 +3,7 @@ import { usePresence } from '../../hooks/usePresence.js';
 import { useI18n } from '../../hooks/useI18n.js';
 import { toMediaUrl } from '../../utils/output-format.js';
 import { ZwIcon } from '../Icons.jsx';
+import { ZwSelect, ZwModelPicker } from '../ui/index.js';
 import {
   getResultImage,
   resolveNodeDownloadable,
@@ -21,6 +22,7 @@ import {
   resolveImageModelCapabilities,
   resolveVideoModelCapabilities,
   resolvePixelDimensions,
+  sanitizeNodeResolution,
 } from '../../../shared/media-capabilities.cjs';
 
 function resolveEffectiveProvider(appState, nodeProviderId = '', kind = 'image') {
@@ -150,7 +152,7 @@ export default function PromptToolbar({
   const effectiveImgRatio = String(activeNode.data?.ratio || '16:9');
   const rawImgRes = String(activeNode.data?.resolution || '').trim();
   const effectiveImgResolution = imgCaps
-    ? (imgCaps.resolutions.includes(rawImgRes) ? rawImgRes : (imgCaps.defaultResolution || imgCaps.resolutions[0] || '1K'))
+    ? sanitizeNodeResolution(rawImgRes, imgCaps)
     : '1K';
   const firstRefCapableOpt = isImageKind
     ? activeModelOptions.find((opt) => resolveImageModelCapabilities(opt.id).maxRefImages > 0)
@@ -212,8 +214,9 @@ export default function PromptToolbar({
       if (!nextCaps.modes.includes(effectiveImgMode)) {
         patch.mode = nextCaps.defaultMode || 't2i';
       }
-      if (!nextCaps.resolutions.includes(effectiveImgResolution)) {
-        patch.resolution = nextCaps.defaultResolution || nextCaps.resolutions[0] || '1K';
+      const nextRes = sanitizeNodeResolution(effectiveImgResolution, nextCaps);
+      if (nextRes !== effectiveImgResolution) {
+        patch.resolution = nextRes;
       }
     } else if (isVideoKind) {
       const nextVCaps = resolveVideoModelCapabilities(modelId, nextProvObj);
@@ -558,82 +561,78 @@ export default function PromptToolbar({
           {/* 生图节点：功能模式 + 比例 + 分辨率 + 张数 */}
           {isImageKind && imgCaps && (
             <>
-              <select
-                className="zw-sel xs"
-                aria-label={t('toolbar.aspectRatio')}
+              <ZwSelect
+                size="xs"
+                ariaLabel={t('toolbar.aspectRatio')}
                 value={effectiveImgRatio}
-                onChange={(e) => {
-                  const val = e.target.value;
+                options={IMAGE_ASPECT_RATIO_OPTIONS
+                  .filter((opt) => imgCaps.aspectRatios.includes(opt.value))
+                  .map((opt) => ({ value: opt.value, label: opt.label, desc: opt.desc }))}
+                onValueChange={(val) => {
                   onPatchNodeData(activeNode.id, val === 'match_input'
                     ? { ratio: val }
                     : { ratio: val, actualWidth: 0, actualHeight: 0 });
                 }}
-              >
-                {IMAGE_ASPECT_RATIO_OPTIONS.filter((opt) => imgCaps.aspectRatios.includes(opt.value)).map((opt) => (
-                  <option key={opt.value} value={opt.value}>{opt.label}</option>
-                ))}
-              </select>
+              />
 
-              <select
-                className="zw-sel xs"
-                aria-label={t('toolbar.resolution')}
+              <ZwSelect
+                size="xs"
+                ariaLabel={t('toolbar.resolution')}
                 title={t('toolbar.resolutionTitle')}
                 value={effectiveImgResolution}
-                onChange={(e) => onPatchNodeData(activeNode.id, { resolution: e.target.value })}
-              >
-                {imgCaps.resolutions.map((resKey) => {
+                options={imgCaps.resolutions.map((resKey) => {
                   const dims = resolvePixelDimensions({
                     aspectRatio: effectiveImgRatio,
                     resolution: resKey,
                   });
-                  return (
-                    <option key={resKey} value={resKey}>
-                      {resKey} ({dims.width}×{dims.height})
-                    </option>
-                  );
+                  return {
+                    value: resKey,
+                    label: `${resKey} (${dims.width}×${dims.height})`,
+                    badge: resKey === '4K' ? '4K' : '',
+                  };
                 })}
-              </select>
+                onValueChange={(val) => onPatchNodeData(activeNode.id, { resolution: val })}
+              />
 
-              <select
-                className="zw-sel xs"
-                aria-label={t('toolbar.count')}
-                value={activeNode.data?.count || 1}
-                onChange={(e) => onPatchNodeData(activeNode.id, { count: Number(e.target.value) })}
-              >
-                <option value={1}>{t('toolbar.sheets', { n: 1 })}</option>
-                <option value={2}>{t('toolbar.sheets', { n: 2 })}</option>
-                <option value={4}>{t('toolbar.sheets', { n: 4 })}</option>
-              </select>
+              <ZwSelect
+                size="xs"
+                ariaLabel={t('toolbar.count')}
+                value={String(activeNode.data?.count || 1)}
+                options={[1, 2, 4].map((n) => ({ value: String(n), label: t('toolbar.sheets', { n }) }))}
+                onValueChange={(val) => onPatchNodeData(activeNode.id, { count: Number(val) })}
+              />
             </>
           )}
 
           {/* 合成成片节点保留比例选择 */}
           {activeKind === 'compose' && (
-            <select
-              className="zw-sel xs"
-              aria-label={t('toolbar.finalAspect')}
+            <ZwSelect
+              size="xs"
+              ariaLabel={t('toolbar.finalAspect')}
               value={activeNode.data?.ratio || '16:9'}
-              onChange={(e) => onPatchNodeData(activeNode.id, { ratio: e.target.value })}
-            >
-              <option value="16:9">{t('toolbar.ratioLandscape')}</option>
-              <option value="9:16">{t('toolbar.ratioPortrait')}</option>
-              <option value="1:1">{t('toolbar.ratioSquare')}</option>
-            </select>
+              options={[
+                { value: '16:9', label: t('toolbar.ratioLandscape') },
+                { value: '9:16', label: t('toolbar.ratioPortrait') },
+                { value: '1:1', label: t('toolbar.ratioSquare') },
+              ]}
+              onValueChange={(val) => onPatchNodeData(activeNode.id, { ratio: val })}
+            />
           )}
 
           {/* 视频与合成节点：生成前/后随时可调音频策略（外置 TTS 覆盖 / 保留原生声 / 原生声+BGM） */}
           {(isVideoKind || activeKind === 'compose') && (
-            <select
-              className="zw-sel xs"
-              aria-label={t('toolbar.audioMode')}
+            <ZwSelect
+              size="xs"
+              ariaLabel={t('toolbar.audioMode')}
               title={t('toolbar.audioModeTitle')}
               value={activeNode.data?.audioMode || 'tts_override'}
-              onChange={(e) => onPatchNodeData(activeNode.id, { audioMode: e.target.value })}
-            >
-              <option value="tts_override">{t('toolbar.ttsOverride')}</option>
-              <option value="keep_native">{t('toolbar.keepNative')}</option>
-              <option value="mix_native_bgm">{t('toolbar.nativePlusBgm')}</option>
-            </select>
+              options={[
+                { value: 'tts_override', label: t('toolbar.ttsOverride') },
+                { value: 'keep_native', label: t('toolbar.keepNative') },
+                { value: 'mix_native_bgm', label: t('toolbar.nativePlusBgm') },
+              ]}
+              onValueChange={(val) => onPatchNodeData(activeNode.id, { audioMode: val })}
+            />
           )}
 
           {/* 配音节点：绑定角色名自动命中项目角色音色表 */}
@@ -651,83 +650,75 @@ export default function PromptToolbar({
           {/* 视频节点：出片路线 + 模型直出动态参数（模式/时长/清晰度/比例/原生伴音） */}
           {isVideoKind && (
             <>
-              <select
-                className="zw-sel xs"
-                aria-label={t('toolbar.route')}
+              <ZwSelect
+                size="xs"
+                ariaLabel={t('toolbar.route')}
                 value={selectRouteValue}
-                onChange={(e) => {
-                  const val = e.target.value;
+                options={[
+                  { value: 'auto', label: t('toolbar.routeAuto', { label: videoRouteLabel || t('toolbar.routeNameMotion') }) },
+                  { value: 'motion', label: t('toolbar.routeMotion') },
+                  { value: 'llm', label: t('toolbar.routeLlm') },
+                  { value: 'model', label: `${t('toolbar.routeModel')}${hasConfiguredVideoSlot(appState) ? '' : t('toolbar.routeModelNeedsBinding')}` },
+                ]}
+                onValueChange={(val) => {
                   onPatchNodeData(activeNode.id, {
                     route: val,
                     userExplicitRoute: val === 'model',
                     errorText: '',
                   });
                 }}
-              >
-                <option value="auto">{t('toolbar.routeAuto', { label: videoRouteLabel || t('toolbar.routeNameMotion') })}</option>
-                <option value="motion">{t('toolbar.routeMotion')}</option>
-                <option value="llm">{t('toolbar.routeLlm')}</option>
-                <option value="model">{t('toolbar.routeModel')}{hasConfiguredVideoSlot(appState) ? '' : t('toolbar.routeModelNeedsBinding')}</option>
-              </select>
+              />
 
               {isModelVideoMode && vidCaps ? (
                 <>
-                  <select
-                    className="zw-sel xs"
-                    aria-label={t('toolbar.videoMode')}
+                  <ZwSelect
+                    size="xs"
+                    ariaLabel={t('toolbar.videoMode')}
                     value={effectiveVidMode}
-                    onChange={(e) => onPatchNodeData(activeNode.id, { videoMode: e.target.value })}
-                  >
-                    {['t2v', 'i2v_first', 'i2v_first_last', 'ref2v'].map((vk) => {
+                    options={['t2v', 'i2v_first', 'i2v_first_last', 'ref2v'].map((vk) => {
                       const supported = vidCaps.modes.includes(vk);
-                      return (
-                        <option key={vk} value={vk} disabled={!supported}>
-                          {VIDEO_MODE_LABELS[vk] || vk}{supported ? '' : t('toolbar.unsupported')}
-                        </option>
-                      );
+                      return {
+                        value: vk,
+                        label: `${VIDEO_MODE_LABELS[vk] || vk}${supported ? '' : t('toolbar.unsupported')}`,
+                        disabled: !supported,
+                      };
                     })}
-                  </select>
+                    onValueChange={(val) => onPatchNodeData(activeNode.id, { videoMode: val })}
+                  />
 
-                  <select
-                    className="zw-sel xs"
-                    aria-label={t('toolbar.videoDuration')}
+                  <ZwSelect
+                    size="xs"
+                    ariaLabel={t('toolbar.videoDuration')}
                     value={String(effectiveVidDuration)}
-                    onChange={(e) => {
-                      const v = e.target.value;
+                    options={vidCaps.durations.map((d) => ({
+                      value: String(d),
+                      label: d === 'auto' ? t('toolbar.autoDuration') : `${d}s`,
+                    }))}
+                    onValueChange={(v) => {
                       onPatchNodeData(activeNode.id, {
                         duration: v === 'auto' ? 'auto' : Number(v),
                         durationSec: v === 'auto' ? 'auto' : Number(v),
                       });
                     }}
-                  >
-                    {vidCaps.durations.map((d) => (
-                      <option key={String(d)} value={String(d)}>
-                        {d === 'auto' ? t('toolbar.autoDuration') : `${d}s`}
-                      </option>
-                    ))}
-                  </select>
+                  />
 
-                  <select
-                    className="zw-sel xs"
-                    aria-label={t('toolbar.videoResolution')}
+                  <ZwSelect
+                    size="xs"
+                    ariaLabel={t('toolbar.videoResolution')}
                     value={effectiveVidRes}
-                    onChange={(e) => onPatchNodeData(activeNode.id, { resolution: e.target.value })}
-                  >
-                    {vidCaps.resolutions.map((r) => (
-                      <option key={r} value={r}>{r}</option>
-                    ))}
-                  </select>
+                    options={vidCaps.resolutions.map((r) => ({ value: r, label: r }))}
+                    onValueChange={(val) => onPatchNodeData(activeNode.id, { resolution: val })}
+                  />
 
-                  <select
-                    className="zw-sel xs"
-                    aria-label={t('toolbar.videoAspect')}
+                  <ZwSelect
+                    size="xs"
+                    ariaLabel={t('toolbar.videoAspect')}
                     value={effectiveVidRatio}
-                    onChange={(e) => onPatchNodeData(activeNode.id, { ratio: e.target.value })}
-                  >
-                    {VIDEO_ASPECT_RATIO_OPTIONS.filter((opt) => vidCaps.aspectRatios.includes(opt.value)).map((opt) => (
-                      <option key={opt.value} value={opt.value}>{opt.label}</option>
-                    ))}
-                  </select>
+                    options={VIDEO_ASPECT_RATIO_OPTIONS
+                      .filter((opt) => vidCaps.aspectRatios.includes(opt.value))
+                      .map((opt) => ({ value: opt.value, label: opt.label, desc: opt.desc }))}
+                    onValueChange={(val) => onPatchNodeData(activeNode.id, { ratio: val })}
+                  />
 
                   {vidCaps.supportsAudio && (
                     <button
@@ -744,21 +735,22 @@ export default function PromptToolbar({
                   )}
                 </>
               ) : (
-                <select
-                  className="zw-sel xs"
-                  aria-label={t('toolbar.aspectRatio')}
+                <ZwSelect
+                  size="xs"
+                  ariaLabel={t('toolbar.aspectRatio')}
                   value={activeNode.data?.ratio || '16:9'}
-                  onChange={(e) => onPatchNodeData(activeNode.id, { ratio: e.target.value })}
-                >
-                  <option value="16:9">{t('toolbar.ratioLandscape')}</option>
-                  <option value="9:16">{t('toolbar.ratioPortraitShort')}</option>
-                  <option value="1:1">{t('toolbar.ratioSquareShort')}</option>
-                </select>
+                  options={[
+                    { value: '16:9', label: t('toolbar.ratioLandscape') },
+                    { value: '9:16', label: t('toolbar.ratioPortraitShort') },
+                    { value: '1:1', label: t('toolbar.ratioSquareShort') },
+                  ]}
+                  onValueChange={(val) => onPatchNodeData(activeNode.id, { ratio: val })}
+                />
               )}
             </>
           )}
 
-          {/* 模型选择器（同步写入 model + modelProviderId） */}
+          {/* 模型选择器（同步写入 model + modelProviderId，分组可搜索 + 能力徽章） */}
           {(isImageKind
             || activeKind === 'text'
             || activeKind === 'audio'
@@ -805,20 +797,63 @@ export default function PromptToolbar({
                 </button>
               </span>
             ) : (
-              <select
-                className="zw-sel xs"
-                aria-label={t('toolbar.modelAria')}
+              <ZwModelPicker
+                size="xs"
+                ariaLabel={t('toolbar.modelAria')}
                 title={t('toolbar.modelTitle')}
-                style={{ maxWidth: 250 }}
                 value={selectedModelOptionVal}
-                onChange={(e) => handleModelSelectionChange(e.target.value)}
-              >
-                <option value="">{defaultOptionText}</option>
-                {activeModelOptions.map((opt) => (
-                  <option key={opt.value} value={opt.value}>{opt.label}</option>
-                ))}
-                <option value="__custom__">{t('toolbar.customModelOption')}</option>
-              </select>
+                placeholder={defaultOptionText}
+                groups={(() => {
+                  const byGroup = new Map();
+                  const groups = [
+                    {
+                      id: '__default__',
+                      label: language === 'en-US' ? 'Default' : '默认槽位',
+                      items: [
+                        {
+                          value: '',
+                          label: defaultOptionText,
+                          modelId: defaultSlotLabel || 'default',
+                          badges: isImageKind && imgCaps?.badges?.length ? imgCaps.badges.slice(0, 2) : [],
+                        },
+                      ],
+                    },
+                  ];
+                  for (const opt of activeModelOptions) {
+                    const pvName = opt.providerName || (language === 'en-US' ? 'Available Models' : '可用模型');
+                    if (!byGroup.has(pvName)) {
+                      byGroup.set(pvName, { id: `pv_${opt.providerId || pvName}`, label: pvName, items: [] });
+                    }
+                    const pvObj = resolveEffectiveProvider(appState, opt.providerId, activeKind);
+                    const badges = isImageKind
+                      ? (resolveImageModelCapabilities(opt.id, pvObj)?.badges || [])
+                      : isVideoKind
+                        ? (() => {
+                            const vc = resolveVideoModelCapabilities(opt.id, pvObj);
+                            return [
+                              vc?.resolutions?.includes('1080p') ? '1080p' : '',
+                              vc?.supportsAudio ? (language === 'en-US' ? 'Audio' : '伴音') : '',
+                            ].filter(Boolean);
+                          })()
+                        : [];
+                    byGroup.get(pvName).items.push({
+                      value: opt.value,
+                      label: opt.label,
+                      modelId: opt.id || opt.value,
+                      providerName: pvName,
+                      badges,
+                    });
+                  }
+                  groups.push(...byGroup.values());
+                  groups.push({
+                    id: '__custom_group__',
+                    label: language === 'en-US' ? 'Custom' : '自定义',
+                    items: [{ value: '__custom__', label: t('toolbar.customModelOption'), modelId: '__custom__' }],
+                  });
+                  return groups;
+                })()}
+                onValueChange={handleModelSelectionChange}
+              />
             )
           )}
           <span className="u-f1" />

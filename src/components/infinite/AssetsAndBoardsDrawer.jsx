@@ -1,8 +1,9 @@
-import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { usePresence } from '../../hooks/usePresence.js';
 import { useI18n } from '../../hooks/useI18n.js';
 import { toMediaUrl } from '../../utils/output-format.js';
 import { ZwIcon } from '../Icons.jsx';
+import { ZwMenu } from '../ui/index.js';
 import { CARD_TYPE_META, normalizeNodeKind, getResultImage, resolveNodeDownloadable } from './CardNode.jsx';
 import { BoardSwitcher } from './BoardSwitcher.jsx';
 
@@ -57,6 +58,7 @@ export function AssetsAndBoardsDrawer({
   onLoadBoard,
   onStartRenameBoard,
   onDeleteBoard,
+  onDeleteCharacter,
   onFocusCompletedNode,
   onDownloadNode,
   onDownloadFile,
@@ -68,6 +70,36 @@ export function AssetsAndBoardsDrawer({
   if (drawerKind) lastKindRef.current = drawerKind;
   const activeKind = drawerKind || lastKindRef.current;
   const [assetCategory, setAssetCategory] = useState('all');
+  const [assetQuery, setAssetQuery] = useState('');
+  const [otherBoardsNodes, setOtherBoardsNodes] = useState([]);
+
+  // 跨画板资产索引：打开资产抽屉时异步读取同项目其他画板的已生成节点
+  useEffect(() => {
+    if (drawerKind !== 'assets') return undefined;
+    const loader = typeof window !== 'undefined' ? window.zaowuAPI?.loadInfiniteBoard : null;
+    const list = Array.isArray(boardsList) ? boardsList : [];
+    const otherBoards = list.filter((b) => b?.id && b.id !== boardMeta?.id).slice(0, 12);
+    if (!loader || otherBoards.length === 0) {
+      setOtherBoardsNodes([]);
+      return undefined;
+    }
+    let cancelled = false;
+    Promise.all(
+      otherBoards.map((b) => Promise.resolve(loader(b.id))
+        .then((res) => {
+          const bNodes = Array.isArray(res?.board?.nodes) ? res.board.nodes : (Array.isArray(res?.nodes) ? res.nodes : []);
+          return bNodes.map((n) => ({ node: n, boardId: b.id, boardTitle: b.title || b.id }));
+        })
+        .catch(() => [])),
+    ).then((nested) => {
+      if (!cancelled) {
+        setOtherBoardsNodes(nested.flat());
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [drawerKind, boardsList, boardMeta?.id]);
 
   const categorizedAssets = useMemo(() => {
     const items = [];
@@ -84,6 +116,13 @@ export function AssetsAndBoardsDrawer({
       });
     });
 
+    const subtitleMap = {
+      character: isEn ? 'Turnaround / Character lock' : '角色锁角 / 三视图 turnaround',
+      scene: isEn ? 'Scene anchor / Grid9 previs' : '场景锚点 / 9 宫格构图预演 grid9',
+      artifact: isEn ? 'Live design artifact' : '设计活产物 · 原型 / 海报 / Deck',
+      media: isEn ? 'Video / Audio / Film delivery' : '视频 / 音频 / 成片交付',
+    };
+
     const nodePool = Array.isArray(allNodes) && allNodes.length > 0
       ? allNodes
       : (Array.isArray(completedNodes) ? completedNodes : []);
@@ -93,15 +132,11 @@ export function AssetsAndBoardsDrawer({
       if (!cat) return;
       const data = n.data || {};
       const img = getResultImage(data);
-      const subtitleMap = {
-        character: isEn ? 'Turnaround / Character lock' : '角色锁角 / 三视图 turnaround',
-        scene: isEn ? 'Scene anchor / Grid9 previs' : '场景锚点 / 9 宫格构图预演 grid9',
-        artifact: isEn ? 'Live design artifact' : '设计活产物 · 原型 / 海报 / Deck',
-        media: isEn ? 'Video / Audio / Film delivery' : '视频 / 音频 / 成片交付',
-      };
       items.push({
-        key: `node_${n.id}`,
+        key: `node_${boardMeta?.id || 'cur'}_${n.id}`,
         source: 'node',
+        boardId: boardMeta?.id || '',
+        boardTitle: boardMeta?.title || '',
         category: cat,
         title: data.title || n.id,
         subtitle: data.badgeText || subtitleMap[cat] || '',
@@ -111,8 +146,30 @@ export function AssetsAndBoardsDrawer({
         raw: n,
       });
     });
+
+    otherBoardsNodes.forEach(({ node: n, boardId, boardTitle }) => {
+      if (!n) return;
+      const cat = classifyNodeAssetCategory(n);
+      if (!cat) return;
+      const data = n.data || {};
+      const img = getResultImage(data);
+      if (!img && !data.videoPath && !data.audioPath && !data.textResult) return;
+      items.push({
+        key: `cross_${boardId}_${n.id}`,
+        source: 'cross_board',
+        boardId,
+        boardTitle,
+        category: cat,
+        title: data.title || n.id,
+        subtitle: `${isEn ? 'Board' : '画板'}: ${boardTitle}`,
+        thumbPath: img,
+        isVideo: Boolean(data.videoPath),
+        isAudio: Boolean(data.audioPath),
+        raw: n,
+      });
+    });
     return items;
-  }, [characterBank, allNodes, completedNodes, isEn]);
+  }, [characterBank, allNodes, completedNodes, otherBoardsNodes, boardMeta?.id, boardMeta?.title, isEn]);
 
   const categoryCounts = useMemo(() => {
     const counts = { all: categorizedAssets.length, character: 0, scene: 0, artifact: 0, media: 0 };
@@ -122,11 +179,15 @@ export function AssetsAndBoardsDrawer({
     return counts;
   }, [categorizedAssets]);
 
-  const visibleAssets = useMemo(() => (
-    assetCategory === 'all'
-      ? categorizedAssets
-      : categorizedAssets.filter((item) => item.category === assetCategory)
-  ), [categorizedAssets, assetCategory]);
+  const visibleAssets = useMemo(() => {
+    const q = assetQuery.trim().toLowerCase();
+    return categorizedAssets.filter((item) => {
+      if (assetCategory !== 'all' && item.category !== assetCategory) return false;
+      if (!q) return true;
+      const hay = `${item.title} ${item.subtitle} ${item.boardTitle || ''}`.toLowerCase();
+      return hay.includes(q);
+    });
+  }, [categorizedAssets, assetCategory, assetQuery]);
 
   useEffect(() => {
     if (!drawerKind) return undefined;
@@ -157,25 +218,47 @@ export function AssetsAndBoardsDrawer({
         </button>
       </div>
       {activeKind === 'assets' && (
-        <div className="zw-asset-cats" role="tablist" aria-label={isEn ? 'Asset categories' : '资产分类筛选'}>
-          {ASSET_CATEGORIES.map((cat) => {
-            const active = assetCategory === cat.id;
-            return (
+        <>
+          <div className="zw-asset-search-wrap">
+            <ZwIcon name="search" size={13} />
+            <input
+              type="text"
+              className="zw-asset-search-input"
+              value={assetQuery}
+              placeholder={isEn ? 'Search assets across boards...' : '搜索跨画板资产、角色或卡片...'}
+              onChange={(e) => setAssetQuery(e.target.value)}
+            />
+            {assetQuery && (
               <button
-                key={cat.id}
                 type="button"
-                role="tab"
-                aria-selected={active}
-                className={`zw-asset-cat-pill${active ? ' is-active' : ''}`}
-                onClick={() => setAssetCategory(cat.id)}
+                className="zw-ib"
+                aria-label={isEn ? 'Clear search' : '清空搜索'}
+                onClick={() => setAssetQuery('')}
               >
-                <ZwIcon name={cat.icon} size={11} />
-                <span>{isEn ? cat.labelEn : cat.labelZh}</span>
-                <span className="zw-num">{categoryCounts[cat.id] || 0}</span>
+                <ZwIcon name="x" size={12} />
               </button>
-            );
-          })}
-        </div>
+            )}
+          </div>
+          <div className="zw-asset-cats" role="tablist" aria-label={isEn ? 'Asset categories' : '资产分类筛选'}>
+            {ASSET_CATEGORIES.map((cat) => {
+              const active = assetCategory === cat.id;
+              return (
+                <button
+                  key={cat.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  className={`zw-asset-cat-pill${active ? ' is-active' : ''}`}
+                  onClick={() => setAssetCategory(cat.id)}
+                >
+                  <ZwIcon name={cat.icon} size={11} />
+                  <span>{isEn ? cat.labelEn : cat.labelZh}</span>
+                  <span className="zw-num">{categoryCounts[cat.id] || 0}</span>
+                </button>
+              );
+            })}
+          </div>
+        </>
       )}
       {activeKind === 'history' && (
         <div style={{ display: 'flex', gap: 6, padding: '8px 14px 0', borderBottom: '1px solid var(--line)' }}>
@@ -240,6 +323,40 @@ export function AssetsAndBoardsDrawer({
                     >
                       {isEn ? 'Insert' : '插入画布'}
                     </button>
+                    {onDeleteCharacter && (
+                      <button
+                        type="button"
+                        className="zw-ib"
+                        title={isEn ? 'Remove from character bank' : '从角色库移除'}
+                        onClick={(e) => { e.stopPropagation(); onDeleteCharacter(item.raw.id); }}
+                      >
+                        <ZwIcon name="trash" size={12} />
+                      </button>
+                    )}
+                  </>
+                ) : item.source === 'cross_board' ? (
+                  <>
+                    <button
+                      type="button"
+                      className="zw-btn sm"
+                      onClick={() => {
+                        if (item.thumbPath) {
+                          onAppendSideCards(null, [{
+                            type: normalizeNodeKind(item.raw.type),
+                            data: {
+                              title: item.title,
+                              imagePath: item.thumbPath,
+                              prompt: item.raw.data?.prompt || '',
+                              status: 'done',
+                            },
+                          }]);
+                        } else if (item.boardId) {
+                          onLoadBoard?.(item.boardId);
+                        }
+                      }}
+                    >
+                      {item.thumbPath ? (isEn ? 'Insert' : '引用') : (isEn ? 'Open' : '切板')}
+                    </button>
                   </>
                 ) : (
                   <>
@@ -290,17 +407,21 @@ export function AssetsAndBoardsDrawer({
                 >
                   <div className="u-flex u-ac u-g6">
                     <b className="u-ellipsis u-fs12">{b.title}</b>
-                    {isAgentWorking && <span className="zw-badge ok">Agent 操作中</span>}
-                    {isCurrent && <span className="zw-badge">当前</span>}
+                    {isAgentWorking && <span className="zw-badge ok">{isEn ? 'Agent Working' : 'Agent 操作中'}</span>}
+                    {isCurrent && <span className="zw-badge">{isEn ? 'Current' : '当前'}</span>}
                   </div>
                   <div className="u-fs11 u-c3 u-mt2">
-                    共 <span className="zw-num">{b.nodeCount || 0}</span> 张节点 · 点击切入此画板
+                    {isEn ? (
+                      <><span className="zw-num">{b.nodeCount || 0}</span> cards · click to switch</>
+                    ) : (
+                      <>共 <span className="zw-num">{b.nodeCount || 0}</span> 张节点 · 点击切入此画板</>
+                    )}
                   </div>
                 </div>
                 <button
                   type="button"
                   className="zw-ib"
-                  title="重命名此画板"
+                  title={isEn ? 'Rename board' : '重命名此画板'}
                   onClick={() => onStartRenameBoard(b)}
                 >
                   <ZwIcon name="square-pen" size={12} />
@@ -308,7 +429,7 @@ export function AssetsAndBoardsDrawer({
                 <button
                   type="button"
                   className="zw-ib"
-                  title="删除此画板"
+                  title={isEn ? 'Delete board' : '删除此画板'}
                   onClick={() => onDeleteBoard(b.id)}
                 >
                   <ZwIcon name="trash" size={12} />
@@ -318,7 +439,9 @@ export function AssetsAndBoardsDrawer({
           })
         ) : completedNodes.length === 0 ? (
           <div className="u-fs12 u-c3">
-            当前画板暂无已生成产出的节点；双击空白处新增卡片并生成即可在此定位。
+            {isEn
+              ? 'No completed cards on this board yet. Double-click the canvas to add and generate one.'
+              : '当前画板暂无已生成产出的节点；双击空白处新增卡片并生成即可在此定位。'}
           </div>
         ) : (
           completedNodes.map((n) => (
@@ -586,19 +709,12 @@ export function BoardFloatingMenus({
   onRunNode,
   onDeleteNode,
   onCloseCtx,
+  onCloseAdd,
   language = 'zh-CN',
 }) {
   const { t } = useI18n(language);
-  const addPresence = usePresence(Boolean(addMenuPos), 160);
-  const ctxPresence = usePresence(Boolean(ctxMenu), 160);
-  const lastAddRef = useRef(addMenuPos);
-  const lastCtxRef = useRef(ctxMenu);
-  if (addMenuPos) lastAddRef.current = addMenuPos;
-  if (ctxMenu) lastCtxRef.current = ctxMenu;
-  const activeAdd = addMenuPos || lastAddRef.current;
-  const activeCtx = ctxMenu || lastCtxRef.current;
-  const ctxTargetNode = activeCtx?.kind === 'node'
-    ? nodes.find((n) => n.id === activeCtx.nodeId) || null
+  const ctxTargetNode = ctxMenu?.kind === 'node'
+    ? nodes.find((n) => n.id === ctxMenu.nodeId) || null
     : null;
   const ctxTargetKind = ctxTargetNode ? normalizeNodeKind(ctxTargetNode.type) : '';
   const ctxDownloadable = resolveNodeDownloadable(ctxTargetNode);
@@ -607,92 +723,141 @@ export function BoardFloatingMenus({
     && (getResultImage(ctxTargetNode.data) || ctxTargetNode.data?.videoPath || ctxTargetNode.data?.audioPath || ctxTargetNode.data?.textResult),
   );
 
+  const addMenuItems = useMemo(() => {
+    if (!addMenuPos) return [];
+    return [
+      { type: 'label', label: language === 'en-US' ? 'Add Creative Card' : '新增创作节点卡片' },
+      ...Object.entries(CARD_TYPE_META).map(([type, info]) => ({
+        key: type,
+        icon: <span style={{ color: info.portVar, display: 'inline-flex' }}><ZwIcon name={info.icon} size={14} /></span>,
+        label: info.labelKey ? t(info.labelKey) : info.label,
+        badge: '',
+        onSelect: () => {
+          onAddNodeByType(type, addMenuPos.flowPos);
+          onCloseAdd?.();
+        },
+      })),
+    ];
+  }, [addMenuPos, language, t, onAddNodeByType, onCloseAdd]);
+
+  const ctxMenuItems = useMemo(() => {
+    if (!ctxMenu) return [];
+    if (ctxMenu.kind === 'pane') {
+      return [
+        { type: 'label', label: t('infinite.menu.paneActions') },
+        {
+          key: 'add-image',
+          icon: <ZwIcon name="image" size={14} />,
+          label: t('infinite.menu.addImage'),
+          onSelect: () => { onAddNodeByType('image', ctxMenu.flowPos); onCloseCtx(); },
+        },
+        {
+          key: 'add-video',
+          icon: <ZwIcon name="video" size={14} />,
+          label: t('infinite.menu.addVideo'),
+          onSelect: () => { onAddNodeByType('video', ctxMenu.flowPos); onCloseCtx(); },
+        },
+        {
+          key: 'add-stage3d',
+          icon: <ZwIcon name="box" size={14} />,
+          label: t('infinite.menu.addStage3d'),
+          onSelect: () => { onAddNodeByType('stage3d', ctxMenu.flowPos); onCloseCtx(); },
+        },
+        { type: 'separator' },
+        {
+          key: 'arrange',
+          icon: <ZwIcon name="layout-grid" size={14} />,
+          label: t('infinite.menu.arrange'),
+          onSelect: () => { onArrangeByType(); onCloseCtx(); },
+        },
+      ];
+    }
+    const items = [{ type: 'label', label: t('infinite.menu.nodeActions') }];
+    if (ctxTargetKind === 'stage3d') {
+      items.push({
+        key: 'stage3d',
+        icon: <ZwIcon name="box" size={14} />,
+        label: t('infinite.menu.openStage3d'),
+        onSelect: () => { onEditStage3D(ctxMenu.nodeId); onCloseCtx(); },
+      });
+    }
+    if (ctxTargetKind !== 'note') {
+      items.push({
+        key: 'run',
+        icon: <ZwIcon name="sparkles" size={14} />,
+        label: t('infinite.menu.runCard'),
+        onSelect: () => { onRunNode(ctxMenu.nodeId); onCloseCtx(); },
+      });
+    }
+    if (ctxDownloadable.canDownload && onDownloadNode) {
+      items.push({ type: 'separator' });
+      items.push({
+        key: 'download',
+        icon: <ZwIcon name="download" size={14} />,
+        label: ctxDownloadable.isTextOnly ? t('infinite.menu.exportText') : t('infinite.menu.downloadFile'),
+        onSelect: () => { onDownloadNode(ctxTargetNode); onCloseCtx(); },
+      });
+      if (ctxDownloadable.filePath && onRevealNodeFile && typeof window !== 'undefined' && window.zaowuAPI?.showInFolder) {
+        items.push({
+          key: 'reveal',
+          icon: <ZwIcon name="folder-open" size={14} />,
+          label: t('infinite.menu.showInFolder'),
+          onSelect: () => { onRevealNodeFile(ctxTargetNode); onCloseCtx(); },
+        });
+      }
+      if (canPreviewCtxNode && onOpenViewer) {
+        items.push({
+          key: 'fullscreen',
+          icon: <ZwIcon name="maximize" size={14} />,
+          label: t('infinite.menu.fullscreen'),
+          onSelect: () => { onOpenViewer(ctxMenu.nodeId); onCloseCtx(); },
+        });
+      }
+    }
+    items.push({ type: 'separator' });
+    items.push({
+      key: 'delete',
+      danger: true,
+      icon: <ZwIcon name="trash" size={14} />,
+      label: t('infinite.menu.deleteCard'),
+      onSelect: () => { onDeleteNode(ctxMenu.nodeId); onCloseCtx(); },
+    });
+    return items;
+  }, [
+    ctxMenu,
+    ctxTargetKind,
+    ctxTargetNode,
+    ctxDownloadable,
+    canPreviewCtxNode,
+    t,
+    onAddNodeByType,
+    onArrangeByType,
+    onEditStage3D,
+    onRunNode,
+    onDownloadNode,
+    onRevealNodeFile,
+    onOpenViewer,
+    onDeleteNode,
+    onCloseCtx,
+  ]);
+
   return (
     <>
-      {addPresence.mounted && activeAdd && (
-        <div className="zw-menu from-tl" data-state={addPresence.state} style={{ left: activeAdd.x, top: activeAdd.y, minWidth: 260 }} onClick={(e) => e.stopPropagation()}>
-          <h6>{language === 'en-US' ? 'Add Creative Card' : '新增创作节点卡片'}</h6>
-          {Object.entries(CARD_TYPE_META).map(([type, info]) => (
-            <button key={type} type="button" onClick={() => onAddNodeByType(type, activeAdd.flowPos)}>
-              <span className="mi" style={{ color: info.portVar }}><ZwIcon name={info.icon} size={14} /></span>
-              <span className="md"><b>{info.labelKey ? t(info.labelKey) : info.label}</b><span>{info.descKey ? t(info.descKey) : info.desc}</span></span>
-            </button>
-          ))}
-        </div>
-      )}
+      <ZwMenu
+        open={Boolean(addMenuPos)}
+        onOpenChange={(next) => { if (!next) onCloseAdd?.(); }}
+        anchorPoint={addMenuPos ? { x: addMenuPos.x, y: addMenuPos.y } : null}
+        items={addMenuItems}
+        collisionPadding={12}
+      />
 
-      {ctxPresence.mounted && activeCtx && (
-        <div className="zw-menu from-tl" data-state={ctxPresence.state} style={{ left: activeCtx.x, top: activeCtx.y }} onClick={(e) => e.stopPropagation()}>
-          {activeCtx.kind === 'pane' ? (
-            <>
-              <h6>{t('infinite.menu.paneActions')}</h6>
-              <button type="button" onClick={() => { onAddNodeByType('image', activeCtx.flowPos); onCloseCtx(); }}>
-                <ZwIcon name="image" size={14} /><span>{t('infinite.menu.addImage')}</span>
-              </button>
-              <button type="button" onClick={() => { onAddNodeByType('video', activeCtx.flowPos); onCloseCtx(); }}>
-                <ZwIcon name="video" size={14} /><span>{t('infinite.menu.addVideo')}</span>
-              </button>
-              <button type="button" onClick={() => { onAddNodeByType('stage3d', activeCtx.flowPos); onCloseCtx(); }}>
-                <ZwIcon name="box" size={14} /><span>{t('infinite.menu.addStage3d')}</span>
-              </button>
-              <button type="button" onClick={() => { onArrangeByType(); onCloseCtx(); }}>
-                <ZwIcon name="layout-grid" size={14} /><span>{t('infinite.menu.arrange')}</span>
-              </button>
-            </>
-          ) : (
-            <>
-              <h6>{t('infinite.menu.nodeActions')}</h6>
-              {ctxTargetKind === 'stage3d' && (
-                <button type="button" onClick={() => { onEditStage3D(activeCtx.nodeId); onCloseCtx(); }}>
-                  <ZwIcon name="box" size={14} /><span>{t('infinite.menu.openStage3d')}</span>
-                </button>
-              )}
-              {ctxTargetKind !== 'note' && (
-                <button type="button" onClick={() => { onRunNode(activeCtx.nodeId); onCloseCtx(); }}>
-                  <ZwIcon name="sparkles" size={14} /><span>{t('infinite.menu.runCard')}</span>
-                </button>
-              )}
-              {ctxDownloadable.canDownload && onDownloadNode && (
-                <>
-                  <hr />
-                  <button
-                    type="button"
-                    data-action="download-node"
-                    onClick={() => { onDownloadNode(ctxTargetNode); onCloseCtx(); }}
-                  >
-                    <ZwIcon name="download" size={14} />
-                    <span>{ctxDownloadable.isTextOnly ? t('infinite.menu.exportText') : t('infinite.menu.downloadFile')}</span>
-                  </button>
-                  {ctxDownloadable.filePath && onRevealNodeFile && typeof window !== 'undefined' && window.zaowuAPI?.showInFolder && (
-                    <button
-                      type="button"
-                      data-action="reveal-node"
-                      onClick={() => { onRevealNodeFile(ctxTargetNode); onCloseCtx(); }}
-                    >
-                      <ZwIcon name="folder-open" size={14} />
-                      <span>{t('infinite.menu.showInFolder')}</span>
-                    </button>
-                  )}
-                  {canPreviewCtxNode && onOpenViewer && (
-                    <button
-                      type="button"
-                      data-action="fullscreen-node"
-                      onClick={() => { onOpenViewer(activeCtx.nodeId); onCloseCtx(); }}
-                    >
-                      <ZwIcon name="maximize" size={14} />
-                      <span>{t('infinite.menu.fullscreen')}</span>
-                    </button>
-                  )}
-                </>
-              )}
-              <hr />
-              <button type="button" style={{ color: 'var(--err)' }} onClick={() => { onDeleteNode(activeCtx.nodeId); onCloseCtx(); }}>
-                <ZwIcon name="trash" size={14} /><span>{t('infinite.menu.deleteCard')}</span>
-              </button>
-            </>
-          )}
-        </div>
-      )}
+      <ZwMenu
+        open={Boolean(ctxMenu)}
+        onOpenChange={(next) => { if (!next) onCloseCtx?.(); }}
+        anchorPoint={ctxMenu ? { x: ctxMenu.x, y: ctxMenu.y } : null}
+        items={ctxMenuItems}
+        collisionPadding={12}
+      />
     </>
   );
 }
@@ -729,49 +894,66 @@ export function BoardHeader({
 }) {
   const { isEn, t } = useI18n(language);
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
-  const [moreMenuPos, setMoreMenuPos] = useState({ top: 44, right: 16 });
-  const moreBtnRef = useRef(null);
-  const moreMenuRef = useRef(null);
 
-  useEffect(() => {
-    if (!moreMenuOpen) return undefined;
-    const onPointerDown = (e) => {
-      if (moreMenuRef.current?.contains(e.target)) return;
-      if (moreBtnRef.current?.contains(e.target)) return;
-      setMoreMenuOpen(false);
-    };
-    const onKeyDown = (e) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        setMoreMenuOpen(false);
-      }
-    };
-    const onResize = () => setMoreMenuOpen(false);
-    document.addEventListener('mousedown', onPointerDown);
-    window.addEventListener('keydown', onKeyDown);
-    window.addEventListener('resize', onResize);
-    return () => {
-      document.removeEventListener('mousedown', onPointerDown);
-      window.removeEventListener('keydown', onKeyDown);
-      window.removeEventListener('resize', onResize);
-    };
-  }, [moreMenuOpen]);
-
-  const handleToggleMoreMenu = (e) => {
-    e.stopPropagation();
-    if (moreMenuOpen) {
-      setMoreMenuOpen(false);
-      return;
-    }
-    const rect = moreBtnRef.current?.getBoundingClientRect?.();
-    if (rect) {
-      setMoreMenuPos({
-        top: Math.round(rect.bottom + 6),
-        right: Math.max(12, Math.round(window.innerWidth - rect.right)),
+  const moreMenuItems = useMemo(() => {
+    const items = [{ type: 'label', label: isEn ? 'Board & View' : '画板与视角' }];
+    if (onToggleFollowAgent) {
+      items.push({
+        key: 'follow',
+        icon: <ZwIcon name="crosshair" size={14} />,
+        label: t('infinite.follow'),
+        badge: followAgent ? (isEn ? 'On' : '开') : (isEn ? 'Off' : '关'),
+        active: Boolean(followAgent),
+        onSelect: () => onToggleFollowAgent(),
       });
     }
-    setMoreMenuOpen(true);
-  };
+    items.push(
+      {
+        key: 'assets',
+        icon: <ZwIcon name="folder-open" size={14} />,
+        label: t('infinite.assets'),
+        onSelect: () => setDrawerKind((k) => (k === 'assets' ? '' : 'assets')),
+      },
+      {
+        key: 'boards',
+        icon: <ZwIcon name="layers" size={14} />,
+        label: t('infinite.boards'),
+        badge: `${boardsList.length}`,
+        onSelect: () => setDrawerKind((k) => (k === 'history' ? '' : 'history')),
+      },
+      { type: 'separator' },
+      { type: 'label', label: isEn ? 'Current Board' : '当前画板' },
+      {
+        key: 'rename',
+        icon: <ZwIcon name="square-pen" size={14} />,
+        label: isEn ? 'Rename current board' : '重命名当前画板',
+        onSelect: () => {
+          setRenameDraft(boardMeta.title || '');
+          setRenamingBoardId(boardMeta.id);
+        },
+      },
+      {
+        key: 'delete',
+        danger: true,
+        icon: <ZwIcon name="trash" size={14} />,
+        label: isEn ? 'Delete current board' : '删除当前画板',
+        onSelect: () => onDeleteBoard(boardMeta.id),
+      },
+    );
+    return items;
+  }, [
+    isEn,
+    t,
+    followAgent,
+    boardsList.length,
+    boardMeta.id,
+    boardMeta.title,
+    onToggleFollowAgent,
+    setDrawerKind,
+    setRenameDraft,
+    setRenamingBoardId,
+    onDeleteBoard,
+  ]);
 
   return (
     <>
@@ -813,107 +995,27 @@ export function BoardHeader({
           </button>
         )}
 
-        <button
-          ref={moreBtnRef}
-          type="button"
-          className={`zw-tbtn${moreMenuOpen ? ' on' : ''}`}
-          aria-haspopup="menu"
-          aria-expanded={moreMenuOpen}
-          data-testid="infinite-header-more-btn"
-          title={isEn ? 'More board actions' : '更多画板操作'}
-          onClick={handleToggleMoreMenu}
-        >
-          <ZwIcon name="more-horizontal" size={14} />
-          <span className="lb">{isEn ? 'More' : '更多'}</span>
-          <ZwIcon name="chevron-down" size={12} />
-        </button>
-
-        {moreMenuOpen && (
-          <div
-            ref={moreMenuRef}
-            className="zw-menu"
-            role="menu"
-            style={{ top: moreMenuPos.top, right: moreMenuPos.right, minWidth: 228 }}
-            onClick={(e) => e.stopPropagation()}
-          >
-            <h6>{isEn ? 'Board & View' : '画板与视角'}</h6>
-            {onToggleFollowAgent && (
-              <button
-                type="button"
-                role="menuitemcheckbox"
-                aria-checked={Boolean(followAgent)}
-                onClick={() => {
-                  onToggleFollowAgent();
-                  setMoreMenuOpen(false);
-                }}
-              >
-                <span className="mi"><ZwIcon name="crosshair" size={14} /></span>
-                <span className="md">
-                  <b>{t('infinite.follow')}</b>
-                  <span>{followAgent ? (isEn ? 'On: auto switch & focus' : '已开启：自动切板并聚焦') : (isEn ? 'Off: keep current view' : '已关闭：保持当前视角')}</span>
-                </span>
-              </button>
-            )}
+        <ZwMenu
+          open={moreMenuOpen}
+          onOpenChange={setMoreMenuOpen}
+          align="end"
+          items={moreMenuItems}
+          trigger={
             <button
               type="button"
-              role="menuitem"
-              onClick={() => {
-                setDrawerKind((k) => (k === 'assets' ? '' : 'assets'));
-                setMoreMenuOpen(false);
-              }}
+              className={`zw-tbtn${moreMenuOpen ? ' on' : ''}`}
+              aria-haspopup="menu"
+              aria-expanded={moreMenuOpen}
+              data-testid="infinite-header-more-btn"
+              title={isEn ? 'More board actions' : '更多画板操作'}
+              onClick={(e) => e.stopPropagation()}
             >
-              <span className="mi"><ZwIcon name="folder-open" size={14} /></span>
-              <span className="md">
-                <b>{t('infinite.assets')}</b>
-                <span>{isEn ? 'Cross-board assets & character bank' : '跨画板素材与角色库'}</span>
-              </span>
+              <ZwIcon name="more-horizontal" size={14} />
+              <span className="lb">{isEn ? 'More' : '更多'}</span>
+              <ZwIcon name="chevron-down" size={12} />
             </button>
-            <button
-              type="button"
-              role="menuitem"
-              onClick={() => {
-                setDrawerKind((k) => (k === 'history' ? '' : 'history'));
-                setMoreMenuOpen(false);
-              }}
-            >
-              <span className="mi"><ZwIcon name="layers" size={14} /></span>
-              <span className="md">
-                <b>{t('infinite.boards')}</b>
-                <span>
-                  {isEn
-                    ? `${boardsList.length} boards · ${completedCount} outputs`
-                    : `${boardsList.length} 块画板 · 本板 ${completedCount} 项产出`}
-                </span>
-              </span>
-            </button>
-            <hr />
-            <h6>{isEn ? 'Current Board' : '当前画板'}</h6>
-            <button
-              type="button"
-              role="menuitem"
-              onClick={() => {
-                setRenameDraft(boardMeta.title || '');
-                setRenamingBoardId(boardMeta.id);
-                setMoreMenuOpen(false);
-              }}
-            >
-              <span className="mi"><ZwIcon name="square-pen" size={14} /></span>
-              <span>{isEn ? 'Rename current board' : '重命名当前画板'}</span>
-            </button>
-            <button
-              type="button"
-              role="menuitem"
-              style={{ color: 'var(--err)' }}
-              onClick={() => {
-                setMoreMenuOpen(false);
-                onDeleteBoard(boardMeta.id);
-              }}
-            >
-              <span className="mi"><ZwIcon name="trash" size={14} /></span>
-              <span>{isEn ? 'Delete current board' : '删除当前画板'}</span>
-            </button>
-          </div>
-        )}
+          }
+        />
 
         <button type="button" className="zw-ib" onClick={onToggleMax} title={maximized ? (isEn ? 'Restore' : '恢复大小') : (isEn ? 'Maximize' : '最大化无限画布')}>
           <ZwIcon name={maximized ? 'minimize' : 'maximize'} size={15} />
@@ -930,9 +1032,13 @@ export function BoardHeader({
         <div className="u-flex u-ac u-g8 u-p6-12 u-bg-acc-soft u-bb u-fs12">
           <ZwIcon name="sparkles" size={13} />
           <span>
-            正在无限画布精调「{drillContext.nodeTitle}」
+            {isEn
+              ? `Refining "${drillContext.nodeTitle}" on Infinite Canvas`
+              : `正在无限画布精调「${drillContext.nodeTitle}」`}
             {typeof selectedNode?.data?.drillShotIndex === 'number'
-              ? ` · 镜 ${selectedNode.data.drillShotNo || selectedNode.data.drillShotIndex + 1}`
+              ? (isEn
+                ? ` · Shot ${selectedNode.data.drillShotNo || selectedNode.data.drillShotIndex + 1}`
+                : ` · 镜 ${selectedNode.data.drillShotNo || selectedNode.data.drillShotIndex + 1}`)
               : ''}
           </span>
           <span className="u-f1" />

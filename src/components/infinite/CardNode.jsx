@@ -6,11 +6,13 @@ import { toMediaUrl } from '../../utils/output-format.js';
 import useThumbnail from '../../hooks/useThumbnail.js';
 import Stage3DViewport from '../Stage3DViewport.jsx';
 import { ZwIcon } from '../Icons.jsx';
+import { ZwSelect } from '../ui/index.js';
 import { useI18n } from '../../hooks/useI18n.js';
 import { translate as translateMessage } from '../../../shared/i18n.cjs';
 import {
   resolveImageModelCapabilities,
   resolveVideoModelCapabilities,
+  sanitizeNodeResolution,
 } from '../../../shared/media-capabilities.cjs';
 import {
   formatRemoteWaitDuration,
@@ -44,12 +46,12 @@ export function getCardDimensions(kind, ratio = '16:9', actualWidth = 0, actualH
   const aw = Number(actualWidth);
   const ah = Number(actualHeight);
   if (Number.isFinite(aw) && Number.isFinite(ah) && aw > 0 && ah > 0) {
-    const MIN_W = 170;
+    const MIN_W = 220;
     const MAX_W = 320;
-    const MIN_H = 140;
+    const MIN_H = 148;
     const MAX_H = 340;
     const ar = aw / ah;
-    const TARGET_AREA = 51000;
+    const TARGET_AREA = 56000;
     let w = Math.sqrt(TARGET_AREA * ar);
     let h = Math.sqrt(TARGET_AREA / ar);
     if (w > MAX_W) {
@@ -71,12 +73,12 @@ export function getCardDimensions(kind, ratio = '16:9', actualWidth = 0, actualH
       h: Math.round(Math.max(MIN_H, Math.min(MAX_H, h))),
     };
   }
-  if (ratio === '9:16') return { w: 170, h: 302 };
-  if (ratio === '3:4') return { w: 196, h: 262 };
-  if (ratio === '2:3') return { w: 180, h: 270 };
+  if (ratio === '9:16') return { w: 220, h: 330 };
+  if (ratio === '3:4') return { w: 220, h: 280 };
+  if (ratio === '2:3') return { w: 220, h: 310 };
   if (ratio === '4:3') return { w: 264, h: 198 };
   if (ratio === '3:2') return { w: 270, h: 180 };
-  if (ratio === '1:1') return { w: 210, h: 210 };
+  if (ratio === '1:1') return { w: 224, h: 224 };
   return { w: 300, h: 170 };
 }
 
@@ -526,7 +528,7 @@ function CanvasCardNode({ id, data, selected }) {
     }
     const resolveTarget = () => {
       const scope = cardRef.current?.closest('.zw-pcard');
-      const target = scope?.querySelector('.zw-pfoot') || document.querySelector('.zw-pfoot');
+      const target = scope ? scope.querySelector('.zw-pfoot') : null;
       setAgentTagTarget((prev) => (prev === target ? prev : target));
     };
     resolveTarget();
@@ -596,7 +598,8 @@ function CanvasCardNode({ id, data, selected }) {
       }
     }
     if ((kind === 'image' || kind === 'character') && data.resolution) {
-      parts.push(data.resolution);
+      const imgCaps = resolveImageModelCapabilities(data.model || '');
+      parts.push(sanitizeNodeResolution(data.resolution, imgCaps));
     }
     if (kind === 'video') {
       const durVal = data.duration !== undefined && data.duration !== '' ? data.duration : data.durationSec;
@@ -954,31 +957,6 @@ function CanvasCardNode({ id, data, selected }) {
                     {data.badgeText || videoRouteInfo?.label}
                   </span>
                 )}
-                <select
-                  className="nodrag"
-                  title={isEn ? 'Audio mode' : '音频模式'}
-                  value={data.audioMode || 'tts_override'}
-                  onChange={(e) => {
-                    e.stopPropagation();
-                    data.onPatchData?.(id, { audioMode: e.target.value });
-                  }}
-                  style={{
-                    position: 'absolute',
-                    right: 8,
-                    bottom: 8,
-                    maxWidth: '82%',
-                    padding: '2px 6px',
-                    borderRadius: 6,
-                    border: '1px solid var(--line)',
-                    background: 'var(--media-control-dim)',
-                    color: 'var(--text-inverse)',
-                    fontSize: 'var(--fs-11)',
-                  }}
-                >
-                  <option value="tts_override">{isEn ? 'TTS override' : '外置 TTS 覆盖'}</option>
-                  <option value="keep_native">{isEn ? 'Keep native' : '保留原生声'}</option>
-                  <option value="mix_native_bgm">{isEn ? 'Native + BGM' : '原生声 + BGM'}</option>
-                </select>
               </div>
             ) : (
               <div
@@ -1032,7 +1010,23 @@ function CanvasCardNode({ id, data, selected }) {
               <span className="zw-badge acc">{isEn ? 'Ready' : '已就绪'}</span>
               {videoRouteInfo && <span className="zw-badge">{videoRouteInfo.label}</span>}
             </div>
-            <span style={{ fontSize: 'var(--fs-12)', color: 'var(--text-2)', lineHeight: 1.5, display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden' }}>
+            <span
+              className="zw-inf-prompt-preview nodrag"
+              title={data.prompt}
+              onClick={(e) => {
+                e.stopPropagation();
+                setErrorExpanded((v) => !v);
+              }}
+              style={{
+                fontSize: 'var(--fs-12)',
+                color: 'var(--text-2)',
+                lineHeight: 1.5,
+                display: '-webkit-box',
+                WebkitLineClamp: errorExpanded ? 8 : 3,
+                WebkitBoxOrient: 'vertical',
+                overflow: 'hidden',
+              }}
+            >
               {data.prompt}
             </span>
             <button type="button" className="zw-btn sm pri nodrag" onClick={(e) => { e.stopPropagation(); data.onRunNode?.(id); }}>
@@ -1086,6 +1080,24 @@ function CanvasCardNode({ id, data, selected }) {
       </div>
 
       <Handle type="source" position={Position.Right} style={{ borderColor: meta.portVar, background: 'var(--surface)' }} />
+
+      {vidSrc && (
+        <div className="zw-inf-audio-bar nodrag" onClick={(e) => e.stopPropagation()}>
+          <span className="zw-inf-audio-bar-label">{isEn ? 'Audio' : '音轨'}</span>
+          <ZwSelect
+            size="xs"
+            ariaLabel={isEn ? 'Audio mode' : '音频模式'}
+            title={isEn ? 'Audio mode' : '音频模式'}
+            value={data.audioMode || 'tts_override'}
+            options={[
+              { value: 'tts_override', label: isEn ? 'TTS override' : '外置 TTS 覆盖' },
+              { value: 'keep_native', label: isEn ? 'Keep native' : '保留原生声' },
+              { value: 'mix_native_bgm', label: isEn ? 'Native + BGM' : '原生声 + BGM' },
+            ]}
+            onValueChange={(val) => data.onPatchData?.(id, { audioMode: val })}
+          />
+        </div>
+      )}
 
       {(typeof data.onExternalHandoff === 'function' || typeof data.onTouchEdit === 'function') && (
         <div className={`zw-inf-quick-actions nodrag${selected ? ' is-sel' : ''}`} onClick={(e) => e.stopPropagation()}>
