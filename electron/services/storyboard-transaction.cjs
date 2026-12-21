@@ -559,7 +559,16 @@ function normalizeBuildInput(payload = {}, cleanBoardId = 'default-board') {
 
 function applyBuildPlan(board, input) {
   const nextBoard = deepClone(board && typeof board === 'object' ? board : {});
-  if (input.boardTitle) nextBoard.title = input.boardTitle;
+  if (input.boardTitle) {
+    if (nextBoard.titleLocked === true && String(nextBoard.title || '').trim() !== input.boardTitle) {
+      throw createTxError(
+        `画布「${nextBoard.title || nextBoard.id || ''}」标题已由创作者手动锁定，禁止 Agent 覆盖`,
+        'BOARD_TITLE_LOCKED',
+      );
+    }
+    nextBoard.title = input.boardTitle;
+  }
+  if (input.projectId && !nextBoard.projectId) nextBoard.projectId = input.projectId;
 
   const baseNodes = input.resetBoard ? [] : (Array.isArray(nextBoard.nodes) ? nextBoard.nodes : []);
   const existingNodes = baseNodes.slice();

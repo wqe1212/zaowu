@@ -8,6 +8,7 @@ const { providerQueue, resolveProviderEndpoint, shouldQueueProviderRequest } = r
 const { createRemoteTaskService } = require('./remote-task-service.cjs');
 const sopHistory = require('./sop-history.cjs');
 const deliveryPackage = require('./delivery-package.cjs');
+const boardCatalog = require('./board-catalog.cjs');
 const { resolveVoiceForShot, normalizeVoiceCast } = require('../../shared/voice-cast.cjs');
 const {
   executeBuildStoryboardTransaction,
@@ -145,6 +146,38 @@ function createM2CommandHandlers({
     getBoardsDir: getInfiniteBoardsDir,
     allowMediaPathsFromObject,
   });
+
+  const listInfiniteBoardCatalog = ({ boardId = '', projectId = '' } = {}) => boardCatalog.listBoards({
+    boardsDir: getInfiniteBoardsDir(),
+    boardId,
+    projectId,
+    projectsDir: typeof getProjectsDir === 'function' ? getProjectsDir() : '',
+    projectStore: projectStore || null,
+  });
+
+  const ensureBoardProjectAccess = (boardId, projectId = '', { attach = true } = {}) => {
+    if (!projectId || !projectStore || typeof getProjectsDir !== 'function') return;
+    const cleanId = infiniteBoardRepo.safeBoardId(boardId);
+    const projectsDir = getProjectsDir();
+    const project = projectStore.getProject(projectsDir, projectId);
+    if (!project) throw new Error(`项目不存在: ${projectId}`);
+    if (project.boardIds.includes(cleanId)) return;
+    const owner = projectStore.findProjectByBoard(projectsDir, cleanId);
+    if (owner && owner.id !== project.id) {
+      throw new Error(`画布「${cleanId}」属于其他项目，禁止跨项目访问`);
+    }
+    const boardsDir = getInfiniteBoardsDir();
+    if (fs.existsSync(path.join(boardsDir, `${cleanId}.board.json`))) {
+      const board = infiniteBoardRepo.loadBoard(boardsDir, cleanId);
+      if (board.projectId && board.projectId !== project.id) {
+        throw new Error(`画布「${cleanId}」属于其他项目，禁止跨项目访问`);
+      }
+    }
+    if (attach) {
+      projectStore.attachBoard(projectsDir, project.id, cleanId);
+      if (typeof onProjectsChanged === 'function') onProjectsChanged();
+    }
+  };
 
   return {
     // ───────── 项目管理 ─────────
@@ -318,19 +351,56 @@ function createM2CommandHandlers({
     },
 
     // ───────── 无限画布 CRUD 与节点执行 (P-02) ─────────
-    'infinite.listBoards': ({ boardId } = {}) => {
-      const boardsDir = getInfiniteBoardsDir();
-      const boards = infiniteBoardRepo.listBoards(boardsDir);
-      const targetId = boardId || boards[0]?.id || 'default-board';
-      const activeBoard = infiniteBoardRepo.loadBoard(boardsDir, targetId);
-      return {
-        boards,
-        activeBoard,
-      };
-    },
-    'infinite.renameBoard': ({ boardId, title } = {}) => (
-      infiniteBoardRepo.renameBoard(getInfiniteBoardsDir(), boardId, title)
+    'infinite.listBoards': ({ boardId = '', projectId = '' } = {}) => (
+      listInfiniteBoardCatalog({ boardId, projectId })
     ),
+    'infinite.createBoard': ({
+      boardId = '',
+      theme = '',
+      title = '',
+      category = '',
+      projectId = '',
+    } = {}) => {
+      if (projectId && projectStore && typeof getProjectsDir === 'function') {
+        if (!projectStore.getProject(getProjectsDir(), projectId)) {
+          throw new Error(`项目不存在: ${projectId}`);
+        }
+      }
+      const created = boardCatalog.createBoard(getInfiniteBoardsDir(), {
+        boardId,
+        theme,
+        title,
+        category,
+        projectId,
+      });
+      if (projectId && projectStore && typeof getProjectsDir === 'function') {
+        projectStore.attachBoard(getProjectsDir(), projectId, created.boardId);
+        if (typeof onProjectsChanged === 'function') onProjectsChanged();
+      }
+      return { ...created, boards: listInfiniteBoardCatalog({ projectId }).boards };
+    },
+    'infinite.organizeBoard': ({ boardId, category = '', projectId = '' } = {}) => {
+      const boardsDir = getInfiniteBoardsDir();
+      if (!boardCatalog.boardExists(boardsDir, boardId)) throw new Error(`画布不存在: ${boardId}`);
+      ensureBoardProjectAccess(boardId, projectId);
+      const res = boardCatalog.organizeBoard(boardsDir, { boardId, category });
+      return { ...res, boards: listInfiniteBoardCatalog({ projectId }).boards };
+    },
+    'infinite.switchBoard': ({ boardId, projectId = '' } = {}) => {
+      const boardsDir = getInfiniteBoardsDir();
+      if (!boardCatalog.boardExists(boardsDir, boardId)) throw new Error(`画布不存在: ${boardId}`);
+      ensureBoardProjectAccess(boardId, projectId);
+      const res = boardCatalog.switchBoard(boardsDir, { boardId, projectId });
+      return { ...res, boards: listInfiniteBoardCatalog({ projectId }).boards };
+    },
+    'infinite.renameBoard': ({ boardId, title, projectId = '' } = {}, context = {}) => {
+      const boardsDir = getInfiniteBoardsDir();
+      if (!boardCatalog.boardExists(boardsDir, boardId)) throw new Error(`画布不存在: ${boardId}`);
+      ensureBoardProjectAccess(boardId, projectId);
+      const source = context && context.source ? String(context.source) : 'ui';
+      const res = boardCatalog.renameBoard(boardsDir, { boardId, title, source });
+      return { ...res, boards: listInfiniteBoardCatalog({ projectId }).boards };
+    },
     'infinite.deleteBoard': ({ boardId } = {}) => (
       infiniteBoardRepo.deleteBoard(getInfiniteBoardsDir(), boardId)
     ),
@@ -345,6 +415,9 @@ function createM2CommandHandlers({
       expectedRevision,
     } = {}) => {
       const boardsDir = getInfiniteBoardsDir();
+      if (projectId && projectStore) {
+        ensureBoardProjectAccess(boardId, projectId, { attach: false });
+      }
       const result = executeBuildStoryboardTransaction({
         boardsDir,
         boardId,
@@ -432,7 +505,15 @@ function createM2CommandHandlers({
       if (patch && typeof patch === 'object') {
         if (patch.voiceCast !== undefined) next.voiceCast = patch.voiceCast;
         if (patch.audioMode !== undefined) next.audioMode = patch.audioMode;
-        if (patch.title !== undefined) next.title = String(patch.title || next.title || '');
+        if (patch.title !== undefined) {
+          const nextTitle = String(patch.title || next.title || '');
+          if (next.titleLocked === true && nextTitle !== String(next.title || '')) {
+            const err = new Error('画布标题已由创作者手动锁定，禁止覆盖');
+            err.code = 'BOARD_TITLE_LOCKED';
+            throw err;
+          }
+          if (next.titleLocked !== true) next.title = nextTitle;
+        }
       }
       const saved = await infiniteBoardRepo.saveBoardAsync(boardsDir, next);
       return { ok: true, boardId: saved.id, board: saved };
