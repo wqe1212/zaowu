@@ -73,12 +73,14 @@ export default function TouchEditQueueBar({
   }, [pins, onSyncPins]);
 
   // 选中新元素时预填现有文案便于快速改字
+  const pickedKey = `${pickedElement?.dataZwId || ''}::${pickedElement?.selector || ''}`;
+  const pickedPreview = pickedElement?.textPreview || '';
   useEffect(() => {
-    if (pickedElement) {
+    if (pickedKey !== '::') {
       setNoteInput('');
-      setTextPatchInput(pickedElement.textPreview || '');
+      setTextPatchInput(pickedPreview);
     }
-  }, [pickedElement?.dataZwId, pickedElement?.selector]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [pickedKey, pickedPreview]);
 
   const unresolvedPinCount = pins.filter((p) => !p.resolved).length;
   const queuedCount = queueItems.filter((it) => it.status !== 'applied').length;

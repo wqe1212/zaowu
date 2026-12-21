@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import { ZwIcon } from '../Icons.jsx';
+import { ZwSelect } from '../ui/index.js';
 import visualCodeSync from '../../../shared/visual-code-sync.cjs';
 import dtcgTokensMod from '../../../shared/dtcg-tokens.cjs';
 
@@ -1092,7 +1093,7 @@ export default function DirectManipulationCanvas({
               )}
 
               {selectedNode.kind !== 'svg' && selectedNode.kind !== 'image' && (
-                <label
+                <div
                   style={{
                     display: 'inline-flex',
                     alignItems: 'center',
@@ -1103,36 +1104,26 @@ export default function DirectManipulationCanvas({
                 >
                   <ZwIcon name="palette" size={12} />
                   <span>{selectedNode.kind === 'text' ? '文字令牌' : '填充令牌'}</span>
-                  <select
+                  <ZwSelect
+                    size="xs"
+                    ariaLabel={selectedNode.kind === 'text' ? '文字令牌' : '填充令牌'}
                     value={
                       selectedNode.kind === 'text'
                         ? String(selectedNode.style?.color || '{color.text}')
                         : String(selectedNode.style?.background || '{color.primary}')
                     }
-                    onChange={(e) =>
+                    onValueChange={(nextVal) =>
                       handleStylePatch(
                         selectedNode.kind === 'text' ? 'color' : 'background',
-                        e.target.value,
+                        nextVal,
                       )
                     }
-                    style={{
-                      height: '26px',
-                      padding: '0 8px',
-                      borderRadius: 'var(--r-sm)',
-                      border: '1px solid var(--border, var(--line-strong))',
-                      background: 'var(--surface-2)',
-                      color: 'var(--text)',
-                      fontSize: 'var(--fs-12)',
-                      fontFamily: 'inherit',
-                    }}
-                  >
-                    {colorTokenChoices.map((opt) => (
-                      <option key={opt.ref} value={opt.ref}>
-                        {opt.label} ({opt.ref})
-                      </option>
-                    ))}
-                  </select>
-                </label>
+                    options={colorTokenChoices.map((opt) => ({
+                      value: opt.ref,
+                      label: `${opt.label} (${opt.ref})`,
+                    }))}
+                  />
+                </div>
               )}
 
               <form
