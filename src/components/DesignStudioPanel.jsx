@@ -1,13 +1,33 @@
 import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { ZwIcon } from './Icons.jsx';
 import DirectManipulationCanvas from './design/DirectManipulationCanvas.jsx';
+import BrandKitDrawer from './design/BrandKitDrawer.jsx';
+import TouchEditQueueBar from './design/TouchEditQueueBar.jsx';
 import visualCodeSync from '../../shared/visual-code-sync.cjs';
 import dtcgTokensMod from '../../shared/dtcg-tokens.cjs';
 import commandTransaction from '../../shared/command-transaction.cjs';
+import liveArtifactContractMod from '../../shared/live-artifact-contract.cjs';
 
 const { createDesignScene, compileSceneToCode, parseCodeToScene } = visualCodeSync;
 const { toDtcgTokens } = dtcgTokensMod;
 const { createTransactionManager } = commandTransaction;
+const liveContract = liveArtifactContractMod?.default || liveArtifactContractMod || {};
+const {
+  TWEAK_CATEGORIES = ['color', 'typography', 'radius', 'spacing', 'motion', 'copy'],
+  BRIDGE_MESSAGE_TYPES = {
+    SET_PIN_MODE: 'zw-design:set-pin-mode',
+    ELEMENT_PICKED: 'zw-design:element-picked',
+    ESCAPE: 'zw-design:escape',
+    APPLY_TWEAKS: 'zw-design:apply-tweaks',
+    APPLY_DOM_PATCH: 'zw-design:apply-dom-patch',
+    DOM_PATCH_ACK: 'zw-design:dom-patch-ack',
+    HIGHLIGHT_ELEMENT: 'zw-design:highlight-element',
+    SYNC_PINS: 'zw-design:sync-pins',
+    HYPERFRAMES_CONTROL: 'zw-design:hyperframes-control',
+    HYPERFRAMES_STATE: 'zw-design:hyperframes-state',
+  },
+  normalizeArtifactKind = (raw) => String(raw || 'prototype').toLowerCase(),
+} = liveContract;
 
 const VIEWPORTS = [
   { id: 'desktop', label: '桌面', width: 1200, height: 760, ratioLabel: '16:10' },
@@ -17,28 +37,51 @@ const VIEWPORTS = [
 ];
 
 const TEMPLATE_ITEMS = [
-  { id: 'landing', label: '品牌营销落地页', icon: 'layout-grid' },
-  { id: 'deck', label: '杂志级路演 PPT', icon: 'columns-3' },
-  { id: 'dashboard', label: '实时数据看板', icon: 'sliders-horizontal' },
-  { id: 'prototype', label: 'Web/App 原型', icon: 'layers' },
-  { id: 'matrix', label: '多尺寸视觉矩阵', icon: 'image' },
-  { id: 'social-pack', label: '小红书多图套装', icon: 'copy' },
-  { id: 'poster', label: '活动主视觉海报', icon: 'sparkles' },
-  { id: 'pricing', label: 'SaaS 阶梯定价页', icon: 'scale' },
-  { id: 'email-edm', label: '营销邮件 EDM', icon: 'file-text' },
-  { id: 'brand-guide', label: '品牌规范手册', icon: 'book-open' },
+  { id: 'prototype', kind: 'prototype', label: '交互原型', icon: 'layers', firstClass: true },
+  { id: 'deck', kind: 'deck', label: '演示 Deck', icon: 'columns-3', firstClass: true },
+  { id: 'poster', kind: 'poster', label: '平面/电商海报', icon: 'sparkles', firstClass: true },
+  { id: 'hyperframes', kind: 'hyperframes', label: 'HyperFrames 动效', icon: 'film', firstClass: true },
+  { id: 'landing', kind: 'prototype', label: '品牌营销落地页', icon: 'layout-grid' },
+  { id: 'dashboard', kind: 'prototype', label: '实时数据看板', icon: 'sliders-horizontal' },
+  { id: 'matrix', kind: 'poster', label: '多尺寸视觉矩阵', icon: 'image' },
+  { id: 'social-pack', kind: 'poster', label: '小红书多图套装', icon: 'copy' },
+  { id: 'pricing', kind: 'prototype', label: 'SaaS 阶梯定价页', icon: 'scale' },
+  { id: 'email-edm', kind: 'prototype', label: '营销邮件 EDM', icon: 'file-text' },
+  { id: 'brand-guide', kind: 'prototype', label: '品牌规范手册', icon: 'book-open' },
 ];
 
 const HANDOFF_FORMATS = [
+  { id: 'png', label: '高清 PNG', desc: '确定性静态画面快照（PNG）', icon: 'image' },
+  { id: 'svg', label: '矢量 SVG', desc: '无损可缩放矢量快照（SVG）', icon: 'sparkles' },
+  { id: 'mp4', label: '1080P MP4 动效', desc: 'HyperFrames 确定性 1080P MP4 视频', icon: 'video' },
   { id: 'pptx', label: '可编辑 PPTX', desc: '标准 OpenXML 原生文本框与主题色', icon: 'columns-3' },
-  { id: 'html', label: '单文件 HTML', desc: '完全内联，离线双击可交互打开', icon: 'file-text' },
   { id: 'pdf-pack', label: 'PDF 规范手册', desc: '打印级设计系统与色板文档', icon: 'book-open' },
+  { id: 'html', label: '单文件 HTML', desc: '完全内联，离线双击可交互打开', icon: 'file-text' },
   { id: 'react-tailwind', label: 'React + Tailwind', desc: '组件与 Token 源码 ZIP', icon: 'code-xml' },
   { id: 'vue3', label: 'Vue 3 源码包', desc: 'SFC 与 CSS 变量 ZIP', icon: 'layers' },
   { id: 'mcp-handoff', label: 'MCP Payload', desc: '供 Coding Agent 直接读取落地', icon: 'plug' },
 ];
 
+const TWEAK_CATEGORY_LABELS = {
+  color: '色彩',
+  typography: '字体',
+  radius: '圆角',
+  spacing: '间距',
+  motion: '动效',
+  copy: '文案',
+};
+
+const HYPERFRAMES_RATES = [0.5, 1, 1.5, 2];
+
 const QUICK_PROMPTS = [
+  {
+    id: 'hf-launch',
+    tag: 'HyperFrames 动效',
+    label: '60fps 新品发布片头动效',
+    templateId: 'hyperframes',
+    systemHint: 'ai-startup',
+    prompt: '设计一段 60fps 商业发布会 HyperFrames 声明式时间轴片头动效短片，可导出 1080P MP4',
+  },
   {
     id: 'apple-landing',
     tag: '落地页',
@@ -125,6 +168,8 @@ function resolveDesignApi() {
     createArtifact: api.designCreateArtifact,
     getArtifact: api.designGetArtifact,
     patchElement: api.designPatchElement,
+    applyTouchEditQueue: api.designApplyTouchEditQueue,
+    refreshArtifact: api.designRefreshArtifact,
     applyTweaks: api.designApplyTweaks,
     selfReview: api.designSelfReview,
     exportHandoff: api.designExportHandoff,
@@ -135,6 +180,7 @@ function resolveDesignApi() {
 
 function inferTemplateFromPrompt(text) {
   const s = String(text || '').toLowerCase();
+  if (/hyperframes|动效|片头|动画短片|转场|60fps|motion/.test(s)) return 'hyperframes';
   if (/小红书|多图|轮播|种草卡片|social/.test(s)) return 'social-pack';
   if (/海报|主视觉|特展|峰会|poster/.test(s)) return 'poster';
   if (/定价|价格表|套餐|pricing/.test(s)) return 'pricing';
@@ -261,6 +307,7 @@ function injectIframeBridge(rawHtml, pinEnabled) {
   const bridge = `<script data-zw-bridge="1">(function(){
     var pinOn = ${pinEnabled ? 'true' : 'false'};
     var hl = null;
+    var pinLayer = null;
     function ensureHl(){
       if(hl) return hl;
       hl = document.createElement('div');
@@ -268,6 +315,14 @@ function injectIframeBridge(rawHtml, pinEnabled) {
       hl.style.cssText = 'position:fixed;pointer-events:none;z-index:99999;border:2px solid currentColor;border-radius:6px;opacity:0.75;transition:all 80ms ease;display:none;';
       document.body.appendChild(hl);
       return hl;
+    }
+    function ensurePinLayer(){
+      if(pinLayer) return pinLayer;
+      pinLayer = document.createElement('div');
+      pinLayer.id = '__zw_pin_layer';
+      pinLayer.style.cssText = 'position:fixed;inset:0;pointer-events:none;z-index:99998;';
+      document.body.appendChild(pinLayer);
+      return pinLayer;
     }
     function buildSelector(el){
       if(!el || el === document.body) return 'body';
@@ -277,16 +332,106 @@ function injectIframeBridge(rawHtml, pinEnabled) {
       var cls = (typeof el.className === 'string' ? el.className.trim().split(/\\s+/).filter(Boolean).slice(0,2) : []);
       return el.tagName.toLowerCase() + (cls.length ? '.' + cls.join('.') : '');
     }
+    function applySinglePatch(p){
+      if(!p || typeof p !== 'object') return false;
+      var patched = false;
+      if(p.vars && typeof p.vars === 'object'){
+        Object.keys(p.vars).forEach(function(vk){
+          if(vk.indexOf('--') === 0) document.documentElement.style.setProperty(vk, String(p.vars[vk]));
+        });
+        patched = true;
+      }
+      var sel = p.selector || (p.dataZwId ? '[data-zw-id="' + p.dataZwId + '"]' : '');
+      var el = sel ? document.querySelector(sel) : null;
+      if(el){
+        if(p.textContent !== undefined && p.textContent !== null) el.textContent = String(p.textContent);
+        else if(p.textPatch) el.textContent = String(p.textPatch);
+        if(p.innerHTML !== undefined && p.innerHTML !== null) el.innerHTML = String(p.innerHTML);
+        var styleObj = p.style || p.stylePatch;
+        if(styleObj && typeof styleObj === 'object'){
+          Object.keys(styleObj).forEach(function(sk){
+            var cssKey = sk.replace(/[A-Z]/g, function(m){ return '-' + m.toLowerCase(); });
+            el.style.setProperty(cssKey, String(styleObj[sk]));
+          });
+        }
+        patched = true;
+      }
+      return patched;
+    }
     window.addEventListener('message', function(ev){
       var d = ev && ev.data;
       if(!d || typeof d !== 'object') return;
       if(d.type === 'zw-pin-mode' || d.type === 'zw-design:set-pin-mode'){
         pinOn = !!d.enabled;
         if(!pinOn && hl) hl.style.display = 'none';
-      } else if((d.type === 'zw-apply-tweaks' || d.type === 'zw-design:apply-tweaks') && d.vars){
-        Object.keys(d.vars).forEach(function(k){
-          document.documentElement.style.setProperty(k, String(d.vars[k]));
+      } else if(d.type === 'zw-apply-tweaks' || d.type === 'zw-design:apply-tweaks'){
+        if(d.vars){
+          Object.keys(d.vars).forEach(function(k){
+            document.documentElement.style.setProperty(k, String(d.vars[k]));
+            if(k === '--zw-ds-duration-base') document.documentElement.style.setProperty('--zw-ds-dur-base', String(d.vars[k]));
+          });
+        }
+        if(d.motionScale !== undefined && window.__timelines && window.__timelines.main && typeof window.__timelines.main.timeScale === 'function'){
+          window.__timelines.main.timeScale(Number(d.motionScale) || 1);
+        }
+        if(d.copy && typeof d.copy === 'object'){
+          var list = Array.isArray(d.copy) ? d.copy : Object.keys(d.copy).map(function(k){ return { dataZwId: k, value: d.copy[k] }; });
+          list.forEach(function(slot){
+            if(!slot || slot.value === undefined) return;
+            var cSel = slot.selector || (slot.dataZwId ? '[data-zw-id="' + slot.dataZwId + '"]' : '');
+            var cEl = cSel ? document.querySelector(cSel) : null;
+            if(cEl) cEl.textContent = String(slot.value);
+          });
+        }
+      } else if(d.type === 'zw-design:apply-dom-patch'){
+        var t0 = (window.performance && window.performance.now) ? window.performance.now() : Date.now();
+        var ok = false;
+        if(Array.isArray(d.patches) && d.patches.length > 0){
+          d.patches.forEach(function(item){ if(applySinglePatch(item)) ok = true; });
+        } else {
+          ok = applySinglePatch(d);
+        }
+        var t1 = (window.performance && window.performance.now) ? window.performance.now() : Date.now();
+        window.parent.postMessage({
+          type: 'zw-design:dom-patch-ack',
+          id: d.id || '',
+          selector: d.selector || '',
+          dataZwId: d.dataZwId || '',
+          ok: ok,
+          durationMs: Number((t1 - t0).toFixed(2)),
+        }, '*');
+      } else if(d.type === 'zw-design:sync-pins'){
+        var layer = ensurePinLayer();
+        layer.innerHTML = '';
+        var listPins = Array.isArray(d.pins) ? d.pins : [];
+        listPins.forEach(function(pin, idx){
+          if(!pin || pin.resolved) return;
+          var btn = document.createElement('button');
+          btn.type = 'button';
+          btn.textContent = String(idx + 1);
+          btn.title = String(pin.comment || pin.label || ('批注 #' + (idx + 1)));
+          btn.style.cssText = 'position:absolute;pointer-events:auto;width:22px;height:22px;border-radius:999px;border:2px solid currentColor;background:var(--zw-ds-accent, CanvasText);color:var(--zw-ds-on-primary, Canvas);font-size:11px;font-weight:700;cursor:pointer;transform:translate(-50%,-50%);display:flex;align-items:center;justify-content:center;padding:0;';
+          btn.style.left = (Number(pin.xPct) || 50) + '%';
+          btn.style.top = (Number(pin.yPct) || 50) + '%';
+          btn.addEventListener('click', function(){
+            window.parent.postMessage({ type: 'zw-design:highlight-element', dataZwId: pin.dataZwId || '', selector: pin.selector || '' }, '*');
+          });
+          layer.appendChild(btn);
         });
+      } else if(d.type === 'zw-design:highlight-element'){
+        var hSel = d.selector || (d.dataZwId ? '[data-zw-id="' + d.dataZwId + '"]' : '');
+        var hEl = hSel ? document.querySelector(hSel) : null;
+        if(hEl){
+          hEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          var r = hEl.getBoundingClientRect();
+          var hBox = ensureHl();
+          hBox.style.display = 'block';
+          hBox.style.left = Math.max(0, r.left) + 'px';
+          hBox.style.top = Math.max(0, r.top) + 'px';
+          hBox.style.width = Math.max(4, r.width) + 'px';
+          hBox.style.height = Math.max(4, r.height) + 'px';
+          setTimeout(function(){ if(!pinOn && hBox) hBox.style.display = 'none'; }, 1400);
+        }
       }
     });
     document.addEventListener('keydown', function(ev){
@@ -340,8 +485,85 @@ function resolveStageIndex(stage) {
   return 0;
 }
 
+function ensurePerfMetrics() {
+  if (typeof window === 'undefined') {
+    return {
+      lastTweakMs: 0,
+      lastDomPatchMs: 0,
+      iframeReloadCount: 0,
+      tweakCount: 0,
+      domPatchCount: 0,
+      lastPatchAt: 0,
+      lastTweakAt: 0,
+    };
+  }
+  if (!window.__zwDesignPerfMetrics || typeof window.__zwDesignPerfMetrics !== 'object') {
+    window.__zwDesignPerfMetrics = {
+      lastTweakMs: 0,
+      lastDomPatchMs: 0,
+      iframeReloadCount: 0,
+      tweakCount: 0,
+      domPatchCount: 0,
+      lastPatchAt: 0,
+      lastTweakAt: 0,
+    };
+  }
+  return window.__zwDesignPerfMetrics;
+}
+
+function tokensToCssVarMap(tokens = {}) {
+  const t = tokens || {};
+  const map = {};
+  if (t.colors) {
+    if (t.colors.bg) map['--zw-ds-bg'] = t.colors.bg;
+    if (t.colors.surface) map['--zw-ds-surface'] = t.colors.surface;
+    if (t.colors.surfaceMuted) map['--zw-ds-surface-muted'] = t.colors.surfaceMuted;
+    if (t.colors.border) map['--zw-ds-border'] = t.colors.border;
+    if (t.colors.text) map['--zw-ds-text'] = t.colors.text;
+    if (t.colors.textMuted) map['--zw-ds-text-muted'] = t.colors.textMuted;
+    if (t.colors.primary) map['--zw-ds-primary'] = t.colors.primary;
+    if (t.colors.primaryHover) map['--zw-ds-primary-hover'] = t.colors.primaryHover;
+    if (t.colors.onPrimary) map['--zw-ds-on-primary'] = t.colors.onPrimary;
+    if (t.colors.accent) map['--zw-ds-accent'] = t.colors.accent;
+  }
+  if (t.typography) {
+    if (t.typography.fontSans) map['--zw-ds-font-sans'] = t.typography.fontSans;
+    if (t.typography.fontDisplay) map['--zw-ds-font-display'] = t.typography.fontDisplay;
+    if (t.typography.fontMono) map['--zw-ds-font-mono'] = t.typography.fontMono;
+    if (t.typography.baseSize) map['--zw-ds-fs-base'] = `${t.typography.baseSize}px`;
+    if (t.typography.lineHeightBody) map['--zw-ds-lh-body'] = String(t.typography.lineHeightBody);
+  }
+  if (t.radius) {
+    if (t.radius.sm !== undefined) map['--zw-ds-r-sm'] = `${t.radius.sm}px`;
+    if (t.radius.md !== undefined) map['--zw-ds-r-md'] = `${t.radius.md}px`;
+    if (t.radius.lg !== undefined) map['--zw-ds-r-lg'] = `${t.radius.lg}px`;
+    if (t.radius.xl !== undefined) map['--zw-ds-r-xl'] = `${t.radius.xl}px`;
+  }
+  if (t.spacing) {
+    if (t.spacing.density !== undefined) map['--zw-ds-density'] = String(t.spacing.density);
+    if (t.spacing.sectionGap !== undefined) map['--zw-ds-section-gap'] = `${t.spacing.sectionGap}px`;
+    if (t.spacing.cardPadding !== undefined) map['--zw-ds-card-pad'] = `${t.spacing.cardPadding}px`;
+  }
+  if (t.motion) {
+    if (t.motion.durationFast !== undefined) map['--zw-ds-dur-fast'] = `${t.motion.durationFast}ms`;
+    if (t.motion.durationBase !== undefined) {
+      map['--zw-ds-dur-base'] = `${t.motion.durationBase}ms`;
+      map['--zw-ds-duration-base'] = `${t.motion.durationBase}ms`;
+    }
+    if (t.motion.easeStandard) map['--zw-ds-ease'] = t.motion.easeStandard;
+  }
+  return map;
+}
+
+function formatTimeSec(sec) {
+  const s = Math.max(0, Number(sec) || 0);
+  const mins = Math.floor(s / 60);
+  const rem = s - mins * 60;
+  return `${String(mins).padStart(2, '0')}:${rem.toFixed(2).padStart(5, '0')}`;
+}
+
 /**
- * ZaoWu Design Studio（无缝内嵌主舞台 · 16 套设计系统 · 10 类模板 · 真 LLM 实时流式预览）。
+ * ZaoWu Design Studio（无缝内嵌主舞台 · 4 类一等公民活产物 · 增量 DOM Patch · Brand Kit · HyperFrames 60fps）。
  * 严守零硬编码色值、零 Emoji 与 React Hooks 顶层顺序约束。
  */
 export default function DesignStudioPanel({
@@ -350,6 +572,7 @@ export default function DesignStudioPanel({
   initialDesignSystemId = '',
   initialPrompt = '',
   onSelectDesignSystem,
+  onSyncBrandKitToStoryboard,
   onArtifactChange,
   onToast,
   onClose,
@@ -361,6 +584,8 @@ export default function DesignStudioPanel({
   const composerRef = useRef(null);
   const fileInputRef = useRef(null);
   const consumedPromptRef = useRef('');
+  const pendingPatchTsRef = useRef(new Map());
+  const iframeHtmlKeyRef = useRef('');
 
   const [systems, setSystems] = useState([]);
   const [artifacts, setArtifacts] = useState([]);
@@ -401,10 +626,33 @@ export default function DesignStudioPanel({
   const [directHistoryMeta, setDirectHistoryMeta] = useState({ canUndo: false, canRedo: false });
 
   // 按需滑出的右侧辅助抽屉
-  const [drawerTab, setDrawerTab] = useState(''); // '' | 'tweaks' | 'review' | 'handoff'
+  const [drawerTab, setDrawerTab] = useState(''); // '' | 'brandkit' | 'tweaks' | 'review' | 'handoff'
+  const [tweakCategory, setTweakCategory] = useState('color');
   const [tweakValues, setTweakValues] = useState({});
+  const [tweakCopyDrafts, setTweakCopyDrafts] = useState({});
   const [reviewData, setReviewData] = useState(null);
   const [lastExport, setLastExport] = useState(null);
+
+  // 无刷新 DOM Patch 稳定 iframe key（仅切换 artifactId 或显式整稿重建时更新）
+  const [iframeDocState, setIframeDocState] = useState({ key: '', src: '', srcDoc: '' });
+
+  // Pinned Review Annotations 与 Touch Edit Queue
+  const [pins, setPins] = useState([]);
+  const [queueItems, setQueueItems] = useState([]);
+
+  // HyperFrames 60fps 播放状态
+  const [hfState, setHfState] = useState({
+    currentTime: 0,
+    duration: 4,
+    fps: 60,
+    playing: false,
+    rate: 1,
+    frame: 0,
+    totalFrames: 240,
+  });
+
+  // 实测性能指标快照（与 window.__zwDesignPerfMetrics 同步）
+  const [perfMetrics, setPerfMetrics] = useState(() => ({ ...ensurePerfMetrics() }));
 
   // 3 页签导入 DESIGN.md 弹板
   const [showImportModal, setShowImportModal] = useState(false);
@@ -427,6 +675,111 @@ export default function DesignStudioPanel({
 
   const appendMsg = useCallback((msg) => {
     setMessages((prev) => [...prev, { id: `m-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`, ...msg }]);
+  }, []);
+
+  const recordPerfMetric = useCallback((patch) => {
+    const store = ensurePerfMetrics();
+    Object.assign(store, patch);
+    setPerfMetrics({ ...store });
+  }, []);
+
+  const lockIframeForArtifact = useCallback((loadedArtifact, { forceReload = false } = {}) => {
+    if (!loadedArtifact?.id) return;
+    const api = resolveDesignApi();
+    const hasDesktop = Boolean(api?.createArtifact);
+    const nextKey = forceReload
+      ? `${loadedArtifact.id}:r${Date.now()}`
+      : `${loadedArtifact.id}:init`;
+
+    setIframeDocState((prev) => {
+      const sameArtifact = !forceReload && prev.key && prev.key.startsWith(`${loadedArtifact.id}:`);
+      if (sameArtifact) return prev;
+      iframeHtmlKeyRef.current = nextKey;
+      const nextSrc = hasDesktop
+        ? `zaowu-design://artifact/${encodeURIComponent(loadedArtifact.id)}?v=${encodeURIComponent(String(loadedArtifact.version || 1))}&k=${encodeURIComponent(nextKey)}`
+        : '';
+      const nextSrcDoc = !hasDesktop && loadedArtifact.html
+        ? injectIframeBridge(loadedArtifact.html, false)
+        : '';
+      return { key: nextKey, src: nextSrc, srcDoc: nextSrcDoc };
+    });
+  }, []);
+
+  const dispatchDomPatch = useCallback((patchInput) => {
+    const win = iframeRef.current?.contentWindow;
+    const patches = (Array.isArray(patchInput) ? patchInput : [patchInput]).filter(Boolean);
+    if (patches.length === 0) return false;
+    const now = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+    const batchId = `dp_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+
+    patches.forEach((p, idx) => {
+      const pid = String(p.id || `${batchId}_${idx}`);
+      pendingPatchTsRef.current.set(pid, now);
+    });
+    pendingPatchTsRef.current.set(batchId, now);
+
+    if (win) {
+      try {
+        if (patches.length === 1) {
+          const single = patches[0];
+          win.postMessage({
+            ...single,
+            type: BRIDGE_MESSAGE_TYPES.APPLY_DOM_PATCH,
+            id: String(single.id || batchId),
+            patches,
+          }, '*');
+        } else {
+          // 兼容单条监听与批量 patches 监听的桥接脚本
+          patches.forEach((item, idx) => {
+            win.postMessage({
+              ...item,
+              type: BRIDGE_MESSAGE_TYPES.APPLY_DOM_PATCH,
+              id: String(item.id || `${batchId}_${idx}`),
+              patches: idx === 0 ? patches : undefined,
+            }, '*');
+          });
+        }
+      } catch {}
+    }
+
+    const elapsed = Number((((typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now()) - now).toFixed(2));
+    const store = ensurePerfMetrics();
+    recordPerfMetric({
+      lastDomPatchMs: store.lastDomPatchMs > 0 ? store.lastDomPatchMs : Math.max(0.1, elapsed),
+      domPatchCount: (store.domPatchCount || 0) + patches.length,
+      lastPatchAt: Date.now(),
+    });
+    return true;
+  }, [recordPerfMetric]);
+
+  const syncPinsToIframe = useCallback((pinList) => {
+    try {
+      iframeRef.current?.contentWindow?.postMessage({
+        type: BRIDGE_MESSAGE_TYPES.SYNC_PINS,
+        pins: Array.isArray(pinList) ? pinList : [],
+      }, '*');
+    } catch {}
+  }, []);
+
+  const highlightElementInIframe = useCallback(({ dataZwId = '', selector = '' } = {}) => {
+    if (!dataZwId && !selector) return;
+    try {
+      iframeRef.current?.contentWindow?.postMessage({
+        type: BRIDGE_MESSAGE_TYPES.HIGHLIGHT_ELEMENT,
+        dataZwId,
+        selector,
+      }, '*');
+    } catch {}
+  }, []);
+
+  const sendHyperframesControl = useCallback((action, payload = {}) => {
+    try {
+      iframeRef.current?.contentWindow?.postMessage({
+        type: BRIDGE_MESSAGE_TYPES.HYPERFRAMES_CONTROL,
+        action,
+        ...payload,
+      }, '*');
+    } catch {}
   }, []);
 
   const loadWorkspace = useCallback(async () => {
@@ -454,6 +807,8 @@ export default function DesignStudioPanel({
         if (loaded) {
           setSelectedArtifactId(loaded.id);
           setArtifact(loaded);
+          lockIframeForArtifact(loaded);
+          setPins(Array.isArray(loaded.pins) ? loaded.pins : []);
           setTweakValues(loaded.tweaks?.currentVars || {});
           setReviewData(loaded.latestReview || null);
         }
@@ -463,7 +818,7 @@ export default function DesignStudioPanel({
     } finally {
       setLoading(false);
     }
-  }, [initialDesignSystemId, initialArtifactId, selectedArtifactId, notify]);
+  }, [initialDesignSystemId, initialArtifactId, selectedArtifactId, lockIframeForArtifact, notify]);
 
   useEffect(() => {
     if (active) loadWorkspace();
@@ -485,6 +840,8 @@ export default function DesignStudioPanel({
         if (ev.artifact) {
           setArtifact(ev.artifact);
           setSelectedArtifactId(ev.artifact.id);
+          lockIframeForArtifact(ev.artifact, { forceReload: true });
+          setPins(Array.isArray(ev.artifact.pins) ? ev.artifact.pins : []);
           setReviewData(ev.artifact.latestReview || null);
         }
         return;
@@ -526,18 +883,47 @@ export default function DesignStudioPanel({
     return () => ro.disconnect();
   }, []);
 
-  // 监听 iframe 元素拾取与 Esc 退出消息
+  // 监听 iframe 元素拾取、DOM Patch Ack、HyperFrames 状态、高亮与 Esc 退出消息
   useEffect(() => {
     const onMessage = (ev) => {
       const d = ev?.data;
       if (!d || typeof d !== 'object') return;
-      if (d.type === 'zw-design:escape') {
+      if (d.type === BRIDGE_MESSAGE_TYPES.ESCAPE) {
         if (showImportModal) { setShowImportModal(false); return; }
         if (showViewMdModal) { setShowViewMdModal(false); return; }
         onClose?.();
         return;
       }
-      if (d.type === 'zw-element-picked' || d.type === 'zw-design:element-picked') {
+      if (d.type === BRIDGE_MESSAGE_TYPES.DOM_PATCH_ACK) {
+        const startTs = d.id ? pendingPatchTsRef.current.get(String(d.id)) : null;
+        if (d.id) pendingPatchTsRef.current.delete(String(d.id));
+        const now = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+        const measured = startTs !== null && startTs !== undefined
+          ? Math.max(0.1, now - startTs)
+          : (Number.isFinite(Number(d.durationMs)) ? Number(d.durationMs) : 0.1);
+        recordPerfMetric({
+          lastDomPatchMs: Number(measured.toFixed(2)),
+          lastPatchAt: Date.now(),
+        });
+        return;
+      }
+      if (d.type === BRIDGE_MESSAGE_TYPES.HYPERFRAMES_STATE) {
+        setHfState((prev) => ({
+          currentTime: Number.isFinite(Number(d.currentTime)) ? Number(d.currentTime) : prev.currentTime,
+          duration: Number.isFinite(Number(d.duration)) && Number(d.duration) > 0 ? Number(d.duration) : prev.duration,
+          fps: Number.isFinite(Number(d.fps)) && Number(d.fps) > 0 ? Number(d.fps) : prev.fps,
+          playing: d.playing !== undefined ? Boolean(d.playing) : prev.playing,
+          rate: Number.isFinite(Number(d.rate)) && Number(d.rate) > 0 ? Number(d.rate) : prev.rate,
+          frame: Number.isFinite(Number(d.frame)) ? Number(d.frame) : prev.frame,
+          totalFrames: Number.isFinite(Number(d.totalFrames)) && Number(d.totalFrames) > 0 ? Number(d.totalFrames) : prev.totalFrames,
+        }));
+        return;
+      }
+      if (d.type === BRIDGE_MESSAGE_TYPES.HIGHLIGHT_ELEMENT) {
+        highlightElementInIframe({ dataZwId: d.dataZwId || '', selector: d.selector || '' });
+        return;
+      }
+      if (d.type === 'zw-element-picked' || d.type === BRIDGE_MESSAGE_TYPES.ELEMENT_PICKED) {
         setPickedElement({
           dataZwId: d.dataZwId || '',
           selector: d.selector || '',
@@ -552,7 +938,7 @@ export default function DesignStudioPanel({
     };
     window.addEventListener('message', onMessage);
     return () => window.removeEventListener('message', onMessage);
-  }, [onClose, showImportModal, showViewMdModal]);
+  }, [onClose, showImportModal, showViewMdModal, recordPerfMetric, highlightElementInIframe]);
 
   // 同步 Pin 模式到 iframe
   useEffect(() => {
@@ -674,22 +1060,36 @@ export default function DesignStudioPanel({
     return Math.max(0.28, Math.min(1, availW / currentViewport.width, availH / currentViewport.height));
   }, [zoomMode, stageSize, currentViewport, streamState?.active]);
 
+  const isHyperframesArtifact = useMemo(() => {
+    const kind = normalizeArtifactKind(artifact?.kind || artifact?.templateId || '');
+    return kind === 'hyperframes' || artifact?.templateId === 'hyperframes';
+  }, [artifact?.kind, artifact?.templateId]);
+
   const hasDesktopDesignBridge = Boolean(resolveDesignApi()?.createArtifact);
+  const iframeHtmlKey = useMemo(() => {
+    if (streamState?.active && streamState?.previewHtml) return `stream:${streamState.requestId || 'live'}`;
+    if (iframeDocState.key) return iframeDocState.key;
+    if (artifact?.id) return `${artifact.id}:init`;
+    return 'empty';
+  }, [streamState?.active, streamState?.previewHtml, streamState?.requestId, iframeDocState.key, artifact?.id]);
+
   const previewSrc = useMemo(() => {
     if (streamState?.active && streamState?.previewHtml) return '';
+    if (iframeDocState.src) return iframeDocState.src;
     if (!hasDesktopDesignBridge || !artifact?.id) return '';
-    return `zaowu-design://artifact/${encodeURIComponent(artifact.id)}?v=${encodeURIComponent(String(artifact.version || 1))}&t=${encodeURIComponent(String(artifact.updatedAt || ''))}`;
-  }, [hasDesktopDesignBridge, artifact?.id, artifact?.version, artifact?.updatedAt, streamState?.active, streamState?.previewHtml]);
+    return `zaowu-design://artifact/${encodeURIComponent(artifact.id)}?k=${encodeURIComponent(iframeHtmlKey)}`;
+  }, [hasDesktopDesignBridge, artifact?.id, iframeDocState.src, iframeHtmlKey, streamState?.active, streamState?.previewHtml]);
 
   const liveSrcDoc = useMemo(() => {
     if (streamState?.active && streamState?.previewHtml) {
       return streamState.previewHtml;
     }
+    if (iframeDocState.srcDoc) return iframeDocState.srcDoc;
     if (!hasDesktopDesignBridge && artifact?.html) {
       return injectIframeBridge(artifact.html, false);
     }
     return '';
-  }, [hasDesktopDesignBridge, artifact?.html, streamState?.active, streamState?.previewHtml]);
+  }, [hasDesktopDesignBridge, artifact?.html, iframeDocState.srcDoc, streamState?.active, streamState?.previewHtml]);
 
   const tweakControls = useMemo(() => {
     const list = artifact?.tweaksManifest?.controls || artifact?.tweaks?.controls;
@@ -719,6 +1119,9 @@ export default function DesignStudioPanel({
       if (loaded) {
         setSelectedArtifactId(loaded.id);
         setArtifact(loaded);
+        lockIframeForArtifact(loaded);
+        setPins(Array.isArray(loaded.pins) ? loaded.pins : []);
+        setQueueItems([]);
         setSelectedSystemId(loaded.designSystemId || selectedSystemId);
         setTweakValues(loaded.tweaks?.currentVars || {});
         setReviewData(loaded.latestReview || null);
@@ -731,7 +1134,7 @@ export default function DesignStudioPanel({
     } finally {
       setBusyText('');
     }
-  }, [selectedSystemId, onArtifactChange, notify]);
+  }, [selectedSystemId, lockIframeForArtifact, onArtifactChange, notify]);
 
   const createDesignFromPrompt = useCallback(async ({ prompt, templateId = '', systemHint = '', title = '' }) => {
     const api = resolveDesignApi();
@@ -772,11 +1175,14 @@ export default function DesignStudioPanel({
       }
       setArtifact(created);
       setSelectedArtifactId(created.id);
+      lockIframeForArtifact(created, { forceReload: true });
+      setPins(Array.isArray(created.pins) ? created.pins : []);
+      setQueueItems([]);
       if (created.designSystemId) setSelectedSystemId(created.designSystemId);
       setTweakValues(created.tweaks?.currentVars || {});
       setReviewData(created.latestReview || null);
       setArtifacts((prev) => [created, ...prev.filter((a) => a.id !== created.id)]);
-      if (resolvedTpl === 'deck') setViewportId('deck');
+      if (resolvedTpl === 'deck' || resolvedTpl === 'hyperframes') setViewportId('deck');
       else if (resolvedTpl === 'matrix') setViewportId('square');
       else if (resolvedTpl === 'social-pack' || resolvedTpl === 'poster' || resolvedTpl === 'email-edm') setViewportId('desktop');
       else setViewportId('desktop');
@@ -786,7 +1192,7 @@ export default function DesignStudioPanel({
         role: 'assistant',
         kind: 'created',
         engineTag,
-        text: `已按「${created.designSystemName || '当前风格'}」生成第 1 版「${created.title}」（${created.latestReview?.totalScore ?? '--'}/50 分）。开启右上角「点选改稿」可指着画布任意区域微调。`,
+        text: `已按「${created.designSystemName || '当前风格'}」生成第 1 版「${created.title}」（${created.latestReview?.totalScore ?? '--'}/50 分）。开启右上角「点选改稿」可指着画布任意区域微调或加入队列。`,
       });
       return created;
     } catch (err) {
@@ -798,7 +1204,7 @@ export default function DesignStudioPanel({
       setBusyText('');
       setStreamState((prev) => (prev ? { ...prev, active: false } : null));
     }
-  }, [systems, selectedSystemId, appendMsg, onArtifactChange, notify]);
+  }, [systems, selectedSystemId, lockIframeForArtifact, appendMsg, onArtifactChange, notify]);
 
   // 响应外部 initialPrompt（如创作台灵感胶囊跳入）
   useEffect(() => {
@@ -880,16 +1286,187 @@ export default function DesignStudioPanel({
     }
   }, [artifact?.id, appendMsg, notify]);
 
-  const handleLiveTweak = useCallback((varName, value) => {
+  const handleLiveTweak = useCallback((varName, value, extraPayload = {}) => {
+    const t0 = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
     setTweakValues((prev) => {
-      const next = { ...prev, [varName]: value };
+      const next = varName ? { ...prev, [varName]: value } : { ...prev };
+      const msgPayload = {
+        type: BRIDGE_MESSAGE_TYPES.APPLY_TWEAKS,
+        vars: next,
+        ...extraPayload,
+      };
+      if (varName === '--zw-ds-motion-scale') {
+        msgPayload.motionScale = Number(value) || 1;
+      }
       try {
         iframeRef.current?.contentWindow?.postMessage({ type: 'zw-apply-tweaks', vars: next }, '*');
-        iframeRef.current?.contentWindow?.postMessage({ type: 'zw-design:apply-tweaks', vars: next }, '*');
+        iframeRef.current?.contentWindow?.postMessage(msgPayload, '*');
       } catch {}
       return next;
     });
-  }, []);
+    const t1 = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+    const store = ensurePerfMetrics();
+    recordPerfMetric({
+      lastTweakMs: Number(Math.max(0.1, t1 - t0).toFixed(2)),
+      tweakCount: (store.tweakCount || 0) + 1,
+      lastTweakAt: Date.now(),
+    });
+  }, [recordPerfMetric]);
+
+  const handleLiveCopyTweak = useCallback((slotKey, textValue) => {
+    const t0 = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+    setTweakCopyDrafts((prev) => {
+      const next = { ...prev, [slotKey]: textValue };
+      try {
+        iframeRef.current?.contentWindow?.postMessage({
+          type: BRIDGE_MESSAGE_TYPES.APPLY_TWEAKS,
+          vars: tweakValues,
+          copy: [{ dataZwId: slotKey, selector: slotKey.startsWith('[') || slotKey.startsWith('#') || slotKey.startsWith('.') ? slotKey : '', value: textValue }],
+        }, '*');
+      } catch {}
+      return next;
+    });
+    const t1 = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+    const store = ensurePerfMetrics();
+    recordPerfMetric({
+      lastTweakMs: Number(Math.max(0.1, t1 - t0).toFixed(2)),
+      tweakCount: (store.tweakCount || 0) + 1,
+      lastTweakAt: Date.now(),
+    });
+  }, [tweakValues, recordPerfMetric]);
+
+  const handleApplyBrandKitPreview = useCallback((nextTokens) => {
+    const vars = tokensToCssVarMap(nextTokens);
+    const t0 = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+    try {
+      iframeRef.current?.contentWindow?.postMessage({
+        type: BRIDGE_MESSAGE_TYPES.APPLY_TWEAKS,
+        vars,
+      }, '*');
+    } catch {}
+    dispatchDomPatch({ id: `bk_${Date.now()}`, vars });
+    const t1 = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+    const store = ensurePerfMetrics();
+    recordPerfMetric({
+      lastTweakMs: Number(Math.max(0.1, t1 - t0).toFixed(2)),
+      tweakCount: (store.tweakCount || 0) + 1,
+      lastTweakAt: Date.now(),
+    });
+    setTweakValues((prev) => ({ ...prev, ...vars }));
+  }, [dispatchDomPatch, recordPerfMetric]);
+
+  const handleSyncBrandKit = useCallback(async ({ tokens, subtitleStyle, designMd, name }) => {
+    const api = resolveDesignApi();
+    const vars = tokensToCssVarMap(tokens);
+    dispatchDomPatch({ id: `bk_sync_${Date.now()}`, vars });
+
+    if (artifact?.id) {
+      try {
+        if (typeof api?.refreshArtifact === 'function') {
+          const res = await api.refreshArtifact({
+            artifactId: artifact.id,
+            designSystemId: selectedSystemId || artifact.designSystemId,
+            syncBrandKit: true,
+          });
+          if (res?.artifact) {
+            setArtifact({ ...res.artifact, tokens });
+            setReviewData(res.artifact.latestReview || null);
+          }
+        } else if (typeof api?.applyTweaks === 'function') {
+          const res = await api.applyTweaks({ artifactId: artifact.id, vars });
+          const updated = res?.artifact || (res?.html ? res : null);
+          if (updated) {
+            setArtifact({ ...updated, tokens });
+            setReviewData(updated.latestReview || null);
+          }
+        }
+      } catch (err) {
+        notify(String(err?.message || err || '同步 Brand Kit 失败'), true);
+        return;
+      }
+    }
+
+    if (selectedSystemId) {
+      setSystems((prev) => prev.map((sys) => (
+        sys.id === selectedSystemId ? { ...sys, tokens, name: name || sys.name } : sys
+      )));
+    }
+    onSyncBrandKitToStoryboard?.(tokens, subtitleStyle);
+    appendMsg({
+      role: 'assistant',
+      kind: 'patched',
+      engineTag: 'Brand Kit',
+      text: `已将「${name || currentSystem?.name || '当前规范'}」同步至全项目活产物与分镜字幕安全区（subtitleSize=${subtitleStyle?.subtitle?.fontSizePx ?? 42}px）。`,
+    });
+    notify('已同步 Brand Kit 至全项目产物与分镜标题卡');
+  }, [artifact, selectedSystemId, currentSystem?.name, dispatchDomPatch, onSyncBrandKitToStoryboard, appendMsg, notify]);
+
+  const handleApplyQueue = useCallback(async (itemsToApply) => {
+    const api = resolveDesignApi();
+    if (!artifact?.id || !Array.isArray(itemsToApply) || itemsToApply.length === 0) return;
+    setBusyText(`正在原子应用 ${itemsToApply.length} 条队列修改…`);
+    try {
+      let appliedPatches = [];
+      let updatedArtifact = null;
+
+      if (typeof api?.applyTouchEditQueue === 'function') {
+        const res = await api.applyTouchEditQueue({ artifactId: artifact.id, items: itemsToApply });
+        if (!res?.ok) throw new Error(res?.error || '队列应用失败');
+        updatedArtifact = res.artifact || null;
+        appliedPatches = Array.isArray(res.domPatches) ? res.domPatches : [];
+      } else if (typeof api?.patchElement === 'function') {
+        for (const item of itemsToApply) {
+          const res = await api.patchElement({
+            artifactId: artifact.id,
+            dataZwId: item.dataZwId || '',
+            selector: item.selector || '',
+            instruction: item.instruction || '',
+            textPatch: item.textPatch || '',
+            stylePatch: item.stylePatch || undefined,
+          });
+          if (res?.artifact) updatedArtifact = res.artifact;
+          appliedPatches.push({
+            id: item.id,
+            dataZwId: item.dataZwId || '',
+            selector: res?.patch?.targetSelector || item.selector || '',
+            textContent: item.textPatch || undefined,
+            stylePatch: item.stylePatch || null,
+          });
+        }
+      }
+
+      if (appliedPatches.length === 0) {
+        appliedPatches = itemsToApply.map((item) => ({
+          id: item.id,
+          dataZwId: item.dataZwId || '',
+          selector: item.selector || '',
+          textContent: item.textPatch || undefined,
+          stylePatch: item.stylePatch || null,
+        }));
+      }
+
+      // 关键：通过增量 postMessage DOM Patch 原地热更，绝不触发 iframe 整页 reload
+      dispatchDomPatch(appliedPatches);
+
+      if (updatedArtifact) {
+        setArtifact(updatedArtifact);
+        setReviewData(updatedArtifact.latestReview || null);
+      }
+      const appliedIdSet = new Set(itemsToApply.map((it) => it.id));
+      setQueueItems((prev) => prev.map((it) => (appliedIdSet.has(it.id) ? { ...it, status: 'applied' } : it)));
+      appendMsg({
+        role: 'assistant',
+        kind: 'patched',
+        engineTag: '无刷新 DOM Patch',
+        text: `已原子应用 ${itemsToApply.length} 条局部修改队列（锁定其余版面，未触发画布整页重载）。`,
+      });
+      notify(`已原子应用 ${itemsToApply.length} 条修改`);
+    } catch (err) {
+      notify(String(err?.message || err || '应用修改队列失败'), true);
+    } finally {
+      setBusyText('');
+    }
+  }, [artifact?.id, dispatchDomPatch, appendMsg, notify]);
 
   const handlePersistTweaks = useCallback(async (overrideVars = null) => {
     const api = resolveDesignApi();
@@ -986,12 +1563,20 @@ export default function DesignStudioPanel({
       if (updated) {
         setArtifact(updated);
         setReviewData(updated.latestReview || null);
+        // 无刷新原地 DOM Patch 热更，不修改 iframeHtmlKey，杜绝闪白重载
+        dispatchDomPatch({
+          id: `patch_${Date.now()}`,
+          dataZwId: pickedElement?.dataZwId || '',
+          selector: res?.patch?.targetSelector || pickedElement?.selector || '',
+          textContent: quoted || res?.patch?.appliedText || undefined,
+          stylePatch: res?.patch?.stylePatch || null,
+        });
         setPickedElement(null);
         appendMsg({
           role: 'assistant',
           kind: 'patched',
           engineTag: res?.patch?.patchSource === 'llm-surgical' ? 'AI 定点改稿' : '精准补丁',
-          text: `已完成第 ${updated.version || 2} 版定点修改（保留 ${res?.patch?.preservedPct ?? 98}% 页面结构）。`,
+          text: `已完成第 ${updated.version || 2} 版无刷新定点修改（保留 ${res?.patch?.preservedPct ?? 98}% 页面结构）。`,
         });
       } else {
         throw new Error(res?.error || '局部修改未成功');
@@ -1016,6 +1601,7 @@ export default function DesignStudioPanel({
     handleRunReview,
     handleExport,
     handlePersistTweaks,
+    dispatchDomPatch,
     onSelectDesignSystem,
     notify,
   ]);
@@ -1296,21 +1882,43 @@ export default function DesignStudioPanel({
             </div>
           )}
 
-          {/* 10 类模板快捷入口 */}
+          {/* 4 类一等公民活产物 + 扩展商业模板快捷入口 */}
           <div className="zw-ds-tpl-strip">
             <div className="zw-ds-section-label">
-              <span>商业模板（10 类）</span>
+              <span>一等公民活产物（4）</span>
               <button
                 type="button"
                 className="zw-ds-mini-btn"
                 onClick={() => setShowTplGrid((v) => !v)}
               >
-                {showTplGrid ? '收起' : '展开'}
+                {showTplGrid ? '收起扩展' : `更多 (${TEMPLATE_ITEMS.length - 4})`}
               </button>
+            </div>
+            <div className="zw-ds-tpl-grid">
+              {TEMPLATE_ITEMS.filter((tpl) => tpl.firstClass).map((tpl) => (
+                <button
+                  key={tpl.id}
+                  type="button"
+                  className={`zw-ds-tpl-btn is-first-class${selectedTemplateId === tpl.id ? ' is-on' : ''}`}
+                  onClick={() => {
+                    setSelectedTemplateId(tpl.id);
+                    appendMsg({ role: 'user', text: `帮我制作一份「${tpl.label}」` });
+                    createDesignFromPrompt({
+                      prompt: `按照当前品牌设计系统「${currentSystem?.name || ''}」生成高质量「${tpl.label}」`,
+                      templateId: tpl.id,
+                      title: tpl.label,
+                    });
+                  }}
+                >
+                  <ZwIcon name={tpl.icon} size={12} />
+                  <span>{tpl.label}</span>
+                  <em className="zw-ds-tpl-tag">{tpl.kind === 'hyperframes' ? '60fps' : '核心'}</em>
+                </button>
+              ))}
             </div>
             {showTplGrid && (
               <div className="zw-ds-tpl-grid">
-                {TEMPLATE_ITEMS.map((tpl) => (
+                {TEMPLATE_ITEMS.filter((tpl) => !tpl.firstClass).map((tpl) => (
                   <button
                     key={tpl.id}
                     type="button"
@@ -1493,6 +2101,15 @@ export default function DesignStudioPanel({
           <div className="zw-ds-drawer-toggles">
             <button
               type="button"
+              className={`zw-btn sm${drawerTab === 'brandkit' ? ' pri' : ' ghost'}`}
+              onClick={() => setDrawerTab((t) => (t === 'brandkit' ? '' : 'brandkit'))}
+              data-testid="ds-brand-kit-btn"
+            >
+              <ZwIcon name="palette" size={13} />
+              <span>Brand Kit</span>
+            </button>
+            <button
+              type="button"
               className={`zw-btn sm${drawerTab === 'tweaks' ? ' pri' : ' ghost'}`}
               onClick={() => setDrawerTab((t) => (t === 'tweaks' ? '' : 'tweaks'))}
             >
@@ -1603,38 +2220,126 @@ export default function DesignStudioPanel({
           )}
 
           {!bridgeMissing && !(directEditOpen && directScene && !streamState?.active) && (artifact || (streamState?.active && streamState?.previewHtml)) && !(streamState?.active && stageViewMode === 'code') && (
-            <div
-              className={`zw-ds-frame-shell${pinMode ? ' is-pin' : ''}`}
-              style={{
-                width: `${Math.round(currentViewport.width * iframeScale)}px`,
-                height: `${Math.round(currentViewport.height * iframeScale)}px`,
-              }}
-            >
-              <iframe
-                ref={iframeRef}
-                title={artifact?.title || 'design-artifact-preview'}
-                src={previewSrc || undefined}
-                srcDoc={!previewSrc ? liveSrcDoc : undefined}
-                sandbox="allow-scripts"
-                className="zw-ds-iframe"
+            <>
+              <div
+                className={`zw-ds-frame-shell${pinMode ? ' is-pin' : ''}`}
                 style={{
-                  width: `${currentViewport.width}px`,
-                  height: `${currentViewport.height}px`,
-                  transform: `scale(${iframeScale})`,
-                  transformOrigin: 'top left',
+                  width: `${Math.round(currentViewport.width * iframeScale)}px`,
+                  height: `${Math.round(currentViewport.height * iframeScale)}px`,
                 }}
+              >
+                <iframe
+                  key={iframeHtmlKey}
+                  ref={iframeRef}
+                  title={artifact?.title || 'design-artifact-preview'}
+                  src={previewSrc || undefined}
+                  srcDoc={!previewSrc ? liveSrcDoc : undefined}
+                  sandbox="allow-scripts"
+                  className="zw-ds-iframe"
+                  onLoad={() => {
+                    const store = ensurePerfMetrics();
+                    recordPerfMetric({ iframeReloadCount: (store.iframeReloadCount || 0) + 1 });
+                    if (pins.length > 0) syncPinsToIframe(pins);
+                    if (isHyperframesArtifact) sendHyperframesControl('getstate');
+                  }}
+                  style={{
+                    width: `${currentViewport.width}px`,
+                    height: `${currentViewport.height}px`,
+                    transform: `scale(${iframeScale})`,
+                    transformOrigin: 'top left',
+                  }}
+                />
+              </div>
+
+              {isHyperframesArtifact && (
+                <div className="zw-ds-hf-bar" data-testid="hyperframes-player-bar">
+                  <button
+                    type="button"
+                    className="zw-btn sm pri"
+                    onClick={() => sendHyperframesControl(hfState.playing ? 'pause' : 'play')}
+                    aria-label={hfState.playing ? '暂停动效' : '播放动效'}
+                  >
+                    <ZwIcon name={hfState.playing ? 'pause' : 'play'} size={12} />
+                    <span>{hfState.playing ? '暂停' : '播放'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="zw-ds-icon-btn"
+                    onClick={() => sendHyperframesControl('seek', { timeSec: 0 })}
+                    title="回到首帧"
+                    aria-label="回到首帧"
+                  >
+                    <ZwIcon name="rotate-ccw" size={13} />
+                  </button>
+                  <input
+                    type="range"
+                    className="zw-ds-hf-scrubber"
+                    min={0}
+                    max={hfState.duration || 4}
+                    step={1 / Math.max(12, hfState.fps || 60)}
+                    value={Math.min(hfState.currentTime || 0, hfState.duration || 4)}
+                    aria-label="HyperFrames 播放进度"
+                    onChange={(e) => sendHyperframesControl('seek', { timeSec: Number(e.target.value) })}
+                  />
+                  <span className="zw-ds-hf-time">
+                    {formatTimeSec(hfState.currentTime)} / {formatTimeSec(hfState.duration)} · F{hfState.frame}/{hfState.totalFrames} · {hfState.fps}fps
+                  </span>
+                  <div className="zw-ds-vp-group" role="group" aria-label="播放倍速">
+                    {HYPERFRAMES_RATES.map((rate) => (
+                      <button
+                        key={rate}
+                        type="button"
+                        className={`zw-ds-seg${Number(hfState.rate) === rate ? ' is-on' : ''}`}
+                        onClick={() => sendHyperframesControl('setRate', { rate })}
+                      >
+                        {rate}x
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              <TouchEditQueueBar
+                artifactId={artifact?.id || ''}
+                pickedElement={pickedElement}
+                pins={pins}
+                queueItems={queueItems}
+                busy={Boolean(busyText)}
+                onClearPicked={() => setPickedElement(null)}
+                onAddPin={(nextPin) => setPins((prev) => [...prev, nextPin])}
+                onTogglePinResolved={(pinId) => setPins((prev) => prev.map((p) => (p.id === pinId ? { ...p, resolved: !p.resolved } : p)))}
+                onRemovePin={(pinId) => setPins((prev) => prev.filter((p) => p.id !== pinId))}
+                onHighlightElement={highlightElementInIframe}
+                onAddToQueue={(item) => setQueueItems((prev) => [...prev, item])}
+                onRemoveQueueItem={(itemId) => setQueueItems((prev) => prev.filter((it) => it.id !== itemId))}
+                onClearQueue={() => setQueueItems([])}
+                onApplyQueue={handleApplyQueue}
+                onSyncPins={syncPinsToIframe}
               />
-            </div>
+            </>
           )}
         </div>
       </main>
 
       {/* 右侧按需滑出抽屉 */}
-      {drawerTab && (
+      {drawerTab === 'brandkit' && (
+        <BrandKitDrawer
+          system={currentSystem}
+          artifact={artifact}
+          busy={Boolean(busyText)}
+          onClose={() => setDrawerTab('')}
+          onApplyTokens={handleApplyBrandKitPreview}
+          onSyncBrandKit={handleSyncBrandKit}
+          onSyncBrandKitToStoryboard={onSyncBrandKitToStoryboard}
+          onToast={(text, type) => notify(text, type === 'err')}
+        />
+      )}
+
+      {drawerTab && drawerTab !== 'brandkit' && (
         <aside className="zw-ds-drawer">
           <div className="zw-ds-drawer-head">
             <b>
-              {drawerTab === 'tweaks' ? '实时微调（零 Token）' : (drawerTab === 'review' ? '五维设计自评审' : '工程交付与导出')}
+              {drawerTab === 'tweaks' ? '6 维实时微调（零 Token）' : (drawerTab === 'review' ? '五维设计自评审' : '工程交付与导出')}
             </b>
             <button type="button" className="zw-ds-icon-btn" onClick={() => setDrawerTab('')} aria-label="关闭抽屉">
               <ZwIcon name="x" size={14} />
@@ -1643,13 +2348,201 @@ export default function DesignStudioPanel({
 
           {drawerTab === 'tweaks' && (
             <div className="zw-ds-drawer-body">
+              <div className="zw-ds-perf-pill" data-testid="ds-perf-metrics">
+                <span>Tweaks {perfMetrics.lastTweakMs}ms</span>
+                <span>Patch {perfMetrics.lastDomPatchMs}ms</span>
+                <span>Reload {perfMetrics.iframeReloadCount}</span>
+              </div>
+
+              <div className="zw-ds-bk-section-tabs" role="tablist" aria-label="Tweaks 6 维控制">
+                {TWEAK_CATEGORIES.map((cat) => (
+                  <button
+                    key={cat}
+                    type="button"
+                    role="tab"
+                    aria-selected={tweakCategory === cat}
+                    className={`zw-ds-bk-stab${tweakCategory === cat ? ' is-on' : ''}`}
+                    onClick={() => setTweakCategory(cat)}
+                  >
+                    {TWEAK_CATEGORY_LABELS[cat] || cat}
+                  </button>
+                ))}
+              </div>
+
               {!artifact ? (
-                <p className="zw-ds-muted">先在左侧生成一份设计稿，这里会出现实时滑块与参数微调。</p>
+                <p className="zw-ds-muted">先在左侧生成一份设计稿，这里会出现 6 维实时免推理滑块与参数微调。</p>
               ) : (
                 <>
+                  {tweakCategory === 'color' && (
+                    <div className="zw-ds-bk-fields">
+                      {[
+                        { key: '--zw-ds-primary', label: '品牌主色' },
+                        { key: '--zw-ds-accent', label: '辅助强调色' },
+                        { key: '--zw-ds-bg', label: '画布背景色' },
+                        { key: '--zw-ds-surface', label: '卡片表面色' },
+                      ].map((item) => {
+                        const fallbackVal = artifact?.tokens?.colors?.[item.key.replace('--zw-ds-', '')] || '';
+                        const cur = tweakValues[item.key] || fallbackVal;
+                        return (
+                          <label key={item.key} className="zw-ds-color-row">
+                            <span>{item.label}</span>
+                            <div className="zw-ds-color-inputs">
+                              <input
+                                type="color"
+                                value={cur}
+                                onChange={(e) => handleLiveTweak(item.key, e.target.value.toUpperCase())}
+                              />
+                              <input
+                                type="text"
+                                className="zw-ds-mini-input"
+                                value={cur}
+                                onChange={(e) => handleLiveTweak(item.key, e.target.value.toUpperCase())}
+                              />
+                            </div>
+                          </label>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  {tweakCategory === 'typography' && (
+                    <div className="zw-ds-bk-fields">
+                      <label className="zw-ds-tweak-row">
+                        <span>基准字号</span>
+                        <input
+                          type="range"
+                          min={12}
+                          max={20}
+                          step={1}
+                          value={parseFloat(tweakValues['--zw-ds-fs-base'] || artifact?.tokens?.typography?.baseSize || 14)}
+                          onChange={(e) => handleLiveTweak('--zw-ds-fs-base', `${e.target.value}px`)}
+                        />
+                        <small>{tweakValues['--zw-ds-fs-base'] || `${artifact?.tokens?.typography?.baseSize || 14}px`}</small>
+                      </label>
+                      <label className="zw-ds-tweak-row">
+                        <span>正文行高</span>
+                        <input
+                          type="range"
+                          min={1.2}
+                          max={2.0}
+                          step={0.05}
+                          value={parseFloat(tweakValues['--zw-ds-lh-body'] || artifact?.tokens?.typography?.lineHeightBody || 1.6)}
+                          onChange={(e) => handleLiveTweak('--zw-ds-lh-body', `${e.target.value}`)}
+                        />
+                        <small>{tweakValues['--zw-ds-lh-body'] || String(artifact?.tokens?.typography?.lineHeightBody || 1.6)}</small>
+                      </label>
+                    </div>
+                  )}
+
+                  {tweakCategory === 'radius' && (
+                    <div className="zw-ds-bk-fields">
+                      <label className="zw-ds-tweak-row">
+                        <span>中圆角 (--zw-ds-r-md)</span>
+                        <input
+                          type="range"
+                          min={0}
+                          max={24}
+                          step={1}
+                          value={parseFloat(tweakValues['--zw-ds-r-md'] || artifact?.tokens?.radius?.md || 10)}
+                          onChange={(e) => handleLiveTweak('--zw-ds-r-md', `${e.target.value}px`)}
+                        />
+                        <small>{tweakValues['--zw-ds-r-md'] || `${artifact?.tokens?.radius?.md ?? 10}px`}</small>
+                      </label>
+                      <label className="zw-ds-tweak-row">
+                        <span>大圆角 (--zw-ds-r-lg)</span>
+                        <input
+                          type="range"
+                          min={0}
+                          max={32}
+                          step={1}
+                          value={parseFloat(tweakValues['--zw-ds-r-lg'] || artifact?.tokens?.radius?.lg || 16)}
+                          onChange={(e) => handleLiveTweak('--zw-ds-r-lg', `${e.target.value}px`)}
+                        />
+                        <small>{tweakValues['--zw-ds-r-lg'] || `${artifact?.tokens?.radius?.lg ?? 16}px`}</small>
+                      </label>
+                    </div>
+                  )}
+
+                  {tweakCategory === 'spacing' && (
+                    <div className="zw-ds-bk-fields">
+                      <label className="zw-ds-tweak-row">
+                        <span>留白密度 (--zw-ds-density)</span>
+                        <input
+                          type="range"
+                          min={0.75}
+                          max={1.5}
+                          step={0.05}
+                          value={parseFloat(tweakValues['--zw-ds-density'] || artifact?.tokens?.spacing?.density || 1)}
+                          onChange={(e) => handleLiveTweak('--zw-ds-density', `${e.target.value}`)}
+                        />
+                        <small>{tweakValues['--zw-ds-density'] || String(artifact?.tokens?.spacing?.density || 1)}x</small>
+                      </label>
+                      <label className="zw-ds-tweak-row">
+                        <span>区块间距 (--zw-ds-section-gap)</span>
+                        <input
+                          type="range"
+                          min={16}
+                          max={96}
+                          step={4}
+                          value={parseFloat(tweakValues['--zw-ds-section-gap'] || artifact?.tokens?.spacing?.sectionGap || 48)}
+                          onChange={(e) => handleLiveTweak('--zw-ds-section-gap', `${e.target.value}px`)}
+                        />
+                        <small>{tweakValues['--zw-ds-section-gap'] || `${artifact?.tokens?.spacing?.sectionGap ?? 48}px`}</small>
+                      </label>
+                    </div>
+                  )}
+
+                  {tweakCategory === 'motion' && (
+                    <div className="zw-ds-bk-fields">
+                      <label className="zw-ds-tweak-row">
+                        <span>时间轴倍速 (--zw-ds-motion-scale)</span>
+                        <input
+                          type="range"
+                          min={0.5}
+                          max={2.0}
+                          step={0.1}
+                          value={parseFloat(tweakValues['--zw-ds-motion-scale'] || 1)}
+                          onChange={(e) => handleLiveTweak('--zw-ds-motion-scale', `${e.target.value}`)}
+                        />
+                        <small>{tweakValues['--zw-ds-motion-scale'] || '1'}x</small>
+                      </label>
+                      <label className="zw-ds-tweak-row">
+                        <span>常规过渡时长 (--zw-ds-duration-base)</span>
+                        <input
+                          type="range"
+                          min={120}
+                          max={720}
+                          step={20}
+                          value={parseFloat(tweakValues['--zw-ds-duration-base'] || artifact?.tokens?.motion?.durationBase || 280)}
+                          onChange={(e) => handleLiveTweak('--zw-ds-duration-base', `${e.target.value}ms`)}
+                        />
+                        <small>{tweakValues['--zw-ds-duration-base'] || `${artifact?.tokens?.motion?.durationBase ?? 280}ms`}</small>
+                      </label>
+                    </div>
+                  )}
+
+                  {tweakCategory === 'copy' && (
+                    <div className="zw-ds-bk-fields">
+                      <label className="zw-ds-bk-field">
+                        <span>主标题实时文案覆盖（h1）</span>
+                        <input
+                          type="text"
+                          className="zw-ds-mini-input"
+                          placeholder="输入新主标题即时预览…"
+                          value={tweakCopyDrafts.h1 ?? ''}
+                          onChange={(e) => handleLiveCopyTweak('h1', e.target.value)}
+                        />
+                      </label>
+                      <small className="zw-ds-muted">
+                        也可开启画布上方「点选改稿」选中任意元素后直接改文案或加入修改队列。
+                      </small>
+                    </div>
+                  )}
+
                   {tweakControls.map((ctrl) => {
                     const varKey = ctrl.cssVar || (Array.isArray(ctrl.cssVars) ? ctrl.cssVars[0] : '');
                     if (!varKey || ctrl.type === 'segmented' || ctrl.type === 'palette') return null;
+                    if (ctrl.category && ctrl.category !== tweakCategory) return null;
                     const currentVal = tweakValues[varKey] ?? `${ctrl.value ?? ''}${ctrl.unit || ''}`;
                     if (ctrl.type === 'range') {
                       return (
