@@ -10,6 +10,7 @@ const { execFile } = require('child_process');
 const { normalizeModelList, SLOTS, detectIsFreeModel } = require('../../shared/model-classify.cjs');
 const { stripKnownEndpointSuffix, applyGatewayHeaders } = require('../../shared/gateway-headers.cjs');
 const cliBridge = require('./cli-subscription-bridge.cjs');
+const cliImageGen = require('./cli-image-gen.cjs');
 const acpRegistry = require('./acp-registry.cjs');
 const acpClient = require('./acp-client.cjs');
 
@@ -278,13 +279,18 @@ async function fetchAcpProviderModels({ provider = {}, userDataDir = '', customA
           ? probe.configOptions.find((c) => c && (c.category === 'model' || c.id === 'model'))
           : null;
         const defaultModelId = modelOpt?.currentValue || probe.models[0].id;
-        const models = normalizeModelList(probe.models.map((m) => ({
+        const nativeImgModel = cliImageGen.NATIVE_CLI_IMAGE_MODELS[pid];
+        const rawProbeList = probe.models.map((m) => ({
           id: m.id,
           name: m.name,
           owner: pid,
           isFree: detectIsFreeModel(m.id),
           ...(m.id === defaultModelId && probe.thoughtLevel ? { thoughtLevels: probe.thoughtLevel } : {}),
-        })));
+        }));
+        if (nativeImgModel && !rawProbeList.some((m) => m.id === nativeImgModel.id)) {
+          rawProbeList.push({ ...nativeImgModel });
+        }
+        const models = normalizeModelList(rawProbeList);
         return {
           ok: true,
           endpointUsed: `acp://${pid}`,

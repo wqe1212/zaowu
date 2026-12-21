@@ -225,7 +225,43 @@ function resolveImageModelCapabilities(modelId = '', providerInfo = {}) {
   const baseUrl = String(providerInfo?.baseUrl || '').toLowerCase();
 
   let profile;
-  if (/gemini.*image|flash-image|imagen/i.test(id)) {
+  if (id === 'codex-image-gen' || baseUrl.startsWith('acp://chatgpt') || baseUrl.startsWith('cli://codex')) {
+    profile = {
+      modelId: rawId || 'codex-image-gen',
+      family: 'cli_codex_image',
+      modes: ['t2i', 'i2i_ref', 'image_edit'],
+      maxRefImages: 4,
+      resolutions: ['1K', '2K'],
+      aspectRatios: [...IMAGE_ASPECT_RATIOS],
+      defaultMode: 't2i',
+      defaultRefMode: 'i2i_ref',
+      defaultResolution: '1K',
+      protocolFamily: 'cli_codex_image',
+      forbidNegativePrompt: false,
+      supportsInpaint: false,
+      supportsEdits: true,
+      capabilityTag: '会员生图/参考图',
+      note: '复用本机 Codex CLI 已登录的 ChatGPT Plus / Pro 会员额度直接生图，支持传入参考图',
+    };
+  } else if (id === 'antigravity-nano-banana' || id === 'agy-image-gen' || baseUrl.startsWith('acp://gemini') || baseUrl.startsWith('cli://gemini')) {
+    profile = {
+      modelId: rawId || 'antigravity-nano-banana',
+      family: 'cli_agy_image',
+      modes: ['t2i', 'i2i_ref', 'image_edit'],
+      maxRefImages: 4,
+      resolutions: ['1K', '2K'],
+      aspectRatios: [...IMAGE_ASPECT_RATIOS],
+      defaultMode: 't2i',
+      defaultRefMode: 'i2i_ref',
+      defaultResolution: '1K',
+      protocolFamily: 'cli_agy_image',
+      forbidNegativePrompt: false,
+      supportsInpaint: false,
+      supportsEdits: true,
+      capabilityTag: 'Nano Banana/参考图',
+      note: '复用本机 Antigravity CLI（agy）已登录账号额度直接调用 Nano Banana 生图与改图',
+    };
+  } else if (/gemini.*image|flash-image|imagen/i.test(id)) {
     profile = {
       modelId: rawId,
       family: 'gemini_image',

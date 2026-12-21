@@ -14,6 +14,7 @@ const { execFile } = require('child_process');
 const { stripKnownEndpointSuffix, applyGatewayHeaders } = require('../../shared/gateway-headers.cjs');
 const { normalizeShot } = require('../../shared/shot-normalizer.cjs');
 const mediaCapabilities = require('../../shared/media-capabilities.cjs');
+const cliImageGen = require('./cli-image-gen.cjs');
 
 let usageLedger = null;
 try {
@@ -1931,6 +1932,39 @@ async function callImageGenerationCore({
 
   const targetSize = resolveImageSize(aspectRatio, isVertical, resolution, validRefs[0] || '', 'x');
   const shouldReturnObject = Boolean(returnMeta || validRefs.length > 0);
+
+  // 官方 CLI 原生生图直连（Codex CLI 复用 ChatGPT Plus/Pro 额度、Antigravity agy CLI 复用 Nano Banana 额度）
+  if (cliImageGen.isCliImageTarget(baseUrl, model, providerId)) {
+    const cliRes = await cliImageGen.generateImageViaOfficialCli({
+      baseUrl,
+      model,
+      providerId,
+      prompt,
+      outPngPath,
+      refImagePaths: validRefs,
+      aspectRatio: aspectRatio || (isVertical ? '9:16' : '16:9'),
+      resolution,
+      mode: explicitMode,
+      negativePrompt,
+      timeoutMs: Math.max(safeSyncBudgetMs, 180000),
+      abortSignal: effSignal,
+      onProgress: emitProgress,
+    });
+    if (shouldReturnObject) {
+      return {
+        path: cliRes.path,
+        outPath: cliRes.path,
+        model: cliRes.model || model,
+        source: cliRes.source,
+        protocol: cliRes.source,
+        size: targetSize,
+        refImageUsed: validRefs.length > 0,
+        refImagesCount: validRefs.length,
+        endpointUsed: baseUrl,
+      };
+    }
+    return cliRes.path;
+  }
 
   const rawClean = stripKnownEndpointSuffix(baseUrl);
   const originBaseUrl = resolveOriginBaseUrl(rawClean);

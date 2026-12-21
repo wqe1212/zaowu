@@ -324,12 +324,12 @@ export function buildNodeModelOptions(kind, appState, currentNodeModel = '', cur
     );
   }
 
-  // 聚合多服务商中的可用模型（排除本地终端 ACP 纯文本助手混入生图/视频槽位）
+  // 聚合多服务商中的可用模型（图像/角色卡允许官方 ACP 原生 CLI 生图；视频卡排除纯文本 ACP）
   const allProviderModels = [];
   providerEntries.forEach((prov) => {
     if (!prov || prov.enabled === false) return;
     const isAcp = prov.type === 'acp';
-    if (isAcp && (kind === 'image' || kind === 'character' || kind === 'video')) return;
+    if (isAcp && kind === 'video') return;
     const pid = prov.id || '';
     const pName = prov.name || prov.id || '';
     (Array.isArray(prov.cachedModels) ? prov.cachedModels : []).forEach((m) => {

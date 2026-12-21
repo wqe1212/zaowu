@@ -39,6 +39,7 @@ const CLI_TOOL_SPECS = [
       { id: 'codex-default', kind: 'llm', label: 'codex-default' },
       { id: 'gpt-5', kind: 'llm', label: 'gpt-5' },
       { id: 'o4-mini', kind: 'llm', label: 'o4-mini' },
+      { id: 'codex-image-gen', kind: 'image', label: 'ChatGPT / Codex 原生生图（会员额度）' },
     ],
   },
   {
@@ -52,6 +53,7 @@ const CLI_TOOL_SPECS = [
     defaultModels: [
       { id: 'gemini-2.5-pro', kind: 'llm', label: 'gemini-2.5-pro' },
       { id: 'gemini-2.5-flash', kind: 'llm', label: 'gemini-2.5-flash' },
+      { id: 'antigravity-nano-banana', kind: 'image', label: 'Antigravity Nano Banana 生图（会员额度）' },
     ],
   },
 ];

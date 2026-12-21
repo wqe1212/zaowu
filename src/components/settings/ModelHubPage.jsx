@@ -215,14 +215,16 @@ export default function ModelHubPage({
     return { connectedProviders: conn, otherProviders: other };
   }, [providerList, runtimeByProviderId, slotBindings]);
 
-  // 跨服务商聚合各槽位候选模型（ACP 仅限文本大脑，生图/视频严格按 kind 精确过滤）
+  // 跨服务商聚合各槽位候选模型：
+  // - 文本大脑与图像槽位均允许官方 ACP/CLI 订阅（如 ChatGPT Codex 原生生图、Antigravity Nano Banana 生图）；
+  // - 视频与 TTS 槽位仍按正规媒体服务商精确过滤（Google Flow 网页会员视频走画布「网页接力」）。
   const buildCrossProviderOptions = useCallback((slotKey) => {
     const targetKind = slotKey === 'fallbackLlm' ? 'llm' : slotKey;
-    const isMediaSlot = targetKind === 'image' || targetKind === 'video' || targetKind === 'tts';
+    const blockAcpSlot = targetKind === 'video' || targetKind === 'tts';
     const groups = [];
     for (const p of Object.values(providersMap)) {
       if (!p || !p.id) continue;
-      if (isMediaSlot && p.type === 'acp') continue;
+      if (blockAcpSlot && p.type === 'acp') continue;
       const models = Array.isArray(p.cachedModels) ? p.cachedModels : [];
       if (models.length === 0) continue;
       if (targetKind === 'image') {

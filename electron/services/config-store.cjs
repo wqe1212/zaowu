@@ -525,6 +525,14 @@ function createEmptyProviderEntry(specOrId, overrides = {}) {
   const type = overrides.type || spec?.type || 'api';
   const isTts = type === 'tts';
   const fallbackName = spec?.name || (/^custom[_-]/i.test(id) ? '自定义服务商' : (isTts ? '自定义 TTS 服务商' : id));
+  const rawCached = Array.isArray(overrides.cachedModels) ? overrides.cachedModels : [];
+  const seededCached = (() => {
+    if (type !== 'acp' || (id !== 'chatgpt' && id !== 'gemini')) return rawCached;
+    const nativeImg = id === 'chatgpt'
+      ? { id: 'codex-image-gen', name: 'ChatGPT / Codex 原生生图（会员额度）', label: 'ChatGPT / Codex 原生生图（会员额度）', kind: 'image', owner: 'chatgpt' }
+      : { id: 'antigravity-nano-banana', name: 'Antigravity Nano Banana 生图（会员额度）', label: 'Antigravity Nano Banana 生图（会员额度）', kind: 'image', owner: 'gemini' };
+    return rawCached.some((m) => m && m.id === nativeImg.id) ? rawCached : [...rawCached, nativeImg];
+  })();
   return {
     id,
     type: ['acp', 'api', 'local', 'tts'].includes(type) ? type : 'api',
@@ -549,7 +557,7 @@ function createEmptyProviderEntry(specOrId, overrides = {}) {
     args: Array.isArray(overrides.args) ? overrides.args.map(String) : (Array.isArray(spec?.acpArgs) ? [...spec.acpArgs] : []),
     accountLabel: String(overrides.accountLabel || ''),
     tierLabel: String(overrides.tierLabel || ''),
-    cachedModels: Array.isArray(overrides.cachedModels) ? overrides.cachedModels : [],
+    cachedModels: seededCached,
     thoughtCache: overrides.thoughtCache && typeof overrides.thoughtCache === 'object' ? { ...overrides.thoughtCache } : {},
     quota: overrides.quota && typeof overrides.quota === 'object' ? { ...overrides.quota } : null,
     fetchedAt: typeof overrides.fetchedAt === 'string' ? overrides.fetchedAt : '',
@@ -660,6 +668,16 @@ function normalizeProviderRecord(id, raw = {}) {
   merged.cachedModels = Array.isArray(merged.cachedModels)
     ? merged.cachedModels.filter((m) => m && !isGhostModelOrUrl(m.id))
     : [];
+  // 为官方 ACP 订阅通道（ChatGPT Codex CLI / Antigravity agy CLI）自动补齐原生 CLI 生图模型，
+  // 让用户在「设置 -> 模型中心 -> 图像模型」中无需填 API Key 即可直接选用会员额度生图。
+  if (merged.type === 'acp' && (id === 'chatgpt' || id === 'gemini')) {
+    const nativeImg = id === 'chatgpt'
+      ? { id: 'codex-image-gen', name: 'ChatGPT / Codex 原生生图（会员额度）', label: 'ChatGPT / Codex 原生生图（会员额度）', kind: 'image', owner: 'chatgpt' }
+      : { id: 'antigravity-nano-banana', name: 'Antigravity Nano Banana 生图（会员额度）', label: 'Antigravity Nano Banana 生图（会员额度）', kind: 'image', owner: 'gemini' };
+    if (!merged.cachedModels.some((m) => m && m.id === nativeImg.id)) {
+      merged.cachedModels = [...merged.cachedModels, nativeImg];
+    }
+  }
   merged.thoughtCache = merged.thoughtCache && typeof merged.thoughtCache === 'object'
     ? merged.thoughtCache
     : {};
@@ -1422,7 +1440,7 @@ function resolveProviderForMediaNode(configPath, {
       };
     }
 
-    const allowAcp = kind === 'text';
+    const allowAcp = kind === 'text' || kind === 'image';
     for (const [pid, prov] of Object.entries(cfg.providers || {})) {
       if (!prov || prov.enabled === false) continue;
       if (!allowAcp && prov.type === 'acp') continue;
