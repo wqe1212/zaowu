@@ -62,6 +62,14 @@ function tryRequire(relPath) {
   return null;
 }
 
+const unifiedCatalog = tryRequire('shared/unified-tool-catalog.cjs') || {
+  UNIFIED_UPGRADE_TOOLS: [],
+  listUnifiedTools: () => [],
+  getUnifiedTool: () => null,
+  toMcpToolSchemas: () => [],
+  dispatchUnifiedTool: async () => ({ ok: false, code: 'UNIFIED_CATALOG_UNAVAILABLE', error: '统一工具目录未加载' }),
+};
+
 function getDefaultDataDir(overrideDir = '') {
   if (overrideDir && String(overrideDir).trim()) return path.resolve(String(overrideDir).trim());
   if (process.env.ZAOWU_USER_DATA && String(process.env.ZAOWU_USER_DATA).trim()) {
@@ -679,6 +687,68 @@ const TOOLS = [
   },
 ];
 
+// 并入单一真理源 shared/unified-tool-catalog.cjs 的 17 个新统一工具（去重保护）
+{
+  const existingToolNames = new Set(TOOLS.map((t) => t.name));
+  for (const unifiedSchema of unifiedCatalog.toMcpToolSchemas()) {
+    if (!existingToolNames.has(unifiedSchema.name)) {
+      TOOLS.push(unifiedSchema);
+      existingToolNames.add(unifiedSchema.name);
+    }
+  }
+}
+
+let sharedUnifiedCommandBus = null;
+function setUnifiedCommandBus(bus) {
+  sharedUnifiedCommandBus = bus && typeof bus.dispatch === 'function' ? bus : null;
+}
+
+function createUnifiedRuntime(dataDir = '') {
+  const baseDir = getDefaultDataDir(dataDir);
+  const busMod = tryRequire('electron/services/command-bus.cjs');
+  const handlersMod = tryRequire('electron/services/command-handlers.cjs');
+  const dsMod = tryRequire('electron/services/design-studio-service.cjs');
+  const handoffMod = tryRequire('electron/services/external-handoff-service.cjs');
+  const skillMod = tryRequire('electron/services/skill-registry.cjs');
+  const previsMod = tryRequire('electron/services/director-previs-service.cjs');
+
+  if (!busMod || !handlersMod || typeof handlersMod.createCommandHandlers !== 'function') {
+    return null;
+  }
+
+  const designStudioService = dsMod && typeof dsMod.createDesignStudioService === 'function'
+    ? dsMod.createDesignStudioService({ baseDir: path.join(baseDir, 'design-studio') })
+    : null;
+  const externalHandoffService = handoffMod && typeof handoffMod.createExternalHandoffService === 'function'
+    ? handoffMod.createExternalHandoffService({
+      baseDir: path.join(baseDir, 'handoffs'),
+      assetsDir: path.join(baseDir, 'handoffs', '_assets'),
+    })
+    : null;
+  const skillRegistry = skillMod && typeof skillMod.createSkillRegistry === 'function'
+    ? skillMod.createSkillRegistry({ skillsDir: path.join(ROOT, 'skills') })
+    : null;
+  const directorPrevisService = previsMod && typeof previsMod.createDirectorPrevisService === 'function'
+    ? previsMod.createDirectorPrevisService({ baseDir: path.join(baseDir, 'director-previs') })
+    : null;
+
+  const handlers = handlersMod.createCommandHandlers({
+    defaultDataDir: baseDir,
+    designStudioService,
+    externalHandoffService,
+    skillRegistry,
+    directorPrevisService,
+  });
+  const commandBus = busMod.createCommandBus({ handlers });
+
+  return {
+    commandBus,
+    dispose: async () => {
+      try { await externalHandoffService?.dispose?.(); } catch { /* ignore */ }
+    },
+  };
+}
+
 function execCli(args) {
   const r = spawnSync(process.execPath, [CLI, ...args, '--json'], {
     encoding: 'utf8',
@@ -721,8 +791,29 @@ function complianceArgs(a) {
   return { ok: true, argv };
 }
 
-async function callTool(name, args = {}) {
+async function callTool(name, args = {}, options = {}) {
   const a = args && typeof args === 'object' ? args : {};
+
+  // === 0. 统一 Headless 工具目录（单一执行引擎：CommandBus + CommandHandlers） ===
+  if (unifiedCatalog.getUnifiedTool(name)) {
+    const injectedBus = options?.commandBus || sharedUnifiedCommandBus || null;
+    if (injectedBus) {
+      return unifiedCatalog.dispatchUnifiedTool(name, a, {
+        commandBus: injectedBus,
+        context: { source: options?.source || 'mcp' },
+      });
+    }
+    const runtime = createUnifiedRuntime(a.dataDir || '');
+    if (!runtime) return serviceUnavailable('command-bus/command-handlers');
+    try {
+      return await unifiedCatalog.dispatchUnifiedTool(name, a, {
+        commandBus: runtime.commandBus,
+        context: { source: options?.source || 'mcp' },
+      });
+    } finally {
+      await runtime.dispose();
+    }
+  }
 
   // === 1. 既有 10 工具（完整保留原有行为） ===
   if (name === 'zaowu_list_scenes_sops') {
@@ -1329,12 +1420,12 @@ async function callTool(name, args = {}) {
  * 处理单条 JSON-RPC 2.0 消息，返回要发送的响应对象（通知消息返回 null）。
  * 可同时被 stdio server 与 zaowu-daemon Streamable HTTP /mcp 端点复用。
  */
-async function handleJsonRpc(msg) {
+async function handleJsonRpc(msg, options = {}) {
   if (!msg || typeof msg !== 'object') return { jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Invalid Request' } };
   if (Array.isArray(msg)) {
     const out = [];
     for (const m of msg) {
-      const r = await handleJsonRpc(m);
+      const r = await handleJsonRpc(m, options);
       if (r !== null) out.push(r);
     }
     return out.length > 0 ? out : null;
@@ -1365,7 +1456,7 @@ async function handleJsonRpc(msg) {
       const toolName = params && params.name;
       const toolArgs = (params && params.arguments) || {};
       if (!toolName) return { jsonrpc: '2.0', id, error: { code: -32602, message: 'tools/call 缺少 name' } };
-      const res = await callTool(toolName, toolArgs);
+      const res = await callTool(toolName, toolArgs, options);
       return { jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: JSON.stringify(res) }], isError: res.ok !== true } };
     }
     if (method === 'resources/list') {
@@ -1435,4 +1526,6 @@ module.exports = {
   callTool,
   handleJsonRpc,
   startStdioServer,
+  createUnifiedRuntime,
+  setUnifiedCommandBus,
 };

@@ -15,6 +15,7 @@ const crypto = require('crypto');
 const { URL } = require('url');
 
 const { createSqliteStore } = require('./sqlite-store.cjs');
+const unifiedCatalog = require('../../shared/unified-tool-catalog.cjs');
 
 function loadZaowuMcp() {
   const candidates = [
@@ -230,6 +231,14 @@ function createZaowuDaemon(options = {}) {
   const version = getDaemonVersion();
   const store = options.store || createSqliteStore({ userDataDir });
   const ownsStore = !options.store;
+  let commandBus = options.commandBus || null;
+  const setCommandBus = (bus) => {
+    commandBus = bus && typeof bus.dispatch === 'function' ? bus : null;
+    if (commandBus && typeof zaowuMcp.setUnifiedCommandBus === 'function') {
+      zaowuMcp.setUnifiedCommandBus(commandBus);
+    }
+  };
+  if (commandBus) setCommandBus(commandBus);
 
   /** @type {Map<string, Set<import('http').ServerResponse>>} */
   const sseClients = new Map();
@@ -411,7 +420,7 @@ function createZaowuDaemon(options = {}) {
         }
         if (req.method === 'POST') {
           const msg = await readJsonBody(req);
-          const rpcResp = await zaowuMcp.handleJsonRpc(msg);
+          const rpcResp = await zaowuMcp.handleJsonRpc(msg, { commandBus, source: 'mcp-http' });
           if (rpcResp === null) {
             res.writeHead(202);
             res.end();
@@ -422,6 +431,27 @@ function createZaowuDaemon(options = {}) {
         }
         sendJson(res, 405, { ok: false, code: 'METHOD_NOT_ALLOWED', error: '仅支持 POST/GET' });
         return;
+      }
+
+      // 统一 Headless 工具面 REST 路由（与 MCP / Agent 共享同一 CommandBus）
+      if (pathname === '/api/v1/tools/unified') {
+        if (req.method === 'GET') {
+          const tools = unifiedCatalog.listUnifiedTools();
+          sendJson(res, 200, { ok: true, count: tools.length, tools });
+          return;
+        }
+        if (req.method === 'POST') {
+          const body = await readJsonBody(req);
+          const toolName = String(body.name || '').trim();
+          const toolArgs = body.arguments && typeof body.arguments === 'object' ? body.arguments : {};
+          if (!toolName) {
+            sendJson(res, 400, { ok: false, code: 'TOOL_NAME_REQUIRED', error: '缺少工具名称 name' });
+            return;
+          }
+          const result = await zaowuMcp.callTool(toolName, toolArgs, { commandBus, source: 'daemon-rest' });
+          sendJson(res, result && result.ok === false ? 400 : 200, result);
+          return;
+        }
       }
 
       if (req.method === 'GET' && pathname === '/api/v1/status') {
@@ -689,6 +719,7 @@ function createZaowuDaemon(options = {}) {
     stop,
     emitRunEvent,
     recoverInterruptedTasks,
+    setCommandBus,
     getState: () => (state ? { ...state } : null),
     store,
   };

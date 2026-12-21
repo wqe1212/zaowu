@@ -32,6 +32,7 @@ const {
   voiceCastRoleKey,
 } = require('../../shared/voice-cast.cjs');
 const { TOOL_CATEGORY_LABELS, getToolDisplayLabel } = require('../../shared/agent-tool-labels.cjs');
+const unifiedCatalog = require('../../shared/unified-tool-catalog.cjs');
 
 const VALID_IMAGE_PURPOSES = new Set(['style_option', 'storyboard', 'poster', 'probe']);
 
@@ -328,6 +329,33 @@ const PRIVATE_URL_RE = /^https?:\/\/(localhost|127\.|10\.|192\.168\.|169\.254\.|
 
 /** 危险命令黑名单与安全分类器 */
 function classifyToolRisk(toolName, args = {}, context = {}) {
+  if ([
+    'zaowu_live_artifact_list',
+    'zaowu_brand_kit_get',
+    'zaowu_timeline_get',
+    'zaowu_timeline_preflight',
+    'zaowu_timeline_export',
+    'zaowu_skills_list',
+    'zaowu_skills_invoke',
+  ].includes(toolName)) {
+    return { level: 'safe', reason: '统一工具目录只读查询、时间线预检/导出或声明式导演 Skill 检索，无副作用' };
+  }
+  if ([
+    'zaowu_live_artifact_create',
+    'zaowu_live_artifact_update',
+    'zaowu_live_artifact_refresh',
+    'zaowu_design_touch_edit_queue',
+    'zaowu_brand_kit_update',
+    'zaowu_timeline_mutate',
+    'zaowu_director_grid9_previs',
+    'zaowu_character_turnaround_lock',
+    'zaowu_external_handoff_ingest',
+  ].includes(toolName)) {
+    return { level: 'safe', reason: '在造物受管工作区内操作活产物、Brand Kit、时间线、导演预演或本地回流绑定，可追踪或撤销' };
+  }
+  if (toolName === 'zaowu_external_handoff_prepare') {
+    return { level: 'elevated', reason: '将格式化 Prompt 复制到剪贴板并可能打开外部官方网页进行合规人工接力' };
+  }
   if ([
     'inspect_workspace',
     'design_or_patch_sop',
@@ -1607,6 +1635,7 @@ const AGENT_TOOLS_SCHEMA = [
       required: ['shots'],
     },
   },
+  ...unifiedCatalog.toOpenAiAgentToolSchemas(),
 ];
 
 const REGISTERED_TOOL_NAMES = new Set(AGENT_TOOLS_SCHEMA.map((t) => t.name));
@@ -1620,6 +1649,12 @@ const ASK_ALLOWED_TOOLS = new Set([
   'infinite_read_node_result',
   'get_workflow_run_status',
   'read_workflow_run_outputs',
+  'zaowu_live_artifact_list',
+  'zaowu_brand_kit_get',
+  'zaowu_timeline_get',
+  'zaowu_timeline_preflight',
+  'zaowu_skills_list',
+  'zaowu_skills_invoke',
 ]);
 
 const PLAN_ALLOWED_TOOLS = new Set([
@@ -3969,6 +4004,20 @@ function createAgentToolExecutor({
       return {
         summary: `已读取运行 ${args.runId} ${args.nodeId ? `节点 ${args.nodeId} ` : '全量'}产物`,
         data: env?.data || { found: false },
+      };
+    }
+
+    if (unifiedCatalog.getUnifiedTool(toolName)) {
+      const dispatched = await unifiedCatalog.dispatchUnifiedTool(toolName, args, {
+        commandBus: requireBus(toolName),
+        context: { source: 'agent', sessionId },
+      });
+      if (!dispatched || dispatched.ok === false) {
+        throw new Error(dispatched?.error || `工具 ${toolName} 执行失败`);
+      }
+      return {
+        summary: `已执行统一工具 ${toolName}`,
+        data: dispatched,
       };
     }
 

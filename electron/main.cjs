@@ -67,6 +67,10 @@ const { createUpdateService } = require('./services/updater.cjs');
 const netGuard = require('./services/net-guard.cjs');
 const { createDesignStudioService } = require('./services/design-studio-service.cjs');
 const { registerDesignIpc } = require('./ipc/design.cjs');
+const { createSkillRegistry } = require('./services/skill-registry.cjs');
+const { createDirectorPrevisService } = require('./services/director-previs-service.cjs');
+const { createExternalHandoffService } = require('./services/external-handoff-service.cjs');
+const { registerHandoffIpc } = require('./ipc/handoff.cjs');
 const { createSqliteStore } = require('./services/sqlite-store.cjs');
 const { startZaowuDaemon, stopZaowuDaemon, getDaemonStatus } = require('./services/zaowu-daemon.cjs');
 const { runVisualQaCheck } = require('./services/vlm-qa-service.cjs');
@@ -127,6 +131,8 @@ let localTranslatorEngine = null;
 let ffmpegInstaller = null;
 let sqliteStore = null;
 let daemonInstance = null;
+let externalHandoffService = null;
+let latestCommandBus = null;
 
 // 同一份用户数据目录只允许开一个实例：两个实例同时写配置与会话文件会互相覆盖。
 // 这段必须放在上面处理 --user-data-dir 之后，这样指定了不同数据目录的实例（开发调试、自动化验收）仍然可以并行。
@@ -812,6 +818,56 @@ function registerIpc() {
   });
 
   __zwStartupTrace('ipc-orchestrator-created', { sinceIpcStartMs: Date.now() - __zwIpcT0 });
+  const designStudioService = createDesignStudioService({
+    baseDir: path.join(app.getPath('userData'), 'design-studio'),
+    getLlmConfig: () => {
+      try {
+        const rt = getRuntimeProvider();
+        if (!rt || rt.providerType === 'acp') return null;
+        const baseUrl = String(rt.baseUrl || '').trim();
+        const apiKey = String(rt.apiKey || '').trim();
+        const model = String(rt.llmModel || '').trim();
+        if (!baseUrl || !model) return null;
+        const isLocal = /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?(\/|$)/i.test(baseUrl);
+        if (!apiKey && !isLocal) return null;
+        return {
+          baseUrl,
+          apiKey,
+          model,
+          protocol: rt.apiProtocol || 'auto',
+          customHeaders: rt.customHeaders || '',
+        };
+      } catch {
+        return null;
+      }
+    },
+    onStreamEvent: (payload) => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('design:stream', payload);
+      }
+    },
+  });
+  const skillRegistry = createSkillRegistry({
+    skillsDir: path.resolve(__dirname, '../skills'),
+  });
+  const directorPrevisService = createDirectorPrevisService({
+    baseDir: path.join(app.getPath('userData'), 'director-previs'),
+  });
+  if (externalHandoffService) {
+    try { externalHandoffService.dispose?.(); } catch {}
+  }
+  externalHandoffService = createExternalHandoffService({
+    baseDir: path.join(app.getPath('userData'), 'handoffs'),
+    assetsDir: path.join(getOutputBaseDir(), 'handoff-assets'),
+    writeClipboardText: (txt) => clipboard.writeText(String(txt || '')),
+    openExternalUrl: (url) => shell.openExternal(String(url || '')),
+    onIngested: (evt) => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('handoff:ingested', evt);
+      }
+    },
+  });
+
   const commandHandlers = createM2CommandHandlers({
     getProjectsDir,
     getSessionsDir,
@@ -841,6 +897,11 @@ function registerIpc() {
     runHistoryStore,
     workflowRunner,
     activeRuns,
+    designStudioService,
+    externalHandoffService,
+    skillRegistry,
+    directorPrevisService,
+    defaultDataDir: app.getPath('userData'),
     onProjectsChanged: () => {
       if (mainWindow && !mainWindow.isDestroyed()) {
         mainWindow.webContents.send('projects:updated', projectStore.listProjects(getProjectsDir()));
@@ -856,6 +917,10 @@ function registerIpc() {
       }
     },
   });
+  latestCommandBus = commandBus;
+  if (daemonInstance?.daemon?.setCommandBus) {
+    daemonInstance.daemon.setCommandBus(commandBus);
+  }
 
 
   if (!ffmpegInstaller) {
@@ -912,36 +977,8 @@ function registerIpc() {
   registerRunIpc(ipcCtx);
   registerMediaIpc(ipcCtx);
   registerOnboardingIpc({ ipcMain, configStore, getConfigPath });
-  const designStudioService = createDesignStudioService({
-    baseDir: path.join(app.getPath('userData'), 'design-studio'),
-    getLlmConfig: () => {
-      try {
-        const rt = getRuntimeProvider();
-        if (!rt || rt.providerType === 'acp') return null;
-        const baseUrl = String(rt.baseUrl || '').trim();
-        const apiKey = String(rt.apiKey || '').trim();
-        const model = String(rt.llmModel || '').trim();
-        if (!baseUrl || !model) return null;
-        const isLocal = /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?(\/|$)/i.test(baseUrl);
-        if (!apiKey && !isLocal) return null;
-        return {
-          baseUrl,
-          apiKey,
-          model,
-          protocol: rt.apiProtocol || 'auto',
-          customHeaders: rt.customHeaders || '',
-        };
-      } catch {
-        return null;
-      }
-    },
-    onStreamEvent: (payload) => {
-      if (mainWindow && !mainWindow.isDestroyed()) {
-        mainWindow.webContents.send('design:stream', payload);
-      }
-    },
-  });
   registerDesignIpc({ ipcMain, service: designStudioService });
+  registerHandoffIpc({ ipcMain, service: externalHandoffService, clipboard, shell });
   ipcMain.removeHandler('design:pickMarkdownFile');
   ipcMain.handle('design:pickMarkdownFile', async () => {
     try {
@@ -1336,7 +1373,11 @@ app.whenReady().then(() => {
     Promise.resolve(startZaowuDaemon({
       userDataDir: app.getPath('userData'),
       store: sqliteStore,
-    })).then((d) => { daemonInstance = d; }).catch(() => {});
+      commandBus: latestCommandBus,
+    })).then((d) => {
+      daemonInstance = d;
+      if (latestCommandBus && d?.daemon?.setCommandBus) d.daemon.setCommandBus(latestCommandBus);
+    }).catch(() => {});
   } catch {}
 
   sopRepo.syncSeedWorkflows(getSeedWorkflowsDir(), getUserWorkflowsDir());
@@ -1362,6 +1403,7 @@ let sessionFlushPending = false;
 app.on('before-quit', (event) => {
   try { localTranslatorEngine?.dispose?.(); } catch {}
   try { ffmpegInstaller?.dispose?.(); } catch {}
+  try { externalHandoffService?.dispose?.(); } catch {}
   // 关窗前统一 flush 防抖写盘队列；最多等 1.5 秒，绝不让落盘失败卡住退出
   if (!sessionFlushPending) {
     sessionFlushPending = true;

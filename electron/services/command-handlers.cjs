@@ -1,6 +1,32 @@
 const path = require('path');
 const fs = require('fs');
+const os = require('os');
 const { patchSopIncrementally } = require('../../shared/sop-patch.cjs');
+const { normalizeArtifactKind } = require('../../shared/live-artifact-contract.cjs');
+const {
+  normalizeTokens,
+  serializeDesignMarkdown,
+  tokensToSubtitleStyle,
+} = require('../../shared/design-token-contract.cjs');
+const {
+  createEmptyTimelineState,
+  normalizeTimelineClip,
+  normalizeTimelineState,
+} = require('../../shared/timeline-contract.cjs');
+const {
+  splitClipAtTime,
+  rippleCompactVideoTrack,
+  deleteClipFromTimeline,
+  checkTimelineSources,
+  missingClipMessage,
+  timelineToEditorialDoc,
+} = require('../../shared/timeline-engine.cjs');
+const {
+  documentToTimelineIR,
+  validateEditorialExport,
+  exportOpenTimelineIO,
+  exportCmx3600Edl,
+} = require('../../shared/editorial-interchange.cjs');
 const mediaCapabilities = require('../../shared/media-capabilities.cjs');
 const cliBridge = require('./cli-subscription-bridge.cjs');
 const mediaGen = require('./media-gen.cjs');
@@ -84,6 +110,49 @@ function findInfiniteUpstream(board, targetId) {
   };
 }
 
+function createDefaultTimelineStore({ baseDir = '' } = {}) {
+  const mem = new Map();
+  const timelinesDir = baseDir ? path.join(path.resolve(baseDir), 'timelines') : '';
+
+  const safeId = (projectId) => String(projectId || 'default').trim().replace(/[^a-zA-Z0-9_-]/g, '_') || 'default';
+  const filePathFor = (projectId) => (timelinesDir ? path.join(timelinesDir, `${safeId(projectId)}.json`) : '');
+
+  return {
+    get(projectId = 'default') {
+      const key = safeId(projectId);
+      if (mem.has(key)) return JSON.parse(JSON.stringify(mem.get(key)));
+      const fp = filePathFor(key);
+      if (fp && fs.existsSync(fp)) {
+        try {
+          const parsed = normalizeTimelineState(JSON.parse(fs.readFileSync(fp, 'utf8')));
+          mem.set(key, parsed);
+          return JSON.parse(JSON.stringify(parsed));
+        } catch {
+          // 损坏文件优雅回退为空时间线
+        }
+      }
+      const empty = createEmptyTimelineState({ projectId: key });
+      mem.set(key, empty);
+      return JSON.parse(JSON.stringify(empty));
+    },
+    set(projectId = 'default', state = {}) {
+      const key = safeId(projectId);
+      const next = normalizeTimelineState({ ...state, projectId: key, updatedAt: new Date().toISOString() });
+      mem.set(key, next);
+      const fp = filePathFor(key);
+      if (fp) {
+        try {
+          fs.mkdirSync(path.dirname(fp), { recursive: true });
+          fs.writeFileSync(fp, JSON.stringify(next, null, 2), 'utf8');
+        } catch {
+          // 磁盘持久化失败不阻塞内存事务
+        }
+      }
+      return JSON.parse(JSON.stringify(next));
+    },
+  };
+}
+
 function createM2CommandHandlers({
   getProjectsDir,
   getSessionsDir,
@@ -114,7 +183,123 @@ function createM2CommandHandlers({
   workflowRunner,
   activeRuns = new Map(),
   onProjectsChanged = () => {},
-}) {
+  designStudioService = null,
+  externalHandoffService = null,
+  skillRegistry = null,
+  directorPrevisService = null,
+  timelineStore = null,
+  defaultDataDir = '',
+} = {}) {
+  const resolveDefaultBaseDir = () => (
+    defaultDataDir
+      ? path.resolve(defaultDataDir)
+      : path.join(os.tmpdir(), 'zaowu-command-runtime')
+  );
+
+  let lazyDesignStudio = designStudioService || null;
+  let lazyHandoff = externalHandoffService || null;
+  let lazySkillRegistry = skillRegistry || null;
+  let lazyDirectorPrevis = directorPrevisService || null;
+  let lazyTimelineStore = timelineStore || null;
+  const createdLazyServices = [];
+
+  const getDesignStudio = () => {
+    if (!lazyDesignStudio) {
+      const { createDesignStudioService } = require('./design-studio-service.cjs');
+      lazyDesignStudio = createDesignStudioService({
+        baseDir: path.join(resolveDefaultBaseDir(), 'design-studio'),
+      });
+    }
+    return lazyDesignStudio;
+  };
+
+  const getHandoffService = () => {
+    if (!lazyHandoff) {
+      const { createExternalHandoffService } = require('./external-handoff-service.cjs');
+      const base = path.join(resolveDefaultBaseDir(), 'handoffs');
+      lazyHandoff = createExternalHandoffService({
+        baseDir: base,
+        assetsDir: path.join(base, '_assets'),
+      });
+      createdLazyServices.push(lazyHandoff);
+    }
+    return lazyHandoff;
+  };
+
+  const getSkillRegistry = () => {
+    if (!lazySkillRegistry) {
+      const { createSkillRegistry } = require('./skill-registry.cjs');
+      lazySkillRegistry = createSkillRegistry({
+        skillsDir: path.resolve(__dirname, '../../skills'),
+      });
+    }
+    return lazySkillRegistry;
+  };
+
+  const getDirectorPrevis = () => {
+    if (!lazyDirectorPrevis) {
+      const { createDirectorPrevisService } = require('./director-previs-service.cjs');
+      lazyDirectorPrevis = createDirectorPrevisService({
+        baseDir: path.join(resolveDefaultBaseDir(), 'director-previs'),
+      });
+    }
+    return lazyDirectorPrevis;
+  };
+
+  const getTimelineStore = () => {
+    if (!lazyTimelineStore) {
+      lazyTimelineStore = createDefaultTimelineStore({ baseDir: resolveDefaultBaseDir() });
+    }
+    return lazyTimelineStore;
+  };
+
+  // 真实画板 / 时间线事务快照栈（最大 50 步）
+  const MAX_TX_HISTORY = 50;
+  const undoStack = [];
+  const redoStack = [];
+  const cloneSnapshot = (val) => (val === undefined ? undefined : JSON.parse(JSON.stringify(val)));
+
+  const pushUndoSnapshot = (entry) => {
+    undoStack.push({
+      scope: entry.scope,
+      key: entry.key,
+      label: entry.label || entry.scope,
+      snapshot: cloneSnapshot(entry.snapshot),
+      timestamp: new Date().toISOString(),
+    });
+    if (undoStack.length > MAX_TX_HISTORY) undoStack.shift();
+    redoStack.length = 0;
+  };
+
+  const readScopeState = (scope, key) => {
+    if (scope === 'timeline') {
+      return getTimelineStore().get(key);
+    }
+    if (scope === 'canvas' && infiniteBoardRepo && typeof getInfiniteBoardsDir === 'function') {
+      return infiniteBoardRepo.loadBoard(getInfiniteBoardsDir(), key);
+    }
+    return null;
+  };
+
+  const writeScopeState = (scope, key, snapshot) => {
+    if (scope === 'timeline') {
+      return getTimelineStore().set(key, snapshot);
+    }
+    if (scope === 'canvas' && infiniteBoardRepo && typeof getInfiniteBoardsDir === 'function') {
+      return infiniteBoardRepo.saveBoard(getInfiniteBoardsDir(), snapshot);
+    }
+    return snapshot;
+  };
+
+  const recordCanvasSnapshotIfPossible = (boardId, label = 'canvas.mutate') => {
+    if (!infiniteBoardRepo || typeof getInfiniteBoardsDir !== 'function') return;
+    try {
+      const board = infiniteBoardRepo.loadBoard(getInfiniteBoardsDir(), boardId || 'default-board');
+      pushUndoSnapshot({ scope: 'canvas', key: board.id || boardId || 'default-board', label, snapshot: board });
+    } catch {
+      // 忽略快照读取异常
+    }
+  };
   const listAllSops = () => {
     const userDir = getUserWorkflowsDir();
     const seedDir = typeof getSeedWorkflowsDir === 'function' ? getSeedWorkflowsDir() : '';
@@ -140,11 +325,13 @@ function createM2CommandHandlers({
     return resolved;
   };
 
-  const remoteTaskService = createRemoteTaskService({
-    infiniteBoardRepo,
-    getBoardsDir: getInfiniteBoardsDir,
-    allowMediaPathsFromObject,
-  });
+  const remoteTaskService = (infiniteBoardRepo && typeof getInfiniteBoardsDir === 'function')
+    ? createRemoteTaskService({
+      infiniteBoardRepo,
+      getBoardsDir: getInfiniteBoardsDir,
+      allowMediaPathsFromObject,
+    })
+    : null;
 
   const listInfiniteBoardCatalog = ({ boardId = '', projectId = '' } = {}) => boardCatalog.listBoards({
     boardsDir: getInfiniteBoardsDir(),
@@ -453,6 +640,7 @@ function createM2CommandHandlers({
     'infinite.addNode': ({ boardId = 'default-board', node = {}, projectId = '' } = {}) => {
       const boardsDir = getInfiniteBoardsDir();
       const board = infiniteBoardRepo.loadBoard(boardsDir, boardId);
+      pushUndoSnapshot({ scope: 'canvas', key: board.id || boardId, label: 'infinite.addNode', snapshot: board });
       const existingIds = new Set((board.nodes || []).map((n) => n.id));
       const baseId = String(node.id || `${node.type || 'infNote'}_${Date.now().toString(36)}`);
       let id = baseId;
@@ -523,6 +711,7 @@ function createM2CommandHandlers({
       const board = infiniteBoardRepo.loadBoard(boardsDir, boardId);
       const idx = (board.nodes || []).findIndex((n) => n.id === nodeId);
       if (idx < 0) throw new Error(`无限画布 ${board.id} 中未找到节点 ${nodeId}`);
+      pushUndoSnapshot({ scope: 'canvas', key: board.id || boardId, label: 'infinite.updateNode', snapshot: board });
       const cur = board.nodes[idx];
       const nextPosition = patch.position && Number.isFinite(Number(patch.position.x)) && Number.isFinite(Number(patch.position.y))
         ? { x: Number(patch.position.x), y: Number(patch.position.y) }
@@ -545,8 +734,10 @@ function createM2CommandHandlers({
       const boardsDir = getInfiniteBoardsDir();
       const board = infiniteBoardRepo.loadBoard(boardsDir, boardId);
       const before = (board.nodes || []).length;
-      board.nodes = (board.nodes || []).filter((n) => n.id !== nodeId);
-      if (board.nodes.length === before) throw new Error(`未找到待删除节点 ${nodeId}`);
+      const nextNodes = (board.nodes || []).filter((n) => n.id !== nodeId);
+      if (nextNodes.length === before) throw new Error(`未找到待删除节点 ${nodeId}`);
+      pushUndoSnapshot({ scope: 'canvas', key: board.id || boardId, label: 'infinite.deleteNode', snapshot: board });
+      board.nodes = nextNodes;
       board.edges = (board.edges || []).filter((e) => e.source !== nodeId && e.target !== nodeId);
       const saved = infiniteBoardRepo.saveBoard(boardsDir, board);
       return { ok: true, boardId: saved.id, deletedNodeId: nodeId, board: saved };
@@ -565,6 +756,7 @@ function createM2CommandHandlers({
       const dup = (board.edges || []).find((e) => e.source === sourceNodeId && e.target === targetNodeId);
       let createdEdge = null;
       if (!dup) {
+        pushUndoSnapshot({ scope: 'canvas', key: board.id || boardId, label: 'infinite.connectNodes', snapshot: board });
         createdEdge = {
           id: `ie_${sourceNodeId}_${targetNodeId}_${Date.now().toString(36)}`,
           source: sourceNodeId,
@@ -1264,11 +1456,352 @@ function createM2CommandHandlers({
       configStore.saveConfigPatch(getConfigPath(), { uiPrefs: uiPrefs || {} }, cryptoCodec);
       return getPublicAppState();
     },
+
+    // ───────── Design Studio 活产物 / Touch Edit / Brand Kit ─────────
+    'design.liveArtifact.create': async (args = {}) => {
+      const ds = getDesignStudio();
+      const kind = normalizeArtifactKind(args.kind || args.templateId || 'prototype');
+      return ds.createArtifact({
+        ...args,
+        kind,
+        templateId: args.templateId || kind,
+      });
+    },
+    'design.liveArtifact.list': async (args = {}) => {
+      const ds = getDesignStudio();
+      const res = await ds.listArtifacts(args || {});
+      if (!res || res.ok === false) return res;
+      let artifacts = Array.isArray(res.artifacts) ? res.artifacts : [];
+      if (args.kind) {
+        const wantKind = normalizeArtifactKind(args.kind);
+        artifacts = artifacts.filter((a) => normalizeArtifactKind(a.kind || a.templateId) === wantKind);
+      }
+      if (args.compact) {
+        artifacts = artifacts.map((a) => ({
+          id: a.id,
+          title: a.title,
+          kind: normalizeArtifactKind(a.kind || a.templateId),
+          templateId: a.templateId,
+          designSystemId: a.designSystemId,
+          version: a.version,
+          updatedAt: a.updatedAt,
+        }));
+      }
+      return { ...res, count: artifacts.length, artifacts };
+    },
+    'design.liveArtifact.update': async (args = {}) => {
+      const ds = getDesignStudio();
+      return ds.updateArtifact(args || {});
+    },
+    'design.liveArtifact.refresh': async (args = {}) => {
+      const ds = getDesignStudio();
+      return ds.refreshArtifact(args || {});
+    },
+    'design.touchEditQueue.apply': async (args = {}) => {
+      const ds = getDesignStudio();
+      return ds.applyTouchEditQueue(args || {});
+    },
+    'design.brandKit.get': async (args = {}) => {
+      const ds = getDesignStudio();
+      const res = await ds.listSystems();
+      if (!res || res.ok === false) return res || { ok: false, error: '无法读取设计系统列表' };
+      const systems = Array.isArray(res.systems) ? res.systems : [];
+      const targetId = String(args.designSystemId || '').trim();
+      const system = targetId
+        ? systems.find((s) => s.id === targetId)
+        : systems[0];
+      if (!system) {
+        return { ok: false, code: 'BRAND_KIT_NOT_FOUND', error: `未找到 Brand Kit：${targetId}` };
+      }
+      const tokens = normalizeTokens(system.tokens || {});
+      return {
+        ok: true,
+        system: { ...system, tokens },
+        tokens,
+        subtitleStyle: tokensToSubtitleStyle(tokens),
+        designMd: serializeDesignMarkdown({ id: system.id, name: system.name, tokens }),
+      };
+    },
+    'design.brandKit.update': async (args = {}) => {
+      const ds = getDesignStudio();
+      let markdown = String(args.markdown || '').trim();
+      const name = String(args.name || '项目 Brand Kit').trim();
+      if (!markdown && args.tokens && typeof args.tokens === 'object') {
+        const tokens = normalizeTokens(args.tokens);
+        markdown = serializeDesignMarkdown({
+          id: args.designSystemId || 'custom-brand-kit',
+          name,
+          tokens,
+        });
+      }
+      if (!markdown) {
+        return { ok: false, code: 'BRAND_KIT_EMPTY', error: '请提供 markdown 或 tokens 以更新 Brand Kit' };
+      }
+      const imp = await ds.importDesignMarkdown({ markdown, name });
+      if (!imp || imp.ok === false) return imp;
+      const tokens = normalizeTokens(imp.system?.tokens || {});
+      return {
+        ...imp,
+        tokens,
+        subtitleStyle: tokensToSubtitleStyle(tokens),
+      };
+    },
+
+    // ───────── 多轨时间线（契约 + 纯核引擎 + 互操作） ─────────
+    'timeline.get': async (args = {}) => {
+      const projectId = String(args.projectId || 'default').trim() || 'default';
+      const timeline = getTimelineStore().get(projectId);
+      return {
+        ok: true,
+        projectId,
+        timeline,
+        undoDepth: undoStack.filter((e) => e.scope === 'timeline' && e.key === projectId).length,
+        redoDepth: redoStack.filter((e) => e.scope === 'timeline' && e.key === projectId).length,
+      };
+    },
+    'timeline.mutate': async (args = {}) => {
+      const projectId = String(args.projectId || 'default').trim() || 'default';
+      const action = String(args.action || '').trim();
+      const store = getTimelineStore();
+      const current = store.get(projectId);
+      let next = current;
+
+      if (action === 'split') {
+        if (!args.clipId || !Number.isFinite(Number(args.splitSec))) {
+          return { ok: false, code: 'INVALID_ARGS', error: 'split 操作需要 clipId 与 splitSec' };
+        }
+        next = splitClipAtTime(current, String(args.clipId), Number(args.splitSec));
+      } else if (action === 'delete') {
+        if (!args.clipId) {
+          return { ok: false, code: 'INVALID_ARGS', error: 'delete 操作需要 clipId' };
+        }
+        next = deleteClipFromTimeline(current, String(args.clipId), { ripple: Boolean(args.ripple) });
+      } else if (action === 'ripple') {
+        next = rippleCompactVideoTrack(current);
+      } else if (action === 'replace') {
+        if (!args.timeline || typeof args.timeline !== 'object') {
+          return { ok: false, code: 'INVALID_ARGS', error: 'replace 操作需要 timeline 对象' };
+        }
+        next = normalizeTimelineState({ ...args.timeline, projectId });
+      } else if (action === 'addClip') {
+        const clip = normalizeTimelineClip(args.clip || {}, (current.clips || []).length);
+        next = { ...current, clips: [...(current.clips || []), clip] };
+      } else if (action === 'updateClip') {
+        if (!args.clipId || !args.patch || typeof args.patch !== 'object') {
+          return { ok: false, code: 'INVALID_ARGS', error: 'updateClip 操作需要 clipId 与 patch' };
+        }
+        next = {
+          ...current,
+          clips: (current.clips || []).map((c) => (c.id === args.clipId ? normalizeTimelineClip({ ...c, ...args.patch, id: c.id }) : c)),
+        };
+      } else {
+        return { ok: false, code: 'UNKNOWN_TIMELINE_ACTION', error: `不支持的时间线动作：${action}` };
+      }
+
+      pushUndoSnapshot({
+        scope: 'timeline',
+        key: projectId,
+        label: `timeline.${action}`,
+        snapshot: current,
+      });
+      const saved = store.set(projectId, next);
+      return {
+        ok: true,
+        projectId,
+        action,
+        timeline: saved,
+        undoDepth: undoStack.length,
+        redoDepth: redoStack.length,
+      };
+    },
+    'timeline.preflight': async (args = {}) => {
+      const projectId = String(args.projectId || 'default').trim() || 'default';
+      const timeline = args.timeline && typeof args.timeline === 'object'
+        ? normalizeTimelineState({ ...args.timeline, projectId })
+        : getTimelineStore().get(projectId);
+      const existsFn = typeof args.existsFn === 'function'
+        ? args.existsFn
+        : async (_owner, assetPath) => {
+          const p = String(assetPath || '').trim();
+          if (!p) return false;
+          if (/^https?:\/\//i.test(p)) return true;
+          return fs.existsSync(p);
+        };
+      const { missing, affected } = await checkTimelineSources(projectId, timeline, existsFn);
+      return {
+        ok: affected.length === 0,
+        projectId,
+        missingCount: missing.size,
+        affectedCount: affected.length,
+        missing: Array.from(missing),
+        affected,
+        message: missingClipMessage(affected, timeline.fps, true),
+      };
+    },
+    'timeline.export': async (args = {}) => {
+      const projectId = String(args.projectId || 'default').trim() || 'default';
+      const format = String(args.format || 'otio').trim().toLowerCase();
+      const timeline = args.timeline && typeof args.timeline === 'object'
+        ? normalizeTimelineState({ ...args.timeline, projectId })
+        : getTimelineStore().get(projectId);
+      const doc = timelineToEditorialDoc({ ...timeline, projectId });
+      const ir = documentToTimelineIR(doc, { fps: timeline.fps, title: args.title || projectId });
+      const validation = validateEditorialExport(ir);
+
+      if (format === 'edl') {
+        const edl = exportCmx3600Edl(ir, { title: args.title || projectId, fps: timeline.fps });
+        return { ok: true, format: 'edl', projectId, content: edl, validation };
+      }
+      if (format === 'ir' || format === 'compose') {
+        return { ok: true, format, projectId, timelineIR: ir, timeline, validation };
+      }
+      const otio = exportOpenTimelineIO(ir, { name: args.title || projectId });
+      return { ok: true, format: 'otio', projectId, otio, validation };
+    },
+
+    // ───────── 垂直导演预演与角色锁角 ─────────
+    'director.previs.grid9': async (args = {}) => {
+      const previsSvc = getDirectorPrevis();
+      const action = String(args.action || 'create').trim().toLowerCase();
+      if (action === 'approve') {
+        return previsSvc.approveGrid9ForVideoGeneration(args);
+      }
+      if (action === 'check') {
+        return previsSvc.assertVideoGenerationAllowed(args.previsId);
+      }
+      if (action === 'get') {
+        const previs = previsSvc.getPrevis(args.previsId);
+        return previs ? { ok: true, previs } : { ok: false, code: 'GRID9_NOT_FOUND', error: `未找到预演记录：${args.previsId || ''}` };
+      }
+      if (action === 'list') {
+        const items = previsSvc.listPrevis(args.projectId);
+        return { ok: true, count: items.length, previsList: items };
+      }
+      return previsSvc.createGrid9Previs(args);
+    },
+    'director.character.turnaround': async (args = {}) => {
+      const previsSvc = getDirectorPrevis();
+      return previsSvc.buildCharacterTurnaroundSpec(args);
+    },
+
+    // ───────── 合规外部网页会员接力 ─────────
+    'handoff.prepare': async (args = {}) => {
+      const svc = getHandoffService();
+      return svc.prepareHandoff(args);
+    },
+    'handoff.ingest': async (args = {}) => {
+      const svc = getHandoffService();
+      if (args.imageBuffer || args.mode === 'clipboard') {
+        return svc.ingestClipboardImage({
+          handoffId: args.handoffId,
+          imageBuffer: args.imageBuffer,
+          ext: args.ext || '.png',
+        });
+      }
+      return svc.ingestFile({
+        handoffId: args.handoffId,
+        filePath: args.filePath,
+      });
+    },
+
+    // ───────── 声明式垂直导演 Skills ─────────
+    'skill.list': async () => {
+      const reg = getSkillRegistry();
+      const skills = reg.listSkills();
+      return { ok: true, count: skills.length, skills };
+    },
+    'skill.invoke': async (args = {}) => {
+      const reg = getSkillRegistry();
+      const explicitId = String(args.skillId || args.id || '').trim();
+      const matched = explicitId
+        ? reg.resolveSkill(explicitId)
+        : reg.matchSkillForPrompt(args.prompt || args.userInput || '');
+      if (!matched) {
+        return { ok: false, code: 'SKILL_NOT_FOUND', error: explicitId ? `未找到 Skill：${explicitId}` : '未能匹配到合适的垂直导演 Skill' };
+      }
+      const promptContext = reg.buildSkillPromptContext(matched.id, args.userInput || args.prompt || '');
+      return { ok: true, skill: matched, context: promptContext };
+    },
+
+    // ───────── 画板与时间线真实事务栈 undo / redo ─────────
+    'canvas.undo': async (args = {}) => {
+      const wantScope = args.scope ? String(args.scope).trim() : '';
+      const wantKey = args.boardId || args.projectId || '';
+      let idx = -1;
+      for (let i = undoStack.length - 1; i >= 0; i -= 1) {
+        const entry = undoStack[i];
+        if (wantScope && entry.scope !== wantScope) continue;
+        if (wantKey && entry.key !== wantKey) continue;
+        idx = i;
+        break;
+      }
+      if (idx < 0) {
+        return { ok: false, code: 'UNDO_EMPTY', error: '当前没有可撤销的操作快照', undoDepth: undoStack.length, redoDepth: redoStack.length };
+      }
+      const [entry] = undoStack.splice(idx, 1);
+      const current = readScopeState(entry.scope, entry.key);
+      if (current !== null && current !== undefined) {
+        redoStack.push({
+          scope: entry.scope,
+          key: entry.key,
+          label: entry.label,
+          snapshot: cloneSnapshot(current),
+          timestamp: new Date().toISOString(),
+        });
+      }
+      const restored = writeScopeState(entry.scope, entry.key, entry.snapshot);
+      return {
+        ok: true,
+        scope: entry.scope,
+        key: entry.key,
+        label: entry.label,
+        restored,
+        undoDepth: undoStack.length,
+        redoDepth: redoStack.length,
+      };
+    },
+    'canvas.redo': async (args = {}) => {
+      const wantScope = args.scope ? String(args.scope).trim() : '';
+      const wantKey = args.boardId || args.projectId || '';
+      let idx = -1;
+      for (let i = redoStack.length - 1; i >= 0; i -= 1) {
+        const entry = redoStack[i];
+        if (wantScope && entry.scope !== wantScope) continue;
+        if (wantKey && entry.key !== wantKey) continue;
+        idx = i;
+        break;
+      }
+      if (idx < 0) {
+        return { ok: false, code: 'REDO_EMPTY', error: '当前没有可重做的操作快照', undoDepth: undoStack.length, redoDepth: redoStack.length };
+      }
+      const [entry] = redoStack.splice(idx, 1);
+      const current = readScopeState(entry.scope, entry.key);
+      if (current !== null && current !== undefined) {
+        undoStack.push({
+          scope: entry.scope,
+          key: entry.key,
+          label: entry.label,
+          snapshot: cloneSnapshot(current),
+          timestamp: new Date().toISOString(),
+        });
+      }
+      const restored = writeScopeState(entry.scope, entry.key, entry.snapshot);
+      return {
+        ok: true,
+        scope: entry.scope,
+        key: entry.key,
+        label: entry.label,
+        restored,
+        undoDepth: undoStack.length,
+        redoDepth: redoStack.length,
+      };
+    },
   };
 }
 
 module.exports = {
   createM2CommandHandlers,
+  createCommandHandlers: createM2CommandHandlers,
   normalizeInfiniteKind,
   getInfiniteCardSize,
   nextBoardNodePosition,
