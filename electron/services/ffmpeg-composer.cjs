@@ -577,7 +577,7 @@ async function composeFilm({
   let usedVideoClipsCount = 0;
 
   // 安全提速快车道：静态分镜图 + 真实逐镜配音 + 无 BGM + 烧录字幕时，
-  // 每镜在分段编码时直接烧录本段字幕（每段独立 SRT，从 0 起算），concat 后只做流复制封装，
+  // 每镜在分段编码时直接烧录本段字幕（每段独立 SRT，从 0 起算），concat 后视频流直接复制，
   // 省掉对全片 1080P 的第二遍 libx264 重编码。不满足条件时完整保留原有两遍流程。
   const SUB_FORCE_STYLE = "force_style='FontName=Microsoft YaHei,FontSize=20,PrimaryColour=&H00FFFFFF,OutlineColour=&H00111111,Outline=1.5,MarginV=34'";
   const wantsNativeBgmMix = String(audioMode || '').trim().toLowerCase() === 'mix_native_bgm';
@@ -844,7 +844,12 @@ async function composeFilm({
     );
     await runFfmpeg(
       ffmpegPath,
-      ['-y', '-f', 'concat', '-safe', '0', '-i', 'concat.txt', '-c', 'copy', '-movflags', '+faststart', 'merged-raw.mp4'],
+      // 分段 AAC 各有独立的编码延迟。按时间戳去除交界处的重叠采样，视频保持流复制。
+      ['-y', '-f', 'concat', '-safe', '0', '-i', 'concat.txt', '-c:v', 'copy',
+        ...(segPaths.length === 1 ? ['-c:a', 'copy'] : [
+          '-af', 'aresample=async=1:min_hard_comp=0.001:first_pts=0', '-c:a', 'aac', '-b:a', '192k',
+        ]),
+        '-movflags', '+faststart', 'merged-raw.mp4'],
       outDir,
       effSignal,
     );
