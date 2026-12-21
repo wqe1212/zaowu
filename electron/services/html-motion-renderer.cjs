@@ -343,7 +343,7 @@ async function renderMotionScenes(rawScenes, deps = {}) {
       if (buffers && buffers.length >= 2 && deps.usePipeEncoding !== false) {
         await encodeFramesViaPipe({
           ffmpegPath: deps.ffmpegPath,
-          frames,
+          frames: buffers,
           outPath: clipPath,
           fps,
           frameFormat: imageFormat,
