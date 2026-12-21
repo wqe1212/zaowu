@@ -11,7 +11,7 @@ __zwStartupTrace('main-entry');
 /**
  * Electron 主进程入口：安全协议、离屏电影分镜帧渲染、密钥加解密与全链路 IPC 调度。
  */
-const { app, BrowserWindow, ipcMain, safeStorage, shell, dialog, protocol, net, clipboard, session } = require('electron');
+const { app, BrowserWindow, ipcMain, safeStorage, shell, dialog, protocol, net, clipboard, session, nativeTheme } = require('electron');
 const os = require('os');
 const path = require('path');
 const fs = require('fs');
@@ -377,18 +377,19 @@ function ensureProjectsBootstrapped() {
   }
 }
 
-function applyThemeOverlay(payload = {}) {
+function applyThemeOverlay(payload = {}, win = mainWindow) {
   const isDark = Boolean(payload?.dark || payload?.theme === 'dark');
+  const overlay = {
+    color: isDark ? '#0E0F11' : '#F6F6F4',
+    symbolColor: isDark ? '#EDEDEF' : '#18181B',
+    height: 44,
+  };
   try {
-    if (mainWindow && !mainWindow.isDestroyed() && typeof mainWindow.setTitleBarOverlay === 'function') {
-      mainWindow.setTitleBarOverlay({
-        color: isDark ? '#16171A' : '#F6F6F4',
-        symbolColor: isDark ? '#EDEDEF' : '#18181B',
-        height: 44,
-      });
+    if (win && !win.isDestroyed() && typeof win.setTitleBarOverlay === 'function') {
+      win.setTitleBarOverlay(overlay);
     }
   } catch {}
-  return { ok: true, isDark };
+  return { ok: true, isDark, overlay };
 }
 
 function getFeishuConfig() {
@@ -1079,7 +1080,8 @@ function createSplashWindow({ dark = false } = {}) {
 
 function createWindow() {
   const initialPrefs = configStore.loadRawConfig(getConfigPath()).uiPrefs || {};
-  const isDarkInit = initialPrefs.themePrefs?.mode === 'dark';
+  const modeInit = initialPrefs.themePrefs?.mode || 'light';
+  const isDarkInit = modeInit === 'dark' || (modeInit === 'system' && Boolean(nativeTheme?.shouldUseDarkColors));
   const winIcon = resolveWindowIconPath();
   const hideWindow = process.env.ZAOWU_HIDE_WINDOW === '1';
 
@@ -1094,11 +1096,7 @@ function createWindow() {
     backgroundColor: isDarkInit ? '#0E0F11' : '#F6F6F4',
     autoHideMenuBar: true,
     titleBarStyle: 'hidden',
-    titleBarOverlay: {
-      color: isDarkInit ? '#16171A' : '#F6F6F4',
-      symbolColor: isDarkInit ? '#EDEDEF' : '#18181B',
-      height: 44,
-    },
+    titleBarOverlay: applyThemeOverlay({ dark: isDarkInit }, null).overlay,
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
       contextIsolation: true,
