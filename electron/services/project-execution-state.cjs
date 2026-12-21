@@ -352,6 +352,27 @@ function normalizeToolLog(raw) {
   }).filter(Boolean);
 }
 
+function normalizeRemoteTaskRef(raw) {
+  const src = asObject(raw);
+  const taskId = cleanText(src.taskId || src.task_id || src.id || '', 80);
+  return taskId ? { taskId, kind: cleanText(src.kind || src.type || '', 24), boardId: cleanText(src.boardId || src.board || '', 80), nodeId: cleanText(src.nodeId || '', 80), status: cleanText(src.status || '', 24), outPath: cleanText(src.outPath || src.path || '', 200) } : null;
+}
+
+function normalizeCheckpoint(raw) {
+  const src = asObject(raw);
+  const steering = Array.from(new Set((Array.isArray(src.pendingSteering) ? src.pendingSteering : []).map((x) => cleanText(x, 200)).filter(Boolean))).slice(-6);
+  const remoteTasks = [];
+  for (const item of (Array.isArray(src.remoteTasks) ? src.remoteTasks : [])) { const norm = normalizeRemoteTaskRef(item); if (norm && !remoteTasks.some((t) => t.taskId === norm.taskId)) remoteTasks.push(norm); }
+  return { turnId: cleanText(src.turnId, 80), status: cleanText(src.status, 24), phase: cleanText(src.phase, 32), statusText: cleanText(src.statusText, 200), toolName: cleanText(src.toolName, 60), toolSummary: cleanText(src.toolSummary, 160), pendingSteering: steering, remoteTasks: remoteTasks.slice(-12), updatedAt: cleanText(src.updatedAt, 40) };
+}
+
+function recordCheckpoint(stateInput, patch = {}) {
+  const next = cloneState(stateInput), prev = normalizeCheckpoint(next.checkpoint), p = asObject(patch);
+  next.checkpoint = normalizeCheckpoint({ ...prev, ...p, pendingSteering: p.pendingSteering !== undefined ? p.pendingSteering : prev.pendingSteering, remoteTasks: p.remoteTasks !== undefined ? p.remoteTasks : prev.remoteTasks, updatedAt: nowIso(p.at || Date.now()) });
+  next.updatedAt = next.checkpoint.updatedAt;
+  return boundState(next);
+}
+
 function createEmptyState(meta = {}) {
   const projectId = cleanText(meta.projectId || '', 120);
   const chatSessionId = cleanText(meta.chatSessionId || meta.sessionId || '', 120);
@@ -367,6 +388,7 @@ function createEmptyState(meta = {}) {
     canvas: { lastBoardId: '', boards: {}, updatedAt: '' },
     materials: [],
     toolLog: [],
+    checkpoint: normalizeCheckpoint({}),
   };
 }
 
@@ -417,6 +439,8 @@ function normalizeExecutionState(raw) {
   // 工具真实执行日志
   state.toolLog = normalizeToolLog(src.toolLog || src.recentTools || []);
 
+  state.checkpoint = normalizeCheckpoint(src.checkpoint || src.checkpointState || {});
+
   state.updatedAt = cleanText(src.updatedAt || '', 40);
   return boundState(state);
 }
@@ -463,6 +487,7 @@ function boundState(input) {
   }
   state.materials = normalizeMaterialList(state.materials).slice(-LIMITS.materials);
   state.toolLog = normalizeToolLog(state.toolLog).slice(-LIMITS.toolLog);
+  state.checkpoint = normalizeCheckpoint(state.checkpoint);
   state.authorization = {
     permissionMode: normalizePermissionMode(state.authorization?.permissionMode || ''),
     memoryCannotEscalate: true,
@@ -513,6 +538,8 @@ function boundState(input) {
       state.goal.summary = state.goal.summary.slice(0, Math.max(120, Math.floor(state.goal.summary.length * 0.6)));
       continue;
     }
+    if (state.checkpoint.remoteTasks.length) { state.checkpoint.remoteTasks.shift(); continue; }
+    if (state.checkpoint.pendingSteering.length) { state.checkpoint.pendingSteering.shift(); continue; }
     if (state.plan.steps.length > 0) {
       state.plan.steps.pop();
       continue;
@@ -533,7 +560,8 @@ function hasMeaningfulState(state) {
   const hasPlan = Array.isArray(state.plan?.steps) && state.plan.steps.length > 0;
   const hasCanvas = Object.values(asObject(state.canvas?.boards)).some((b) => Array.isArray(b?.nodes) && b.nodes.length > 0);
   const hasMaterials = Array.isArray(state.materials) && state.materials.length > 0;
-  return Boolean(goalHas || hasDecisions || hasPlan || hasCanvas || hasMaterials);
+  const cp = state.checkpoint || {};
+  return Boolean(goalHas || hasDecisions || hasPlan || hasCanvas || hasMaterials || ['paused', 'stopped', 'running', 'idle'].includes(cp.status) || (cp.pendingSteering || []).length > 0 || (cp.remoteTasks || []).length > 0);
 }
 
 function resolveExecutionStatePath({ baseDir, projectId = '', chatSessionId = '', sessionId = '' } = {}) {
@@ -1124,6 +1152,12 @@ function applyToolResult(state, input = {}) {
   });
   if (next.toolLog.length > LIMITS.toolLog) next.toolLog = next.toolLog.slice(-LIMITS.toolLog);
 
+  // 阶段 Checkpoint：记录最近阶段与独立远程任务句柄，暂停/续接时不丢任务
+  const remoteRefs = [];
+  const collectRemote = (obj, boardId = args.boardId, nodeId = args.nodeId) => { const o = asObject(obj); if (o.remoteTask) remoteRefs.push({ ...asObject(o.remoteTask), boardId: o.remoteTask.boardId || boardId, nodeId: o.remoteTask.nodeId || nodeId }); if (o.taskId || o.jobId) remoteRefs.push({ taskId: o.taskId || o.jobId, kind: o.kind || '', boardId, nodeId: o.nodeId || nodeId, status: o.status || '' }); };
+  collectRemote(data); if (Array.isArray(data.remoteTasks)) data.remoteTasks.forEach((item) => collectRemote(item)); if (data.node) collectRemote(data.node);
+  next.checkpoint = normalizeCheckpoint({ ...next.checkpoint, phase: toolName === 'publish_plan_steps' ? 'plan' : 'tool', toolName, toolSummary: cleanText(input.summary || '', LIMITS.toolSummary), remoteTasks: [...(next.checkpoint?.remoteTasks || []), ...remoteRefs], updatedAt: now });
+
   if (!ok || input.guardSkipped) {
     next.updatedAt = now;
     return boundState(next);
@@ -1291,6 +1325,8 @@ module.exports = {
   applyUserTurn,
   recordAuthorization,
   recordPlan,
+  recordCheckpoint,
+  normalizeCheckpoint,
   applyToolResult,
   summarizeExecutionState,
   normalizeExecutionStateSnapshot,

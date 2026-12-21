@@ -90,6 +90,8 @@ function registerSessionsIpc(ctx) {
     ok: agentOrchestrator.abortTurn(sessionId),
   }));
 
+  ipcMain.handle('director:pauseTurn', (_event, { sessionId } = {}) => (typeof agentOrchestrator.pauseTurn === 'function' ? agentOrchestrator.pauseTurn(sessionId) : { ok: false, error: '当前引擎不支持暂停' }));
+
   ipcMain.handle('director:steerTurn', (_event, { sessionId, message } = {}) => (
     agentOrchestrator.steerTurn(sessionId, message)
   ));

@@ -265,6 +265,7 @@ export function useAgentTurn({
 }) {
   const defaultSessionTitle = /^en(-|$)/i.test(String(language || '')) ? 'New creative chat' : '新建创作对话';
   const turnToChatIdRef = useRef(new Map());
+  const activeTurnSidRef = useRef(new Map());
   const turnErrorMapRef = useRef(new Map());
   const abortedTurnIdsRef = useRef(new Set());
   const sendAgentMessageRef = useRef(null);
@@ -353,6 +354,8 @@ export function useAgentTurn({
       if (!ev || !ev.sessionId) return;
       const targetChatId = turnToChatIdRef.current.get(ev.sessionId);
       if (!targetChatId) return;
+      const liveTurnSid = activeTurnSidRef.current.get(targetChatId);
+      if (liveTurnSid && liveTurnSid !== ev.sessionId) return;
       const isForeground = activeSessionRef.current?.id === targetChatId;
 
       if (ev.type === 'agent:thinking_delta' || ev.type === 'agent:text_delta') {
@@ -468,6 +471,12 @@ export function useAgentTurn({
             remainSec: ev.remainSec || 0,
             lastError: ev.lastError || '',
           },
+        }));
+      } else if (ev.type === 'agent:paused') {
+        updateChatAgentState(targetChatId, (prev) => ({
+          ...prev,
+          agentPhase: { phase: 'paused', statusText: ev.statusText || '已暂停，已完成步骤、画布产物与阶段检查点均已保留', estimatedHint: '' },
+          waitTelemetry: null,
         }));
       } else if (ev.type === 'agent:phase_change') {
         updateChatAgentState(targetChatId, (prev) => ({
@@ -596,6 +605,7 @@ export function useAgentTurn({
 
     const turnSid = `turn_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
     turnToChatIdRef.current.set(turnSid, targetChatId);
+    activeTurnSidRef.current.set(targetChatId, turnSid);
     turnErrorMapRef.current.delete(turnSid);
     updateChatAgentState(targetChatId, (prev) => ({
       ...prev,
@@ -649,7 +659,7 @@ export function useAgentTurn({
         forceFallback,
       });
 
-      if (abortedTurnIdsRef.current.has(turnSid)) {
+      if (abortedTurnIdsRef.current.has(turnSid) || activeTurnSidRef.current.get(targetChatId) !== turnSid) {
         abortedTurnIdsRef.current.delete(turnSid);
         return;
       }
@@ -703,7 +713,8 @@ export function useAgentTurn({
         ? shortModel
         : ((res?.modeUsed === 'fallback' || res?.protocolLabel === '离线基础模式') ? '离线基础模式' : '');
 
-      const finalReply = res?.reply || finalLive.liveText || '已完成本轮调度。';
+      const isPausedResult = Boolean(res?.paused || res?.modeUsed === 'paused');
+      const finalReply = res?.reply || (isPausedResult ? '已暂停当前执行；已完成步骤、画布产物与阶段检查点均已保留，可继续未完成节点。' : (finalLive.liveText || '已完成本轮调度。'));
       const finalReasoning = res?.reasoning || finalLive.liveThinking || '';
       const finalPlanSteps = finalizeStalePlan(res?.planSteps || finalLive.livePlan || null, finalizeReason);
       const baseTimeline = Array.isArray(res?.timeline) && res.timeline.length > 0
@@ -746,7 +757,8 @@ export function useAgentTurn({
         suggestView: res?.suggestView || '',
         suggestLabel: res?.suggestLabel || '',
         quickReplies: Array.isArray(res?.quickReplies) ? res.quickReplies : [],
-        modeTag,
+        modeTag: isPausedResult ? '已暂停' : modeTag,
+        paused: isPausedResult || undefined,
         createdAt: new Date().toISOString(),
       };
 
@@ -774,7 +786,7 @@ export function useAgentTurn({
         Object.keys(sessionPatch).length > 0 ? sessionPatch : null,
       );
     } catch (err) {
-      if (abortedTurnIdsRef.current.has(turnSid)) {
+      if (abortedTurnIdsRef.current.has(turnSid) || activeTurnSidRef.current.get(targetChatId) !== turnSid) {
         abortedTurnIdsRef.current.delete(turnSid);
         return;
       }
@@ -847,6 +859,7 @@ export function useAgentTurn({
       await appendMessagesToTargetSession(targetChatId, [fallbackMsg], updatedSessBefore);
     } finally {
       turnToChatIdRef.current.delete(turnSid);
+      if (activeTurnSidRef.current.get(targetChatId) === turnSid) activeTurnSidRef.current.delete(targetChatId);
       turnErrorMapRef.current.delete(turnSid);
       const latestChatState = agentStatesRef.current[targetChatId] || EMPTY_AGENT_STATE;
       const isForeground = activeSessionRef.current?.id === targetChatId;
@@ -1095,6 +1108,20 @@ export function useAgentTurn({
     }));
   }, [activeSessionRef, updateChatAgentState]);
 
+  const handlePauseAgent = useCallback(async () => {
+    const chatId = activeSessionRef.current?.id || 'chat_default';
+    const curState = agentStatesRef.current[chatId] || EMPTY_AGENT_STATE;
+    const sid = curState.turnSid;
+    if (!sid || !curState.assisting) return;
+    updateChatAgentState(chatId, (prev) => ({ ...prev, agentPhase: { phase: 'paused', statusText: '正在暂停并保留当前进度与检查点...', estimatedHint: '' } }));
+    try {
+      const res = hasElectron ? await window.zaowuAPI?.pauseAgentTurn?.({ sessionId: sid }) : null;
+      if (res && res.ok === false) updateChatAgentState(chatId, (prev) => ({ ...prev, agentPhase: { phase: 'thinking', statusText: '当前任务已结束，无需暂停', estimatedHint: '' } }));
+    } catch {
+      updateChatAgentState(chatId, (prev) => ({ ...prev, agentPhase: { phase: 'thinking', statusText: '暂停请求未送达，当前任务仍在继续', estimatedHint: '' } }));
+    }
+  }, [hasElectron, activeSessionRef, agentStatesRef, updateChatAgentState]);
+
   const handleAbortAgent = useCallback(() => {
     const chatId = activeSessionRef.current?.id || 'chat_default';
     const flushedSnapshot = flushStreamBuffer();
@@ -1102,6 +1129,7 @@ export function useAgentTurn({
     const sid = curState.turnSid;
     if (sid) {
       abortedTurnIdsRef.current.add(sid);
+      activeTurnSidRef.current.delete(chatId);
       turnToChatIdRef.current.delete(sid);
       turnErrorMapRef.current.delete(sid);
     }
@@ -1189,6 +1217,7 @@ export function useAgentTurn({
     handleSteerAgent,
     handleQueueMessage,
     handleCancelQueuedMessage,
+    handlePauseAgent,
     handleAbortAgent,
   };
 }
