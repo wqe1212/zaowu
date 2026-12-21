@@ -13,6 +13,8 @@ const { createProtocolStreamGuard } = require('../../shared/protocol-sanitizer.c
 const { buildProjectBible, formatProjectBiblePrompt } = require('../../shared/project-bible.cjs');
 
 const sessionStore = require('./session-store.cjs');
+const projectExecutionState = require('./project-execution-state.cjs');
+const resumeContext = require('./resume-context.cjs');
 const workflowRunner = require('./workflow-runner.cjs');
 const architectDirector = require('./architect-director.cjs');
 const contextIngest = require('./context-ingest.cjs');
@@ -1358,6 +1360,7 @@ function createAgentOrchestrator({
    * 一次完整的「造物全能管家」会话轮次
    */
   async function runAgentTurn({
+    restoreFacts,
     sessionId = `ag_${Date.now().toString(36)}`,
     chatSessionId = '',
     projectId = '',
@@ -1412,6 +1415,21 @@ function createAgentOrchestrator({
     let resolvedFallbackModel = false;
     // 供 catch 分支统计已完成的工具步骤（原先声明在 try 内，中止时会 ReferenceError）
     let toolSteps = [];
+    // P0-2A / 1C：跨轮次、跨重启的项目执行记忆（按项目 + 会话隔离原子落盘）
+    let executionState = projectExecutionState.createEmptyState({ projectId, chatSessionId: chatKey });
+    let executionStateBaseDir = '';
+    const persistExecutionState = () => {
+      if (!executionStateBaseDir) return;
+      try {
+        projectExecutionState.saveExecutionState({
+          baseDir: executionStateBaseDir,
+          projectId,
+          chatSessionId: chatKey,
+          state: executionState,
+        });
+      } catch {}
+    };
+    const isContinuationTurn = resumeContext.isContinuationMessage(msg);
 
     try {
       let providerConfig = getProviderConfig();
@@ -1419,6 +1437,12 @@ function createAgentOrchestrator({
       const ffmpegInfo = getFfmpegInfo();
       const uiPrefs = getUiPrefs();
       const outputBaseDir = getOutputBaseDir();
+      executionStateBaseDir = outputBaseDir;
+      executionState = projectExecutionState.loadExecutionState({
+        baseDir: outputBaseDir,
+        projectId,
+        chatSessionId: chatKey,
+      });
       const userWorkflowsDir = getUserWorkflowsDir();
       const extensionsDir = getExtensionsDir();
       let activeChatMode = normalizeChatMode(chatMode || uiPrefs?.agentPrefs?.chatMode || 'agent');
@@ -1597,6 +1621,21 @@ function createAgentOrchestrator({
       ].filter(Boolean).join('\n');
 
       const permModeText = uiPrefs?.agentPrefs?.permissionMode || 'auto';
+      // 只记录当前运行时授权，并用当前运行时授权覆盖历史记忆；记忆绝不允许扩大权限
+      const runtimePermissionMode = permModeText;
+      if (isContinuationTurn && restoreFacts) executionState = await restoreFacts(executionState);
+      executionState = projectExecutionState.applyUserTurn(executionState, {
+        text: msg,
+        attachments,
+        at: Date.now(),
+        isContinuation: isContinuationTurn,
+      });
+      executionState = projectExecutionState.recordAuthorization(executionState, {
+        permissionMode: runtimePermissionMode,
+        at: Date.now(),
+      });
+      persistExecutionState();
+
       const buildSystemPromptForMode = (modeName = 'agent', { useMcpTools = true, protocolMode = 'native' } = {}) => {
         const effMode = normalizeChatMode(modeName);
         const modeProtocolBlock = effMode === 'ask'
@@ -1645,7 +1684,11 @@ function createAgentOrchestrator({
         uncompressedOlderCount: historyCtx.uncompressedOlderCount,
         memoryCompressionRecommended: historyCtx.memoryCompressionRecommended,
       };
+      const snapshot = (isContinuationTurn || executionState.plan.steps.length || executionState.toolLog.length || history?.length)
+        ? resumeContext.buildResumeContextBlock(executionState, { permissionMode: runtimePermissionMode, projectId, chatSessionId: chatKey })
+        : '';
       const combinedUserText = [
+        snapshot ? snapshot + '\n\n' : '',
         msg || '请分析处理随附的项目资料。',
         attachmentContextBlocks.length > 0 ? `\n\n${attachmentContextBlocks.join('\n\n')}` : '',
       ].filter(Boolean).join('');
@@ -1799,6 +1842,182 @@ function createAgentOrchestrator({
               guidance: modeGuidance,
             },
           };
+        }
+
+        const buildResumeGuardStep = ({ guardTool, guardArgs, status = 'done', summary, extra = {} }) => ({
+          id: `${callId}_${toolSteps.length + 1}`,
+          tool: guardTool,
+          toolLabel: getToolDisplayLabel(guardTool),
+          thoughtSummary: summary,
+          argsPreview: buildToolArgsPreview(guardTool, guardArgs || {}),
+          riskLevel: 'safe',
+          status,
+          summary,
+          startedAt: Date.now(),
+          endedAt: Date.now(),
+          durationMs: 0,
+          outputTail: [],
+          ...extra,
+        });
+        const emitResumeGuardStep = (step, progressStatus) => {
+          toolSteps.push(step);
+          tl.upsertToolStep(step);
+          onAgentEvent({ sessionId, chatId: chatKey, type: 'agent:tool_start', step });
+          onAgentEvent({ sessionId, chatId: chatKey, type: 'agent:tool_done', step });
+          if (viaMcp) {
+            mcpProgressLog.push({
+              toolName,
+              argsHint: String(args?.title || args?.fileName || args?.nodeId || '').slice(0, 48),
+              status: progressStatus || 'skipped_duplicate',
+              summary: step.summary,
+            });
+          }
+        };
+        const noteResumeGuardOutcome = ({ ok, summary, guardSkipped = true }) => {
+          try {
+            executionState = projectExecutionState.applyToolResult(executionState, {
+              toolName,
+              args,
+              ok,
+              summary,
+              guardSkipped,
+              at: Date.now(),
+            });
+            persistExecutionState();
+          } catch {}
+        };
+
+        // P0-2A / 1C 续接护栏 A：已确认的非阻塞/既定决策不得重复澄清（安全敏感询问与未决新问题照常放行）
+        if (toolName === 'ask_user_choices') {
+          const askGuard = resumeContext.evaluateAskGuard(executionState, args, {
+            isContinuation: isContinuationTurn,
+            userMessage: msg,
+          });
+          if (askGuard && askGuard.intercept) {
+            const decision = askGuard.decision || {};
+            const guardSummary = `续接记忆命中：${askGuard.reason}；沿用决策「${decision.text || decision.topic || ''}」，不再发起重复澄清`;
+            const guardStep = buildResumeGuardStep({
+              guardTool: toolName,
+              guardArgs: args,
+              summary: guardSummary,
+              extra: { skippedDuplicateAsk: true },
+            });
+            emitResumeGuardStep(guardStep, 'skipped_duplicate');
+            noteResumeGuardOutcome({ ok: true, summary: guardSummary, guardSkipped: true });
+            return {
+              ok: true,
+              duplicateSkipped: true,
+              skippedDuplicateAsk: true,
+              attachedImages: [],
+              payload: {
+                ok: true,
+                duplicateSkipped: true,
+                skippedDuplicateAsk: true,
+                reusedDecision: {
+                  topic: decision.topic || '',
+                  text: decision.text || '',
+                  status: decision.status || '',
+                },
+                answerSummary: `沿用已确认决策：${decision.text || decision.topic || '按既有决定执行'}`,
+                message: askGuard.reason || guardSummary,
+                guidance: '该澄清已由既有确认/非阻塞决策回答，严禁再次发起同一澄清；请直接继续推进已立项计划与后续制作步骤。',
+              },
+            };
+          }
+        }
+
+        // P0-2A / 1C 续接护栏 B：已立项计划不得重复 publish_plan_steps 重复立项
+        if (toolName === 'publish_plan_steps') {
+          const planGuard = resumeContext.evaluatePlanGuard(executionState, args, {
+            isContinuation: isContinuationTurn,
+            userMessage: msg,
+          });
+          if (planGuard && planGuard.block) {
+            const guardSummary = `续接记忆命中：${planGuard.reason}`;
+            const guardStep = buildResumeGuardStep({
+              guardTool: toolName,
+              guardArgs: args,
+              summary: guardSummary,
+              extra: { skippedDuplicatePlan: true },
+            });
+            emitResumeGuardStep(guardStep, 'skipped_duplicate');
+            noteResumeGuardOutcome({ ok: true, summary: guardSummary, guardSkipped: true });
+            return {
+              ok: true,
+              duplicateSkipped: true,
+              skippedDuplicatePlan: true,
+              attachedImages: [],
+              payload: {
+                ok: true,
+                duplicateSkipped: true,
+                alreadyPublished: true,
+                alreadyPlanned: true,
+                reusedPlan: {
+                  title: planGuard.plan?.title || '',
+                  steps: Array.isArray(planGuard.plan?.steps) ? planGuard.plan.steps : [],
+                },
+                message: guardSummary,
+                guidance: '禁止重复调用 publish_plan_steps 重建计划；请沿用已立项计划直接推进未完成步骤。',
+              },
+            };
+          }
+        }
+
+        // P0-2A / 1C 续接护栏 C：既有画布不得被重置/清空/删除，同名节点不得重复建卡
+        if (String(toolName || '').startsWith('infinite_')) {
+          const canvasGuard = resumeContext.evaluateCanvasGuard(executionState, toolName, args, {
+            isContinuation: isContinuationTurn,
+            userMessage: msg,
+          });
+          if (canvasGuard && canvasGuard.block) {
+            const guardSummary = canvasGuard.reason || '续接保护：继续执行禁止重置既有画布';
+            const guardStep = buildResumeGuardStep({
+              guardTool: toolName,
+              guardArgs: args,
+              status: 'denied',
+              summary: guardSummary,
+              extra: { blockedByResumeGuard: true },
+            });
+            emitResumeGuardStep(guardStep, 'blocked_resume_guard');
+            noteResumeGuardOutcome({ ok: false, summary: guardSummary, guardSkipped: false });
+            return {
+              ok: false,
+              blockedByResumeGuard: true,
+              attachedImages: [],
+              payload: {
+                ok: false,
+                blockedByResumeGuard: true,
+                stopRetrying: true,
+                error: guardSummary,
+                guidance: '继续执行禁止重置、清空或删除既有画布节点；请直接沿用现有画布与节点推进。若确需重建，须由创作者本轮消息明确要求。',
+              },
+            };
+          }
+          if (canvasGuard && canvasGuard.duplicateSkipped) {
+            const guardSummary = canvasGuard.reason || '续接保护：画布已有同名节点，无需重复建卡';
+            const guardStep = buildResumeGuardStep({
+              guardTool: toolName,
+              guardArgs: args,
+              summary: guardSummary,
+              extra: { duplicateCanvasNodeSkipped: true },
+            });
+            emitResumeGuardStep(guardStep, 'skipped_duplicate');
+            noteResumeGuardOutcome({ ok: true, summary: guardSummary, guardSkipped: true });
+            return {
+              ok: true,
+              duplicateSkipped: true,
+              attachedImages: [],
+              payload: {
+                ok: true,
+                duplicateSkipped: true,
+                alreadyOnCanvas: true,
+                nodeId: canvasGuard.existingNode?.id || '',
+                title: canvasGuard.existingNode?.title || '',
+                message: guardSummary,
+                guidance: '请直接复用现有画布节点继续推进，不要重复创建相同节点。',
+              },
+            };
+          }
         }
 
         const isInteractiveCardTool = toolName === 'ask_user_choices' || toolName === 'present_production_plan';
@@ -2005,6 +2224,24 @@ function createAgentOrchestrator({
           } else if (toolName === 'run_shell_command' && (toolOut?.data?.stdout || toolOut?.data?.stderr)) {
             stepRecord.outputTail = extractTailLines(`${toolOut.data.stdout || ''}\n${toolOut.data.stderr || ''}`, 4);
           }
+          // P0-2A / 1C：只把真实工具返回并入执行记忆并原子落盘
+          try {
+            executionState = projectExecutionState.applyToolResult(executionState, {
+              toolName,
+              args,
+              ok: toolOut?.data?.ok !== false,
+              summary: toolOut.summary || stepRecord.summary || '',
+              data: toolOut?.data || {},
+              mediaArtifact: toolOut?.mediaArtifact || null,
+              fileArtifact: toolOut?.fileArtifact || null,
+              planSteps: toolOut?.planSteps || null,
+              planTitle: toolOut?.planTitle || '',
+              attachedImages: toolOut?.attachedImages || [],
+              interactionRecord: toolOut?.interactionRecord || null,
+              at: Date.now(),
+            });
+            persistExecutionState();
+          } catch {}
           if (failureKey) {
             if (toolOut?.data?.ok === false && !toolOut?.data?.slotUnconfigured) {
               const prevFail = toolFailureTracker.get(failureKey);
@@ -2160,6 +2397,17 @@ function createAgentOrchestrator({
           }
           stepRecord.status = 'error';
           stepRecord.summary = err?.message || '工具执行失败';
+          try {
+            executionState = projectExecutionState.applyToolResult(executionState, {
+              toolName,
+              args,
+              ok: false,
+              summary: stepRecord.summary,
+              data: {},
+              at: Date.now(),
+            });
+            persistExecutionState();
+          } catch {}
           tl.upsertToolStep(stepRecord);
           onAgentEvent({ sessionId, chatId: chatKey, type: 'agent:tool_done', step: stepRecord });
           if (viaMcp) {
@@ -2756,6 +3004,7 @@ function createAgentOrchestrator({
       }
       throw turnErr;
     } finally {
+      persistExecutionState();
       activeControllers.delete(sessionId);
       steeringQueues.delete(sessionId);
       turnToChat.delete(sessionId);

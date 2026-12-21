@@ -1,5 +1,6 @@
 'use strict';
 const thinkingTranslator = require('../services/thinking-translator.cjs');
+const projectExecutionState = require('../services/project-execution-state.cjs');
 
 /**
  * 主进程 IPC 通道域：sessions（会话、项目与 U304 项目级资产库）
@@ -24,10 +25,30 @@ function registerSessionsIpc(ctx) {
     localTranslatorEngine,
   } = ctx;
 
+  const resolveExecutionStateBaseDir = () => {
+    try {
+      if (typeof getOutputBaseDir === 'function') {
+        const dir = getOutputBaseDir();
+        if (dir) return dir;
+      }
+    } catch {}
+    try {
+      if (typeof getSessionsDir === 'function') {
+        const dir = getSessionsDir();
+        if (dir) return dir;
+      }
+    } catch {}
+    return '';
+  };
+
   ipcMain.handle('director:agentTurn', async (_event, payload = {}) => {
     if (allowMediaPathsFromObject) allowMediaPathsFromObject(payload);
     const nextPayload = { ...payload };
     const storeSessionId = payload.chatSessionId || payload.sessionId || '';
+    if (!nextPayload.chatSessionId && storeSessionId) {
+      // 兼容仅传 sessionId 的旧前端/旧会话：显式对齐会话隔离键，确保跨轮记忆按同一会话恢复
+      nextPayload.chatSessionId = storeSessionId;
+    }
     const needLoadSaved = storeSessionId && (
       !nextPayload.summaryMemo
       || !Array.isArray(nextPayload.history)
@@ -61,6 +82,7 @@ function registerSessionsIpc(ctx) {
       const owner = projectStore.findProjectBySession(getProjectsDir(), storeSessionId);
       if (owner) nextPayload.projectId = owner.id;
     }
+    nextPayload.restoreFacts = state => require('../services/restore-project-facts.cjs').restoreProjectFacts(ctx, nextPayload, state);
     return agentOrchestrator.runAgentTurn(nextPayload);
   });
 
@@ -80,7 +102,26 @@ function registerSessionsIpc(ctx) {
 
   ipcMain.handle('sessions:load', async (_event, { sessionId } = {}) => {
     const loaded = await sessionStore.loadSessionAsync(getSessionsDir(), sessionId);
-    const enriched = enrichSessionPayload(loaded, getOutputBaseDir());
+    let enriched = typeof enrichSessionPayload === 'function'
+      ? enrichSessionPayload(loaded, getOutputBaseDir())
+      : loaded;
+    if (enriched && typeof enriched === 'object') {
+      const baseDir = resolveExecutionStateBaseDir();
+      const chatSessionId = String(sessionId || enriched.id || '').trim();
+      if (baseDir && chatSessionId) {
+        const liveState = projectExecutionState.loadExecutionState({
+          baseDir,
+          projectId: enriched.projectId || '',
+          chatSessionId,
+        });
+        if (projectExecutionState.hasMeaningfulState(liveState)) {
+          enriched = {
+            ...enriched,
+            projectExecutionState: projectExecutionState.summarizeExecutionState(liveState),
+          };
+        }
+      }
+    }
     if (enriched && allowMediaPathsFromObject) allowMediaPathsFromObject(enriched);
     return enriched;
   });
@@ -88,7 +129,30 @@ function registerSessionsIpc(ctx) {
   ipcMain.handle('sessions:save', async (_event, sessionPayload = {}) => {
     if (allowMediaPathsFromObject) allowMediaPathsFromObject(sessionPayload);
     // 主进程高频保存走异步防抖队列，避免巨型 JSON 同步阻塞窗口
-    const saved = await sessionStore.saveSessionAsync(getSessionsDir(), sessionPayload);
+    let payloadToSave = sessionPayload;
+    try {
+      const baseDir = resolveExecutionStateBaseDir();
+      if (baseDir && sessionPayload && typeof sessionPayload === 'object') {
+        const previewProjectId = String(
+          sessionPayload.projectId
+          || projectStore.findProjectBySession(getProjectsDir(), sessionPayload.id)?.id
+          || '',
+        );
+        const liveState = projectExecutionState.loadExecutionState({
+          baseDir,
+          projectId: previewProjectId,
+          chatSessionId: sessionPayload.chatSessionId || sessionPayload.id || '',
+        });
+        if (projectExecutionState.hasMeaningfulState(liveState)) {
+          // 会话 meta 只落有界摘要，完整执行状态仍由 project-execution-state 独立原子落盘
+          payloadToSave = {
+            ...sessionPayload,
+            projectExecutionState: projectExecutionState.summarizeExecutionState(liveState),
+          };
+        }
+      }
+    } catch {}
+    const saved = await sessionStore.saveSessionAsync(getSessionsDir(), payloadToSave);
     const ownerId = saved.projectId || projectStore.findProjectBySession(getProjectsDir(), saved.id)?.id || projectStore.UNGROUPED_PROJECT_ID;
     projectStore.attachSession(getProjectsDir(), ownerId, saved.id);
     if (getMainWindow() && !getMainWindow().isDestroyed()) {
