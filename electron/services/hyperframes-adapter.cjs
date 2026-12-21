@@ -32,9 +32,9 @@ function escapeXml(text) {
     .replace(/'/g, '&apos;');
 }
 
-function buildHyperframesRuntimeScript({ durationSec = 4, fps = 30 } = {}) {
+function buildHyperframesRuntimeScript({ durationSec = 4, fps = 60 } = {}) {
   const safeDur = Math.max(0.5, Math.min(120, Number(durationSec) || 4));
-  const safeFps = Math.max(12, Math.min(60, Number(fps) || 30));
+  const safeFps = Math.max(12, Math.min(60, Number(fps) || 60));
   const ctrlType = BRIDGE_MESSAGE_TYPES.HYPERFRAMES_CONTROL;
   const stateType = BRIDGE_MESSAGE_TYPES.HYPERFRAMES_STATE;
 
@@ -60,6 +60,10 @@ function buildHyperframesRuntimeScript({ durationSec = 4, fps = 30 } = {}) {
 
   function applyVars(el, fromVars, toVars, p) {
     var keys = Object.keys(toVars || {});
+    var tx = null;
+    var ty = null;
+    var sc = null;
+    var rot = null;
     for (var i = 0; i < keys.length; i++) {
       var k = keys[i];
       if (k === 'duration' || k === 'ease' || k === 'delay') continue;
@@ -67,11 +71,19 @@ function buildHyperframesRuntimeScript({ durationSec = 4, fps = 30 } = {}) {
       var fromV = (fromVars && fromVars[k] !== undefined) ? fromVars[k] : toV;
       var cur = (typeof fromV === 'number' && typeof toV === 'number') ? (fromV + (toV - fromV) * p) : toV;
       if (k === 'opacity') el.style.opacity = String(Number(cur).toFixed(3));
-      else if (k === 'y') el.style.transform = 'translate3d(0,' + Number(cur).toFixed(2) + 'px,0)';
-      else if (k === 'x') el.style.transform = 'translate3d(' + Number(cur).toFixed(2) + 'px,0,0)';
-      else if (k === 'scale') el.style.transform = 'scale(' + Number(cur).toFixed(3) + ')';
+      else if (k === 'x') tx = Number(cur) || 0;
+      else if (k === 'y') ty = Number(cur) || 0;
+      else if (k === 'scale') sc = Number(cur);
+      else if (k === 'rotate' || k === 'rotation') rot = Number(cur) || 0;
       else el.style[k] = String(cur);
     }
+    var tfParts = [];
+    if (tx !== null || ty !== null) {
+      tfParts.push('translate3d(' + Number(tx || 0).toFixed(2) + 'px,' + Number(ty || 0).toFixed(2) + 'px,0)');
+    }
+    if (sc !== null && !isNaN(sc)) tfParts.push('scale(' + Number(sc).toFixed(3) + ')');
+    if (rot !== null) tfParts.push('rotate(' + Number(rot).toFixed(2) + 'deg)');
+    if (tfParts.length > 0) el.style.transform = tfParts.join(' ');
   }
 
   function createTimeline(opts) {
@@ -215,6 +227,15 @@ function buildHyperframesRuntimeScript({ durationSec = 4, fps = 30 } = {}) {
     }
   });
 
+  var ctaBtn = document.querySelector('[data-zw-id="hero-cta"]');
+  if (ctaBtn && !ctaBtn.getAttribute('data-hf-bound')) {
+    ctaBtn.setAttribute('data-hf-bound', '1');
+    ctaBtn.addEventListener('click', function () {
+      if (playing) mainTl.pause();
+      else mainTl.play();
+    });
+  }
+
   mainTl.seek(0);
   emitState();
 })();
@@ -226,12 +247,12 @@ function renderHyperframesHtml({
   brief = '',
   designSystem = {},
   durationSec = 4,
-  fps = 30,
+  fps = 60,
   bridgeScript = '',
   sharedStyles = '',
 } = {}) {
   const safeDur = Math.max(1, Math.min(120, Number(durationSec) || 4));
-  const safeFps = Math.max(12, Math.min(60, Number(fps) || 30));
+  const safeFps = Math.max(12, Math.min(60, Number(fps) || 60));
   const tokens = normalizeTokens(designSystem?.tokens || {});
   const cssVars = sharedStyles || `${tokensToCssVariables(tokens, ':root')}\n:root { --zw-ds-motion-scale: 1; }`;
   const safeTitle = escapeHtml(title);
@@ -329,9 +350,9 @@ ${bridgeScript}
 `;
 }
 
-function parseHyperframesComposition(html, { fps = 30, durationSec } = {}) {
+function parseHyperframesComposition(html, { fps = 60, durationSec } = {}) {
   const src = String(html || '');
-  const safeFps = Math.max(1, Math.min(60, Number(fps) || 30));
+  const safeFps = Math.max(1, Math.min(60, Number(fps) || 60));
   const tagRe = /<([a-zA-Z0-9-]+)([^>]*\bdata-start=["'][^"']+["'][^>]*)>/gi;
   const tracks = [];
   let maxEndSec = 0;
@@ -379,36 +400,66 @@ function parseHyperframesComposition(html, { fps = 30, durationSec } = {}) {
   };
 }
 
-function buildArtifactSvgSnapshot({ title = 'ZaoWu Artifact', brief = '', tokens = {}, html = '', kind = 'prototype' } = {}) {
+function sanitizeHtmlForForeignObject(rawHtml) {
+  let clean = String(rawHtml || '')
+    .replace(/<!doctype[^>]*>/gi, '')
+    .replace(/<script[\s\S]*?<\/script>/gi, '')
+    .replace(/<!--[\s\S]*?-->/g, '');
+  const styles = [];
+  clean.replace(/<style[^>]*>([\s\S]*?)<\/style>/gi, (_m, css) => {
+    if (css && css.trim()) styles.push(css.trim());
+    return '';
+  });
+  const bodyMatch = clean.match(/<body[^>]*>([\s\S]*?)<\/body>/i);
+  const bodyHtml = (bodyMatch ? bodyMatch[1] : clean.replace(/<head[\s\S]*?<\/head>/gi, '').replace(/<\/?(?:html|body)[^>]*>/gi, '')).trim();
+  // 规范 XHTML 自闭合空标签，确保 foreignObject XML 解析合法
+  const xhtmlBody = bodyHtml.replace(/<(area|base|br|col|embed|hr|img|input|link|meta|param|source|track|wbr)([^>]*?)(?<!\/)>/gi, '<$1$2 />');
+  return {
+    cssText: styles.join('\n'),
+    xhtmlBody,
+  };
+}
+
+function buildArtifactSvgSnapshot({ title = 'ZaoWu Artifact', brief = '', tokens = {}, html = '', kind = 'prototype', width, height } = {}) {
   const t = normalizeTokens(tokens);
   const c = t.colors;
+  const src = String(html || '').trim();
   const isPoster = kind === 'poster';
-  const w = isPoster ? 900 : 1280;
-  const h = isPoster ? 1200 : 720;
-  const anchors = Array.from(new Set((String(html || '').match(/data-zw-id="([^"]+)"/g) || []).map((s) => s.slice(12, -1))));
-  const safeTitle = escapeXml(String(title).slice(0, 42));
-  const safeBrief = escapeXml(String(brief || '统一 DESIGN.md 令牌驱动的活交互产物快照').slice(0, 72));
-  const safeKind = escapeXml(String(kind).toUpperCase());
+  const w = Math.max(320, Math.min(3840, Number(width) || (isPoster ? 900 : 1280)));
+  const h = Math.max(240, Math.min(3840, Number(height) || (isPoster ? 1200 : 720)));
+  const safeTitle = escapeXml(String(title || 'ZaoWu Artifact').slice(0, 64));
+
+  // 1. 若产物本身就是一个独立主 SVG 文档或内含大画幅 SVG 图形，直接提取真实矢量 SVG
+  const svgMatches = src.match(/<svg\b[^>]*>[\s\S]*?<\/svg>/gi) || [];
+  const primarySvg = svgMatches.find((s) => s.length >= 400 && /viewBox=/i.test(s) && !/width=["']?(?:1[2-9]|2[0-4])["']?/i.test(s));
+  if (primarySvg && src.replace(/<[^>]+>/g, '').trim().length < 80) {
+    return primarySvg.startsWith('<?xml') ? primarySvg : `<?xml version="1.0" encoding="UTF-8"?>\n${primarySvg}\n`;
+  }
+
+  // 2. 将真实页面 HTML + CSS 封装进标准 SVG <foreignObject> 矢量快照容器（保留真实结构、文字与令牌样式）
+  if (src) {
+    const { cssText, xhtmlBody } = sanitizeHtmlForForeignObject(src);
+    const safeCss = cssText.replace(/\]\]>/g, ']]&gt;');
+    return `<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${w} ${h}" width="${w}" height="${h}" role="img" aria-label="${safeTitle}">
+  <rect width="${w}" height="${h}" fill="${escapeXml(c.bg)}"/>
+  <foreignObject x="0" y="0" width="${w}" height="${h}">
+    <div xmlns="http://www.w3.org/1999/xhtml" style="width:${w}px;height:${h}px;overflow:hidden;box-sizing:border-box;background:${escapeXml(c.bg)};color:${escapeXml(c.text)};">
+      <style><![CDATA[
+${safeCss}
+      ]]></style>
+      ${xhtmlBody}
+    </div>
+  </foreignObject>
+</svg>
+`;
+  }
 
   return `<?xml version="1.0" encoding="UTF-8"?>
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${w} ${h}" width="${w}" height="${h}" role="img" aria-label="${safeTitle}">
   <rect width="${w}" height="${h}" fill="${escapeXml(c.bg)}"/>
-  <rect x="0" y="0" width="${w}" height="10" fill="${escapeXml(c.primary)}"/>
-  <rect x="0" y="0" width="${Math.round(w * 0.28)}" height="10" fill="${escapeXml(c.accent)}"/>
-  <rect x="64" y="64" width="${w - 128}" height="${h - 128}" rx="${t.radius.xl}" fill="${escapeXml(c.surface)}" stroke="${escapeXml(c.border)}" stroke-width="2"/>
-  <rect x="112" y="120" width="190" height="36" rx="18" fill="${escapeXml(c.surfaceMuted)}"/>
-  <text x="134" y="144" font-family="Microsoft YaHei, sans-serif" font-size="14" font-weight="600" fill="${escapeXml(c.primary)}">${safeKind}</text>
-  <text x="112" y="236" font-family="Microsoft YaHei, sans-serif" font-size="48" font-weight="700" fill="${escapeXml(c.text)}">${safeTitle}</text>
-  <text x="112" y="294" font-family="Microsoft YaHei, sans-serif" font-size="22" fill="${escapeXml(c.textMuted)}">${safeBrief}</text>
-  <rect x="112" y="${h - 280}" width="260" height="120" rx="${t.radius.lg}" fill="${escapeXml(c.primary)}"/>
-  <text x="140" y="${h - 226}" font-family="Microsoft YaHei, sans-serif" font-size="16" fill="${escapeXml(c.onPrimary)}">主色令牌</text>
-  <text x="140" y="${h - 190}" font-family="Consolas, monospace" font-size="24" font-weight="700" fill="${escapeXml(c.onPrimary)}">${escapeXml(c.primary)}</text>
-  <rect x="396" y="${h - 280}" width="260" height="120" rx="${t.radius.lg}" fill="${escapeXml(c.accent)}"/>
-  <text x="424" y="${h - 226}" font-family="Microsoft YaHei, sans-serif" font-size="16" fill="${escapeXml(c.onPrimary)}">强调色令牌</text>
-  <text x="424" y="${h - 190}" font-family="Consolas, monospace" font-size="24" font-weight="700" fill="${escapeXml(c.onPrimary)}">${escapeXml(c.accent)}</text>
-  <rect x="680" y="${h - 280}" width="${w - 792}" height="120" rx="${t.radius.lg}" fill="${escapeXml(c.surfaceMuted)}" stroke="${escapeXml(c.border)}"/>
-  <text x="708" y="${h - 226}" font-family="Microsoft YaHei, sans-serif" font-size="16" fill="${escapeXml(c.textMuted)}">DOM 可编辑锚点数</text>
-  <text x="708" y="${h - 190}" font-family="Consolas, monospace" font-size="24" font-weight="700" fill="${escapeXml(c.text)}">${anchors.length}</text>
+  <text x="48" y="96" font-family="Microsoft YaHei, sans-serif" font-size="32" font-weight="700" fill="${escapeXml(c.text)}">${safeTitle}</text>
+  <text x="48" y="140" font-family="Microsoft YaHei, sans-serif" font-size="16" fill="${escapeXml(c.textMuted)}">${escapeXml(String(brief || '').slice(0, 96))}</text>
 </svg>
 `;
 }
@@ -443,12 +494,15 @@ function hexToRgbTuple(hex, fallback = [246, 246, 244]) {
   return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
 }
 
-async function buildDeterministicPngBuffer({ width = 640, height = 360, tokens = {}, title = '', offscreenCapture = null } = {}) {
+async function buildDeterministicPngBuffer({ width = 1280, height = 720, tokens = {}, title = '', html = '', offscreenCapture = null, allowPlaceholder = false } = {}) {
   if (typeof offscreenCapture === 'function') {
-    const captured = await offscreenCapture({ width, height, tokens, title });
+    const captured = await offscreenCapture({ width, height, tokens, title, html });
     if (Buffer.isBuffer(captured) && captured.length > 8 && captured[0] === 0x89 && captured[1] === 0x50) {
       return captured;
     }
+  }
+  if (!allowPlaceholder) {
+    return null;
   }
   const w = Math.max(16, Math.min(1920, Math.round(Number(width) || 640)));
   const h = Math.max(16, Math.min(1080, Math.round(Number(height) || 360)));

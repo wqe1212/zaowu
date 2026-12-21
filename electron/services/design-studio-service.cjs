@@ -42,6 +42,7 @@ const {
   normalizeArtifactKind,
   normalizeTouchEditQueueItem,
   normalizePinnedAnnotation,
+  cssDeclarationsToStylePatch,
 } = require('../../shared/live-artifact-contract.cjs');
 const {
   renderHyperframesHtml,
@@ -226,7 +227,94 @@ function finalizeLlmHtml(rawHtml, { title, tokens, designSystem }) {
   return html;
 }
 
-function buildDesignSystemPrompt({ templateId, title, brief, designSystem, tokens }) {
+function extractUrlsFromText(text = '') {
+  const raw = String(text || '');
+  const matches = raw.match(/https?:\/\/[^\s"'<>()（）【】\[\]，。；;、]+/gi) || [];
+  const cleaned = matches.map((u) => u.replace(/[.,;:!?，。；：！？]+$/, '')).filter(Boolean);
+  return Array.from(new Set(cleaned)).slice(0, 3);
+}
+
+function deriveSafeTitle(rawTitle, brief, fallbackLabel = '活交互设计稿') {
+  const stripUrls = (s) => String(s || '').replace(/https?:\/\/[^\s"'<>()（）【】\[\]，。；;、]+/gi, ' ').replace(/\s+/g, ' ').trim();
+  const explicit = stripUrls(rawTitle);
+  if (explicit && explicit.length >= 2 && explicit.length <= 48 && !/^参考$/i.test(explicit)) {
+    return explicit;
+  }
+  const fromBrief = stripUrls(brief)
+    .replace(/^(请|帮我|给我|我要|想|麻烦|参考|根据|按照|仿照|生成|设计|做|制作|创建)+(一个|一份|一套|个|张|款)?/g, '')
+    .split(/[，。；;\n]/)[0]
+    .trim();
+  if (fromBrief && fromBrief.length >= 2 && fromBrief.length <= 36) return fromBrief;
+  return fallbackLabel || '活交互设计稿';
+}
+
+async function fetchUrlContexts(urls = [], fetchImpl = null) {
+  const list = Array.isArray(urls) ? urls.slice(0, 3) : [];
+  if (list.length === 0) return { contexts: [], warnings: [] };
+  const netGuard = loadNetGuardSafe();
+  const doFetch = typeof fetchImpl === 'function' ? fetchImpl : (typeof globalThis.fetch === 'function' ? globalThis.fetch : null);
+  const contexts = [];
+  const warnings = [];
+
+  for (const url of list) {
+    if (!doFetch) {
+      warnings.push(`运行环境缺少 fetch 能力，无法读取参考链接：${url}`);
+      continue;
+    }
+    try {
+      if (netGuard && typeof netGuard.assertSafeExternalUrl === 'function') {
+        await netGuard.assertSafeExternalUrl(url);
+      }
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 10000);
+      let resp;
+      try {
+        resp = await doFetch(url, {
+          method: 'GET',
+          headers: { 'User-Agent': 'ZaoWu-DesignStudio/1.0' },
+          signal: controller.signal,
+        });
+      } finally {
+        clearTimeout(timer);
+      }
+      if (!resp || !resp.ok) {
+        warnings.push(`参考链接访问失败（HTTP ${resp?.status || 'ERR'}）：${url}`);
+        continue;
+      }
+      const rawBody = (await resp.text()).slice(0, 256 * 1024);
+      const titleMatch = rawBody.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+      const descMatch = rawBody.match(/<meta[^>]+name=["']description["'][^>]+content=["']([^"']+)["']/i)
+        || rawBody.match(/<meta[^>]+content=["']([^"']+)["'][^>]+name=["']description["']/i);
+      const headings = [];
+      const hRe = /<h[12][^>]*>([\s\S]*?)<\/h[12]>/gi;
+      let hm;
+      while ((hm = hRe.exec(rawBody)) !== null && headings.length < 6) {
+        const cleanH = hm[1].replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+        if (cleanH && cleanH.length >= 2) headings.push(cleanH.slice(0, 80));
+      }
+      let paletteHint = [];
+      try {
+        const extracted = await extractTokens({ mode: 'html', html: rawBody, sourceUrl: url });
+        const cols = extracted?.tokens?.colors || {};
+        paletteHint = [cols.bg, cols.surface, cols.primary, cols.accent, cols.text].filter(Boolean);
+      } catch {}
+      const pageTitle = titleMatch ? titleMatch[1].replace(/\s+/g, ' ').trim().slice(0, 100) : '';
+      const metaDesc = descMatch ? descMatch[1].replace(/\s+/g, ' ').trim().slice(0, 180) : '';
+      contexts.push({
+        url,
+        title: pageTitle,
+        description: metaDesc,
+        headings,
+        paletteHint,
+      });
+    } catch (err) {
+      warnings.push(`参考链接抓取失败（${String(err?.message || err).slice(0, 80)}）：${url}`);
+    }
+  }
+  return { contexts, warnings };
+}
+
+function buildDesignSystemPrompt({ templateId, title, brief, designSystem, tokens, urlContexts = [] }) {
   const tplMeta = ALL_TEMPLATES.find((t) => t.id === templateId) || TEMPLATE_CATALOG[0];
   const cssVars = tokensToCssVariables(tokens, ':root');
   const rulesList = Array.isArray(designSystem?.rules) && designSystem.rules.length > 0
@@ -254,10 +342,25 @@ function buildDesignSystemPrompt({ templateId, title, brief, designSystem, token
     cssVars,
   ].join('\n');
 
+  const urlSection = Array.isArray(urlContexts) && urlContexts.length > 0
+    ? [
+      '',
+      '【已真实抓取的参考网页上下文】',
+      ...urlContexts.map((ctx, idx) => [
+        `${idx + 1}. 网址：${ctx.url}`,
+        ctx.title ? `   网页标题：${ctx.title}` : '',
+        ctx.description ? `   网页描述：${ctx.description}` : '',
+        ctx.headings?.length ? `   主标题结构：${ctx.headings.join(' / ')}` : '',
+        ctx.paletteHint?.length ? `   提取参考色板：${ctx.paletteHint.join(', ')}` : '',
+      ].filter(Boolean).join('\n')),
+    ].join('\n')
+    : '';
+
   const userPrompt = [
     `产物类型：${tplMeta.label}（${tplMeta.id}）— ${tplMeta.description}`,
     `作品标题：${title}`,
     `创意需求与业务背景：${brief || title}`,
+    urlSection,
     '',
     '请直接开始输出高质量、杂志级审美、排版呼吸感极强、结构丰富饱满的单文件 HTML：',
   ].join('\n');
@@ -275,8 +378,10 @@ function isUsableLlmConfig(cfg) {
   const isTrackA = proto === 'acp'
     || proto === 'cli'
     || /^(?:acp|cli):\/\//i.test(baseUrl)
-    || (['claude', 'codex', 'gemini'].includes(providerId) && Boolean(model));
+    || (['claude', 'codex', 'gemini', 'chatgpt'].includes(providerId) && (proto === 'acp' || Boolean(model)));
   if (isTrackA) return Boolean(baseUrl || providerId || model);
+  const isLocal = /^https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?/i.test(baseUrl);
+  if (isLocal) return Boolean(baseUrl && model);
   return Boolean(baseUrl && model && apiKey);
 }
 
@@ -668,8 +773,19 @@ function buildBridgeScript() {
             if (pStyle && typeof pStyle === 'object') {
               Object.keys(pStyle).forEach(function (sk) {
                 var cssKey = sk.replace(/[A-Z]/g, function (m) { return '-' + m.toLowerCase(); });
-                pEl.style.setProperty(cssKey, String(pStyle[sk]));
+                pEl.style.setProperty(cssKey, String(pStyle[sk]).replace(/\\s*!important\\s*$/i, ''));
               });
+            }
+            if (Array.isArray(item.appliedCss)) {
+              for (var ci = 0; ci < item.appliedCss.length; ci++) {
+                var decl = String(item.appliedCss[ci] || '');
+                var colIdx = decl.indexOf(':');
+                if (colIdx > 0) {
+                  var dk = decl.slice(0, colIdx).trim();
+                  var dv = decl.slice(colIdx + 1).replace(/\\s*!important\\s*$/i, '').trim();
+                  if (dk && dv) pEl.style.setProperty(dk, dv);
+                }
+              }
             }
             patchedOk = true;
             appliedCount++;
@@ -1671,12 +1787,39 @@ function applySurgicalPatchToHtml(html, { dataZwId = '', selector = '', instruct
   }
 
   let textReplaced = false;
-  if (effectiveText && dataZwId) {
-    const safeIdPat = escapeRegExp(dataZwId);
-    const re = new RegExp(`(<([a-zA-Z0-9-]+)[^>]*\\bdata-zw-id=["']${safeIdPat}["'][^>]*>)([\\s\\S]*?)(<\\/\\2>)`, 'i');
-    if (re.test(nextHtml)) {
-      nextHtml = nextHtml.replace(re, `$1${escapeHtml(effectiveText)}$4`);
-      textReplaced = true;
+  if (effectiveText) {
+    if (dataZwId) {
+      const safeIdPat = escapeRegExp(dataZwId);
+      const re = new RegExp(`(<([a-zA-Z0-9-]+)[^>]*\\bdata-zw-id=["']${safeIdPat}["'][^>]*>)([\\s\\S]*?)(<\\/\\2>)`, 'i');
+      if (re.test(nextHtml)) {
+        nextHtml = nextHtml.replace(re, `$1${escapeHtml(effectiveText)}$4`);
+        textReplaced = true;
+      }
+    } else if (selector) {
+      const trimmedSel = String(selector).trim();
+      const idMatch = trimmedSel.match(/^#([a-zA-Z0-9_-]+)$/);
+      const tagClassMatch = trimmedSel.match(/^([a-zA-Z0-9-]+)\.([a-zA-Z0-9_-]+)$/);
+      const tagOnlyMatch = trimmedSel.match(/^(h1|h2|h3|p|button|a|span|title)$/i);
+      if (idMatch) {
+        const re = new RegExp(`(<([a-zA-Z0-9-]+)[^>]*\\bid=["']${escapeRegExp(idMatch[1])}["'][^>]*>)([\\s\\S]*?)(<\\/\\2>)`, 'i');
+        if (re.test(nextHtml)) {
+          nextHtml = nextHtml.replace(re, `$1${escapeHtml(effectiveText)}$4`);
+          textReplaced = true;
+        }
+      } else if (tagClassMatch) {
+        const re = new RegExp(`(<${escapeRegExp(tagClassMatch[1])}[^>]*\\bclass=["'][^"']*\\b${escapeRegExp(tagClassMatch[2])}\\b[^"']*["'][^>]*>)([\\s\\S]*?)(<\\/${escapeRegExp(tagClassMatch[1])}>)`, 'i');
+        if (re.test(nextHtml)) {
+          nextHtml = nextHtml.replace(re, `$1${escapeHtml(effectiveText)}$3`);
+          textReplaced = true;
+        }
+      } else if (tagOnlyMatch) {
+        const tg = escapeRegExp(tagOnlyMatch[1]);
+        const re = new RegExp(`(<${tg}\\b[^>]*>)([\\s\\S]*?)(<\\/${tg}>)`, 'i');
+        if (re.test(nextHtml)) {
+          nextHtml = nextHtml.replace(re, `$1${escapeHtml(effectiveText)}$3`);
+          textReplaced = true;
+        }
+      }
     }
   }
 
@@ -1694,6 +1837,10 @@ function applySurgicalPatchToHtml(html, { dataZwId = '', selector = '', instruct
     stylePatched = true;
   }
 
+  const normalizedStylePatch = {
+    ...cssDeclarationsToStylePatch(cssList),
+    ...(stylePatch && typeof stylePatch === 'object' ? stylePatch : {}),
+  };
   const origLines = String(html || '').split('\n').length;
   const changedUnits = (textReplaced ? 1 : 0) + (stylePatched ? 1 : 0);
   const preservedPct = Math.max(92, Math.min(100, Number((100 - (changedUnits / Math.max(10, origLines)) * 100).toFixed(1))));
@@ -1703,6 +1850,7 @@ function applySurgicalPatchToHtml(html, { dataZwId = '', selector = '', instruct
     targetSelector,
     textReplaced,
     stylePatched,
+    stylePatch: Object.keys(normalizedStylePatch).length > 0 ? normalizedStylePatch : null,
     appliedCss: cssList,
     appliedText: textReplaced ? effectiveText : '',
     preservedPct,
@@ -1722,111 +1870,284 @@ function updateRootCssVar(html, varName, value) {
   return out;
 }
 
+function calcHexRelativeLuminance(hex) {
+  const m = String(hex || '').trim().match(/^#?([0-9a-fA-F]{6})$/);
+  if (!m) return 0.5;
+  const n = parseInt(m[1], 16);
+  const toLinear = (c) => {
+    const s = c / 255;
+    return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+  };
+  const r = toLinear((n >> 16) & 255);
+  const g = toLinear((n >> 8) & 255);
+  const b = toLinear(n & 255);
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
+
+function extractVisiblePlainText(html = '') {
+  return String(html || '')
+    .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function extractBriefKeywords(brief = '') {
+  const cleaned = String(brief || '')
+    .replace(/https?:\/\/[^\s"'<>]+/gi, ' ')
+    .replace(/[^\u4e00-\u9fa5a-zA-Z0-9\s]/g, ' ');
+  const stopWords = new Set(['设计', '一个', '一份', '一套', '帮我', '参考', '制作', '生成', '页面', '官网', '海报', '原型', '使用', '需要', '进行', '以及', '我们']);
+  const tokens = [];
+  for (const part of cleaned.split(/\s+/)) {
+    const p = part.trim();
+    if (!p || p.length < 2) continue;
+    if (/^[a-zA-Z0-9]+$/.test(p)) {
+      if (p.length >= 3 && !stopWords.has(p.toLowerCase())) tokens.push(p.toLowerCase());
+    } else {
+      // 中文按 2~4 字片段切词提取核心业务词
+      if (p.length <= 6 && !stopWords.has(p)) {
+        tokens.push(p);
+      } else {
+        for (let i = 0; i <= p.length - 2 && tokens.length < 12; i += 2) {
+          const seg = p.slice(i, i + 2);
+          if (!stopWords.has(seg)) tokens.push(seg);
+        }
+      }
+    }
+  }
+  return Array.from(new Set(tokens)).slice(0, 8);
+}
+
 /**
- * 五维设计自评审门禁（满分 50 分）。
+ * 真实可验证的五维设计自评审门禁（满分 50 分，零保底注水）。
  */
-function evaluateDesignArtifact({ html = '', tokens = {}, designMd = '' }) {
-  const norm = normalizeTokens(tokens);
+function evaluateDesignArtifact({ html = '', tokens = {}, rawTokens = null, designMd = '', brief = '', targetUrl = '' } = {}) {
+  const src = String(html || '').trim();
+  const hasContent = src.length >= 40;
+  const effectiveRawTokens = rawTokens && typeof rawTokens === 'object' ? rawTokens : (tokens && typeof tokens === 'object' ? tokens : {});
+  const hasRealTokens = Boolean(effectiveRawTokens?.colors && Object.keys(effectiveRawTokens.colors).length > 0);
+  const norm = normalizeTokens(tokens || {});
   const contrast = validateTokenContrast(norm);
-  const src = String(html || '');
   const issues = [];
 
-  // 1. 品牌 Token 一致性（0-10）
-  const varRefs = (src.match(/var\(--zw-ds-/g) || []).length;
   const bodyOnly = src.replace(/<style[\s\S]*?<\/style>/gi, '').replace(/<script[\s\S]*?<\/script>/gi, '');
-  const inlineHexCount = (bodyOnly.match(/#[0-9a-fA-F]{3,6}\b/g) || []).length;
-  let tokenScore = 6;
-  if (varRefs >= 8) tokenScore += 2;
-  if (varRefs >= 16) tokenScore += 1;
-  if (inlineHexCount === 0 && designMd.includes('zaowu-tokens')) tokenScore += 1;
-  if (inlineHexCount > 0) {
-    tokenScore = Math.max(4, tokenScore - Math.min(3, inlineHexCount));
+  const plainText = extractVisiblePlainText(src);
+
+  // 1. 品牌 Token 覆盖（0-10，零保底）
+  let tokenScore = 0;
+  if (hasContent) {
+    const varRefs = (src.match(/var\(--zw-ds-/g) || []).length;
+    const inlineHexCount = (bodyOnly.match(/#[0-9a-fA-F]{3,6}\b/g) || []).length;
+    if (varRefs >= 2) tokenScore += 3;
+    if (varRefs >= 8) tokenScore += 2;
+    if (varRefs >= 16) tokenScore += 2;
+    if (hasRealTokens) tokenScore += 2;
+    if (inlineHexCount === 0 && (String(designMd || '').includes('zaowu-tokens') || varRefs >= 4)) tokenScore += 1;
+    if (inlineHexCount > 0) {
+      tokenScore = Math.max(0, tokenScore - Math.min(4, inlineHexCount));
+      issues.push({
+        id: 'inline-hex',
+        dimension: 'tokenConsistency',
+        severity: 'warning',
+        message: `正文模板中检测到 ${inlineHexCount} 处内联硬编码色值，建议收敛为 CSS 变量令牌。`,
+        fixAction: 'tokenize-colors',
+      });
+    }
+    if (varRefs === 0) {
+      issues.push({
+        id: 'missing-token-vars',
+        dimension: 'tokenConsistency',
+        severity: 'error',
+        message: 'HTML 中未引用任何 --zw-ds-* 品牌令牌变量，无法支持全局换肤。',
+        fixAction: 'tokenize-colors',
+      });
+    }
+  } else {
     issues.push({
-      id: 'inline-hex',
+      id: 'empty-html',
       dimension: 'tokenConsistency',
-      severity: 'warning',
-      message: `正文模板中检测到 ${inlineHexCount} 处内联硬编码色值，建议收敛为 CSS 变量令牌。`,
-      fixAction: 'tokenize-colors',
-    });
-  }
-  tokenScore = Math.min(10, tokenScore);
-
-  // 2. 视觉信息层级（0-10）
-  const hasH1 = /<h1\b/i.test(src);
-  const hasH2OrH3 = /<h[23]\b/i.test(src);
-  const hasCta = /zw-btn-primary|zw-btn-accent/i.test(src);
-  const hasPill = /zw-pill/i.test(src);
-  let hierarchyScore = 5 + (hasH1 ? 2 : 0) + (hasH2OrH3 ? 1 : 0) + (hasCta ? 1 : 0) + (hasPill ? 1 : 0);
-  if (!hasH1) {
-    issues.push({
-      id: 'missing-h1',
-      dimension: 'visualHierarchy',
-      severity: 'warning',
-      message: '缺少清晰的一级标题 <h1>，首屏视觉锚点不够突出。',
-      fixAction: 'ensure-heading-meta',
-    });
-  }
-  hierarchyScore = Math.min(10, hierarchyScore);
-
-  // 3. 细节排版对齐（0-10）
-  const hasGridOrFlex = /display\s*:\s*(?:grid|flex)/i.test(src);
-  const hasLineHeight = /line-height/i.test(src);
-  const contrastGood = contrast.score >= 80;
-  let layoutScore = 5 + (hasGridOrFlex ? 2 : 0) + (hasLineHeight ? 1 : 0) + (contrastGood ? 2 : 0);
-  if (!contrastGood) {
-    issues.push({
-      id: 'low-contrast',
-      dimension: 'layoutAlignment',
       severity: 'error',
-      message: `WCAG 对比度合规分仅 ${contrast.score}%，建议调整文本色或主色提高可读性。`,
-      fixAction: 'boost-contrast',
+      message: '当前设计稿 HTML 为空或内容不足，无法通过质量审计。',
     });
   }
-  layoutScore = Math.min(10, layoutScore);
+  tokenScore = Math.max(0, Math.min(10, tokenScore));
 
-  // 4. 交互功能完整性（0-10）
-  const dataZwIds = (src.match(/data-zw-id=/g) || []).length;
-  const hasResponsive = /@media\s*\(max-width/i.test(src);
-  const hasAria = /aria-label=/i.test(src);
-  const hasBridge = /data-zw-bridge="1"/i.test(src);
-  let interactScore = 4 + (dataZwIds >= 4 ? 2 : 0) + (hasResponsive ? 1 : 0) + (hasAria ? 1 : 0) + (hasBridge ? 2 : 0);
-  if (!hasAria) {
+  // 2. 语义结构与信息层级（0-10，不偏向任何造物私有 class 名）
+  let hierarchyScore = 0;
+  if (hasContent) {
+    const hasH1 = /<h1\b/i.test(src);
+    const hasSubHeading = /<h[23]\b/i.test(src);
+    const hasLandmarks = /<(?:header|main|section|article|nav|footer)\b/i.test(src);
+    const hasInteractiveCta = /<(?:button|a\s+[^>]*href=|form\b)/i.test(src);
+    const hasParagraphOrList = /<(?:p|ul|ol|dl|table)\b/i.test(src);
+    if (hasH1) hierarchyScore += 3;
+    if (hasSubHeading) hierarchyScore += 2;
+    if (hasLandmarks) hierarchyScore += 2;
+    if (hasInteractiveCta) hierarchyScore += 2;
+    if (hasParagraphOrList) hierarchyScore += 1;
+    if (!hasH1) {
+      issues.push({
+        id: 'missing-h1',
+        dimension: 'visualHierarchy',
+        severity: 'warning',
+        message: '缺少清晰的一级标题 <h1>，首屏视觉锚点不够突出。',
+        fixAction: 'ensure-heading-meta',
+      });
+    }
+  }
+  hierarchyScore = Math.max(0, Math.min(10, hierarchyScore));
+
+  // 3. 布局与可访问性健康度（0-10）
+  let layoutScore = 0;
+  if (hasContent) {
+    const hasViewportMeta = /<meta[^>]+name=["']viewport["']/i.test(src);
+    const hasGridOrFlex = /display\s*:\s*(?:grid|flex)/i.test(src);
+    const hasResponsive = /@media\s*\([^)]*(?:max-width|min-width)|clamp\s*\(|minmax\s*\(/i.test(src);
+    const hasLineHeight = /line-height\s*:/i.test(src);
+    const hasA11yAttrs = /(?:aria-label|alt)=["'][^"']+["']/i.test(src);
+    const contrastGood = contrast.score >= 80;
+    const hasRiskyFixedWidth = /width\s*:\s*(?:1[4-9]\d{2}|[2-9]\d{3})px/i.test(src);
+    if (hasViewportMeta) layoutScore += 2;
+    if (hasGridOrFlex) layoutScore += 2;
+    if (hasResponsive) layoutScore += 2;
+    if (hasLineHeight) layoutScore += 1;
+    if (hasA11yAttrs) layoutScore += 1;
+    if (contrastGood) layoutScore += 2;
+    if (hasRiskyFixedWidth) {
+      layoutScore = Math.max(0, layoutScore - 2);
+      issues.push({
+        id: 'fixed-wide-width',
+        dimension: 'layoutAlignment',
+        severity: 'warning',
+        message: '检测到超大固定像素宽度声明，可能导致窄屏水平溢出。',
+      });
+    }
+    if (!hasViewportMeta) {
+      issues.push({
+        id: 'missing-viewport',
+        dimension: 'layoutAlignment',
+        severity: 'warning',
+        message: '缺少 <meta name="viewport"> 响应式视口声明。',
+        fixAction: 'ensure-heading-meta',
+      });
+    }
+    if (!contrastGood) {
+      issues.push({
+        id: 'low-contrast',
+        dimension: 'layoutAlignment',
+        severity: 'error',
+        message: `WCAG 对比度合规分仅 ${contrast.score}%，建议调整文本色或主色提高可读性。`,
+        fixAction: 'boost-contrast',
+      });
+    }
+  }
+  layoutScore = Math.max(0, Math.min(10, layoutScore));
+
+  // 4. 交互与活产物就绪度（0-10，不再给系统注入的 data-zw-bridge 白送分）
+  let interactScore = 0;
+  if (hasContent) {
+    const dataZwIds = (src.match(/data-zw-id=/g) || []).length;
+    const interactiveEls = (src.match(/<(?:button|input|select|textarea|details|a\s+[^>]*href=)/gi) || []).length;
+    const userScriptHtml = src.replace(/<script[^>]*data-zw-bridge="1"[\s\S]*?<\/script>/gi, '');
+    const hasBehavior = /addEventListener|onclick=|window\.__timelines|@keyframes|transition\s*:/i.test(userScriptHtml);
+    const hasAria = /aria-label=/i.test(src);
+    if (dataZwIds >= 2) interactScore += 2;
+    if (dataZwIds >= 6) interactScore += 2;
+    if (interactiveEls >= 2) interactScore += 2;
+    if (hasBehavior) interactScore += 3;
+    if (hasAria) interactScore += 1;
+    if (!hasAria && interactiveEls > 0) {
+      issues.push({
+        id: 'missing-aria',
+        dimension: 'interactivity',
+        severity: 'info',
+        message: '部分交互元素缺少 aria-label 无障碍标注，可一键补齐。',
+        fixAction: 'add-aria',
+      });
+    }
+  }
+  interactScore = Math.max(0, Math.min(10, interactScore));
+
+  // 5. 需求覆盖与内容真实度（0-10，必须读取真实 HTML 文本）
+  let contentScore = 0;
+  if (hasContent && plainText.length >= 20) {
+    if (plainText.length >= 40) contentScore += 2;
+    if (plainText.length >= 160) contentScore += 2;
+    const hasTypographyScale = /font-size\s*:/i.test(src) && /(?:border-radius|box-shadow)/i.test(src);
+    if (hasTypographyScale) contentScore += 2;
+
+    const briefKeywords = extractBriefKeywords(brief);
+    if (briefKeywords.length > 0) {
+      const lowerPlain = plainText.toLowerCase();
+      const hits = briefKeywords.filter((kw) => lowerPlain.includes(kw.toLowerCase())).length;
+      const ratio = hits / briefKeywords.length;
+      if (ratio >= 0.5) contentScore += 4;
+      else if (ratio >= 0.25) contentScore += 2;
+      else if (hits >= 1) contentScore += 1;
+      else {
+        issues.push({
+          id: 'brief-mismatch',
+          dimension: 'contentFidelity',
+          severity: 'warning',
+          message: '页面文案与用户输入需求关键词重合度偏低，请检查是否偏题。',
+        });
+      }
+    } else if (plainText.length >= 80) {
+      // 无显式 brief 时按真实内容丰富度评分
+      contentScore += 3;
+    }
+
+    // 检测到明显占位死文案直接扣分
+    const placeholderHits = (plainText.match(/lorem ipsum|上海\s*·\s*西岸艺术中心|TODO|TBD|参考\s*https?:\/\/www\b/gi) || []).length;
+    if (placeholderHits > 0) {
+      contentScore = Math.max(0, contentScore - Math.min(5, placeholderHits * 3));
+      issues.push({
+        id: 'placeholder-copy',
+        dimension: 'contentFidelity',
+        severity: 'error',
+        message: `检测到 ${placeholderHits} 处硬编码占位文案或残缺 URL，需替换为真实业务内容。`,
+      });
+    }
+  } else if (hasContent) {
     issues.push({
-      id: 'missing-aria',
-      dimension: 'interactivity',
-      severity: 'info',
-      message: '部分交互元素缺少 aria-label 无障碍标注，可一键补齐。',
-      fixAction: 'add-aria',
+      id: 'thin-content',
+      dimension: 'contentFidelity',
+      severity: 'warning',
+      message: '页面可见文本内容过少，信息表达不完整。',
     });
   }
-  interactScore = Math.min(10, interactScore);
-
-  // 5. 审美独特性（0-10）
-  const hasCjkFont = /Noto Sans CJK|Noto Serif CJK|PingFang|Songti|MiSans|HarmonyOS/i.test(norm.typography.fontSans + norm.typography.fontDisplay);
-  const hasRadiusScale = norm.radius.lg > norm.radius.sm;
-  const hasShadow = Boolean(norm.shadows.sm && norm.shadows.md);
-  const hasMotion = Boolean(norm.motion.easeStandard);
-  let aestheticScore = 5 + (hasCjkFont ? 2 : 0) + (hasRadiusScale ? 1 : 0) + (hasShadow ? 1 : 0) + (hasMotion ? 1 : 0);
-  aestheticScore = Math.min(10, aestheticScore);
+  contentScore = Math.max(0, Math.min(10, contentScore));
 
   const dimensions = [
-    { key: 'tokenConsistency', label: '品牌 Token 一致性', score: tokenScore, max: 10 },
-    { key: 'visualHierarchy', label: '视觉信息层级', score: hierarchyScore, max: 10 },
-    { key: 'layoutAlignment', label: '细节排版对齐', score: layoutScore, max: 10 },
-    { key: 'interactivity', label: '交互功能完整性', score: interactScore, max: 10 },
-    { key: 'aestheticDistinctiveness', label: '审美独特性', score: aestheticScore, max: 10 },
+    { key: 'tokenConsistency', label: '品牌 Token 覆盖', score: tokenScore, max: 10 },
+    { key: 'visualHierarchy', label: '语义结构与信息层级', score: hierarchyScore, max: 10 },
+    { key: 'layoutAlignment', label: '布局与可访问性健康度', score: layoutScore, max: 10 },
+    { key: 'interactivity', label: '交互与活产物就绪度', score: interactScore, max: 10 },
+    { key: 'contentFidelity', label: '需求覆盖与内容真实度', score: contentScore, max: 10 },
   ];
   const totalScore = dimensions.reduce((sum, d) => sum + d.score, 0);
 
   return {
     totalScore,
+    score: totalScore,
     maxScore: 50,
-    grade: totalScore >= 45 ? '卓越' : totalScore >= 38 ? '良好' : totalScore >= 30 ? '合格' : '待优化',
+    grade: totalScore >= 44 ? '卓越' : totalScore >= 36 ? '良好' : totalScore >= 26 ? '合格' : '待优化',
     contrast,
+    targetUrl: targetUrl || '',
     dimensions,
     issues,
     reviewedAt: new Date().toISOString(),
   };
+}
+
+function calcWcagContrastRatio(hexA, hexB) {
+  const l1 = calcHexRelativeLuminance(hexA);
+  const l2 = calcHexRelativeLuminance(hexB);
+  const hi = Math.max(l1, l2);
+  const lo = Math.min(l1, l2);
+  return (hi + 0.05) / (lo + 0.05);
 }
 
 function applyAutoFixes(html, tokens) {
@@ -1834,15 +2155,73 @@ function applyAutoFixes(html, tokens) {
   const nextTokens = normalizeTokens(tokens);
   const appliedFixes = [];
 
-  // 1. 若对比度偏低，微调文本色至高对比
-  const contrast = validateTokenContrast(nextTokens);
-  if (contrast.score < 80) {
-    nextTokens.colors.onPrimary = '#FFFFFF';
-    fixedHtml = updateRootCssVar(fixedHtml, '--zw-ds-on-primary', '#FFFFFF');
-    appliedFixes.push('提升主色反色文字对比度');
+  // 1. 精确逐对 WCAG 对比度修复（按主色/背景相对亮度智能选择深字或白字，严禁盲目改白）
+  const onPrimaryRatio = calcWcagContrastRatio(nextTokens.colors.primary, nextTokens.colors.onPrimary);
+  if (onPrimaryRatio < 4.5) {
+    const darkRatio = calcWcagContrastRatio(nextTokens.colors.primary, '#18181B');
+    const lightRatio = calcWcagContrastRatio(nextTokens.colors.primary, '#FFFFFF');
+    const idealOnPrimary = darkRatio >= lightRatio ? '#18181B' : '#FFFFFF';
+    if (nextTokens.colors.onPrimary.toUpperCase() !== idealOnPrimary) {
+      nextTokens.colors.onPrimary = idealOnPrimary;
+      fixedHtml = updateRootCssVar(fixedHtml, '--zw-ds-on-primary', idealOnPrimary);
+      appliedFixes.push(`提升主色按钮反色文字对比度为 ${idealOnPrimary}`);
+    }
+  }
+  const bodyTextRatio = calcWcagContrastRatio(nextTokens.colors.bg, nextTokens.colors.text);
+  if (bodyTextRatio < 4.5) {
+    const darkRatio = calcWcagContrastRatio(nextTokens.colors.bg, '#18181B');
+    const lightRatio = calcWcagContrastRatio(nextTokens.colors.bg, '#F4F6FB');
+    const idealText = darkRatio >= lightRatio ? '#18181B' : '#F4F6FB';
+    nextTokens.colors.text = idealText;
+    fixedHtml = updateRootCssVar(fixedHtml, '--zw-ds-text', idealText);
+    appliedFixes.push(`提升正文与背景对比度（文本色调整为 ${idealText}）`);
   }
 
-  // 2. 为无 aria-label 的 button 补齐基础可读标注
+  // 2. tokenize-colors：将正文内联 style 中匹配品牌色板的硬编码 Hex 替换为 CSS 变量
+  const colorVarPairs = [
+    [nextTokens.colors.primary, 'var(--zw-ds-primary)'],
+    [nextTokens.colors.accent, 'var(--zw-ds-accent)'],
+    [nextTokens.colors.bg, 'var(--zw-ds-bg)'],
+    [nextTokens.colors.surface, 'var(--zw-ds-surface)'],
+    [nextTokens.colors.text, 'var(--zw-ds-text)'],
+    [nextTokens.colors.textMuted, 'var(--zw-ds-text-muted)'],
+    [nextTokens.colors.border, 'var(--zw-ds-border)'],
+  ];
+  let tokenizedCount = 0;
+  fixedHtml = fixedHtml.replace(/\bstyle=(["'])([^"']*)\1/gi, (full, quote, styleContent) => {
+    let nextStyle = styleContent;
+    for (const [hex, varExpr] of colorVarPairs) {
+      if (!hex) continue;
+      const re = new RegExp(escapeRegExp(hex), 'gi');
+      if (re.test(nextStyle)) {
+        nextStyle = nextStyle.replace(re, varExpr);
+        tokenizedCount += 1;
+      }
+    }
+    return `style=${quote}${nextStyle}${quote}`;
+  });
+  if (tokenizedCount > 0) {
+    appliedFixes.push(`收敛 ${tokenizedCount} 处正文硬编码色值为品牌 CSS 变量`);
+  }
+
+  // 3. ensure-heading-meta：补齐 meta viewport 与一级标题 <h1>
+  if (!/<meta[^>]+name=["']viewport["']/i.test(fixedHtml) && /<head[^>]*>/i.test(fixedHtml)) {
+    fixedHtml = fixedHtml.replace(/<head[^>]*>/i, (m) => `${m}\n<meta name="viewport" content="width=device-width, initial-scale=1.0" />`);
+    appliedFixes.push('补齐响应式 <meta name="viewport"> 声明');
+  }
+  if (!/<h1\b/i.test(fixedHtml)) {
+    if (/<h2\b([^>]*)>([\s\S]*?)<\/h2>/i.test(fixedHtml)) {
+      fixedHtml = fixedHtml.replace(/<h2\b([^>]*)>([\s\S]*?)<\/h2>/i, '<h1$1>$2</h1>');
+      appliedFixes.push('将首个二级标题升级为语义化 <h1> 主锚点');
+    } else if (/<body[^>]*>/i.test(fixedHtml)) {
+      const titleM = fixedHtml.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+      const h1Text = titleM ? titleM[1].trim() : '品牌设计稿';
+      fixedHtml = fixedHtml.replace(/<body[^>]*>/i, (m) => `${m}\n<header><h1 data-zw-id="auto-hero-title">${escapeHtml(h1Text)}</h1></header>`);
+      appliedFixes.push('补齐首屏语义化 <h1> 标题锚点');
+    }
+  }
+
+  // 4. 为无 aria-label 的 button 补齐基础可读标注
   const beforeAria = fixedHtml;
   fixedHtml = fixedHtml.replace(/<button(?![^>]*aria-label=)([^>]*)>([^<]+)<\/button>/gi, (m, attrs, text) => {
     const clean = text.trim();
@@ -1853,26 +2232,100 @@ function applyAutoFixes(html, tokens) {
     appliedFixes.push('补齐按钮 aria-label 无障碍标注');
   }
 
-  // 3. 若缺少行高约束则补充
+  // 5. 若缺少行高约束则补充
   if (!/line-height\s*:/i.test(fixedHtml) && fixedHtml.includes('</style>')) {
     fixedHtml = fixedHtml.replace('</style>', 'body { line-height: var(--zw-ds-lh-body, 1.6); }\n</style>');
     appliedFixes.push('注入全局正文行高规范');
   }
 
-  // 4. 确保存在响应式规则
+  // 6. 确保存在响应式规则
   if (!/@media\s*\(max-width/i.test(fixedHtml) && fixedHtml.includes('</style>')) {
-    fixedHtml = fixedHtml.replace('</style>', '@media (max-width: 760px) { .zw-shell { padding: 16px; } }\n</style>');
+    fixedHtml = fixedHtml.replace('</style>', '@media (max-width: 760px) { body { padding: 16px; } }\n</style>');
     appliedFixes.push('补充移动端响应式断点');
   }
 
   return { html: fixedHtml, tokens: nextTokens, appliedFixes };
 }
 
+function extractDocumentStructureFromHtml(html = '', meta = {}) {
+  const src = String(html || '')
+    .replace(/<script[\s\S]*?<\/script>/gi, '')
+    .replace(/<style[\s\S]*?<\/style>/gi, '');
+  const cleanText = (s) => String(s || '').replace(/<[^>]+>/g, ' ').replace(/&nbsp;/gi, ' ').replace(/\s+/g, ' ').trim();
+
+  const h1Match = src.match(/<h1\b[^>]*>([\s\S]*?)<\/h1>/i);
+  const heroTitle = cleanText(h1Match?.[1]) || String(meta.title || 'ZaoWu Design');
+
+  const paragraphs = [];
+  const pRe = /<p\b[^>]*>([\s\S]*?)<\/p>/gi;
+  let pm;
+  while ((pm = pRe.exec(src)) !== null && paragraphs.length < 16) {
+    const t = cleanText(pm[1]);
+    if (t && t.length >= 4) paragraphs.push(t);
+  }
+  const heroSubtitle = paragraphs[0] || String(meta.brief || '');
+
+  const buttons = [];
+  const btnRe = /<(?:button|a)\b[^>]*>([\s\S]*?)<\/(?:button|a)>/gi;
+  let bm;
+  while ((bm = btnRe.exec(src)) !== null && buttons.length < 8) {
+    const t = cleanText(bm[1]);
+    if (t && t.length >= 2 && t.length <= 28 && !buttons.includes(t)) buttons.push(t);
+  }
+
+  const sections = [];
+  const secRe = /<(?:section|article)\b[^>]*>([\s\S]*?)<\/(?:section|article)>/gi;
+  let sm;
+  while ((sm = secRe.exec(src)) !== null && sections.length < 8) {
+    const block = sm[1];
+    const headM = block.match(/<h[1-3]\b[^>]*>([\s\S]*?)<\/h[1-3]>/i);
+    const secTitle = cleanText(headM?.[1]);
+    const secBullets = [];
+    const itemRe = /<(?:p|li|h3|h4)\b[^>]*>([\s\S]*?)<\/(?:p|li|h3|h4)>/gi;
+    let im;
+    while ((im = itemRe.exec(block)) !== null && secBullets.length < 4) {
+      const txt = cleanText(im[1]);
+      if (txt && txt.length >= 4 && txt !== secTitle && !secBullets.includes(txt)) {
+        secBullets.push(txt.slice(0, 120));
+      }
+    }
+    if (secTitle || secBullets.length > 0) {
+      sections.push({
+        title: secTitle || `核心模块 ${sections.length + 1}`,
+        bullets: secBullets.length > 0 ? secBullets : [heroSubtitle || heroTitle],
+      });
+    }
+  }
+
+  if (sections.length === 0) {
+    const headings = [];
+    const hRe = /<h[23]\b[^>]*>([\s\S]*?)<\/h[23]>/gi;
+    let hm;
+    while ((hm = hRe.exec(src)) !== null && headings.length < 6) {
+      const t = cleanText(hm[1]);
+      if (t) headings.push(t);
+    }
+    if (headings.length > 0 || paragraphs.length > 1) {
+      sections.push({
+        title: headings[0] || '核心要点',
+        bullets: (paragraphs.slice(1, 5).length > 0 ? paragraphs.slice(1, 5) : headings.slice(0, 4)).map((s) => s.slice(0, 120)),
+      });
+    }
+  }
+
+  return {
+    heroTitle,
+    heroSubtitle,
+    buttons: buttons.length > 0 ? buttons : ['开始体验'],
+    sections,
+  };
+}
+
 /**
  * 构建真实可编辑的 OpenXML PPTX（基于 JSZip）。
- * 16:9 宽屏画布（12192000 x 6858000 EMU），含真实可编辑文本框、色块形状与当前设计系统 Theme。
+ * 16:9 宽屏画布（12192000 x 6858000 EMU），从当前真实 HTML 提取页面结构生成可编辑幻灯片与色板页。
  */
-async function buildRealPptxBuffer({ title, brief, designSystem, templateId }) {
+async function buildRealPptxBuffer({ title, brief, designSystem, templateId, html = '' }) {
   const JSZip = loadJSZip();
   const zip = new JSZip();
   const tokens = normalizeTokens(designSystem?.tokens || {});
@@ -1885,7 +2338,33 @@ async function buildRealPptxBuffer({ title, brief, designSystem, templateId }) {
   const accentHex = hexNoHash(c.accent, 'D9774F');
   const onPrimaryHex = hexNoHash(c.onPrimary, 'FFFFFF');
 
-  const deckSlides = buildDeckSlides(title || 'ZaoWu Design Deck', brief, designSystem);
+  const docStruct = extractDocumentStructureFromHtml(html, { title, brief });
+  const deckSlides = [];
+  if (String(html || '').trim().length >= 40) {
+    deckSlides.push({
+      layout: 'cover',
+      kicker: `${designSystem?.name || 'DESIGN STUDIO'} · LIVE ARTIFACT`,
+      title: docStruct.heroTitle,
+      subtitle: docStruct.heroSubtitle,
+      meta: `模板类型：${templateId || 'prototype'} · 交互动作：${docStruct.buttons.slice(0, 3).join(' / ')}`,
+    });
+    docStruct.sections.slice(0, 5).forEach((sec, idx) => {
+      deckSlides.push({
+        layout: 'bullets',
+        kicker: `SECTION 0${idx + 1}`,
+        title: sec.title,
+        bullets: sec.bullets.slice(0, 4),
+      });
+    });
+  } else {
+    deckSlides.push({
+      layout: 'cover',
+      kicker: `${designSystem?.name || 'DESIGN STUDIO'} · DECK`,
+      title: title || 'ZaoWu Design Deck',
+      subtitle: brief || '',
+      meta: `模板类型：${templateId || 'deck'}`,
+    });
+  }
   // 追加一页真实 Token 色板规范页，确保 PPTX 与设计系统无缝同步
   deckSlides.push({
     layout: 'tokens',
@@ -2201,6 +2680,7 @@ function buildReactTailwindZip({ meta, tokens, designMd, html }) {
   const zip = new JSZip();
   const compName = safeId(meta.id, 'ZaoWuArtifact').split('-').map((p) => p.charAt(0).toUpperCase() + p.slice(1)).join('') || 'ZaoWuArtifact';
   const cssVars = tokensToCssVariables(tokens, ':root');
+  const docStruct = extractDocumentStructureFromHtml(html, meta);
 
   zip.file('tokens.css', `${cssVars}\n`);
   zip.file('tokens.json', JSON.stringify(tokens, null, 2));
@@ -2229,38 +2709,66 @@ module.exports = {
   plugins: [],
 };
 `);
-  zip.file(`${compName}.jsx`, `import React from 'react';
+  zip.file(`${compName}.jsx`, `import React, { useState } from 'react';
 import './tokens.css';
 
+const SECTIONS = ${JSON.stringify(docStruct.sections, null, 2)};
+const ACTIONS = ${JSON.stringify(docStruct.buttons, null, 2)};
+
 /**
- * 由 ZaoWu Design Studio 无损导出的 React + Tailwind 组件骨架。
+ * 由 ZaoWu Design Studio 从真实设计稿结构提取生成的 React + Tailwind 组件。
  * 标题：${meta.title}
  * 模板：${meta.templateId}
  */
-export default function ${compName}({ title = ${JSON.stringify(meta.title)}, brief = ${JSON.stringify(meta.brief || '')} }) {
+export default function ${compName}({
+  title = ${JSON.stringify(docStruct.heroTitle)},
+  subtitle = ${JSON.stringify(docStruct.heroSubtitle)},
+}) {
+  const [activeIdx, setActiveIdx] = useState(0);
   return (
-    <section className="min-h-screen bg-[var(--zw-ds-bg)] text-[var(--zw-ds-text)] p-6">
-      <div className="mx-auto max-w-5xl rounded-lg border border-[var(--zw-ds-border)] bg-[var(--zw-ds-surface)] p-8">
+    <main className="min-h-screen bg-[var(--zw-ds-bg)] text-[var(--zw-ds-text)] p-6">
+      <section className="mx-auto max-w-5xl rounded-lg border border-[var(--zw-ds-border)] bg-[var(--zw-ds-surface)] p-8">
         <span className="inline-flex rounded-full bg-[var(--zw-ds-surface-muted)] px-3 py-1 text-xs">
           ${meta.designSystemName}
         </span>
         <h1 className="mt-4 text-3xl font-semibold">{title}</h1>
-        <p className="mt-3 text-[var(--zw-ds-text-muted)]">{brief}</p>
-        <div className="mt-6 flex gap-3">
-          <button type="button" className="rounded-md bg-[var(--zw-ds-primary)] px-5 py-2.5 text-[var(--zw-ds-on-primary)]">
-            主要操作
-          </button>
-          <button type="button" className="rounded-md border border-[var(--zw-ds-border)] px-5 py-2.5">
-            查看详情
-          </button>
+        {subtitle && <p className="mt-3 text-[var(--zw-ds-text-muted)]">{subtitle}</p>}
+        <div className="mt-6 flex flex-wrap gap-3">
+          {ACTIONS.slice(0, 4).map((label, i) => (
+            <button
+              key={label + i}
+              type="button"
+              onClick={() => setActiveIdx(i % Math.max(1, SECTIONS.length))}
+              className={i === 0
+                ? 'rounded-md bg-[var(--zw-ds-primary)] px-5 py-2.5 text-[var(--zw-ds-on-primary)]'
+                : 'rounded-md border border-[var(--zw-ds-border)] px-5 py-2.5'}
+            >
+              {label}
+            </button>
+          ))}
         </div>
-      </div>
-    </section>
+      </section>
+      {SECTIONS.length > 0 && (
+        <section className="mx-auto mt-6 grid max-w-5xl gap-4 md:grid-cols-2">
+          {SECTIONS.map((sec, idx) => (
+            <article
+              key={sec.title + idx}
+              className={\`rounded-lg border p-6 \${idx === activeIdx ? 'border-[var(--zw-ds-accent)]' : 'border-[var(--zw-ds-border)]'} bg-[var(--zw-ds-surface)]\`}
+            >
+              <h2 className="text-lg font-semibold">{sec.title}</h2>
+              <ul className="mt-3 space-y-2 text-sm text-[var(--zw-ds-text-muted)]">
+                {(sec.bullets || []).map((b, bi) => <li key={bi}>{b}</li>)}
+              </ul>
+            </article>
+          ))}
+        </section>
+      )}
+    </main>
   );
 }
 `);
   zip.file('preview.html', html);
-  zip.file('README.md', `# ${meta.title} (React + Tailwind Handoff)\n\n包含：\n- \`${compName}.jsx\`\n- \`tailwind.config.js\`\n- \`tokens.css\` / \`tokens.json\`\n- \`DESIGN.md\`\n- \`preview.html\`（完整离线交互参考稿）\n`);
+  zip.file('README.md', `# ${meta.title} (React + Tailwind Handoff)\n\n包含：\n- \`${compName}.jsx\`（基于当前设计稿真实区块提取）\n- \`tailwind.config.js\`\n- \`tokens.css\` / \`tokens.json\`\n- \`DESIGN.md\`\n- \`preview.html\`（完整离线交互参考稿）\n`);
   return zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' });
 }
 
@@ -2268,42 +2776,68 @@ function buildVue3Zip({ meta, tokens, designMd, html }) {
   const JSZip = loadJSZip();
   const zip = new JSZip();
   const cssVars = tokensToCssVariables(tokens, ':root');
+  const docStruct = extractDocumentStructureFromHtml(html, meta);
   zip.file('tokens.css', `${cssVars}\n`);
   zip.file('tokens.json', JSON.stringify(tokens, null, 2));
   zip.file('DESIGN.md', designMd);
   zip.file('ZaoWuArtifact.vue', `<script setup>
+import { ref } from 'vue';
 defineProps({
-  title: { type: String, default: ${JSON.stringify(meta.title)} },
-  brief: { type: String, default: ${JSON.stringify(meta.brief || '')} },
+  title: { type: String, default: ${JSON.stringify(docStruct.heroTitle)} },
+  subtitle: { type: String, default: ${JSON.stringify(docStruct.heroSubtitle)} },
 });
+const sections = ${JSON.stringify(docStruct.sections, null, 2)};
+const actions = ${JSON.stringify(docStruct.buttons.slice(0, 4), null, 2)};
+const activeIdx = ref(0);
 </script>
 
 <template>
-  <section class="zw-export-shell">
-    <div class="zw-export-card">
+  <main class="zw-export-shell">
+    <section class="zw-export-card">
       <span class="zw-export-pill">${escapeHtml(meta.designSystemName)}</span>
       <h1>{{ title }}</h1>
-      <p>{{ brief }}</p>
+      <p v-if="subtitle">{{ subtitle }}</p>
       <div class="zw-export-actions">
-        <button type="button" class="zw-export-btn-primary">主要操作</button>
-        <button type="button" class="zw-export-btn-ghost">查看详情</button>
+        <button
+          v-for="(label, idx) in actions"
+          :key="label + idx"
+          type="button"
+          :class="idx === 0 ? 'zw-export-btn-primary' : 'zw-export-btn-ghost'"
+          @click="activeIdx = idx % Math.max(1, sections.length)"
+        >
+          {{ label }}
+        </button>
       </div>
-    </div>
-  </section>
+    </section>
+    <section v-if="sections.length" class="zw-export-grid">
+      <article
+        v-for="(sec, idx) in sections"
+        :key="sec.title + idx"
+        class="zw-export-card"
+        :data-active="idx === activeIdx"
+      >
+        <h2>{{ sec.title }}</h2>
+        <ul>
+          <li v-for="(b, bi) in sec.bullets" :key="bi">{{ b }}</li>
+        </ul>
+      </article>
+    </section>
+  </main>
 </template>
 
 <style scoped>
 @import './tokens.css';
 .zw-export-shell { min-height: 100vh; background: var(--zw-ds-bg); color: var(--zw-ds-text); padding: 24px; }
-.zw-export-card { max-width: 980px; margin: 0 auto; background: var(--zw-ds-surface); border: 1px solid var(--zw-ds-border); border-radius: var(--zw-ds-r-lg); padding: 32px; }
+.zw-export-card { max-width: 980px; margin: 0 auto; background: var(--zw-ds-surface); border: 1px solid var(--zw-ds-border); border-radius: var(--zw-ds-r-lg); padding: 28px; }
+.zw-export-grid { max-width: 980px; margin: 20px auto 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 16px; }
 .zw-export-pill { display: inline-flex; padding: 4px 10px; border-radius: 999px; background: var(--zw-ds-surface-muted); font-size: 12px; }
-.zw-export-actions { display: flex; gap: 12px; margin-top: 24px; }
+.zw-export-actions { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 24px; }
 .zw-export-btn-primary { background: var(--zw-ds-primary); color: var(--zw-ds-on-primary); border: none; border-radius: var(--zw-ds-r-md); padding: 10px 18px; }
 .zw-export-btn-ghost { background: transparent; color: var(--zw-ds-text); border: 1px solid var(--zw-ds-border); border-radius: var(--zw-ds-r-md); padding: 10px 18px; }
 </style>
 `);
   zip.file('preview.html', html);
-  zip.file('README.md', `# ${meta.title} (Vue 3 Handoff)\n\n包含：\n- \`ZaoWuArtifact.vue\`\n- \`tokens.css\` / \`tokens.json\`\n- \`DESIGN.md\`\n- \`preview.html\`\n`);
+  zip.file('README.md', `# ${meta.title} (Vue 3 Handoff)\n\n包含：\n- \`ZaoWuArtifact.vue\`（基于当前设计稿真实区块提取）\n- \`tokens.css\` / \`tokens.json\`\n- \`DESIGN.md\`\n- \`preview.html\`\n`);
   return zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' });
 }
 
@@ -2541,18 +3075,30 @@ function createDesignStudioService(options = {}) {
     const mdPath = path.join(dir, 'DESIGN.md');
     const tokensPath = path.join(dir, 'tokens.json');
     const manifestPath = path.join(dir, 'tweaks.manifest.json');
+    const tweaksStatePath = path.join(dir, 'tweaks.state.json');
+    const pinsPath = path.join(dir, 'pins.json');
+    const tokensObj = readJsonSafe(tokensPath, {});
+    const tweaksState = readJsonSafe(tweaksStatePath, { currentVars: {}, surfaceMode: 'system', copy: {} });
+    const persistedPins = readJsonSafe(pinsPath, null);
+    const pins = Array.isArray(persistedPins) ? persistedPins : (Array.isArray(meta.pins) ? meta.pins : []);
     return {
       ok: true,
       artifact: {
         ...meta,
+        pins,
         kind: normalizeArtifactKind(meta.kind || meta.templateId),
         dir,
         htmlPath,
         html: fs.existsSync(htmlPath) ? fs.readFileSync(htmlPath, 'utf8') : '',
         designMd: fs.existsSync(mdPath) ? fs.readFileSync(mdPath, 'utf8') : '',
-        tokens: readJsonSafe(tokensPath, {}),
+        tokens: tokensObj,
         tweaksManifest: readJsonSafe(manifestPath, { controls: [] }),
-        subtitleStyle: tokensToSubtitleStyle(readJsonSafe(tokensPath, {})),
+        tweaks: {
+          currentVars: tweaksState?.currentVars && typeof tweaksState.currentVars === 'object' ? tweaksState.currentVars : {},
+          surfaceMode: tweaksState?.surfaceMode || 'system',
+          copy: tweaksState?.copy && typeof tweaksState.copy === 'object' ? tweaksState.copy : {},
+        },
+        subtitleStyle: tokensToSubtitleStyle(tokensObj),
       },
     };
   };
@@ -2566,14 +3112,13 @@ function createDesignStudioService(options = {}) {
       ? payload.designSystem
       : (findSystemById(payload.designSystemId) || { id: 'default', name: '默认设计系统', tokens: normalizeTokens({}) });
     const tplLabel = (ALL_TEMPLATES.find((t) => t.id === templateId) || ALL_TEMPLATES[0]).label;
-    const title = String(payload.title || tplLabel).trim();
     const brief = String(payload.brief || payload.prompt || '').trim();
+    const title = deriveSafeTitle(payload.title, brief, tplLabel);
     const durationSec = Math.max(1, Math.min(120, Number(payload.durationSec) || 4));
-    const fps = Math.max(12, Math.min(60, Number(payload.fps) || 30));
+    const fps = Math.max(12, Math.min(60, Number(payload.fps) || 60));
     const requestId = String(payload.requestId || `ds-${crypto.randomBytes(4).toString('hex')}`);
     const id = safeId(payload.id || `${templateId}-${crypto.randomBytes(3).toString('hex')}`, `art-${Date.now().toString(36)}`);
     const dir = getArtifactDir(id);
-    ensureDir(dir);
 
     const tokens = normalizeTokens(system.tokens || {});
     const designMd = payload.designMd
@@ -2586,27 +3131,100 @@ function createDesignStudioService(options = {}) {
     });
 
     const rawCustomHtml = payload.html || payload.templateHtml;
+    const allowOfflineScaffold = payload.allowOfflineScaffold === true || payload.offlineOnly === true;
     let html = '';
     let usedLlm = false;
-    let mode = 'local-engine';
+    let mode = 'llm-stream';
     let modelUsed = '';
-    const wantsLlm = !rawCustomHtml && payload.offlineOnly !== true && (Boolean(brief) || payload.useLlm === true);
-    const llmCfg = wantsLlm ? await resolveLlmConfigSafe() : null;
-    const llmClient = llmCfg ? (options.llmClient || loadLlmClientSafe()) : null;
+    let urlContexts = [];
+    let urlContextWarnings = [];
 
     if (rawCustomHtml) {
       html = String(rawCustomHtml);
       mode = 'custom-html';
-    } else if (llmCfg && llmClient && typeof llmClient.callChatCompletion === 'function') {
+    } else if (allowOfflineScaffold) {
+      mode = 'offline-scaffold';
+      emitStream({
+        requestId,
+        artifactId: id,
+        stage: 'planning',
+        label: '正在生成离线结构骨架（非 AI 创作模式）…',
+        progress: 40,
+        usedLlm: false,
+        mode,
+      });
+      html = renderArtifactHtml({
+        templateId,
+        title,
+        brief,
+        designSystem: { ...system, tokens },
+        durationSec,
+        fps,
+      });
+      emitStream({
+        requestId,
+        artifactId: id,
+        stage: 'streaming',
+        label: '正在装配骨架交互脚本与品牌令牌…',
+        progress: 82,
+        charCount: html.length,
+        partialSnippet: html.slice(0, 600),
+        previewHtml: html,
+        usedLlm: false,
+        mode,
+      });
+    } else {
+      const llmCfg = await resolveLlmConfigSafe();
+      const llmClient = llmCfg ? (options.llmClient || loadLlmClientSafe()) : null;
+      if (!llmCfg || !llmClient || typeof llmClient.callChatCompletion !== 'function') {
+        const errMsg = '尚未配置可用的大模型或官方 CLI 订阅，请前往「设置 → 模型中心」配置后再生成设计稿。';
+        emitStream({
+          requestId,
+          artifactId: id,
+          stage: 'error',
+          label: errMsg,
+          progress: 0,
+          usedLlm: false,
+          mode: 'error',
+          errorCode: 'LLM_NOT_CONFIGURED',
+          error: errMsg,
+        });
+        return {
+          ok: false,
+          errorCode: 'LLM_NOT_CONFIGURED',
+          error: errMsg,
+          requestId,
+        };
+      }
+
+      // 真实提取并抓取需求中的参考网页 URL 上下文（防 SSRF + 超时限制）
+      const urls = extractUrlsFromText(brief);
+      if (urls.length > 0) {
+        emitStream({
+          requestId,
+          artifactId: id,
+          stage: 'planning',
+          label: `正在抓取参考网页上下文（${urls.length} 个链接）…`,
+          progress: 10,
+          usedLlm: true,
+          mode: 'llm-stream',
+          model: llmCfg.model || '',
+        });
+        const fetched = await fetchUrlContexts(urls, options.fetchImpl);
+        urlContexts = fetched.contexts;
+        urlContextWarnings = fetched.warnings;
+      }
+
       emitStream({
         requestId,
         artifactId: id,
         stage: 'planning',
         label: '正在解析创意需求并注入 DESIGN.md 品牌令牌…',
-        progress: 15,
+        progress: 18,
         usedLlm: true,
         mode: 'llm-stream',
         model: llmCfg.model || '',
+        urlContextWarnings,
       });
 
       const { systemPrompt, userPrompt } = buildDesignSystemPrompt({
@@ -2615,6 +3233,7 @@ function createDesignStudioService(options = {}) {
         brief,
         designSystem: { ...system, tokens },
         tokens,
+        urlContexts,
       });
 
       let rawBuffer = '';
@@ -2629,6 +3248,8 @@ function createDesignStudioService(options = {}) {
           apiProtocol: llmCfg.apiProtocol || llmCfg.protocol || 'auto',
           providerType: llmCfg.providerType || '',
           providerId: llmCfg.providerId || '',
+          binaryPath: llmCfg.binaryPath || '',
+          args: llmCfg.args || [],
           customHeaders: llmCfg.customHeaders || '',
           systemPrompt,
           userPrompt,
@@ -2662,58 +3283,56 @@ function createDesignStudioService(options = {}) {
         });
         const finalRaw = llmRes?.content || llmRes?.cleanText || llmRes?.text || rawBuffer;
         const finalized = finalizeLlmHtml(finalRaw, { title, tokens, designSystem: system });
-        if (finalized) {
-          html = finalized;
-          usedLlm = true;
-          mode = 'llm-stream';
-          modelUsed = llmRes?.modelUsed || llmCfg.model || '';
+        if (!finalized) {
+          const emptyErr = '大模型返回的设计稿 HTML 内容不完整或为空，未生成伪造模板，请检查模型配置后重试。';
+          emitStream({
+            requestId,
+            artifactId: id,
+            stage: 'error',
+            label: emptyErr,
+            progress: 0,
+            usedLlm: false,
+            mode: 'error',
+            errorCode: 'LLM_GENERATION_FAILED',
+            error: emptyErr,
+          });
+          return {
+            ok: false,
+            errorCode: 'LLM_GENERATION_FAILED',
+            error: emptyErr,
+            requestId,
+            urlContextWarnings,
+          };
         }
+        html = finalized;
+        usedLlm = true;
+        mode = 'llm-stream';
+        modelUsed = llmRes?.modelUsed || llmCfg.model || '';
       } catch (err) {
+        const failErr = `大模型生成设计稿失败：${String(err?.message || err)}`;
         emitStream({
           requestId,
           artifactId: id,
-          stage: 'fallback',
-          label: `模型生成暂不可用，已平滑切换本地高审美引擎（${String(err?.message || '').slice(0, 60)}）`,
-          progress: 60,
+          stage: 'error',
+          label: failErr,
+          progress: 0,
           usedLlm: false,
-          mode: 'local-engine',
+          mode: 'error',
+          errorCode: 'LLM_GENERATION_FAILED',
+          error: failErr,
         });
+        return {
+          ok: false,
+          errorCode: 'LLM_GENERATION_FAILED',
+          error: failErr,
+          requestId,
+          urlContextWarnings,
+        };
       }
     }
 
-    if (!html) {
-      emitStream({
-        requestId,
-        artifactId: id,
-        stage: 'planning',
-        label: '正在注入品牌令牌并匹配高审美商业模板…',
-        progress: 42,
-        usedLlm: false,
-        mode: 'local-engine',
-      });
-      html = renderArtifactHtml({
-        templateId,
-        title,
-        brief,
-        designSystem: { ...system, tokens },
-        durationSec,
-        fps,
-      });
-      emitStream({
-        requestId,
-        artifactId: id,
-        stage: 'streaming',
-        label: '正在装配交互脚本与响应式排版…',
-        progress: 82,
-        charCount: html.length,
-        partialSnippet: html.slice(0, 600),
-        previewHtml: html,
-        usedLlm: false,
-        mode: 'local-engine',
-      });
-    }
-
-    const review = evaluateDesignArtifact({ html, tokens, designMd });
+    ensureDir(dir);
+    const review = evaluateDesignArtifact({ html, tokens, rawTokens: system.tokens, designMd, brief, targetUrl: urlContexts[0]?.url || '' });
     const now = new Date().toISOString();
     const meta = {
       id,
@@ -2729,13 +3348,16 @@ function createDesignStudioService(options = {}) {
       updatedAt: now,
       version: 1,
       usedLlm,
+      isScaffold: mode === 'offline-scaffold',
       mode,
       modelUsed,
+      urlContexts,
+      urlContextWarnings,
       pins: [],
       history: [{
         version: 1,
         action: 'create',
-        summary: `基于「${system.name || '预设'}」创建「${title}」（${usedLlm ? 'AI 实时生成' : '高速本地引擎'}）`,
+        summary: `基于「${system.name || '预设'}」创建「${title}」（${usedLlm ? 'AI 实时生成' : (mode === 'custom-html' ? '自定义源码导入' : '离线结构骨架')}）`,
         at: now,
       }],
       latestReview: review,
@@ -2745,6 +3367,8 @@ function createDesignStudioService(options = {}) {
     fs.writeFileSync(path.join(dir, 'DESIGN.md'), designMd, 'utf8');
     writeJsonAtomic(path.join(dir, 'tokens.json'), tokens);
     writeJsonAtomic(path.join(dir, 'tweaks.manifest.json'), tweaksManifest);
+    writeJsonAtomic(path.join(dir, 'tweaks.state.json'), { currentVars: {}, surfaceMode: 'system', copy: {} });
+    writeJsonAtomic(path.join(dir, 'pins.json'), []);
     writeJsonAtomic(path.join(dir, 'reviews.json'), [review]);
     writeJsonAtomic(path.join(dir, 'meta.json'), meta);
 
@@ -2753,14 +3377,15 @@ function createDesignStudioService(options = {}) {
       requestId,
       artifactId: id,
       stage: 'done',
-      label: usedLlm ? 'AI 实时生成已完成' : '本地高审美引擎已生成',
+      label: usedLlm ? 'AI 实时生成已完成' : (mode === 'custom-html' ? '自定义设计稿已载入' : '离线骨架已生成'),
       progress: 100,
       usedLlm,
       mode,
       model: modelUsed,
+      urlContextWarnings,
       artifact: result.artifact,
     });
-    return { ...result, requestId, usedLlm, mode };
+    return { ...result, requestId, usedLlm, mode, urlContexts, urlContextWarnings };
   };
 
   const patchElement = async (payload = {}) => {
@@ -2775,7 +3400,7 @@ function createDesignStudioService(options = {}) {
 
     let effectiveStylePatch = payload.stylePatch || null;
     let effectiveTextPatch = payload.textPatch || '';
-    let patchSource = 'local-rule';
+    let patchSource = 'direct-patch';
 
     if (
       payload.offlineOnly !== true
@@ -2784,15 +3409,18 @@ function createDesignStudioService(options = {}) {
       && String(payload.instruction || '').trim()
     ) {
       const llmCfg = await resolveLlmConfigSafe();
-      const llmClient = llmCfg ? loadLlmClientSafe() : null;
+      const llmClient = llmCfg ? (options.llmClient || loadLlmClientSafe()) : null;
       if (llmCfg && llmClient && typeof llmClient.callChatCompletion === 'function') {
         try {
           const targetDesc = payload.dataZwId || payload.selector || '页面主区域';
           const llmRes = await llmClient.callChatCompletion({
+            cfg: llmCfg,
             baseUrl: llmCfg.baseUrl,
             apiKey: llmCfg.apiKey,
             model: llmCfg.model,
             apiProtocol: llmCfg.apiProtocol || llmCfg.protocol || 'auto',
+            providerType: llmCfg.providerType || '',
+            providerId: llmCfg.providerId || '',
             customHeaders: llmCfg.customHeaders || '',
             systemPrompt: '你是精准 DOM 局部补丁引擎。只输出合法 JSON：{"textPatch":"新的纯文本(不改则留空)","stylePatch":{"css属性名":"属性值"}}。严禁输出 script、外链 URL 或多余文字。',
             userPrompt: `目标元素：${targetDesc}\n当前元素文本预览：${payload.pin?.textPreview || ''}\n用户修改要求：${payload.instruction}`,
@@ -2801,7 +3429,7 @@ function createDesignStudioService(options = {}) {
             maxTokens: 512,
             timeoutMs: 25000,
           });
-          const rawJson = String(llmRes?.cleanText || llmRes?.content || '').trim();
+          const rawJson = String(llmRes?.cleanText || llmRes?.content || llmRes?.text || '').trim();
           const mJson = rawJson.match(/\{[\s\S]*\}/);
           if (mJson) {
             const parsedPatch = JSON.parse(mJson[0]);
@@ -2812,7 +3440,7 @@ function createDesignStudioService(options = {}) {
               if (parsedPatch.stylePatch && typeof parsedPatch.stylePatch === 'object') {
                 const safeStyles = {};
                 for (const [k, v] of Object.entries(parsedPatch.stylePatch)) {
-                  if (/^[a-z-]+$/i.test(k) && typeof v === 'string' && !/url\s*\(|expression|javascript:/i.test(v)) {
+                  if (/^[a-zA-Z-]+$/.test(k) && typeof v === 'string' && !/url\s*\(|expression|javascript:/i.test(v)) {
                     safeStyles[k] = v.trim();
                   }
                 }
@@ -2821,9 +3449,22 @@ function createDesignStudioService(options = {}) {
               patchSource = 'llm-surgical';
             }
           }
-        } catch {
+        } catch (err) {
+          if (payload.requireLlm === true) {
+            return { ok: false, errorCode: 'LLM_PATCH_FAILED', error: `AI 定点改稿失败：${String(err?.message || err)}` };
+          }
           patchSource = 'local-rule';
         }
+      } else {
+        const localCheck = parseInstructionToPatch(payload.instruction || '');
+        if (!localCheck.newText && localCheck.cssProps.length === 0) {
+          return {
+            ok: false,
+            errorCode: 'LLM_NOT_CONFIGURED',
+            error: '当前未配置可用大模型，无法理解复杂自然语言精修指令，请先在「设置 → 模型中心」配置模型。',
+          };
+        }
+        patchSource = 'local-rule';
       }
     }
 
@@ -2847,6 +3488,7 @@ function createDesignStudioService(options = {}) {
       status: 'applied',
       patchSource,
       preservedPct: patchResult.preservedPct,
+      stylePatch: patchResult.stylePatch,
       appliedCss: patchResult.appliedCss,
       appliedText: patchResult.appliedText,
       createdAt: now,
@@ -2854,11 +3496,13 @@ function createDesignStudioService(options = {}) {
 
     const tokens = readJsonSafe(path.join(dir, 'tokens.json'), {});
     const designMd = fs.existsSync(path.join(dir, 'DESIGN.md')) ? fs.readFileSync(path.join(dir, 'DESIGN.md'), 'utf8') : '';
-    const nextReview = evaluateDesignArtifact({ html: patchResult.html, tokens, designMd });
+    const nextReview = evaluateDesignArtifact({ html: patchResult.html, tokens, designMd, brief: meta.brief });
+    const existingPins = readJsonSafe(path.join(dir, 'pins.json'), Array.isArray(meta.pins) ? meta.pins : []);
+    const nextPins = [...existingPins, pinRecord];
 
     meta.version = (meta.version || 1) + 1;
     meta.updatedAt = now;
-    meta.pins = [...(meta.pins || []), pinRecord];
+    meta.pins = nextPins;
     meta.history = [
       ...(meta.history || []),
       {
@@ -2871,6 +3515,7 @@ function createDesignStudioService(options = {}) {
     meta.latestReview = nextReview;
 
     fs.writeFileSync(htmlPath, patchResult.html, 'utf8');
+    writeJsonAtomic(path.join(dir, 'pins.json'), nextPins);
     writeJsonAtomic(path.join(dir, 'meta.json'), meta);
 
     const loaded = await getArtifact({ artifactId: meta.id });
@@ -2888,26 +3533,59 @@ function createDesignStudioService(options = {}) {
 
     const htmlPath = path.join(dir, 'index.html');
     const tokensPath = path.join(dir, 'tokens.json');
+    const tweaksStatePath = path.join(dir, 'tweaks.state.json');
     let html = fs.readFileSync(htmlPath, 'utf8');
     const tokens = normalizeTokens(readJsonSafe(tokensPath, {}));
+    const prevTweaksState = readJsonSafe(tweaksStatePath, { currentVars: {}, surfaceMode: 'system', copy: {} });
     const vars = payload.vars && typeof payload.vars === 'object' ? payload.vars : {};
+    const nextCurrentVars = { ...(prevTweaksState?.currentVars || {}) };
 
     for (const [varName, rawVal] of Object.entries(vars)) {
       if (!varName.startsWith('--')) continue;
-      html = updateRootCssVar(html, varName, String(rawVal));
-      if (varName === '--zw-ds-primary') tokens.colors.primary = String(rawVal);
-      if (varName === '--zw-ds-accent') tokens.colors.accent = String(rawVal);
-      if (varName === '--zw-ds-fs-base') tokens.typography.baseSize = Number(String(rawVal).replace(/px$/i, '')) || tokens.typography.baseSize;
-      if (varName === '--zw-ds-r-lg') tokens.radius.lg = Number(String(rawVal).replace(/px$/i, '')) || tokens.radius.lg;
-      if (varName === '--zw-ds-density') tokens.spacing.density = Number(rawVal) || tokens.spacing.density;
-      if (varName === '--zw-ds-lh-body') tokens.typography.lineHeightBody = Number(rawVal) || tokens.typography.lineHeightBody;
+      const valStr = String(rawVal);
+      nextCurrentVars[varName] = valStr;
+      html = updateRootCssVar(html, varName, valStr);
+      if (varName === '--zw-ds-primary') tokens.colors.primary = valStr;
+      if (varName === '--zw-ds-accent') tokens.colors.accent = valStr;
+      if (varName === '--zw-ds-bg') tokens.colors.bg = valStr;
+      if (varName === '--zw-ds-surface') tokens.colors.surface = valStr;
+      if (varName === '--zw-ds-text') tokens.colors.text = valStr;
+      if (varName === '--zw-ds-fs-base') tokens.typography.baseSize = Number(valStr.replace(/px$/i, '')) || tokens.typography.baseSize;
+      if (varName === '--zw-ds-r-md') tokens.radius.md = Number(valStr.replace(/px$/i, '')) || tokens.radius.md;
+      if (varName === '--zw-ds-r-lg') tokens.radius.lg = Number(valStr.replace(/px$/i, '')) || tokens.radius.lg;
+      if (varName === '--zw-ds-density') tokens.spacing.density = Number(valStr) || tokens.spacing.density;
+      if (varName === '--zw-ds-section-gap') tokens.spacing.sectionGap = Number(valStr.replace(/px$/i, '')) || tokens.spacing.sectionGap;
+      if (varName === '--zw-ds-lh-body') tokens.typography.lineHeightBody = Number(valStr) || tokens.typography.lineHeightBody;
+      if (varName === '--zw-ds-duration-base' || varName === '--zw-ds-dur-base') {
+        tokens.motion.durationBase = Number(valStr.replace(/ms$/i, '')) || tokens.motion.durationBase;
+      }
+      if (varName === '--zw-ds-motion-scale') {
+        tokens.motion.motionScale = Number(valStr) || 1;
+      }
     }
 
-    if (payload.surfaceMode === 'light' || payload.surfaceMode === 'dark') {
+    const nextCopy = { ...(prevTweaksState?.copy || {}) };
+    if (payload.copy && typeof payload.copy === 'object') {
+      const entries = Array.isArray(payload.copy)
+        ? payload.copy.map((c) => [c.dataZwId || c.id, c.value])
+        : Object.entries(payload.copy);
+      for (const [slotId, slotVal] of entries) {
+        if (!slotId || slotVal === undefined || slotVal === null) continue;
+        const cleanVal = String(slotVal);
+        nextCopy[slotId] = cleanVal;
+        const patched = applySurgicalPatchToHtml(html, { dataZwId: slotId, textPatch: cleanVal });
+        html = patched.html;
+      }
+    }
+
+    const nextSurfaceMode = (payload.surfaceMode === 'light' || payload.surfaceMode === 'dark' || payload.surfaceMode === 'system')
+      ? payload.surfaceMode
+      : (prevTweaksState?.surfaceMode || 'system');
+    if (nextSurfaceMode === 'light' || nextSurfaceMode === 'dark') {
       if (/data-zw-surface="[^"]*"/i.test(html)) {
-        html = html.replace(/data-zw-surface="[^"]*"/i, `data-zw-surface="${payload.surfaceMode}"`);
+        html = html.replace(/data-zw-surface="[^"]*"/i, `data-zw-surface="${nextSurfaceMode}"`);
       } else {
-        html = html.replace('<html ', `<html data-zw-surface="${payload.surfaceMode}" `);
+        html = html.replace('<html ', `<html data-zw-surface="${nextSurfaceMode}" `);
       }
     }
 
@@ -2916,7 +3594,7 @@ function createDesignStudioService(options = {}) {
       name: meta.designSystemName,
       tokens,
     });
-    const nextReview = evaluateDesignArtifact({ html, tokens, designMd });
+    const nextReview = evaluateDesignArtifact({ html, tokens, designMd, brief: meta.brief });
     const now = new Date().toISOString();
     meta.updatedAt = now;
     meta.latestReview = nextReview;
@@ -2927,10 +3605,24 @@ function createDesignStudioService(options = {}) {
 
     fs.writeFileSync(htmlPath, html, 'utf8');
     writeJsonAtomic(tokensPath, tokens);
+    writeJsonAtomic(tweaksStatePath, { currentVars: nextCurrentVars, surfaceMode: nextSurfaceMode, copy: nextCopy });
     fs.writeFileSync(path.join(dir, 'DESIGN.md'), designMd, 'utf8');
     writeJsonAtomic(path.join(dir, 'meta.json'), meta);
 
     return getArtifact({ artifactId: meta.id });
+  };
+
+  const savePins = async (payload = {}) => {
+    const dir = getArtifactDir(payload.artifactId);
+    const meta = readJsonSafe(path.join(dir, 'meta.json'));
+    if (!meta) return { ok: false, error: '未找到目标产物' };
+    const rawPins = Array.isArray(payload.pins) ? payload.pins : [];
+    const normalized = rawPins.map((p, idx) => normalizePinnedAnnotation(p, idx));
+    meta.pins = normalized;
+    meta.updatedAt = new Date().toISOString();
+    writeJsonAtomic(path.join(dir, 'pins.json'), normalized);
+    writeJsonAtomic(path.join(dir, 'meta.json'), meta);
+    return { ok: true, artifactId: meta.id, pins: normalized };
   };
 
   const selfReview = async (payload = {}) => {
@@ -3035,6 +3727,11 @@ function createDesignStudioService(options = {}) {
 
     if (typeof payload.title === 'string' && payload.title.trim()) meta.title = payload.title.trim();
     if (typeof payload.brief === 'string') meta.brief = payload.brief.trim();
+    if (Array.isArray(payload.pins)) {
+      const normalizedPins = payload.pins.map((p, idx) => normalizePinnedAnnotation(p, idx));
+      meta.pins = normalizedPins;
+      writeJsonAtomic(path.join(dir, 'pins.json'), normalizedPins);
+    }
     meta.kind = normalizeArtifactKind(meta.kind || meta.templateId);
 
     const existingManifest = readJsonSafe(manifestPath, null);
@@ -3067,12 +3764,21 @@ function createDesignStudioService(options = {}) {
     if (!meta) return { ok: false, error: '未找到目标产物' };
 
     const targetSysId = payload.designSystemId || meta.designSystemId;
-    const system = findSystemById(targetSysId) || {
-      id: targetSysId || 'default',
-      name: meta.designSystemName || '默认设计系统',
-      tokens: readJsonSafe(path.join(dir, 'tokens.json'), {}),
+    const foundSys = findSystemById(targetSysId);
+    const existingTokens = readJsonSafe(path.join(dir, 'tokens.json'), {});
+    const incomingTokens = payload.tokens && typeof payload.tokens === 'object' && Object.keys(payload.tokens).length > 0
+      ? payload.tokens
+      : null;
+    const parsedFromMd = typeof payload.designMd === 'string' && payload.designMd.trim()
+      ? parseDesignMarkdown(payload.designMd).tokens
+      : null;
+    const chosenRawTokens = incomingTokens || parsedFromMd || (payload.designSystemId && foundSys ? foundSys.tokens : existingTokens);
+    const system = {
+      id: targetSysId || foundSys?.id || meta.designSystemId || 'custom',
+      name: payload.designSystemName || foundSys?.name || meta.designSystemName || '自定义设计系统',
+      tokens: chosenRawTokens,
     };
-    const tokens = normalizeTokens(system.tokens || {});
+    const tokens = normalizeTokens(chosenRawTokens || {});
     const htmlPath = path.join(dir, 'index.html');
     let html = fs.existsSync(htmlPath) ? fs.readFileSync(htmlPath, 'utf8') : '';
     const cssVarsBlock = tokensToCssVariables(tokens, ':root');
@@ -3082,9 +3788,11 @@ function createDesignStudioService(options = {}) {
       html = updateRootCssVar(html, varMatch[1], varMatch[2].trim());
     }
 
-    const designMd = serializeDesignMarkdown({ ...system, tokens });
+    const designMd = (typeof payload.designMd === 'string' && payload.designMd.trim())
+      ? payload.designMd
+      : serializeDesignMarkdown({ ...system, tokens });
     const manifest = buildTweaksManifest({ ...system, tokens }, { title: meta.title, brief: meta.brief });
-    const nextReview = evaluateDesignArtifact({ html, tokens, designMd });
+    const nextReview = evaluateDesignArtifact({ html, tokens, rawTokens: chosenRawTokens, designMd, brief: meta.brief });
     const now = new Date().toISOString();
 
     meta.designSystemId = system.id || meta.designSystemId;
@@ -3104,12 +3812,66 @@ function createDesignStudioService(options = {}) {
     writeJsonAtomic(path.join(dir, 'tweaks.manifest.json'), manifest);
     writeJsonAtomic(path.join(dir, 'meta.json'), meta);
 
+    let syncedArtifactIds = [meta.id];
+    if (payload.syncAllArtifacts === true) {
+      const listRes = await listArtifacts();
+      for (const item of (listRes.artifacts || [])) {
+        if (!item?.id || item.id === meta.id) continue;
+        await refreshArtifact({
+          artifactId: item.id,
+          designSystemId: system.id,
+          designSystemName: system.name,
+          tokens,
+          designMd,
+          syncBrandKit: false,
+          syncAllArtifacts: false,
+        });
+        syncedArtifactIds.push(item.id);
+      }
+    }
+
     const loaded = await getArtifact({ artifactId: meta.id });
     const subtitleStyle = tokensToSubtitleStyle(tokens);
     return {
       ...loaded,
       tokens,
+      syncedArtifactIds,
       ...(payload.syncBrandKit ? { subtitleStyle, brandKitSynced: true } : {}),
+    };
+  };
+
+  const syncBrandKitToAllArtifacts = async (payload = {}) => {
+    ensureWorkspace();
+    const listRes = await listArtifacts();
+    const list = listRes.artifacts || [];
+    const tokens = normalizeTokens(
+      payload.tokens && Object.keys(payload.tokens).length > 0
+        ? payload.tokens
+        : (payload.designMd ? parseDesignMarkdown(payload.designMd).tokens : {}),
+    );
+    const designMd = (typeof payload.designMd === 'string' && payload.designMd.trim())
+      ? payload.designMd
+      : serializeDesignMarkdown({ id: payload.designSystemId || 'brand-kit', name: payload.designSystemName || '项目品牌规范', tokens });
+    const updatedIds = [];
+    for (const item of list) {
+      const r = await refreshArtifact({
+        artifactId: item.id,
+        designSystemId: payload.designSystemId || item.designSystemId,
+        designSystemName: payload.designSystemName || item.designSystemName,
+        tokens,
+        designMd,
+        syncBrandKit: false,
+        syncAllArtifacts: false,
+      });
+      if (r.ok) updatedIds.push(item.id);
+    }
+    return {
+      ok: true,
+      updatedCount: updatedIds.length,
+      updatedArtifactIds: updatedIds,
+      tokens,
+      designMd,
+      subtitleStyle: tokensToSubtitleStyle(tokens),
     };
   };
 
@@ -3130,17 +3892,57 @@ function createDesignStudioService(options = {}) {
     const appliedItems = [];
     let currentHtml = origHtml;
 
+    const llmCfg = payload.offlineOnly !== true ? await resolveLlmConfigSafe() : null;
+    const llmClient = llmCfg ? (options.llmClient || loadLlmClientSafe()) : null;
+
     for (let i = 0; i < rawItems.length; i++) {
       const item = normalizeTouchEditQueueItem(rawItems[i], i);
       if (!item.dataZwId && !item.selector) continue;
       if (item.dataZwId) touchedIds.add(item.dataZwId);
 
+      let effText = item.textPatch;
+      let effStyle = item.stylePatch;
+      if (!effText && !effStyle && item.instruction && llmCfg && llmClient && typeof llmClient.callChatCompletion === 'function') {
+        try {
+          const llmRes = await llmClient.callChatCompletion({
+            cfg: llmCfg,
+            baseUrl: llmCfg.baseUrl,
+            apiKey: llmCfg.apiKey,
+            model: llmCfg.model,
+            apiProtocol: llmCfg.apiProtocol || llmCfg.protocol || 'auto',
+            providerType: llmCfg.providerType || '',
+            providerId: llmCfg.providerId || '',
+            systemPrompt: '你是精准 DOM 局部补丁引擎。只输出合法 JSON：{"textPatch":"新的纯文本(不改则留空)","stylePatch":{"css属性名":"属性值"}}。',
+            userPrompt: `目标元素：${item.dataZwId || item.selector}\n用户指令：${item.instruction}`,
+            expectJson: true,
+            preferStream: false,
+            maxTokens: 384,
+            timeoutMs: 25000,
+          });
+          const rawJson = String(llmRes?.cleanText || llmRes?.content || llmRes?.text || '').trim();
+          const mJson = rawJson.match(/\{[\s\S]*\}/);
+          if (mJson) {
+            const parsed = JSON.parse(mJson[0]);
+            if (typeof parsed?.textPatch === 'string' && parsed.textPatch.trim()) effText = parsed.textPatch.trim();
+            if (parsed?.stylePatch && typeof parsed.stylePatch === 'object') {
+              const safeS = {};
+              for (const [k, v] of Object.entries(parsed.stylePatch)) {
+                if (/^[a-zA-Z-]+$/.test(k) && typeof v === 'string' && !/url\s*\(|expression|javascript:/i.test(v)) {
+                  safeS[k] = v.trim();
+                }
+              }
+              if (Object.keys(safeS).length > 0) effStyle = safeS;
+            }
+          }
+        } catch {}
+      }
+
       const patchResult = applySurgicalPatchToHtml(currentHtml, {
         dataZwId: item.dataZwId,
         selector: item.selector,
         instruction: item.instruction,
-        stylePatch: item.stylePatch,
-        textPatch: item.textPatch,
+        stylePatch: effStyle,
+        textPatch: effText,
       });
       currentHtml = patchResult.html;
 
@@ -3150,19 +3952,18 @@ function createDesignStudioService(options = {}) {
         dataZwId: item.dataZwId,
         selector: patchResult.targetSelector,
         textContent: patchResult.textReplaced ? patchResult.appliedText : undefined,
-        stylePatch: item.stylePatch || null,
+        stylePatch: patchResult.stylePatch || null,
         appliedCss: patchResult.appliedCss,
         preservedPct: patchResult.preservedPct,
       };
       domPatches.push(patchMsg);
-      appliedItems.push({ ...item, status: 'applied' });
+      appliedItems.push({ ...item, stylePatch: patchResult.stylePatch, status: 'applied' });
     }
 
     const afterNodes = extractZwNodeContents(currentHtml);
     let lockedIntact = true;
     for (const [nodeId, beforeContent] of beforeNodes.entries()) {
       if (touchedIds.has(nodeId)) continue;
-      // 跳过包含目标修改节点的祖先容器，只严格锁定所有非目标兄弟/独立节点
       let isAncestorOfTouched = false;
       for (const tid of touchedIds) {
         if (
@@ -3183,7 +3984,7 @@ function createDesignStudioService(options = {}) {
     const now = new Date().toISOString();
     const tokens = readJsonSafe(path.join(dir, 'tokens.json'), {});
     const designMd = fs.existsSync(path.join(dir, 'DESIGN.md')) ? fs.readFileSync(path.join(dir, 'DESIGN.md'), 'utf8') : '';
-    const nextReview = evaluateDesignArtifact({ html: currentHtml, tokens, designMd });
+    const nextReview = evaluateDesignArtifact({ html: currentHtml, tokens, designMd, brief: meta.brief });
     const newPins = appliedItems.map((it, idx) => normalizePinnedAnnotation({
       id: it.id,
       dataZwId: it.dataZwId,
@@ -3195,9 +3996,12 @@ function createDesignStudioService(options = {}) {
       resolved: true,
     }, idx));
 
+    const existingPins = readJsonSafe(path.join(dir, 'pins.json'), Array.isArray(meta.pins) ? meta.pins : []);
+    const nextPins = [...existingPins, ...newPins];
+
     meta.version = (meta.version || 1) + 1;
     meta.updatedAt = now;
-    meta.pins = [...(meta.pins || []), ...newPins];
+    meta.pins = nextPins;
     meta.touchEditQueue = appliedItems;
     meta.latestReview = nextReview;
     meta.history = [
@@ -3206,6 +4010,7 @@ function createDesignStudioService(options = {}) {
     ];
 
     fs.writeFileSync(htmlPath, currentHtml, 'utf8');
+    writeJsonAtomic(path.join(dir, 'pins.json'), nextPins);
     writeJsonAtomic(path.join(dir, 'meta.json'), meta);
     const loaded = await getArtifact({ artifactId: meta.id });
 
@@ -3216,6 +4021,13 @@ function createDesignStudioService(options = {}) {
       lockedIntact,
       appliedCount: domPatches.length,
     };
+  };
+
+  const resolveFfmpegPath = () => {
+    if (typeof options.getFfmpegPath === 'function') {
+      try { return options.getFfmpegPath() || ''; } catch { return ''; }
+    }
+    return String(options.ffmpegPath || '').trim();
   };
 
   const exportHandoff = async (payload = {}) => {
@@ -3234,6 +4046,8 @@ function createDesignStudioService(options = {}) {
         tokens: art.tokens,
         html: art.html,
         kind: normalizeArtifactKind(art.kind || art.templateId),
+        width: payload.width,
+        height: payload.height,
       });
       const fileName = `${baseName}.svg`;
       const outputPath = path.join(exportsDir, fileName);
@@ -3247,8 +4061,18 @@ function createDesignStudioService(options = {}) {
         height: payload.height || (art.kind === 'poster' ? 1200 : 720),
         tokens: art.tokens,
         title: art.title,
+        html: art.html,
         offscreenCapture: options.capturePngBuffer || null,
+        allowPlaceholder: false,
       });
+      if (!pngBuf) {
+        return {
+          ok: false,
+          format: 'png',
+          errorCode: 'RENDERER_UNAVAILABLE',
+          error: '当前运行环境未注入 Electron 离屏渲染器，无法导出真实页面 PNG 截图（已拒绝生成占位色块）。',
+        };
+      }
       const fileName = `${baseName}.png`;
       const outputPath = path.join(exportsDir, fileName);
       fs.writeFileSync(outputPath, pngBuf);
@@ -3256,24 +4080,25 @@ function createDesignStudioService(options = {}) {
     }
 
     if (format === 'mp4') {
-      const fps = Math.max(12, Math.min(60, Number(payload.fps || art.fps) || 30));
+      const fps = Math.max(12, Math.min(60, Number(payload.fps || art.fps) || 60));
       const durationSec = Math.max(1, Math.min(120, Number(payload.durationSec || art.durationSec) || 4));
       const composition = parseHyperframesComposition(art.html, { fps, durationSec });
       const fileName = `${baseName}.mp4`;
       const outputPath = path.join(exportsDir, fileName);
+      const ffmpegPath = resolveFfmpegPath();
 
       if (typeof options.renderMp4 === 'function') {
         const customRes = await options.renderMp4({ artifact: art, composition, outputPath, fps, durationSec });
         return { ok: true, format: 'mp4', outputPath: customRes?.outputPath || outputPath, fileName, composition, ...(customRes || {}) };
       }
 
-      if (typeof options.captureAnimationFrames === 'function' && options.ffmpegPath) {
+      if (typeof options.captureAnimationFrames === 'function' && ffmpegPath) {
         const motionRenderer = require('./html-motion-renderer.cjs');
         const renderRes = await motionRenderer.renderMotionScenes(
           [{ shotNo: 1, title: art.title, html: art.html, durationSec: composition.durationSec }],
           {
             captureAnimationFrames: options.captureAnimationFrames,
-            ffmpegPath: options.ffmpegPath,
+            ffmpegPath,
             width: payload.width || 1280,
             height: payload.height || 720,
             fps: composition.fps,
@@ -3293,20 +4118,19 @@ function createDesignStudioService(options = {}) {
         protocol: 'zaowu.hyperframes.export/v1',
         artifactId: art.id,
         title: art.title,
-        status: 'manifest-fallback',
-        reason: '当前运行环境未注入 Electron 离屏帧捕获器或 FFmpeg，已生成确定性帧清单',
+        status: 'encoder-unavailable',
+        reason: '当前运行环境未注入 Electron 离屏帧捕获器或未检测到 FFmpeg，无法输出真实 MP4 视频',
         composition,
         generatedAt: new Date().toISOString(),
       };
       writeJsonAtomic(manifestPath, manifest);
       return {
-        ok: true,
+        ok: false,
         format: 'mp4',
-        outputPath: manifestPath,
-        fileName: manifestFileName,
-        size: Buffer.byteLength(JSON.stringify(manifest, null, 2), 'utf8'),
+        errorCode: 'MP4_ENCODER_UNAVAILABLE',
+        error: '无法导出真实 MP4：当前环境缺少离屏帧捕获器或 FFmpeg（已将诊断帧清单写入磁盘，未冒充视频成功）。',
+        manifestPath,
         composition,
-        fallbackMode: 'manifest',
       };
     }
 
@@ -3318,6 +4142,15 @@ function createDesignStudioService(options = {}) {
     }
 
     if (format === 'pdf-pack' || format === 'pdf') {
+      if (typeof options.printToPdf === 'function') {
+        const pdfBuf = await options.printToPdf({ html: art.html, title: art.title });
+        if (Buffer.isBuffer(pdfBuf) && pdfBuf.length > 100) {
+          const fileName = `${baseName}.pdf`;
+          const outputPath = path.join(exportsDir, fileName);
+          fs.writeFileSync(outputPath, pdfBuf);
+          return { ok: true, format: 'pdf', outputPath, fileName, size: pdfBuf.length };
+        }
+      }
       const fileName = `${baseName}-print-spec.html`;
       const outputPath = path.join(exportsDir, fileName);
       const specHtml = buildPrintSpecHtml({
@@ -3333,7 +4166,7 @@ function createDesignStudioService(options = {}) {
         outputPath,
         fileName,
         size: Buffer.byteLength(specHtml, 'utf8'),
-        tip: '已导出打印级 HTML/PDF 规范册，用浏览器打印为 PDF 即可获得矢量印刷级文件。',
+        tip: '已导出打印级 HTML 规范册，可在浏览器中按 Ctrl+P 打印保存为矢量 PDF。',
       };
     }
 
@@ -3344,6 +4177,7 @@ function createDesignStudioService(options = {}) {
         brief: art.brief,
         designSystem: { ...system, tokens: art.tokens },
         templateId: art.templateId,
+        html: art.html,
       });
       const fileName = `${baseName}.pptx`;
       const outputPath = path.join(exportsDir, fileName);
@@ -3433,6 +4267,8 @@ function createDesignStudioService(options = {}) {
     createArtifact,
     updateArtifact,
     refreshArtifact,
+    syncBrandKitToAllArtifacts,
+    savePins,
     applyTouchEditQueue,
     generateStream: createArtifact,
     getArtifact,
@@ -3458,8 +4294,11 @@ module.exports = {
   createDesignStudioService,
   TEMPLATE_CATALOG,
   evaluateDesignArtifact,
+  applyAutoFixes,
   applySurgicalPatchToHtml,
   buildRealPptxBuffer,
+  deriveSafeTitle,
+  extractUrlsFromText,
   toDtcgTokens,
   fromDtcgTokens,
   createDesignScene,

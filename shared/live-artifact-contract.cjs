@@ -91,6 +91,8 @@ const LIVE_ARTIFACT_MCP_SCHEMAS = Object.freeze({
       tweaksManifest: { type: 'object', additionalProperties: true },
       domPatches: { type: 'array', items: { type: 'object', additionalProperties: true } },
       vars: { type: 'object', additionalProperties: true },
+      copy: { type: 'object', additionalProperties: true },
+      pins: { type: 'array', items: { type: 'object', additionalProperties: true } },
     },
   },
   zaowu_live_artifact_refresh: {
@@ -100,7 +102,11 @@ const LIVE_ARTIFACT_MCP_SCHEMAS = Object.freeze({
     properties: {
       artifactId: { type: 'string', minLength: 1 },
       designSystemId: { type: 'string' },
+      designSystemName: { type: 'string' },
+      tokens: { type: 'object', additionalProperties: true },
+      designMd: { type: 'string' },
       syncBrandKit: { type: 'boolean' },
+      syncAllArtifacts: { type: 'boolean' },
     },
   },
 });
@@ -149,6 +155,22 @@ function normalizePinnedAnnotation(raw = {}, idx = 0) {
   };
 }
 
+function cssDeclarationsToStylePatch(appliedCss = []) {
+  const out = {};
+  const list = Array.isArray(appliedCss) ? appliedCss : [];
+  for (const rawDecl of list) {
+    const str = String(rawDecl || '').trim();
+    const colonIdx = str.indexOf(':');
+    if (colonIdx <= 0) continue;
+    const prop = str.slice(0, colonIdx).trim();
+    const val = str.slice(colonIdx + 1).replace(/\s*!important\s*$/i, '').trim();
+    if (!prop || !val || !/^[a-z-]+$/i.test(prop)) continue;
+    const camel = prop.replace(/-([a-z])/gi, (_, ch) => ch.toUpperCase());
+    out[camel] = val;
+  }
+  return out;
+}
+
 module.exports = {
   FIRST_CLASS_ARTIFACT_KINDS,
   ARTIFACT_EXPORT_FORMATS,
@@ -158,4 +180,5 @@ module.exports = {
   normalizeArtifactKind,
   normalizeTouchEditQueueItem,
   normalizePinnedAnnotation,
+  cssDeclarationsToStylePatch,
 };
