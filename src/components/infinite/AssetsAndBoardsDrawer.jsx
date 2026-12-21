@@ -1,10 +1,46 @@
-import React, { useState, useEffect, useRef, useCallback } from 'react';
+import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { usePresence } from '../../hooks/usePresence.js';
 import { useI18n } from '../../hooks/useI18n.js';
 import { toMediaUrl } from '../../utils/output-format.js';
 import { ZwIcon } from '../Icons.jsx';
 import { CARD_TYPE_META, normalizeNodeKind, getResultImage, resolveNodeDownloadable } from './CardNode.jsx';
 import { BoardSwitcher } from './BoardSwitcher.jsx';
+
+const ASSET_CATEGORIES = [
+  { id: 'all', labelZh: '全部', labelEn: 'All', icon: 'layers' },
+  { id: 'character', labelZh: '角色锁角', labelEn: 'Character', icon: 'user-round' },
+  { id: 'scene', labelZh: '场景预演', labelEn: 'Scene / Grid9', icon: 'box' },
+  { id: 'artifact', labelZh: '设计产物', labelEn: 'Artifacts', icon: 'palette' },
+  { id: 'media', labelZh: '音视频成片', labelEn: 'Media', icon: 'film' },
+];
+
+function classifyNodeAssetCategory(node) {
+  if (!node || typeof node !== 'object') return '';
+  const data = node.data || {};
+  const kind = normalizeNodeKind(node.type);
+  const explicit = String(data.assetCategory || data.category || '').toLowerCase();
+  if (explicit === 'character' || explicit === 'turnaround') return 'character';
+  if (explicit === 'scene' || explicit === 'grid9' || explicit === 'previs') return 'scene';
+  if (explicit === 'artifact' || explicit === 'design') return 'artifact';
+  if (explicit === 'media' || explicit === 'video' || explicit === 'audio') return 'media';
+
+  const haystack = `${data.title || ''} ${data.badgeText || ''} ${(Array.isArray(data.tags) ? data.tags.join(' ') : '')}`.toLowerCase();
+  if (kind === 'character' || data.isTurnaround || /turnaround|三视图|锁角|角色定妆|定妆/.test(haystack)) {
+    return 'character';
+  }
+  if (kind === 'stage3d' || data.isGrid9 || /grid9|9\s*宫格|九宫格|场景锚点|构图预演|预演/.test(haystack)) {
+    return 'scene';
+  }
+  if (data.artifactId || data.designArtifact || /artifact|原型|海报|deck|hyperframes|设计活产物/.test(haystack)) {
+    return 'artifact';
+  }
+  if (kind === 'video' || kind === 'audio' || kind === 'compose' || data.videoPath || data.audioPath) {
+    return 'media';
+  }
+  if (getResultImage(data)) return 'scene';
+  if (kind === 'text' && data.textResult) return 'artifact';
+  return '';
+}
 
 export function AssetsAndBoardsDrawer({
   drawerKind,
@@ -16,6 +52,7 @@ export function AssetsAndBoardsDrawer({
   agentFocus,
   characterBank,
   completedNodes,
+  allNodes = [],
   onAppendSideCards,
   onLoadBoard,
   onStartRenameBoard,
@@ -30,6 +67,66 @@ export function AssetsAndBoardsDrawer({
   const lastKindRef = useRef(drawerKind);
   if (drawerKind) lastKindRef.current = drawerKind;
   const activeKind = drawerKind || lastKindRef.current;
+  const [assetCategory, setAssetCategory] = useState('all');
+
+  const categorizedAssets = useMemo(() => {
+    const items = [];
+    (Array.isArray(characterBank) ? characterBank : []).forEach((ch) => {
+      if (!ch) return;
+      items.push({
+        key: `char_${ch.id}`,
+        source: 'bank',
+        category: 'character',
+        title: ch.name || (isEn ? 'Character' : '角色'),
+        subtitle: isEn ? `Use @${ch.name} in prompt` : `三视图 / 锁角 · 可写 @${ch.name}`,
+        thumbPath: ch.path || '',
+        raw: ch,
+      });
+    });
+
+    const nodePool = Array.isArray(allNodes) && allNodes.length > 0
+      ? allNodes
+      : (Array.isArray(completedNodes) ? completedNodes : []);
+    nodePool.forEach((n) => {
+      if (!n) return;
+      const cat = classifyNodeAssetCategory(n);
+      if (!cat) return;
+      const data = n.data || {};
+      const img = getResultImage(data);
+      const subtitleMap = {
+        character: isEn ? 'Turnaround / Character lock' : '角色锁角 / 三视图 turnaround',
+        scene: isEn ? 'Scene anchor / Grid9 previs' : '场景锚点 / 9 宫格构图预演 grid9',
+        artifact: isEn ? 'Live design artifact' : '设计活产物 · 原型 / 海报 / Deck',
+        media: isEn ? 'Video / Audio / Film delivery' : '视频 / 音频 / 成片交付',
+      };
+      items.push({
+        key: `node_${n.id}`,
+        source: 'node',
+        category: cat,
+        title: data.title || n.id,
+        subtitle: data.badgeText || subtitleMap[cat] || '',
+        thumbPath: img,
+        isVideo: Boolean(data.videoPath),
+        isAudio: Boolean(data.audioPath),
+        raw: n,
+      });
+    });
+    return items;
+  }, [characterBank, allNodes, completedNodes, isEn]);
+
+  const categoryCounts = useMemo(() => {
+    const counts = { all: categorizedAssets.length, character: 0, scene: 0, artifact: 0, media: 0 };
+    categorizedAssets.forEach((item) => {
+      if (counts[item.category] !== undefined) counts[item.category] += 1;
+    });
+    return counts;
+  }, [categorizedAssets]);
+
+  const visibleAssets = useMemo(() => (
+    assetCategory === 'all'
+      ? categorizedAssets
+      : categorizedAssets.filter((item) => item.category === assetCategory)
+  ), [categorizedAssets, assetCategory]);
 
   useEffect(() => {
     if (!drawerKind) return undefined;
@@ -45,15 +142,41 @@ export function AssetsAndBoardsDrawer({
 
   if (!drawerPresence.mounted || !activeKind) return null;
 
+  const catLabel = (catId) => {
+    const hit = ASSET_CATEGORIES.find((c) => c.id === catId);
+    return hit ? (isEn ? hit.labelEn : hit.labelZh) : catId;
+  };
+
   return (
     <div className="zw-insp u-top0 u-bot0" data-state={drawerPresence.state} onClick={(e) => e.stopPropagation()}>
       <div className="u-p12-14 u-bb u-flex u-ac u-g8">
-        <b>{activeKind === 'assets' ? (isEn ? 'Assets & Character Bank' : '资产库与角色库') : (isEn ? 'Boards & Outputs' : '画板与产出管理')}</b>
+        <b>{activeKind === 'assets' ? (isEn ? 'Assets & Character Bank' : '项目资产分类库') : (isEn ? 'Boards & Outputs' : '画板与产出管理')}</b>
         <span className="u-f1" />
         <button type="button" className="zw-ib" onClick={() => setDrawerKind('')}>
           <ZwIcon name="x" size={15} />
         </button>
       </div>
+      {activeKind === 'assets' && (
+        <div className="zw-asset-cats" role="tablist" aria-label={isEn ? 'Asset categories' : '资产分类筛选'}>
+          {ASSET_CATEGORIES.map((cat) => {
+            const active = assetCategory === cat.id;
+            return (
+              <button
+                key={cat.id}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                className={`zw-asset-cat-pill${active ? ' is-active' : ''}`}
+                onClick={() => setAssetCategory(cat.id)}
+              >
+                <ZwIcon name={cat.icon} size={11} />
+                <span>{isEn ? cat.labelEn : cat.labelZh}</span>
+                <span className="zw-num">{categoryCounts[cat.id] || 0}</span>
+              </button>
+            );
+          })}
+        </div>
+      )}
       {activeKind === 'history' && (
         <div style={{ display: 'flex', gap: 6, padding: '8px 14px 0', borderBottom: '1px solid var(--line)' }}>
           <button
@@ -76,41 +199,82 @@ export function AssetsAndBoardsDrawer({
         {activeKind === 'assets' ? (
           <>
             <div className="u-fs12 u-c3">
-              {isEn ? 'Character Bank' : '角色库'}（{isEn ? 'Saved ' : '已保存 '}
-              <span className="zw-num">{characterBank.length}</span>
-              {isEn ? ' items' : ' 个形象'}）
+              {catLabel(assetCategory)}（<span className="zw-num">{visibleAssets.length}</span> {isEn ? 'items' : '项资产'}）
             </div>
-            {characterBank.map((ch) => (
-              <div key={ch.id} className="u-flex u-ac u-g8 u-p8 u-bd u-r10">
-                <img src={toMediaUrl(ch.path)} alt={ch.name} style={{ width: 40, height: 40, borderRadius: 6, objectFit: 'cover' }} />
-                <div className="u-f1 u-minw0">
-                  <b className="u-fs12">{ch.name}</b>
-                  <div className="u-fs11 u-c3">{isEn ? `Use @${ch.name} in prompt` : `可在提示词写 @${ch.name}`}</div>
-                </div>
-                {ch.path && onDownloadFile && (
-                  <button
-                    type="button"
-                    className="zw-ib"
-                    title={isEn ? 'Download File' : '下载到本地'}
-                    onClick={(e) => { e.stopPropagation(); onDownloadFile(ch.path, ch.name); }}
-                  >
-                    <ZwIcon name="download" size={13} />
-                  </button>
+            {visibleAssets.map((item) => (
+              <div key={item.key} className="zw-asset-card">
+                {item.thumbPath ? (
+                  <img
+                    src={toMediaUrl(item.thumbPath)}
+                    alt={item.title}
+                    className="zw-asset-thumb"
+                  />
+                ) : (
+                  <div className="zw-asset-thumb is-placeholder">
+                    <ZwIcon name={item.isVideo ? 'video' : (item.isAudio ? 'audio-lines' : (item.category === 'artifact' ? 'palette' : 'box'))} size={16} />
+                  </div>
                 )}
-                <button
-                  type="button"
-                  className="zw-btn sm"
-                  onClick={() => onAppendSideCards(null, [{ type: 'character', data: { title: ch.name, imagePath: ch.path, prompt: ch.prompt, status: 'done' } }])}
-                >
-                  {isEn ? 'Insert' : '插入画布'}
-                </button>
+                <div className="u-f1 u-minw0">
+                  <div className="u-flex u-ac u-g6">
+                    <b className="u-fs12 u-ellipsis">{item.title}</b>
+                    <span className={`zw-asset-badge is-${item.category}`}>{catLabel(item.category)}</span>
+                  </div>
+                  <div className="u-fs11 u-c3 u-ellipsis">{item.subtitle}</div>
+                </div>
+                {item.source === 'bank' ? (
+                  <>
+                    {item.thumbPath && onDownloadFile && (
+                      <button
+                        type="button"
+                        className="zw-ib"
+                        title={isEn ? 'Download File' : '下载到本地'}
+                        onClick={(e) => { e.stopPropagation(); onDownloadFile(item.thumbPath, item.title); }}
+                      >
+                        <ZwIcon name="download" size={13} />
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="zw-btn sm"
+                      onClick={() => onAppendSideCards(null, [{ type: 'character', data: { title: item.raw.name, imagePath: item.raw.path, prompt: item.raw.prompt, status: 'done' } }])}
+                    >
+                      {isEn ? 'Insert' : '插入画布'}
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    {onDownloadNode && (
+                      <button
+                        type="button"
+                        className="zw-ib"
+                        title={isEn ? 'Download File' : '下载到本地'}
+                        onClick={(e) => { e.stopPropagation(); onDownloadNode(item.raw); }}
+                      >
+                        <ZwIcon name="download" size={13} />
+                      </button>
+                    )}
+                    {onFocusCompletedNode && (
+                      <button
+                        type="button"
+                        className="zw-btn sm"
+                        onClick={() => onFocusCompletedNode(item.raw)}
+                      >
+                        {isEn ? 'Focus' : '定位'}
+                      </button>
+                    )}
+                  </>
+                )}
               </div>
             ))}
-            {characterBank.length === 0 && (
+            {visibleAssets.length === 0 && (
               <div className="u-fs12 u-c3">
-                {isEn
-                  ? 'Select a character card and click Save to Bank to reuse across boards.'
-                  : '选中人物卡片后点击「存入角色库」，即可在此跨画布复用形象。'}
+                {assetCategory === 'character'
+                  ? (isEn ? 'Save a character card or turnaround sheet to reuse across boards.' : '选中角色卡片点击「存入角色库」，即可跨画布复用三视图 turnaround 锁角形象。')
+                  : assetCategory === 'scene'
+                    ? (isEn ? 'Add a 3D Stage or 9-grid previs frame to index scene anchors here.' : '在画布中添加 3D 导演台或 9 宫格构图预演 grid9 卡片后自动归档至此。')
+                    : assetCategory === 'artifact'
+                      ? (isEn ? 'Live design artifacts (prototype/poster/deck/HyperFrames) will appear here.' : '原型、海报、Deck 与 HyperFrames 设计活产物会在此集中管理。')
+                      : (isEn ? 'No assets in this category yet.' : '当前分类下暂无项目资产。')}
               </div>
             )}
           </>

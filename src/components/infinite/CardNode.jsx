@@ -1087,6 +1087,39 @@ function CanvasCardNode({ id, data, selected }) {
 
       <Handle type="source" position={Position.Right} style={{ borderColor: meta.portVar, background: 'var(--surface)' }} />
 
+      {(typeof data.onExternalHandoff === 'function' || typeof data.onTouchEdit === 'function') && (
+        <div className={`zw-inf-quick-actions nodrag${selected ? ' is-sel' : ''}`} onClick={(e) => e.stopPropagation()}>
+          {typeof data.onExternalHandoff === 'function' && (
+            <button
+              type="button"
+              className="zw-inf-quick-btn"
+              title={isEn ? 'External web handoff (ChatGPT Web / Google Flow)' : '合规外部网页接力（ChatGPT Web / Google Flow）'}
+              onClick={(e) => {
+                e.stopPropagation();
+                data.onExternalHandoff(id);
+              }}
+            >
+              <ZwIcon name="external-link" size={11} />
+              <span>{isEn ? 'Web Handoff' : '网页接力'}</span>
+            </button>
+          )}
+          {typeof data.onTouchEdit === 'function' && (
+            <button
+              type="button"
+              className="zw-inf-quick-btn"
+              title={isEn ? 'Surgical touch edit / Design Studio refine' : '局部精修 / 点选改稿或打开 Design Studio'}
+              onClick={(e) => {
+                e.stopPropagation();
+                data.onTouchEdit(id);
+              }}
+            >
+              <ZwIcon name="sliders-horizontal" size={11} />
+              <span>{isEn ? 'Touch Edit' : '局部精修'}</span>
+            </button>
+          )}
+        </div>
+      )}
+
       {Array.isArray(data.variants) && data.variants.length > 1 && (
         <TakeVersionStack
           variants={data.variants}
