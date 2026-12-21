@@ -1,0 +1,31 @@
+﻿const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),os=require('node:os')
+const svc=n=>require('../electron/services/'+n+'.cjs')
+test('20个主题画布可区分、分类、切换，导演命名跨批次锁定',async t=>{
+ const dir=fs.mkdtempSync(path.join(os.tmpdir(),'zw-catalog-'))
+ t.after(()=>fs.rmSync(dir,{recursive:true,force:true}))
+ const projectStore=svc('project-store'),infiniteBoardRepo=svc('infinite-board-repo'),projectId=projectStore.createProject(dir,{name:'青梅渡'}).id
+ const handlers=svc('command-handlers').createM2CommandHandlers({getInfiniteBoardsDir:()=>dir,getProjectsDir:()=>dir,getSessionsDir:()=>dir,getUserWorkflowsDir:()=>dir,infiniteBoardRepo,projectStore,onProjectsChanged:()=>{}})
+ const events=[]
+ const commandBus=svc('command-bus').createCommandBus({handlers,onCommandExecuted:e=>events.push(e)})
+ const exec=svc('agent-tools').createAgentToolExecutor({commandBus,onAgentEvent:()=>{}})
+ const run=(toolName,args)=>exec.runSingleTool({toolName,args:{...args,projectId},sessionId:'film',outDir:dir})
+ for(let i=0;i<20;i++)await run('infinite_create_board',{boardId:'scene'+i,theme:'青梅渡第'+(i+1)+'场',category:'scene'})
+ const list=async()=> (await commandBus.dispatch('infinite.listBoards',{projectId},{source:'ui'})).data.boards
+ const boards=await list()
+ assert.equal(boards.length,20)
+ assert.equal(new Set(boards.map(b=>b.title)).size,20)
+ assert.ok(boards.every(b=>b.title.includes('青梅渡')&&b.category==='scene'))
+ const boardId='scene0'
+ await run('infinite_organize_board',{boardId,category:'character'})
+ await run('infinite_switch_board',{boardId})
+ await run('infinite_rename_board',{boardId,title:'角色定妆'})
+ assert.equal(infiniteBoardRepo.loadBoard(dir,boardId).title,'角色定妆')
+ await commandBus.dispatch('infinite.renameBoard',{boardId,title:'导演定稿'},{source:'ui'})
+ await run('infinite_rename_board',{boardId,title:'不能覆盖'}).catch(()=>{})
+ await run('infinite_build_storyboard',{boardId,batchId:'locked',boardTitle:'不能覆盖',cards:[{id:'asset',type:'image',title:'林风'}]}).catch(()=>{})
+ const board=infiniteBoardRepo.loadBoard(dir,boardId)
+ assert.equal(board.title,'导演定稿')
+ assert.equal(board.titleLocked,true)
+ assert.equal(board.category,'character')
+ assert.ok(events.some(e=>e.commandId==='infinite.switchBoard'))
+})

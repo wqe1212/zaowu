@@ -2,6 +2,7 @@
 const path = require('path');
 const mediaGen = require('../services/media-gen.cjs');
 const thumbnailCache = require('../services/thumbnail-cache.cjs');
+const boardCatalog = require('../services/board-catalog.cjs');
 const mediaCapabilities = require('../../shared/media-capabilities.cjs');
 const { providerQueue, resolveProviderEndpoint, shouldQueueRemoteVideo, shouldQueueProviderRequest } = require('../services/provider-queue.cjs');
 const { createRemoteTaskService } = require('../services/remote-task-service.cjs');
@@ -223,7 +224,20 @@ function registerInfiniteIpc(ctx) {
     };
   });
 
-  ipcMain.handle('infinite:listBoards', () => infiniteBoardRepo.listBoardsAsync(getInfiniteBoardsDir(), uiLocale()));
+  ipcMain.handle('infinite:listBoards', async (_event, payload = {}) => {
+    const { projectId = '', boardId = '' } = payload && typeof payload === 'object' ? payload : {};
+    if (projectId) {
+      return boardCatalog.listBoards({
+        boardsDir: getInfiniteBoardsDir(),
+        boardId,
+        projectId,
+        projectsDir: typeof getProjectsDir === 'function' ? getProjectsDir() : '',
+        projectStore: projectStore || null,
+        locale: uiLocale(),
+      }).boards;
+    }
+    return infiniteBoardRepo.listBoardsAsync(getInfiniteBoardsDir(), uiLocale());
+  });
 
   ipcMain.handle('infinite:loadBoard', async (_event, { boardId, fallbackTitle } = {}) => {
     const board = await infiniteBoardRepo.loadBoardAsync(getInfiniteBoardsDir(), boardId, fallbackTitle, uiLocale());
@@ -237,7 +251,7 @@ function registerInfiniteIpc(ctx) {
   });
 
   ipcMain.handle('infinite:renameBoard', (_event, { boardId, title } = {}) => (
-    infiniteBoardRepo.renameBoardAsync(getInfiniteBoardsDir(), boardId, title)
+    infiniteBoardRepo.renameBoardAsync(getInfiniteBoardsDir(), boardId, title, { source: 'ui' })
   ));
 
   ipcMain.handle('infinite:deleteBoard', (_event, { boardId } = {}) => (

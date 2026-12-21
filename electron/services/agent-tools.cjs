@@ -362,8 +362,12 @@ function classifyToolRisk(toolName, args = {}, context = {}) {
     || toolName === 'infinite_connect_nodes'
     || toolName === 'infinite_build_storyboard'
     || toolName === 'infinite_auto_layout'
+    || toolName === 'infinite_create_board'
+    || toolName === 'infinite_organize_board'
+    || toolName === 'infinite_switch_board'
+    || toolName === 'infinite_rename_board'
   ) {
-    return { level: 'safe', reason: '在受管无限画布工程中局域增改节点、连线或编排排版故事板，可随时编辑恢复' };
+    return { level: 'safe', reason: '在受管无限画布工程中局域增改节点、连线、目录命名分类或编排排版故事板，可随时编辑恢复' };
   }
   if (toolName === 'infinite_delete_node') {
     return { level: 'elevated', reason: '将从无限画布中移除指定节点及其全部连线，建议人工确认防误删' };
@@ -562,6 +566,18 @@ function buildToolArgsPreview(toolName, args = {}) {
   }
   if (toolName === 'infinite_auto_layout') {
     return `board=${safe.boardId || 'default-board'} · 一键防碰撞排版`;
+  }
+  if (toolName === 'infinite_create_board') {
+    return `${safe.boardId || 'new-board'} · ${String(safe.theme || safe.title || '未命名视觉画布').slice(0, 48)}${safe.category ? ` · ${safe.category}` : ''}`;
+  }
+  if (toolName === 'infinite_organize_board') {
+    return `${safe.boardId || ''} · 分类=${safe.category || '未分类'}`;
+  }
+  if (toolName === 'infinite_switch_board') {
+    return `切换画布=${safe.boardId || ''}`;
+  }
+  if (toolName === 'infinite_rename_board') {
+    return `${safe.boardId || ''} → ${String(safe.title || '').slice(0, 48)}`;
   }
   if (toolName === 'infinite_add_node') {
     const n = safe.node || {};
@@ -1092,7 +1108,60 @@ const AGENT_TOOLS_SCHEMA = [
       type: 'object',
       properties: {
         boardId: { type: 'string' },
+        projectId: { type: 'string', description: '可选：按项目隔离过滤画布目录' },
       },
+    },
+  },
+  {
+    name: 'infinite_create_board',
+    description: '在无限画布目录中创建主题画布：按主题自动命名（同名自动去重），可指定分类与项目归属。用于多场景/多角色分画布创作前的画布准备。',
+    parameters: {
+      type: 'object',
+      properties: {
+        boardId: { type: 'string', description: '可选：简洁英文/拼音画板 ID，不传自动生成' },
+        theme: { type: 'string', description: '画布主题名称（如「青梅渡第1场」），作为默认标题' },
+        title: { type: 'string', description: '可选：显式标题，优先级高于 theme' },
+        category: { type: 'string', description: '分类标签：scene=场景、character=角色、prop=道具等，默认 scene' },
+        projectId: { type: 'string', description: '可选：归属项目 ID，实现项目隔离' },
+      },
+    },
+  },
+  {
+    name: 'infinite_organize_board',
+    description: '给指定无限画布设置分类标签（如 scene/character/prop），用于多画布主题目录归类。',
+    parameters: {
+      type: 'object',
+      properties: {
+        boardId: { type: 'string', description: '目标画板 ID' },
+        category: { type: 'string', description: '目标分类标签' },
+        projectId: { type: 'string', description: '可选：校验画布所属项目' },
+      },
+      required: ['boardId', 'category'],
+    },
+  },
+  {
+    name: 'infinite_switch_board',
+    description: '切换当前活跃的无限画布并持久化活跃状态，后续生成与查看默认聚焦该画布。',
+    parameters: {
+      type: 'object',
+      properties: {
+        boardId: { type: 'string', description: '要切换到的目标画板 ID' },
+        projectId: { type: 'string', description: '可选：按项目记录活跃画布' },
+      },
+      required: ['boardId'],
+    },
+  },
+  {
+    name: 'infinite_rename_board',
+    description: '重命名指定无限画布。若创作者已在界面手动改名并锁定标题，本工具会被拒绝，不得覆盖人工命名。',
+    parameters: {
+      type: 'object',
+      properties: {
+        boardId: { type: 'string', description: '目标画板 ID' },
+        title: { type: 'string', description: '新标题' },
+        projectId: { type: 'string', description: '可选：校验画布所属项目' },
+      },
+      required: ['boardId', 'title'],
     },
   },
   {
@@ -1871,6 +1940,10 @@ function summarizeToolIntent(toolName, args = {}) {
     workspace_file_write: `写入项目文件：${path.basename(String(args.filePath || 'output.txt'))}`,
     run_shell_command: `运行命令：${String(args.command || '').slice(0, 48)}`,
     infinite_list_boards_and_nodes: `查看无限画布${args.boardId ? `「${args.boardId}」` : '列表与节点'}`,
+    infinite_create_board: `新建主题无限画布「${args.theme || args.title || args.boardId || '未命名画布'}」`,
+    infinite_organize_board: `归类无限画布「${args.boardId || ''}」为「${args.category || '未分类'}」`,
+    infinite_switch_board: `切换到无限画布「${args.boardId || ''}」`,
+    infinite_rename_board: `重命名无限画布「${args.boardId || ''}」为「${String(args.title || '').slice(0, 40)}」`,
     infinite_build_storyboard: `一次性构建无限画布故事板「${args.boardTitle || args.boardId || 'default-board'}」（${Array.isArray(args.cards) ? args.cards.length : 0} 张卡片）`,
     infinite_auto_layout: `一键防碰撞整理无限画布「${args.boardId || 'default-board'}」排版`,
     infinite_add_node: `向无限画布新增卡片：${args.node?.data?.title || args.node?.type || '节点'}`,
@@ -1897,6 +1970,10 @@ function summarizeToolIntent(toolName, args = {}) {
 const M2_NEW_TOOL_NAMES = new Set([
   'patch_workflow_nodes',
   'infinite_list_boards_and_nodes',
+  'infinite_create_board',
+  'infinite_organize_board',
+  'infinite_switch_board',
+  'infinite_rename_board',
   'infinite_add_node',
   'infinite_update_node',
   'infinite_delete_node',
@@ -1906,6 +1983,13 @@ const M2_NEW_TOOL_NAMES = new Set([
   'get_workflow_run_status',
   'read_workflow_run_outputs',
 ]);
+
+const NEW_TOOL_CATEGORY_LABELS = {
+  infinite_create_board: '无限画布新建主题板',
+  infinite_organize_board: '无限画布归类',
+  infinite_switch_board: '无限画布切换',
+  infinite_rename_board: '无限画布改名',
+};
 
 function getAgentToolsCatalog(permissionMode = 'auto', context = {}) {
   const ctxObj = typeof context === 'string' ? { chatMode: context } : (context || {});
@@ -1919,7 +2003,7 @@ function getAgentToolsCatalog(permissionMode = 'auto', context = {}) {
     const requiresApproval = shouldRequireApproval(permissionMode, risk);
     return {
       name: tool.name,
-      title: TOOL_CATEGORY_LABELS[tool.name] || tool.name,
+      title: TOOL_CATEGORY_LABELS[tool.name] || NEW_TOOL_CATEGORY_LABELS[tool.name] || tool.name,
       description: tool.description,
       isM2New: M2_NEW_TOOL_NAMES.has(tool.name),
       riskLevel: risk.level,
@@ -3482,6 +3566,7 @@ function createAgentToolExecutor({
     if (toolName === 'infinite_list_boards_and_nodes') {
       const env = await requireBus(toolName).dispatch('infinite.listBoards', {
         boardId: args.boardId || '',
+        projectId: args.projectId || '',
       }, { source: 'agent', sessionId });
       const data = env?.data || {};
       const nodeCount = Array.isArray(data.activeBoard?.nodes) ? data.activeBoard.nodes.length : 0;
@@ -3490,6 +3575,98 @@ function createAgentToolExecutor({
         data: {
           boards: Array.isArray(data.boards) ? data.boards : [],
           activeBoard: summarizeInfiniteBoardForModel(data.activeBoard),
+        },
+      };
+    }
+
+    if (toolName === 'infinite_create_board') {
+      const env = await requireBus(toolName).dispatch('infinite.createBoard', {
+        boardId: args.boardId || '',
+        theme: args.theme || '',
+        title: args.title || '',
+        category: args.category || '',
+        projectId: args.projectId || '',
+      }, { source: 'agent', sessionId });
+      const d = env?.data || {};
+      const board = d.board || {};
+      const title = board.title || d.title || args.theme || args.title || '';
+      emitInfiniteFocus(board.id || d.boardId || args.boardId || '', '', title, '新建主题画布', title);
+      return {
+        summary: `已创建主题无限画布「${title}」（分类：${board.category || d.category || '未分类'}${board.theme ? ` · 主题：${board.theme}` : ''}）`,
+        data: {
+          ok: true,
+          boardId: board.id || d.boardId || '',
+          title,
+          theme: board.theme || d.theme || '',
+          category: board.category || d.category || '',
+          titleLocked: board.titleLocked === true,
+          boards: Array.isArray(d.boards) ? d.boards : [],
+        },
+      };
+    }
+
+    if (toolName === 'infinite_organize_board') {
+      const env = await requireBus(toolName).dispatch('infinite.organizeBoard', {
+        boardId: args.boardId || '',
+        category: args.category || '',
+        projectId: args.projectId || '',
+      }, { source: 'agent', sessionId });
+      const d = env?.data || {};
+      const board = d.board || {};
+      const category = d.category || board.category || args.category || '';
+      emitInfiniteFocus(d.boardId || board.id || args.boardId || '', '', board.title || '', `归类为 ${category}`, board.title || '');
+      return {
+        summary: `已将无限画布「${board.title || d.boardId || args.boardId}」归类为「${category}」`,
+        data: {
+          ok: true,
+          boardId: d.boardId || board.id || args.boardId || '',
+          title: board.title || '',
+          category,
+          boards: Array.isArray(d.boards) ? d.boards : [],
+        },
+      };
+    }
+
+    if (toolName === 'infinite_switch_board') {
+      const env = await requireBus(toolName).dispatch('infinite.switchBoard', {
+        boardId: args.boardId || '',
+        projectId: args.projectId || '',
+      }, { source: 'agent', sessionId });
+      const d = env?.data || {};
+      const board = d.board || {};
+      const activeBoardId = d.activeBoardId || board.id || d.boardId || args.boardId || '';
+      emitInfiniteFocus(activeBoardId, '', board.title || '', '切换当前画布', board.title || '');
+      return {
+        summary: `已切换到无限画布「${board.title || activeBoardId}」`,
+        data: {
+          ok: true,
+          boardId: d.boardId || activeBoardId,
+          activeBoardId,
+          title: board.title || '',
+          category: board.category || '',
+          boards: Array.isArray(d.boards) ? d.boards : [],
+        },
+      };
+    }
+
+    if (toolName === 'infinite_rename_board') {
+      const env = await requireBus(toolName).dispatch('infinite.renameBoard', {
+        boardId: args.boardId || '',
+        title: args.title || '',
+        projectId: args.projectId || '',
+      }, { source: 'agent', sessionId });
+      const d = env?.data || {};
+      const board = d.board || {};
+      const title = board.title || d.title || args.title || '';
+      emitInfiniteFocus(d.boardId || board.id || args.boardId || '', '', title, '重命名画布', title);
+      return {
+        summary: `已将无限画布重命名为「${title}」`,
+        data: {
+          ok: true,
+          boardId: d.boardId || board.id || args.boardId || '',
+          title,
+          titleLocked: board.titleLocked === true,
+          boards: Array.isArray(d.boards) ? d.boards : [],
         },
       };
     }

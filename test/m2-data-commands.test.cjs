@@ -301,7 +301,7 @@ describe('M2-P03 & X-24: SOP 增量局部修改不丢未改动与锁定节点', 
 });
 
 describe('M2-P02 & P-04 & E-03: Agent 通过统一总线操作无限画布、查运行产物与风险目录', () => {
-  it('Agent 工具覆盖 7 项无限画布动作、2 项运行产出读取与 1 项增量 SOP 修改，并发出事件同步', async () => {
+  it('Agent 工具覆盖 11 项无限画布动作、2 项运行产出读取与 1 项增量 SOP 修改，并发出事件同步', async () => {
     const sb = makeTestSandbox();
     const project = projectStore.createProject(sb.projectsDir, {
       name: '深夜食堂短片',
@@ -321,7 +321,7 @@ describe('M2-P02 & P-04 & E-03: Agent 通过统一总线操作无限画布、查
     // 校验工具清单目录与风险分级（E-03）
     const catalog = getAgentToolsCatalog('auto', { outputBaseDir: sb.outputsDir, providerConfig: {} });
     const m2Tools = catalog.filter((t) => t.isM2New);
-    assert.equal(m2Tools.length, 10, '应正好注册 10 个 M2 新增 Agent 工具');
+    assert.equal(m2Tools.length, 14, '应正好注册 14 个 M2 新增 Agent 工具');
     assert.equal(classifyToolRisk('infinite_delete_node').level, 'elevated');
     assert.equal(classifyToolRisk('infinite_generate_node', { mode: 'image' }, { providerConfig: { imageModel: 'flux-pro' } }).level, 'elevated');
     assert.equal(classifyToolRisk('infinite_generate_node', { mode: 'image' }, { providerConfig: {} }).level, 'safe');

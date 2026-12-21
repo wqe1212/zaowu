@@ -16,6 +16,81 @@ const {
   normalizeVoiceCast,
 } = require('../../shared/voice-cast.cjs');
 
+const CATALOG_STATE_FILE = '_catalog.json';
+const DEFAULT_BOARD_CATEGORY = 'uncategorized';
+
+function normalizeBoardCategory(raw) {
+  return String(raw || '').trim().slice(0, 40) || DEFAULT_BOARD_CATEGORY;
+}
+
+function normalizeCatalogState(raw) {
+  const src = raw && typeof raw === 'object' ? raw : {};
+  const activeByProject = {};
+  const map = src.activeByProject && typeof src.activeByProject === 'object' ? src.activeByProject : {};
+  for (const [pid, bid] of Object.entries(map)) {
+    const cleanPid = String(pid || '').trim();
+    const cleanBid = String(bid || '').trim();
+    if (cleanPid && cleanBid) activeByProject[cleanPid] = safeBoardId(cleanBid);
+  }
+  return {
+    activeBoardId: String(src.activeBoardId || '').trim() ? safeBoardId(src.activeBoardId) : '',
+    activeByProject,
+    updatedAt: typeof src.updatedAt === 'string' ? src.updatedAt : '',
+  };
+}
+
+async function readCatalogStateAsync(boardsDir) {
+  try {
+    const raw = await fs.promises.readFile(path.join(boardsDir, CATALOG_STATE_FILE), 'utf8');
+    return normalizeCatalogState(JSON.parse(raw));
+  } catch (err) {
+    if (err.code !== 'ENOENT') throw err;
+    return normalizeCatalogState({});
+  }
+}
+
+function readCatalogState(boardsDir) {
+  try {
+    return normalizeCatalogState(JSON.parse(fs.readFileSync(path.join(boardsDir, CATALOG_STATE_FILE), 'utf8'))); // [legacy-sync] synchronous catalog API
+  } catch {
+    return normalizeCatalogState({});
+  }
+}
+
+function saveCatalogState(boardsDir, state) {
+  fs.mkdirSync(boardsDir, { recursive: true });
+  const next = normalizeCatalogState(state);
+  const dest = path.join(boardsDir, CATALOG_STATE_FILE);
+  const tmp = `${dest}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 8)}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(next), 'utf8'); // [legacy-sync] synchronous catalog mutation
+  try {
+    fs.renameSync(tmp, dest);
+  } catch {
+    fs.copyFileSync(tmp, dest);
+    try { fs.unlinkSync(tmp); } catch {}
+  }
+  return next;
+}
+
+function clearDeletedBoardActiveState(boardsDir, deletedId, fallbackId) {
+  const state = readCatalogState(boardsDir);
+  let changed = false;
+  if (state.activeBoardId === deletedId) {
+    state.activeBoardId = fallbackId || '';
+    changed = true;
+  }
+  for (const pid of Object.keys(state.activeByProject)) {
+    if (state.activeByProject[pid] === deletedId) {
+      state.activeByProject[pid] = fallbackId || '';
+      changed = true;
+    }
+  }
+  if (changed) {
+    state.updatedAt = new Date().toISOString();
+    saveCatalogState(boardsDir, state);
+  }
+}
+
 function safeBoardId(raw) {
   return String(raw || 'default-board')
     .replace(/[^a-zA-Z0-9_-]+/g, '_')
@@ -88,6 +163,10 @@ function normalizeBoardMeta(board) {
   const raw = board && typeof board === 'object' ? board : {};
   return {
     ...raw,
+    category: normalizeBoardCategory(raw.category),
+    titleLocked: raw.titleLocked === true,
+    theme: String(raw.theme || '').trim(),
+    projectId: String(raw.projectId || '').trim(),
     voiceCast: normalizeVoiceCast(raw.voiceCast),
     audioMode: normalizeAudioMode(raw.audioMode),
   };
@@ -127,6 +206,21 @@ function mergePersistedBoardMeta(next, incomingBoard, existingBoard) {
   } else if (existingBoard && Array.isArray(existingBoard._storyboardLedger)) {
     next._storyboardLedger = existingBoard._storyboardLedger;
   }
+  const hasOwn = (obj, key) => Boolean(obj && typeof obj === 'object'
+    && Object.prototype.hasOwnProperty.call(obj, key)
+    && obj[key] !== undefined);
+  if (existingBoard && !hasOwn(incomingBoard, 'titleLocked')) {
+    next.titleLocked = existingBoard.titleLocked === true;
+  }
+  if (existingBoard && !hasOwn(incomingBoard, 'category')) {
+    next.category = normalizeBoardCategory(existingBoard.category);
+  }
+  if (existingBoard && !hasOwn(incomingBoard, 'theme')) {
+    next.theme = String(existingBoard.theme || '').trim();
+  }
+  if (existingBoard && !hasOwn(incomingBoard, 'projectId')) {
+    next.projectId = String(existingBoard.projectId || '').trim();
+  }
   next.revision = Math.max(
     normalizePersistedRevision(existingBoard && existingBoard.revision),
     normalizePersistedRevision(incomingBoard && incomingBoard.revision),
@@ -151,13 +245,56 @@ function readExistingBoardFileSync(filePath) {
   }
 }
 
-function toBoardSummary(parsed) {
+function summarizeBoardAssets(board) {
+  const nodes = Array.isArray(board?.nodes) ? board.nodes : [];
+  const paths = new Set();
+  let imageThumb = '';
+  let fallbackThumb = '';
+  for (const n of nodes) {
+    const d = n?.data && typeof n.data === 'object' ? n.data : {};
+    const imagePath = String(d.imagePath || '').trim();
+    const videoPath = String(d.videoPath || '').trim();
+    const audioPath = String(d.audioPath || '').trim();
+    const snapshotPath = String(d.snapshotPath || '').trim();
+    const previsPath = String(d.previsMp4Path || '').trim();
+    let variantPath = '';
+    if (Array.isArray(d.variants) && d.variants.length > 0) {
+      const idx = Math.min(Math.max(0, Number(d.selectedVariantIndex) || 0), d.variants.length - 1);
+      variantPath = String(d.variants[idx]?.path || d.variants[idx]?.imagePath || d.variants[0]?.path || '').trim();
+    }
+    for (const p of [imagePath, variantPath, snapshotPath, videoPath, audioPath, previsPath]) {
+      if (p) paths.add(p);
+    }
+    if (!imageThumb && (imagePath || variantPath || snapshotPath)) {
+      imageThumb = imagePath || variantPath || snapshotPath;
+    }
+    if (!fallbackThumb && (videoPath || previsPath)) {
+      fallbackThumb = videoPath || previsPath;
+    }
+  }
+  return { assetCount: paths.size, thumbnail: imageThumb || fallbackThumb || '' };
+}
+
+function toBoardSummary(parsed, options = {}) {
   const meta = normalizeBoardMeta(parsed);
+  const assets = summarizeBoardAssets(meta);
+  const isActive = options.activeBoardId !== undefined
+    ? meta.id === options.activeBoardId
+    : Boolean(meta.isActive);
   return {
     id: meta.id,
     title: meta.title || meta.id,
     updatedAt: meta.updatedAt || '',
+    category: meta.category,
+    theme: meta.theme,
+    titleLocked: meta.titleLocked,
+    projectId: meta.projectId,
     nodeCount: Array.isArray(meta.nodes) ? meta.nodes.length : 0,
+    edgeCount: Array.isArray(meta.edges) ? meta.edges.length : 0,
+    assetCount: assets.assetCount,
+    thumbnail: assets.thumbnail,
+    isActive,
+    active: isActive,
     linkedNodeTitle: meta.linkedNodeTitle || '',
     voiceCastCount: meta.voiceCast.length,
     audioMode: meta.audioMode,
@@ -166,21 +303,46 @@ function toBoardSummary(parsed) {
 
 /* ------------------------------- 异步主路径 ------------------------------- */
 
-async function listBoardsAsync(boardsDir, locale = 'zh-CN') {
+function summarizeBoardEntries(entries, state, options = {}) {
+  const list = entries.slice().sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')));
+  const ids = new Set(list.map((e) => e.id));
+  const globalActive = options.activeBoardId !== undefined
+    ? options.activeBoardId
+    : ((state.activeBoardId && ids.has(state.activeBoardId)) ? state.activeBoardId : (list[0]?.id || ''));
+  const activeFor = (entry) => {
+    if (options.activeBoardId !== undefined) return options.activeBoardId;
+    const pid = String(entry.parsed?.projectId || '').trim();
+    if (pid) {
+      const wanted = state.activeByProject[pid];
+      if (wanted && ids.has(wanted)) return wanted;
+      const firstOfProject = list.find((e) => String(e.parsed?.projectId || '').trim() === pid);
+      if (firstOfProject) return firstOfProject.id;
+    }
+    return globalActive;
+  };
+  return list.map((entry) => toBoardSummary(entry.parsed, { activeBoardId: activeFor(entry) }));
+}
+
+async function listBoardsAsync(boardsDir, locale = 'zh-CN', options = {}) {
+  const opts = typeof locale === 'object' && locale ? locale : (options || {});
+  const lang = typeof locale === 'string' ? locale : (opts.locale || 'zh-CN');
+  const ensureDefault = opts.ensureDefault !== false;
   await fsp.mkdir(boardsDir, { recursive: true });
   const files = (await fsp.readdir(boardsDir)).filter((f) => f.endsWith('.board.json'));
-  const items = [];
+  const entries = [];
   for (const f of files) {
     try {
       const parsed = JSON.parse(await fsp.readFile(path.join(boardsDir, f), 'utf8'));
-      if (parsed && parsed.id) items.push(toBoardSummary(parsed));
+      if (parsed && parsed.id) {
+        entries.push({ id: String(parsed.id), updatedAt: String(parsed.updatedAt || ''), parsed });
+      }
     } catch {}
   }
-  if (items.length === 0) {
-    const def = await saveBoardAsync(boardsDir, createDefaultBoard('default-board', '', locale));
-    items.push(toBoardSummary(def));
+  if (entries.length === 0 && ensureDefault) {
+    const def = await saveBoardAsync(boardsDir, createDefaultBoard('default-board', '', lang));
+    entries.push({ id: def.id, updatedAt: String(def.updatedAt || ''), parsed: def });
   }
-  return items.sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''));
+  return summarizeBoardEntries(entries, await readCatalogStateAsync(boardsDir), { activeBoardId: opts.activeBoardId });
 }
 
 async function loadBoardAsync(boardsDir, boardId, fallbackTitle = '', locale = 'zh-CN') {
@@ -219,12 +381,22 @@ async function saveBoardAsync(boardsDir, board) {
   return next;
 }
 
-async function renameBoardAsync(boardsDir, boardId, newTitle) {
+async function renameBoardAsync(boardsDir, boardId, newTitle, options = {}) {
   await fsp.mkdir(boardsDir, { recursive: true });
   const cleanId = safeBoardId(boardId);
   const existing = await loadBoardAsync(boardsDir, cleanId);
+  const source = String(options.source || 'ui');
+  if (existing.titleLocked === true && source !== 'ui') {
+    const err = new Error('画布标题已由创作者手动锁定，禁止 Agent 覆盖');
+    err.code = 'BOARD_TITLE_LOCKED';
+    throw err;
+  }
   const nextTitle = String(newTitle || '').trim() || '未命名视觉画布';
-  const saved = await saveBoardAsync(boardsDir, { ...existing, title: nextTitle });
+  const saved = await saveBoardAsync(boardsDir, {
+    ...existing,
+    title: nextTitle,
+    titleLocked: source === 'ui' ? true : existing.titleLocked === true,
+  });
   return {
     ok: true,
     board: saved,
@@ -246,6 +418,7 @@ async function deleteBoardAsync(boardsDir, boardId) {
   }
   const boards = await listBoardsAsync(boardsDir);
   const fallbackId = boards[0]?.id || 'default-board';
+  clearDeletedBoardActiveState(boardsDir, cleanId, fallbackId);
   const nextBoard = await loadBoardAsync(boardsDir, fallbackId);
   return {
     ok: true,
@@ -258,21 +431,26 @@ async function deleteBoardAsync(boardsDir, boardId) {
 
 /* ------------------------- 同步兼容层（单测/旧调用方） ------------------------- */
 
-function listBoards(boardsDir, locale = 'zh-CN') {
+function listBoards(boardsDir, locale = 'zh-CN', options = {}) {
+  const opts = typeof locale === 'object' && locale ? locale : (options || {});
+  const lang = typeof locale === 'string' ? locale : (opts.locale || 'zh-CN');
+  const ensureDefault = opts.ensureDefault !== false;
   fs.mkdirSync(boardsDir, { recursive: true }); // [legacy-sync] 兼容层
   const files = fs.readdirSync(boardsDir).filter((f) => f.endsWith('.board.json')); // [legacy-sync]
-  const items = [];
+  const entries = [];
   for (const f of files) {
     try {
       const parsed = JSON.parse(fs.readFileSync(path.join(boardsDir, f), 'utf8')); // [legacy-sync]
-      if (parsed && parsed.id) items.push(toBoardSummary(parsed));
+      if (parsed && parsed.id) {
+        entries.push({ id: String(parsed.id), updatedAt: String(parsed.updatedAt || ''), parsed });
+      }
     } catch {}
   }
-  if (items.length === 0) {
-    const def = saveBoard(boardsDir, createDefaultBoard('default-board', '', locale));
-    items.push(toBoardSummary(def));
+  if (entries.length === 0 && ensureDefault) {
+    const def = saveBoard(boardsDir, createDefaultBoard('default-board', '', lang));
+    entries.push({ id: def.id, updatedAt: String(def.updatedAt || ''), parsed: def });
   }
-  return items.sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''));
+  return summarizeBoardEntries(entries, readCatalogState(boardsDir), { activeBoardId: opts.activeBoardId });
 }
 
 function loadBoard(boardsDir, boardId, fallbackTitle = '') {
@@ -299,7 +477,7 @@ function saveBoard(boardsDir, board) {
   const existingBoard = readExistingBoardFileSync(dest);
   mergePersistedBoardMeta(next, board, existingBoard);
   const tmp = `${dest}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 8)}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(next), 'utf8'); // [legacy-sync]
+  fs.writeFileSync(tmp, JSON.stringify(next), 'utf8'); // [legacy-sync] synchronous catalog mutation // [legacy-sync]
   try {
     fs.renameSync(tmp, dest); // [legacy-sync]
   } catch {
@@ -309,12 +487,22 @@ function saveBoard(boardsDir, board) {
   return next;
 }
 
-function renameBoard(boardsDir, boardId, newTitle) {
+function renameBoard(boardsDir, boardId, newTitle, options = {}) {
   fs.mkdirSync(boardsDir, { recursive: true }); // [legacy-sync]
   const cleanId = safeBoardId(boardId);
   const existing = loadBoard(boardsDir, cleanId);
+  const source = String(options.source || 'ui');
+  if (existing.titleLocked === true && source !== 'ui') {
+    const err = new Error('画布标题已由创作者手动锁定，禁止 Agent 覆盖');
+    err.code = 'BOARD_TITLE_LOCKED';
+    throw err;
+  }
   const nextTitle = String(newTitle || '').trim() || '未命名视觉画布';
-  const saved = saveBoard(boardsDir, { ...existing, title: nextTitle });
+  const saved = saveBoard(boardsDir, {
+    ...existing,
+    title: nextTitle,
+    titleLocked: source === 'ui' ? true : existing.titleLocked === true,
+  });
   return {
     ok: true,
     board: saved,
@@ -332,6 +520,7 @@ function deleteBoard(boardsDir, boardId) {
   }
   const boards = listBoards(boardsDir);
   const fallbackId = boards[0]?.id || 'default-board';
+  clearDeletedBoardActiveState(boardsDir, cleanId, fallbackId);
   const nextBoard = loadBoard(boardsDir, fallbackId);
   return {
     ok: true,
@@ -343,9 +532,14 @@ function deleteBoard(boardsDir, boardId) {
 }
 
 module.exports = {
+  CATALOG_STATE_FILE,
+  normalizeBoardCategory,
+  readCatalogState,
+  saveCatalogState,
   safeBoardId,
   createDefaultBoard,
   normalizeBoardMeta,
+  summarizeBoardAssets,
   // 异步主路径（IPC 优先使用）
   listBoardsAsync,
   loadBoardAsync,
