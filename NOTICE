@@ -1,0 +1,50 @@
+造物 ZaoWu
+Copyright 2026 ZaoWu Contributors
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+================================================================================
+THIRD-PARTY APACHE-2.0 ATTRIBUTIONS & SELECTIVE REUSE NOTICES
+================================================================================
+
+This project selectively adapts and builds upon ideas, schemas, and minimal
+self-contained modules from the following Apache-2.0 open-source projects.
+All adapted files explicitly declare their upstream source path and
+modification summary in their file headers.
+
+1. OpenDesign (nexu-io/open-design)
+   - Repository: https://github.com/nexu-io/open-design
+   - License: Apache License, Version 2.0 (see third_party/licenses/open-design-LICENSE.txt)
+   - Selective Reuse & Adaptation:
+     * Live Artifacts 4-tool contract schema (create/list/update/refresh)
+       adapted from apps/daemon/src/mcp-live-artifacts-server.ts
+     * Design token A1/A2/B layered self-check scoring & contract validation
+       adapted from apps/daemon/src/design-systems/token-contract.ts
+     * DOM comment anchor serialization pattern inspired by
+       apps/web/src/comments/anchor.ts
+
+2. OpenTV (nexu-io/opentv)
+   - Repository: https://github.com/nexu-io/opentv
+   - License: Apache License, Version 2.0 (see third_party/licenses/opentv-LICENSE.txt)
+   - Selective Reuse & Adaptation:
+     * Timeline preflight concurrent media existence checker (batch=8)
+       adapted from web/src/components/workbenches/videoeditor/timelinePreflight.ts
+     * Timeline math utilities (zoom/snap/split/ripple/timecode) and decoupled
+       transient playhead interaction model adapted from
+       web/src/components/workbenches/videoeditor/timelineUtils.ts,
+       playhead.ts, and EditorTimeline.tsx
+     * Declarative skills catalog & SKILL.md vertical director methodology
+       inspired by skills/catalog.json and skills/*/SKILL.md
+   - GPL-3.0 Isolation Statement:
+     * No GPL-3.0 component (specifically yt-dlp) from OpenTV's external
+       desktop toolchain is linked, vendored, or bundled in ZaoWu.
+
+3. HyperFrames (heygen-com/hyperframes)
+   - Repository: https://github.com/heygen-com/hyperframes
+   - License: Apache License, Version 2.0 (see third_party/licenses/hyperframes-LICENSE.txt)
+   - Selective Reuse & Adaptation:
+     * Declarative HTML/CSS motion composition contract (data-start,
+       data-duration, data-track-index) and deterministic paused timeline
+       registry (window.__timelines[id]) adapted for ZaoWu's lightweight
+       browser 60fps preview and Electron offscreen + FFmpeg pipe renderer.
+     * Puppeteer and secondary Chromium runtimes are NOT bundled.
