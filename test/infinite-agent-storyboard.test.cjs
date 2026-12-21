@@ -13,6 +13,7 @@ const path = require('node:path');
 const infiniteBoardRepo = require('../electron/services/infinite-board-repo.cjs');
 const projectStore = require('../electron/services/project-store.cjs');
 const { createM2CommandHandlers } = require('../electron/services/command-handlers.cjs');
+const { createCommandBus } = require('../electron/services/command-bus.cjs');
 
 function cardBox(node) {
   const kind = node.type === 'infNote' ? 'note'
@@ -64,8 +65,9 @@ test('Agent 无限画布：infinite.buildStoryboard 原子建 7 卡 + 连线 + a
       projectStore,
       onProjectsChanged: () => {},
     });
+    const commandBus = createCommandBus({ handlers, onCommandExecuted: () => {} });
 
-    const res = await handlers['infinite.buildStoryboard']({
+    const res = (await commandBus.dispatch('infinite.buildStoryboard', {
       boardId: 'coffee-ad-30s',
       boardTitle: '30 秒精品咖啡广告分镜板',
       resetBoard: true,
@@ -78,7 +80,7 @@ test('Agent 无限画布：infinite.buildStoryboard 原子建 7 卡 + 连线 + a
         { id: 'vo_1', type: 'audio', title: '旁白配音', prompt: '这一口，唤醒整座城市' },
         { id: 'final_mp4', type: 'compose', title: '成片合成输出', ratio: '9:16' },
       ],
-    });
+    }, { source: 'agent' })).data;
 
     assert.equal(res.ok, true);
     assert.equal(res.board.nodes.length, 7);
@@ -90,14 +92,14 @@ test('Agent 无限画布：infinite.buildStoryboard 原子建 7 卡 + 连线 + a
     assertNoOverlapWithGap(res.board.nodes, 40);
 
     // 追加 2 张卡片，验证 nextBoardNodePosition 依然 0 重叠 >= 40px
-    const add1 = await handlers['infinite.addNode']({
+    const add1 = (await commandBus.dispatch('infinite.addNode', {
       boardId: 'coffee-ad-30s',
       node: { id: 'shot_4', type: 'image', data: { title: '镜 4 品牌落版', ratio: '9:16' } },
-    });
-    const add2 = await handlers['infinite.addNode']({
+    }, { source: 'agent' })).data;
+    const add2 = (await commandBus.dispatch('infinite.addNode', {
       boardId: 'coffee-ad-30s',
       node: { id: 'shot_5', type: 'video', data: { title: '镜 5 尾帧定格', ratio: '9:16' } },
-    });
+    }, { source: 'agent' })).data;
     assert.equal(add1.ok, true);
     assert.equal(add2.ok, true);
     assertNoOverlapWithGap(add2.board.nodes, 40);
@@ -107,7 +109,7 @@ test('Agent 无限画布：infinite.buildStoryboard 原子建 7 卡 + 连线 + a
     dirty.nodes = dirty.nodes.map((n) => ({ ...n, position: { x: 10, y: 10 } }));
     infiniteBoardRepo.saveBoard(boardsDir, dirty);
 
-    const laid = await handlers['infinite.autoLayout']({ boardId: 'coffee-ad-30s' });
+    const laid = (await commandBus.dispatch('infinite.autoLayout', { boardId: 'coffee-ad-30s' }, { source: 'agent' })).data;
     assert.equal(laid.ok, true);
     assert.equal(laid.nodeCount, 9);
     assertNoOverlapWithGap(laid.board.nodes, 40);

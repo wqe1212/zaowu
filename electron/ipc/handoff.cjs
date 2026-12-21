@@ -9,15 +9,23 @@ function extractHandoffId(payload) {
   return String((payload && (payload.handoffId || payload.id)) || '').trim();
 }
 
-function registerHandoffIpc({ ipcMain, service, clipboard, shell } = {}) {
+function registerHandoffIpc({ ipcMain, service, clipboard, shell, commandBus = null } = {}) {
   if (!ipcMain) throw new Error('registerHandoffIpc 需要 ipcMain 实例');
   if (!service) throw new Error('registerHandoffIpc 需要 service 实例');
 
+  const dispatchOrDirect = async (commandId, payload, fallbackFn) => {
+    if (commandBus && typeof commandBus.dispatch === 'function') {
+      const env = await commandBus.dispatch(commandId, payload || {}, { source: 'ui' });
+      return env?.data !== undefined ? env.data : env;
+    }
+    return fallbackFn(payload || {});
+  };
+
   const channels = [
-    ['handoff:prepare', (payload) => service.prepareHandoff(payload || {})],
+    ['handoff:prepare', (payload) => dispatchOrDirect('handoff.prepare', payload, (p) => service.prepareHandoff(p))],
     ['handoff:list', () => service.listHandoffs()],
     ['handoff:get', (payload) => service.getHandoff(extractHandoffId(payload))],
-    ['handoff:ingestFile', (payload) => service.ingestFile(payload || {})],
+    ['handoff:ingestFile', (payload) => dispatchOrDirect('handoff.ingest', { ...(payload || {}), mode: 'file' }, (p) => service.ingestFile(p))],
     ['handoff:ingestClipboard', async (payload = {}) => {
       const handoffId = extractHandoffId(payload);
       let imageBuffer = payload.imageBuffer;
@@ -28,7 +36,11 @@ function registerHandoffIpc({ ipcMain, service, clipboard, shell } = {}) {
           imageBuffer = img.toPNG();
         }
       }
-      return service.ingestClipboardImage({ handoffId, imageBuffer, ext });
+      return dispatchOrDirect(
+        'handoff.ingest',
+        { handoffId, imageBuffer, ext, mode: 'clipboard' },
+        () => service.ingestClipboardImage({ handoffId, imageBuffer, ext }),
+      );
     }],
     ['handoff:cancel', (payload) => service.cancelHandoff(extractHandoffId(payload))],
     ['handoff:openWatchDir', async (payload = {}) => {

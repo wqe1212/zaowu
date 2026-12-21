@@ -454,17 +454,30 @@ async function runCliChatCompletion({
     let stderrAcc = '';
     let settled = false;
 
-    const timer = setTimeout(() => {
+    const idleLimitMs = Math.max(5000, Number(timeoutMs) || 120000);
+    let timer = null;
+    const clearIdleTimer = () => {
+      if (timer) {
+        clearTimeout(timer);
+        timer = null;
+      }
+    };
+    const resetIdleTimer = () => {
       if (settled) return;
-      settled = true;
-      killProcessTree(child);
-      reject(new Error(`${spec.name} 执行超时（>${Math.round(timeoutMs / 1000)} 秒），请确认已完成登录授权或网络连通。`));
-    }, Math.max(5000, timeoutMs));
+      clearIdleTimer();
+      timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        killProcessTree(child);
+        reject(new Error(`${spec.name} 持续无输出超时（空闲 >${Math.round(idleLimitMs / 1000)} 秒），请确认已完成登录授权或网络连通。`));
+      }, idleLimitMs);
+    };
+    resetIdleTimer();
 
     const onAbort = () => {
       if (settled) return;
       settled = true;
-      clearTimeout(timer);
+      clearIdleTimer();
       killProcessTree(child);
       reject(new Error('已由用户中止当前 CLI 模型执行。'));
     };
@@ -477,6 +490,7 @@ async function runCliChatCompletion({
     }
 
     child.stdout?.on('data', (chunk) => {
+      resetIdleTimer();
       const str = Buffer.isBuffer(chunk) ? stdoutDecoder.write(chunk) : String(chunk || '');
       if (!str) return;
       stdoutAcc += str;
@@ -484,6 +498,7 @@ async function runCliChatCompletion({
     });
 
     child.stderr?.on('data', (chunk) => {
+      resetIdleTimer();
       const str = Buffer.isBuffer(chunk) ? stderrDecoder.write(chunk) : String(chunk || '');
       if (str) stderrAcc += str;
     });
@@ -491,7 +506,7 @@ async function runCliChatCompletion({
     child.on('error', (err) => {
       if (settled) return;
       settled = true;
-      clearTimeout(timer);
+      clearIdleTimer();
       abortSignal?.removeEventListener?.('abort', onAbort);
       reject(new Error(`启动 ${spec.name} 失败：${err?.message || '未知进程异常'}`));
     });
@@ -499,7 +514,7 @@ async function runCliChatCompletion({
     child.on('close', (code) => {
       if (settled) return;
       settled = true;
-      clearTimeout(timer);
+      clearIdleTimer();
       abortSignal?.removeEventListener?.('abort', onAbort);
 
       const stdoutTail = stdoutDecoder.end();

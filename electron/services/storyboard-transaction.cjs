@@ -381,10 +381,15 @@ function findLedgerRecord(board, batchId) {
   return null;
 }
 
+const MAX_STORYBOARD_LEDGER_RECORDS = 50;
+
 function withAppendedLedgerRecord(board, record) {
   const ledger = getLedger(board).map((rec) => deepClone(rec));
   ledger.push(deepClone(record));
-  return { ...board, [STORYBOARD_LEDGER_FIELD]: ledger };
+  const bounded = ledger.length > MAX_STORYBOARD_LEDGER_RECORDS
+    ? ledger.slice(-MAX_STORYBOARD_LEDGER_RECORDS)
+    : ledger;
+  return { ...board, [STORYBOARD_LEDGER_FIELD]: bounded };
 }
 
 /* ------------------------------ 稳定指纹 ------------------------------ */

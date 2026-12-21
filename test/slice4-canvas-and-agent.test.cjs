@@ -19,6 +19,7 @@ const mediaGen = require('../electron/services/media-gen.cjs');
 const directorUiHelpers = require('../shared/director-ui-helpers.cjs');
 const agentTools = require('../electron/services/agent-tools.cjs');
 const { createM2CommandHandlers } = require('../electron/services/command-handlers.cjs');
+const { createCommandBus } = require('../electron/services/command-bus.cjs');
 const infiniteBoardRepo = require('../electron/services/infinite-board-repo.cjs');
 
 const PNG_1X1 = Buffer.from(
@@ -753,16 +754,14 @@ test('S4-10: Agent infinite_add_node + connect_nodes + generate_node 端到端�
       infiniteRunner,
     });
 
-    const commandBus = {
-      dispatch: async (cmd, payload) => {
-        if (cmd === 'infinite.generateNode') {
-          const data = await handlers[cmd]({ ...payload, fetchImpl: mockFetch });
-          return { ok: true, data };
-        }
-        const data = await handlers[cmd](payload);
-        return { ok: true, data };
+    const realBus = createCommandBus({
+      handlers: {
+        ...handlers,
+        'infinite.generateNode': (payload, ctx) => handlers['infinite.generateNode']({ ...payload, fetchImpl: mockFetch }, ctx),
       },
-    };
+      onCommandExecuted: () => {},
+    });
+    const commandBus = realBus;
 
     const exec = agentTools.createAgentToolExecutor({
       commandBus,

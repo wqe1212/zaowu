@@ -22,6 +22,7 @@ const infiniteBoardRepo = require('../electron/services/infinite-board-repo.cjs'
 const { normalizeShotsList } = require('../shared/shot-normalizer.cjs');
 const { createRunHistoryStore } = require('../electron/services/run-history-store.cjs');
 const { createM2CommandHandlers } = require('../electron/services/command-handlers.cjs');
+const { createCommandBus } = require('../electron/services/command-bus.cjs');
 const { createAgentOrchestrator, getAgentToolsCatalog } = require('../electron/services/agent-orchestrator.cjs');
 
 test('1. sanitizeUiText 脱敏沙盒路径并解析 Markdown 表格与加粗', async () => {
@@ -442,7 +443,8 @@ test('7. config-store 持久化 cli_subscription，且空 baseUrl + cli_subscrip
       runHistoryStore: createRunHistoryStore({ runsDir: path.join(tmpDir, 'runs') }),
       workflowRunner,
     });
-    const compRes = await handlers['session.compressMemory']({ sessionId: 'sess_cli_memo', keepRecent: 24 });
+    const commandBus = createCommandBus({ handlers, onCommandExecuted: () => {} });
+    const compRes = (await commandBus.dispatch('session.compressMemory', { sessionId: 'sess_cli_memo', keepRecent: 24 }, { source: 'ui' })).data;
     assert.equal(compRes.ok, true);
     assert.ok(cliCalls >= 4, '上述 4 处均应走 CLI 实时通道而非误判缺失 Base URL');
   } finally {

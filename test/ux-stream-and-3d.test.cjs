@@ -11,6 +11,7 @@ const { pathToFileURL } = require('url');
 const acpClient = require('../electron/services/acp-client.cjs');
 const { createAgentOrchestrator } = require('../electron/services/agent-orchestrator.cjs');
 const { createM2CommandHandlers } = require('../electron/services/command-handlers.cjs');
+const { createCommandBus } = require('../electron/services/command-bus.cjs');
 const { normalizeUiPrefs } = require('../shared/ui-presets.cjs');
 const infiniteBoardRepo = require('../electron/services/infinite-board-repo.cjs');
 const infiniteRunner = require('../electron/services/infinite-runner.cjs');
@@ -309,13 +310,14 @@ test('UX-05: 3D 挂载依赖修复、2D 标签防重叠与无限画布五列泳�
       workflowRunner,
     });
 
+    const commandBus = createCommandBus({ handlers, onCommandExecuted: () => {} });
     const boardId = 'lane_test_board';
-    const rText1 = handlers['infinite.addNode']({ boardId, node: { type: 'text', data: { title: '大纲1' } } });
-    const rText2 = handlers['infinite.addNode']({ boardId, node: { type: 'text', data: { title: '大纲2' } } });
-    const rChar = handlers['infinite.addNode']({ boardId, node: { type: 'character', data: { title: '角色' } } });
-    const rImg = handlers['infinite.addNode']({ boardId, node: { type: 'image', data: { title: '画面' } } });
-    const rVid = handlers['infinite.addNode']({ boardId, node: { type: 'video', data: { title: '视频' } } });
-    const rComp = handlers['infinite.addNode']({ boardId, node: { type: 'compose', data: { title: '成片' } } });
+    const rText1 = (await commandBus.dispatch('infinite.addNode', { boardId, node: { type: 'text', data: { title: '大纲1' } } }, { source: 'agent' })).data;
+    const rText2 = (await commandBus.dispatch('infinite.addNode', { boardId, node: { type: 'text', data: { title: '大纲2' } } }, { source: 'agent' })).data;
+    const rChar = (await commandBus.dispatch('infinite.addNode', { boardId, node: { type: 'character', data: { title: '角色' } } }, { source: 'agent' })).data;
+    const rImg = (await commandBus.dispatch('infinite.addNode', { boardId, node: { type: 'image', data: { title: '画面' } } }, { source: 'agent' })).data;
+    const rVid = (await commandBus.dispatch('infinite.addNode', { boardId, node: { type: 'video', data: { title: '视频' } } }, { source: 'agent' })).data;
+    const rComp = (await commandBus.dispatch('infinite.addNode', { boardId, node: { type: 'compose', data: { title: '成片' } } }, { source: 'agent' })).data;
 
     assert.equal(rText1.node.position.x, 80);
     assert.equal(rText2.node.position.x, 80);

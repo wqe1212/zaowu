@@ -110,6 +110,7 @@ function registerInfiniteIpc(ctx) {
     renderHtmlToPng,
     captureAnimationFrames,
     getPublicAppState,
+    commandBus = null,
   } = ctx;
 
   const uiLocale = () => {
@@ -250,13 +251,21 @@ function registerInfiniteIpc(ctx) {
     return infiniteBoardRepo.saveBoardAsync(getInfiniteBoardsDir(), board);
   });
 
-  ipcMain.handle('infinite:renameBoard', (_event, { boardId, title } = {}) => (
-    infiniteBoardRepo.renameBoardAsync(getInfiniteBoardsDir(), boardId, title, { source: 'ui' })
-  ));
+  ipcMain.handle('infinite:renameBoard', async (_event, { boardId, title, projectId = '' } = {}) => {
+    if (commandBus && typeof commandBus.dispatch === 'function') {
+      const env = await commandBus.dispatch('infinite.renameBoard', { boardId, title, projectId }, { source: 'ui' });
+      return env?.data || env;
+    }
+    return infiniteBoardRepo.renameBoardAsync(getInfiniteBoardsDir(), boardId, title, { source: 'ui' });
+  });
 
-  ipcMain.handle('infinite:deleteBoard', (_event, { boardId } = {}) => (
-    infiniteBoardRepo.deleteBoardAsync(getInfiniteBoardsDir(), boardId)
-  ));
+  ipcMain.handle('infinite:deleteBoard', async (_event, { boardId } = {}) => {
+    if (commandBus && typeof commandBus.dispatch === 'function') {
+      const env = await commandBus.dispatch('infinite.deleteBoard', { boardId }, { source: 'ui' });
+      return env?.data || env;
+    }
+    return infiniteBoardRepo.deleteBoardAsync(getInfiniteBoardsDir(), boardId);
+  });
 
   // 画布卡片缩略图：原生异步压缩 + 内容哈希缓存；无 nativeImage 时回退原图
   ipcMain.handle('infinite:thumbnail', async (_event, { filePath = '', maxEdge = 640 } = {}) => {

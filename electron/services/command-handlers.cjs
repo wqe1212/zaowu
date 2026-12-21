@@ -188,6 +188,7 @@ function createM2CommandHandlers({
   skillRegistry = null,
   directorPrevisService = null,
   timelineStore = null,
+  readClipboardImage = null,
   defaultDataDir = '',
 } = {}) {
   const resolveDefaultBaseDir = () => (
@@ -604,6 +605,15 @@ function createM2CommandHandlers({
       if (projectId && projectStore) {
         ensureBoardProjectAccess(boardId, projectId, { attach: false });
       }
+      const safeId = typeof infiniteBoardRepo.safeBoardId === 'function'
+        ? infiniteBoardRepo.safeBoardId(boardId)
+        : String(boardId || 'default-board').replace(/[^a-zA-Z0-9_-]/g, '_') || 'default-board';
+      const boardFile = typeof infiniteBoardRepo.boardFilePath === 'function'
+        ? infiniteBoardRepo.boardFilePath(boardsDir, safeId)
+        : path.join(boardsDir, `${safeId}.board.json`);
+      const prevBoard = fs.existsSync(boardFile)
+        ? infiniteBoardRepo.loadBoard(boardsDir, safeId)
+        : { id: safeId, title: '', nodes: [], edges: [] };
       const result = executeBuildStoryboardTransaction({
         boardsDir,
         boardId,
@@ -618,6 +628,14 @@ function createM2CommandHandlers({
           expectedRevision,
         },
       });
+      if (!result.idempotentReplay) {
+        pushUndoSnapshot({
+          scope: 'canvas',
+          key: result.boardId || safeId,
+          label: 'infinite.buildStoryboard',
+          snapshot: prevBoard,
+        });
+      }
       if (!result.idempotentReplay && projectId) {
         projectStore.attachBoard(getProjectsDir(), projectId, result.boardId);
         onProjectsChanged();
@@ -630,12 +648,30 @@ function createM2CommandHandlers({
       expectedRevision,
     } = {}) => {
       const boardsDir = getInfiniteBoardsDir();
-      return executeAutoLayoutTransaction({
+      const safeId = typeof infiniteBoardRepo.safeBoardId === 'function'
+        ? infiniteBoardRepo.safeBoardId(boardId)
+        : String(boardId || 'default-board').replace(/[^a-zA-Z0-9_-]/g, '_') || 'default-board';
+      const boardFile = typeof infiniteBoardRepo.boardFilePath === 'function'
+        ? infiniteBoardRepo.boardFilePath(boardsDir, safeId)
+        : path.join(boardsDir, `${safeId}.board.json`);
+      const prevBoard = fs.existsSync(boardFile)
+        ? infiniteBoardRepo.loadBoard(boardsDir, safeId)
+        : { id: safeId, title: '', nodes: [], edges: [] };
+      const result = executeAutoLayoutTransaction({
         boardsDir,
         boardId,
         repo: infiniteBoardRepo,
         payload: { batchId, expectedRevision },
       });
+      if (!result.idempotentReplay) {
+        pushUndoSnapshot({
+          scope: 'canvas',
+          key: result.boardId || safeId,
+          label: 'infinite.autoLayout',
+          snapshot: prevBoard,
+        });
+      }
+      return result;
     },
     'infinite.addNode': ({ boardId = 'default-board', node = {}, projectId = '' } = {}) => {
       const boardsDir = getInfiniteBoardsDir();
@@ -970,6 +1006,9 @@ function createM2CommandHandlers({
             message: '该节点已有上游任务正在排队/渲染，已续查原任务，未重复提交。',
             board: refreshed.board,
           };
+        }
+        if (refreshed.state === 'stale') {
+          throw new Error('检测到渠道或模型已切换，旧上游任务已作废；请手动重新生成。');
         }
         // failed / expired 已由服务清理 remoteTask，继续允许用户重新提交。
       }
@@ -1692,9 +1731,27 @@ function createM2CommandHandlers({
     'handoff.ingest': async (args = {}) => {
       const svc = getHandoffService();
       if (args.imageBuffer || args.mode === 'clipboard') {
+        let imageBuffer = args.imageBuffer;
+        if (!imageBuffer) {
+          if (typeof readClipboardImage === 'function') {
+            imageBuffer = await readClipboardImage();
+          } else {
+            try {
+              const { clipboard } = require('electron');
+              if (clipboard && typeof clipboard.readImage === 'function') {
+                const img = clipboard.readImage();
+                if (img && typeof img.isEmpty === 'function' && !img.isEmpty() && typeof img.toPNG === 'function') {
+                  imageBuffer = img.toPNG();
+                }
+              }
+            } catch {
+              // 非 Electron 运行时忽略
+            }
+          }
+        }
         return svc.ingestClipboardImage({
           handoffId: args.handoffId,
-          imageBuffer: args.imageBuffer,
+          imageBuffer,
           ext: args.ext || '.png',
         });
       }

@@ -1475,7 +1475,7 @@ function createAgentOrchestrator({
         projectId,
         chatSessionId: chatKey,
       });
-      const cp = executionState.checkpoint || {}, pausedCheckpoint = (['paused', 'failed', 'idle'].includes(cp.status) || (cp.remoteTasks || []).length || (cp.pendingSteering || []).length) ? cp : null, pendingPauseSteers = Array.isArray(pausedCheckpoint?.pendingSteering) ? pausedCheckpoint.pendingSteering : [];
+      const cp = executionState.checkpoint || {}, pausedCheckpoint = (['paused', 'failed', 'idle', 'running'].includes(cp.status) || (cp.remoteTasks || []).length || (cp.pendingSteering || []).length) ? cp : null, pendingPauseSteers = Array.isArray(pausedCheckpoint?.pendingSteering) ? pausedCheckpoint.pendingSteering : [];
       if (pausedCheckpoint && !resumeContext.isResetOrRebuildRequest(msg)) isContinuationTurn = true;
       const userWorkflowsDir = getUserWorkflowsDir();
       const extensionsDir = getExtensionsDir();
@@ -1657,7 +1657,15 @@ function createAgentOrchestrator({
       const permModeText = uiPrefs?.agentPrefs?.permissionMode || 'auto';
       // 只记录当前运行时授权，并用当前运行时授权覆盖历史记忆；记忆绝不允许扩大权限
       const runtimePermissionMode = permModeText;
-      if (isContinuationTurn && restoreFacts) executionState = await restoreFacts(executionState);
+      const hasRecordedCanvas = Object.values(executionState.canvas?.boards || {}).some((b) => Array.isArray(b?.nodes) && b.nodes.length > 0);
+      const hasRecordedPlan = Array.isArray(executionState.plan?.steps) && executionState.plan.steps.length > 0;
+      const shouldRestoreFacts = Boolean(
+        restoreFacts && (
+          isContinuationTurn
+          || ((!hasRecordedCanvas || !hasRecordedPlan) && Array.isArray(history) && history.length > 0)
+        ),
+      );
+      if (shouldRestoreFacts) executionState = await restoreFacts(executionState);
       executionState = projectExecutionState.applyUserTurn(executionState, {
         text: msg,
         attachments,
@@ -1668,7 +1676,14 @@ function createAgentOrchestrator({
         permissionMode: runtimePermissionMode,
         at: Date.now(),
       });
-      saveCheckpoint({ status: 'running', phase: 'thinking', statusText: '正在思考与执行', pendingSteering: [], turnId: turn.turnId });
+      let pendingSteersCleared = pendingPauseSteers.length === 0;
+      const clearPendingSteersOnce = () => {
+        if (pendingSteersCleared) return;
+        pendingSteersCleared = true;
+        saveCheckpoint({ pendingSteering: [] });
+      };
+      // 保留落盘 pendingSteering 直至首轮 LLM 实际产出增量或进入工具执行后再清空，避免 step 0 首包失败丢失接管引导
+      saveCheckpoint({ status: 'running', phase: 'thinking', statusText: '正在思考与执行', pendingSteering: pendingPauseSteers, turnId: turn.turnId });
 
       const buildSystemPromptForMode = (modeName = 'agent', { useMcpTools = true, protocolMode = 'native' } = {}) => {
         const effMode = normalizeChatMode(modeName);
@@ -2545,6 +2560,7 @@ function createAgentOrchestrator({
           onStreamDelta: (ev) => {
             if (!turnController.isCurrent(turn)) return;
             const delta = ev?.delta || '';
+            if (delta) clearPendingSteersOnce();
             if (delta && streamTrack && !streamTrack.streamStarted) {
               streamTrack.streamStarted = true;
               if (typeof onWaitStatusUpdate === 'function') {
@@ -2697,6 +2713,7 @@ function createAgentOrchestrator({
           });
         }
 
+        clearPendingSteersOnce();
         finalModelUsed = llmRes.modelUsed || finalModelUsed;
         finalProtocolLabel = '';
         if (llmRes.reasoning) {
