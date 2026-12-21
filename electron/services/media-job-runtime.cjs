@@ -7,7 +7,7 @@
  * - 记录已有远程任务号：只做只读轮询，绝不重新 POST；
  * - 上次提交结果未知（超时 / 网关异常 / 响应截断等）：收敛为 unknown 待核实，
  *   后续相同请求直接拦截，只有显式 forceNewSubmit 才允许重做；
- * - 明确失败 / 取消 / 产物失效：收敛为 failed / stale，允许下次正常重试；
+ * - 明确失败 / 取消可重试，已完成产物失效仅允许显式重做；
  * - 同进程并发相同指纹请求共享同一个 inflight Promise，异常后必定释放。
  */
 const crypto = require('crypto');
@@ -373,21 +373,13 @@ async function executeGuardedMediaJob(options = {}) {
       if (verified.ok && hasResult) {
         return record.result;
       }
-      const now = Date.now();
-      const reason = verified.ok ? '结果元数据缺失' : verified.reason;
-      latestRecord = jobStore.mutateJobRecord(storeScope, fingerprint, (cur) => ({
-        ...(cur || record),
-        status: 'stale',
-        statusReason: `产物凭证失效（${reason}），允许重新生成`,
-        taskId: '',
-        remoteTask: null,
-        error: null,
-        updatedAtMs: now,
-        updatedAt: new Date(now).toISOString(),
-      }));
-      record = latestRecord;
     }
-    // failed / stale / expired 均允许本次正常重新提交
+    // 保留完成记录，文件恢复后可再次核验，避免断点续跑重复扣费。
+    if (record?.status === 'done' || record?.status === 'stale') {
+      const err = new Error('生成任务已完成，但本地产物无法核验。请恢复原文件，或明确选择重新生成。');
+      err.code = 'MEDIA_JOB_ARTIFACT_MISSING';
+      throw err;
+    }
   } else if (record && forceNewSubmit) {
     // 显式强制重做：跳过 done / unknown / pending 防护，开启新 attempt
     record = convergeStoredRecord(storeScope, fingerprint, record) || record;
