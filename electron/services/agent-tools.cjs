@@ -1097,7 +1097,7 @@ const AGENT_TOOLS_SCHEMA = [
   },
   {
     name: 'infinite_build_storyboard',
-    description: '当用户要求策划/拍摄多镜头视频、广告、短片分镜或一次性构建无限画布故事板时，优先调用本工具一次性原子建好全部卡片与连线，避免零碎多次调用 infinite_add_node 漏连线或重叠！会自动完成防碰撞分列排版、落盘并返回新建节点与连线清单。',
+    description: '当用户要求策划/拍摄多镜头视频、广告、短片分镜或一次性构建无限画布故事板时，优先调用本工具一次性原子建好全部卡片与连线，避免零碎多次调用 infinite_add_node 漏连线或重叠！会自动完成防碰撞分列排版、落盘并返回新建节点与连线清单。传入 batchId 可安全重试（幂等），传入 expectedRevision 可在画布版本变化时拒绝覆盖。',
     parameters: {
       type: 'object',
       properties: {
@@ -1105,6 +1105,8 @@ const AGENT_TOOLS_SCHEMA = [
         boardTitle: { type: 'string', description: '画板中文标题（如「环保公益短片分镜板」）' },
         resetBoard: { type: 'boolean', description: '为 true 时清空目标画板现有卡片与连线后从头重建；默认 false 为合并/更新同 id 卡片' },
         projectId: { type: 'string', description: '可选：关联的项目 ID' },
+        batchId: { type: 'string', description: '可选幂等批次 ID：同一 batchId 重试相同内容直接返回首次结果、不重复写盘；同一 batchId 提交不同内容会被拒绝' },
+        expectedRevision: { type: 'number', description: '可选：期望的画布当前 revision；与落盘版本不一致时整批拒绝，防止覆盖他人修改' },
         cards: {
           type: 'array',
           description: '故事板卡片列表（按阶段自动分列防碰撞排版：text/note → character/stage3d → image/video → audio/compose）',
@@ -1153,11 +1155,13 @@ const AGENT_TOOLS_SCHEMA = [
   },
   {
     name: 'infinite_auto_layout',
-    description: '对当前或指定无限画布一键执行防碰撞分列整齐重排，消除卡片堆叠重叠并居中显示。',
+    description: '对当前或指定无限画布一键执行防碰撞分列整齐重排，消除卡片堆叠重叠并居中显示。支持 batchId 幂等与 expectedRevision 乐观锁。',
     parameters: {
       type: 'object',
       properties: {
         boardId: { type: 'string', description: '目标画板 ID，默认 default-board' },
+        batchId: { type: 'string', description: '可选幂等批次 ID：同一 batchId 重试相同内容直接返回首次结果；同一 batchId 提交不同内容会被拒绝' },
+        expectedRevision: { type: 'number', description: '可选：期望的画布当前 revision；与落盘版本不一致时拒绝排版覆盖' },
       },
     },
   },
@@ -3499,6 +3503,8 @@ function createAgentToolExecutor({
         cards: Array.isArray(args.cards) ? args.cards : [],
         connections: Array.isArray(args.connections) ? args.connections : [],
         projectId: args.projectId || '',
+        batchId: args.batchId || '',
+        expectedRevision: args.expectedRevision,
       }, { source: 'agent', sessionId });
       const d = env?.data || {};
       const finalBoardId = d.boardId || targetBoardId;
@@ -3506,17 +3512,24 @@ function createAgentToolExecutor({
       const createdNodeIds = Array.isArray(d.createdNodeIds) ? d.createdNodeIds : [];
       const createdEdges = Array.isArray(d.createdEdges) ? d.createdEdges : [];
       const allNodes = Array.isArray(d.board?.nodes) ? d.board.nodes : [];
+      const isReplay = d.idempotentReplay === true;
       const focusNode = allNodes.find((n) => createdNodeIds.includes(n.id) && (n.type === 'compose' || n.type === 'video' || n.type === 'image'))
         || allNodes.find((n) => createdNodeIds.includes(n.id))
         || allNodes[0]
         || null;
-      emitInfiniteFocus(finalBoardId, focusNode?.id || '', bTitle, '已构建故事板并完成防碰撞排版', bTitle);
+      emitInfiniteFocus(finalBoardId, focusNode?.id || '', bTitle, isReplay ? '幂等重放故事板构建结果' : '已构建故事板并完成防碰撞排版', bTitle);
       return {
-        summary: `已一次性构建无限画布故事板「${bTitle}」（${createdNodeIds.length} 张卡片 · ${createdEdges.length} 条新连线，已自动防碰撞排版）`,
+        summary: isReplay
+          ? `批次 ${d.batchId || args.batchId} 已幂等重放无限画布故事板「${bTitle}」（未重复写入，画布 revision=${d.revision ?? 0}）`
+          : `已一次性构建无限画布故事板「${bTitle}」（${createdNodeIds.length} 张卡片 · ${createdEdges.length} 条新连线，已自动防碰撞排版）`,
         data: {
           ok: true,
           boardId: finalBoardId,
           boardTitle: bTitle,
+          batchId: d.batchId || args.batchId || '',
+          expectedRevision: d.expectedRevision !== undefined ? d.expectedRevision : (args.expectedRevision ?? null),
+          revision: d.revision ?? null,
+          idempotentReplay: isReplay,
           createdNodeIds,
           createdEdges: createdEdges.map((e) => ({
             id: e.id,
@@ -3535,17 +3548,26 @@ function createAgentToolExecutor({
       const targetBoardId = args.boardId || 'default-board';
       const env = await requireBus(toolName).dispatch('infinite.autoLayout', {
         boardId: targetBoardId,
+        batchId: args.batchId || '',
+        expectedRevision: args.expectedRevision,
       }, { source: 'agent', sessionId });
       const d = env?.data || {};
       const finalBoardId = d.boardId || targetBoardId;
       const bTitle = d.board?.title || finalBoardId;
       const firstNodeId = d.board?.nodes?.[0]?.id || '';
-      emitInfiniteFocus(finalBoardId, firstNodeId, bTitle, '已完成防碰撞自动排版', bTitle);
+      const isReplay = d.idempotentReplay === true;
+      emitInfiniteFocus(finalBoardId, firstNodeId, bTitle, isReplay ? '幂等重放自动排版结果' : '已完成防碰撞自动排版', bTitle);
       return {
-        summary: `已一键整理无限画布「${bTitle}」排版（共 ${d.nodeCount || 0} 张卡片，0 重叠）`,
+        summary: isReplay
+          ? `批次 ${d.batchId || args.batchId} 已幂等重放无限画布「${bTitle}」排版结果（画布 revision=${d.revision ?? 0}）`
+          : `已一键整理无限画布「${bTitle}」排版（共 ${d.nodeCount || 0} 张卡片，0 重叠）`,
         data: {
           ok: true,
           boardId: finalBoardId,
+          batchId: d.batchId || args.batchId || '',
+          expectedRevision: d.expectedRevision !== undefined ? d.expectedRevision : (args.expectedRevision ?? null),
+          revision: d.revision ?? null,
+          idempotentReplay: isReplay,
           nodeCount: Number(d.nodeCount || 0),
           board: summarizeInfiniteBoardForModel(d.board),
         },

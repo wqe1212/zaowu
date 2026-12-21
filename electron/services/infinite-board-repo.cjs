@@ -105,6 +105,52 @@ function normalizeBoardForSave(board) {
   };
 }
 
+function normalizePersistedRevision(raw) {
+  const num = Number(raw);
+  return Number.isFinite(num) && num >= 0 ? Math.floor(num) : 0;
+}
+
+/**
+ * 合并持久化元信息：
+ * - revision 单调递增（旧画布文件无 revision 视为 0），供乐观锁 expectedRevision 校验；
+ * - _storyboardLedger 为故事板批处理幂等账本，UI 轻量保存（仅回传 id/title/nodes/edges）时
+ *   自动沿用磁盘已有账本，避免跨重启幂等记录被旧版保存链路抹掉。
+ */
+function mergePersistedBoardMeta(next, incomingBoard, existingBoard) {
+  const incomingHasLedger = Boolean(
+    incomingBoard
+    && Object.prototype.hasOwnProperty.call(incomingBoard, '_storyboardLedger')
+    && Array.isArray(incomingBoard._storyboardLedger),
+  );
+  if (incomingHasLedger) {
+    next._storyboardLedger = incomingBoard._storyboardLedger;
+  } else if (existingBoard && Array.isArray(existingBoard._storyboardLedger)) {
+    next._storyboardLedger = existingBoard._storyboardLedger;
+  }
+  next.revision = Math.max(
+    normalizePersistedRevision(existingBoard && existingBoard.revision),
+    normalizePersistedRevision(incomingBoard && incomingBoard.revision),
+  ) + 1;
+  return next;
+}
+
+async function readExistingBoardFileAsync(filePath) {
+  try {
+    return JSON.parse(await fsp.readFile(filePath, 'utf8'));
+  } catch {
+    return null;
+  }
+}
+
+function readExistingBoardFileSync(filePath) {
+  try {
+    if (!fs.existsSync(filePath)) return null;
+    return JSON.parse(fs.readFileSync(filePath, 'utf8')); // [legacy-sync] 兼容层
+  } catch {
+    return null;
+  }
+}
+
 function toBoardSummary(parsed) {
   const meta = normalizeBoardMeta(parsed);
   return {
@@ -159,7 +205,9 @@ async function saveBoardAsync(boardsDir, board) {
   await fsp.mkdir(boardsDir, { recursive: true });
   const next = normalizeBoardForSave(board);
   const dest = path.join(boardsDir, `${next.id}.board.json`);
-  const tmp = `${dest}.${process.pid}.${Date.now()}.tmp`;
+  const existingBoard = await readExistingBoardFileAsync(dest);
+  mergePersistedBoardMeta(next, board, existingBoard);
+  const tmp = `${dest}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 8)}.tmp`;
   const payload = JSON.stringify(next); // 紧凑 JSON，去掉缩进冗余
   await fsp.writeFile(tmp, payload, 'utf8');
   try {
@@ -248,7 +296,9 @@ function saveBoard(boardsDir, board) {
   fs.mkdirSync(boardsDir, { recursive: true }); // [legacy-sync] 兼容层
   const next = normalizeBoardForSave(board);
   const dest = path.join(boardsDir, `${next.id}.board.json`);
-  const tmp = `${dest}.${process.pid}.${Date.now()}.tmp`;
+  const existingBoard = readExistingBoardFileSync(dest);
+  mergePersistedBoardMeta(next, board, existingBoard);
+  const tmp = `${dest}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 8)}.tmp`;
   fs.writeFileSync(tmp, JSON.stringify(next), 'utf8'); // [legacy-sync]
   try {
     fs.renameSync(tmp, dest); // [legacy-sync]
