@@ -148,18 +148,37 @@ function createExternalHandoffService(options = {}) {
     : async () => ({ ok: true });
   const pollIntervalMs = Number.isFinite(options.pollIntervalMs) && options.pollIntervalMs > 20
     ? Number(options.pollIntervalMs)
-    : 150;
+    : 500;
   const debounceMs = Number.isFinite(options.debounceMs) && options.debounceMs >= 0
     ? Number(options.debounceMs)
     : 40;
+  const ttlMs = Number.isFinite(options.ttlMs) && options.ttlMs > 0
+    ? Number(options.ttlMs)
+    : 30 * 60 * 1000;
 
   /** @type {Map<string, any>} */
   const handoffs = new Map();
-  /** @type {Map<string, { fsWatcher: any, pollTimer: any, debounceTimer: any }>} */
+  /** @type {Map<string, { fsWatcher: any, pollTimer: any, debounceTimer: any, expiryTimer: any }>} */
   const watchers = new Map();
   /** @type {Set<string>} */
   const inFlightFiles = new Set();
   let disposed = false;
+
+  function isEntryExpired(entry, nowMs = Date.now()) {
+    if (!entry || entry.status !== HANDOFF_STATUS.WAITING) return false;
+    const baseTime = Date.parse(entry.updatedAt || entry.createdAt || '') || nowMs;
+    const expiresAt = Number.isFinite(entry.expiresAtMs) ? entry.expiresAtMs : (baseTime + ttlMs);
+    return nowMs >= expiresAt;
+  }
+
+  function markExpired(entry) {
+    if (!entry || entry.status !== HANDOFF_STATUS.WAITING) return false;
+    stopWatcher(entry.id);
+    entry.status = HANDOFF_STATUS.EXPIRED;
+    entry.updatedAt = new Date().toISOString();
+    persistEntry(entry);
+    return true;
+  }
 
   function persistEntry(entry) {
     const metaPath = path.join(entry.handoffDir, 'handoff.json');
@@ -177,6 +196,10 @@ function createExternalHandoffService(options = {}) {
     if (handle.pollTimer) {
       clearInterval(handle.pollTimer);
       handle.pollTimer = null;
+    }
+    if (handle.expiryTimer) {
+      clearTimeout(handle.expiryTimer);
+      handle.expiryTimer = null;
     }
     if (handle.fsWatcher) {
       try {
@@ -238,15 +261,18 @@ function createExternalHandoffService(options = {}) {
       target: entry.target,
     };
 
+    let binding = null;
     try {
-      await onBindCardAsset(bindingPayload);
-    } catch {
+      binding = await onBindCardAsset(bindingPayload);
+    } catch (err) {
       // 外部绑定回调异常不回滚已落盘资产，避免丢失用户作品
+      binding = { ok: false, error: String(err?.message || err || 'bind failed') };
     }
 
     try {
       onIngested({
         ...bindingPayload,
+        binding,
         sourcePath,
         originalName: originalName || assetFileName,
         ingestedAt,
@@ -261,6 +287,7 @@ function createExternalHandoffService(options = {}) {
       assetPath,
       sha256,
       boundCardId: entry.cardId,
+      binding,
       deduped: false,
     };
   }
@@ -314,6 +341,10 @@ function createExternalHandoffService(options = {}) {
     if (disposed || entry.status === HANDOFF_STATUS.CANCELLED || entry.status === HANDOFF_STATUS.EXPIRED) {
       return;
     }
+    if (isEntryExpired(entry)) {
+      markExpired(entry);
+      return;
+    }
     if (!fs.existsSync(entry.watchDir)) return;
 
     let dirEntries;
@@ -352,12 +383,17 @@ function createExternalHandoffService(options = {}) {
 
   function startWatcher(entry) {
     if (disposed) return;
+    if (isEntryExpired(entry)) {
+      markExpired(entry);
+      return;
+    }
     stopWatcher(entry.id);
 
     const handle = {
       fsWatcher: null,
       pollTimer: null,
       debounceTimer: null,
+      expiryTimer: null,
     };
 
     const scheduleScan = () => {
@@ -386,7 +422,81 @@ function createExternalHandoffService(options = {}) {
     }, pollIntervalMs);
     handle.pollTimer.unref?.();
 
+    const baseTime = Date.parse(entry.updatedAt || entry.createdAt || '') || Date.now();
+    const expiresAtMs = Number.isFinite(entry.expiresAtMs) ? entry.expiresAtMs : (baseTime + ttlMs);
+    const remainMs = Math.max(10, expiresAtMs - Date.now());
+    handle.expiryTimer = setTimeout(() => {
+      markExpired(entry);
+    }, remainMs);
+    handle.expiryTimer.unref?.();
+
     watchers.set(entry.id, handle);
+  }
+
+  function restoreEntriesFromDisk() {
+    if (!fs.existsSync(baseDir)) return;
+    let dirents = [];
+    try {
+      dirents = fs.readdirSync(baseDir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const d of dirents) {
+      if (!d.isDirectory() || d.name.startsWith('_')) continue;
+      const handoffDir = path.join(baseDir, d.name);
+      const metaPath = path.join(handoffDir, 'handoff.json');
+      if (!fs.existsSync(metaPath)) continue;
+      let raw;
+      try {
+        raw = JSON.parse(fs.readFileSync(metaPath, 'utf8'));
+      } catch {
+        continue;
+      }
+      if (!raw || typeof raw !== 'object' || !raw.id) continue;
+      const targetSpec = resolveHandoffTarget(raw.target);
+      const ingestedAssets = Array.isArray(raw.ingestedAssets) ? raw.ingestedAssets : [];
+      const seenFiles = new Set();
+      const ingestedHashes = new Map();
+      for (const a of ingestedAssets) {
+        if (a?.sourcePath) seenFiles.add(path.resolve(String(a.sourcePath)));
+        if (a?.sha256 && a?.assetPath) ingestedHashes.set(String(a.sha256), String(a.assetPath));
+      }
+      const createdAt = raw.createdAt || new Date().toISOString();
+      const updatedAt = raw.updatedAt || createdAt;
+      const entry = {
+        id: String(raw.id),
+        target: targetSpec?.id || String(raw.target || ''),
+        officialUrl: raw.officialUrl || targetSpec?.officialUrl || '',
+        label: raw.label || targetSpec?.label || '',
+        instructionsZh: raw.instructionsZh || targetSpec?.instructionsZh || '',
+        boardId: String(raw.boardId || ''),
+        cardId: String(raw.cardId || ''),
+        artifactId: String(raw.artifactId || ''),
+        promptText: String(raw.promptText || ''),
+        handoffDir,
+        watchDir: raw.watchDir || path.join(handoffDir, 'inbox'),
+        refsDir: raw.refsDir || path.join(handoffDir, 'refs'),
+        refFiles: Array.isArray(raw.refFiles) ? raw.refFiles : [],
+        status: raw.status || HANDOFF_STATUS.WAITING,
+        createdAt,
+        updatedAt,
+        expiresAtMs: (Date.parse(updatedAt) || Date.now()) + ttlMs,
+        ingestedAssets,
+        seenFiles,
+        ingestedHashes,
+      };
+      if (isEntryExpired(entry)) {
+        entry.status = HANDOFF_STATUS.EXPIRED;
+        entry.updatedAt = new Date().toISOString();
+        persistEntry(entry);
+        handoffs.set(entry.id, entry);
+        continue;
+      }
+      handoffs.set(entry.id, entry);
+      if (entry.status === HANDOFF_STATUS.WAITING && fs.existsSync(entry.watchDir)) {
+        startWatcher(entry);
+      }
+    }
   }
 
   async function prepareHandoff(params = {}) {
@@ -463,6 +573,7 @@ function createExternalHandoffService(options = {}) {
       status: HANDOFF_STATUS.WAITING,
       createdAt: now,
       updatedAt: now,
+      expiresAtMs: Date.now() + ttlMs,
       ingestedAssets: [],
       seenFiles: new Set(),
       ingestedHashes: new Map(),
@@ -552,6 +663,12 @@ function createExternalHandoffService(options = {}) {
     inFlightFiles.clear();
   }
 
+  function getActiveWatcherCount() {
+    return watchers.size;
+  }
+
+  restoreEntriesFromDisk();
+
   return {
     prepareHandoff,
     ingestFile,
@@ -559,6 +676,7 @@ function createExternalHandoffService(options = {}) {
     listHandoffs,
     getHandoff,
     cancelHandoff,
+    getActiveWatcherCount,
     dispose,
   };
 }

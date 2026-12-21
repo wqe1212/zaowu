@@ -5,17 +5,30 @@ const {
 } = require('../../shared/command-registry.cjs');
 const { createTransactionManager } = require('../../shared/command-transaction.cjs');
 
-const WRITE_SCOPE_CATEGORIES = new Set(['canvas', 'sop', 'project', 'design', 'workflow', 'session']);
+const WRITE_SCOPE_CATEGORIES = new Set([
+  'canvas',
+  'infinite',
+  'timeline',
+  'director',
+  'handoff',
+  'sop',
+  'project',
+  'design',
+  'workflow',
+  'session',
+]);
+const WRITE_VERB_RE = /\.(save|update|delete|add|patch|write|connect|build|layout|commit|undo|redo|mutate|create|rename|organize|generate|prepare|ingest|previs|turnaround|apply|sync|refresh|export)/i;
 
 function resolveCommandScopeKey(commandId, descriptor, args = {}, context = {}) {
   const category = String(descriptor?.category || '').trim().toLowerCase();
-  if (!WRITE_SCOPE_CATEGORIES.has(category) && !/\.(save|update|delete|add|patch|write|connect|build|layout|commit|undo|redo)/i.test(commandId)) {
+  if (!WRITE_SCOPE_CATEGORIES.has(category) && !WRITE_VERB_RE.test(commandId)) {
     return '';
   }
   if (args && args.boardId) return `board:${String(args.boardId)}`;
   if (args && args.sopPath) return `sop:${String(args.sopPath)}`;
   if (args && args.sopId) return `sop:${String(args.sopId)}`;
   if (args && args.projectId) return `project:${String(args.projectId)}`;
+  if (args && args.handoffId) return `handoff:${String(args.handoffId)}`;
   if (context && context.sessionId) return `session:${String(context.sessionId)}`;
   return `category:${category || 'global'}`;
 }

@@ -111,6 +111,18 @@ function buildResumeContextBlock(state, options = {}) {
     lines.push(`- 素材索引（仅文件名，共 ${state.materials.length} 项）：${materials.map((m) => `${safeShorten(m.fileName || m.path || '', 60)}${m.kind ? `[${m.kind}]` : ''}`).join('、')}`);
   }
 
+  const remoteTasks = Array.isArray(state.checkpoint?.remoteTasks)
+    ? state.checkpoint.remoteTasks.filter((t) => t && t.taskId && !['done', 'completed', 'failed', 'expired', 'cancelled'].includes(String(t.status || '').toLowerCase()))
+    : [];
+  if (remoteTasks.length > 0) {
+    lines.push(`- 未完成远端异步任务（重启续查，严禁重复提交）：${remoteTasks.slice(-8).map((t) => `${safeShorten(t.taskId, 40)}${t.nodeId ? `@${safeShorten(t.nodeId, 32)}` : ''}${t.status ? `[${safeShorten(t.status, 16)}]` : ''}`).join('、')}`);
+  }
+
+  const recentTools = Array.isArray(state.toolLog) ? state.toolLog.slice(-6) : [];
+  if (recentTools.length > 0) {
+    lines.push(`- 最近工具执行轨迹（共 ${state.toolLog.length} 步）：${recentTools.map((t) => `${safeShorten(t.toolName, 36)}[${safeShorten(t.status || 'done', 12)}]${t.summary ? `:${safeShorten(t.summary, 42)}` : ''}`).join(' → ')}`);
+  }
+
   lines.push('- 续接执行铁律：');
   lines.push('  1. 沿用上述目标与已立项计划，禁止重复立项；请接着推进尚未完成的步骤并基于已有结果收尾。');
   lines.push('  2. 既有画布与节点不得被重置、清空或删除（除非创作者本轮消息明确要求重建/删除）。');

@@ -11,6 +11,7 @@ const agentTools = require('../electron/services/agent-tools.cjs');
 const infiniteBoardRepo = require('../electron/services/infinite-board-repo.cjs');
 const infiniteRunner = require('../electron/services/infinite-runner.cjs');
 const { createM2CommandHandlers } = require('../electron/services/command-handlers.cjs');
+const { createCommandBus } = require('../electron/services/command-bus.cjs');
 const {
   createProviderQueue,
   normalizeProviderKey,
@@ -458,15 +459,17 @@ test('REMOTE-08: 画布命令入口——提交超时落盘 remote_pending，再
       infiniteRunner,
     });
 
+    const commandBus = createCommandBus({ handlers, onCommandExecuted: () => {} });
+
     const firstServer = mockTaskServer({ taskId: 'img_cmd_pending_123456' });
-    const first = await handlers['infinite.generateNode']({
+    const first = (await commandBus.dispatch('infinite.generateNode', {
       boardId: 'b1',
       nodeId: 'n1',
       mode: 'image',
       prompt: '超长排队回归',
       fetchImpl: firstServer.fetchImpl,
       maxAsyncBudgetMs: 1200,
-    });
+    }, { source: 'ui' })).data;
     assert.equal(first.ok, true);
     assert.equal(first.pendingRemote, true);
     assert.equal(first.status, 'remote_pending');
@@ -480,13 +483,13 @@ test('REMOTE-08: 画布命令入口——提交超时落盘 remote_pending，再
     assert.equal(persisted.data.remoteTask.taskId, 'img_cmd_pending_123456');
 
     const secondServer = mockTaskServer({ taskId: 'img_cmd_pending_123456', completed: true });
-    const second = await handlers['infinite.generateNode']({
+    const second = (await commandBus.dispatch('infinite.generateNode', {
       boardId: 'b1',
       nodeId: 'n1',
       mode: 'image',
       prompt: '超长排队回归',
       fetchImpl: secondServer.fetchImpl,
-    });
+    }, { source: 'ui' })).data;
     assert.equal(second.ok, true);
     assert.equal(second.status, 'done');
     assert.equal(second.alreadyCommitted, true);

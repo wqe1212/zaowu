@@ -1032,6 +1032,30 @@ function recordCanvasFromTool(state, { toolName = '', args = {}, data = {}, at =
     return;
   }
 
+  if (toolName === 'infinite_create_board' || toolName === 'infinite_rename_board' || toolName === 'infinite_switch_board' || toolName === 'infinite_organize_board') {
+    const targetBoardId = normalizeBoardId(d.boardId || d.board?.id || a.boardId || boardId);
+    const board = ensureBoard(state, targetBoardId, now);
+    const nextTitle = cleanText(d.title || d.boardTitle || d.board?.title || a.title || '', 80);
+    if (nextTitle) board.title = nextTitle;
+    if (Array.isArray(d.board?.nodes) && d.board.nodes.length > 0) {
+      for (const rawNode of d.board.nodes.slice(-LIMITS.nodesPerBoard)) {
+        const rn = asObject(rawNode);
+        const nodeData = asObject(rn.data);
+        upsertCanvasNode(board, {
+          id: rn.id,
+          type: rn.type,
+          title: nodeData.title || rn.title || rn.id,
+          prompt: nodeData.prompt || '',
+          status: nodeData.status || rn.status || '',
+        }, now);
+      }
+    }
+    board.updatedAt = now;
+    state.canvas.lastBoardId = targetBoardId;
+    state.canvas.updatedAt = now;
+    return;
+  }
+
   if (toolName === 'infinite_auto_layout' || toolName === 'infinite_generate_node' || toolName === 'infinite_read_node_result') {
     const board = state.canvas.boards[boardId];
     if (board) {
@@ -1236,6 +1260,21 @@ function applyToolResult(state, input = {}) {
     recordCanvasFromTool(next, { toolName, args, data, at: input.at });
   }
 
+  recordUnifiedUpgradeTool(next, {
+    toolName,
+    args,
+    data,
+    summary: input.summary || '',
+    at: input.at,
+  });
+
+  advancePlanStepsFromTool(next, {
+    toolName,
+    args,
+    data,
+    summary: input.summary || '',
+  });
+
   collectMaterialsFromTool(next, {
     toolName,
     data,
@@ -1248,6 +1287,154 @@ function applyToolResult(state, input = {}) {
 
   next.updatedAt = now;
   return boundState(next);
+}
+
+const UNIFIED_UPGRADE_TOOL_PATTERNS = [
+  /^zaowu_live_artifact_/i,
+  /^zaowu_timeline_/i,
+  /^zaowu_director_grid9_previs$/i,
+  /^zaowu_character_turnaround_lock$/i,
+  /^zaowu_external_handoff_/i,
+  /^zaowu_brand_kit_/i,
+  /^zaowu_skill_/i,
+];
+
+function isUnifiedUpgradeTool(toolName) {
+  return UNIFIED_UPGRADE_TOOL_PATTERNS.some((re) => re.test(String(toolName || '')));
+}
+
+function recordUnifiedUpgradeTool(state, { toolName = '', args = {}, data = {}, summary = '', at = Date.now() } = {}) {
+  if (!isUnifiedUpgradeTool(toolName)) return;
+  const now = nowIso(at);
+  const a = asObject(args);
+  const d = asObject(data);
+
+  if (/^zaowu_live_artifact_/i.test(toolName) || /^zaowu_brand_kit_/i.test(toolName)) {
+    const art = asObject(d.artifact);
+    const artId = cleanText(art.id || d.artifactId || a.artifactId || '', 80);
+    const artTitle = cleanText(art.title || d.title || a.title || summary || toolName, 120);
+    const artPath = cleanText(art.htmlPath || d.htmlPath || d.filePath || d.outputPath || (artId ? `artifact:${artId}` : ''), 400);
+    if (artPath) {
+      addMaterial(state, {
+        kind: /^zaowu_brand_kit_/i.test(toolName) ? 'brand_kit' : 'design_artifact',
+        fileName: artTitle || artId || toolName,
+        path: artPath,
+        source: toolName,
+        title: artTitle,
+        at: now,
+      });
+    }
+    return;
+  }
+
+  if (toolName === 'zaowu_director_grid9_previs' || toolName === 'zaowu_character_turnaround_lock') {
+    const label = cleanText(
+      d.title || a.characterName || a.sceneTitle || a.title || summary || toolName,
+      120,
+    );
+    const refPath = cleanText(
+      d.specPath || d.previsPath || d.outputPath || d.imagePath || `previs:${d.id || d.previsId || d.characterId || toolName}`,
+      400,
+    );
+    addMaterial(state, {
+      kind: toolName === 'zaowu_character_turnaround_lock' ? 'character_lock' : 'previs_grid9',
+      fileName: label,
+      path: refPath,
+      source: toolName,
+      title: label,
+      at: now,
+    });
+    return;
+  }
+
+  if (/^zaowu_timeline_/i.test(toolName)) {
+    const tlPath = cleanText(d.outputPath || d.filePath || d.exportPath || `timeline:${a.projectId || d.projectId || 'default'}`, 400);
+    addMaterial(state, {
+      kind: 'timeline',
+      fileName: cleanText(summary || toolName, 120),
+      path: tlPath,
+      source: toolName,
+      title: cleanText(d.action || a.action || toolName, 80),
+      at: now,
+    });
+    return;
+  }
+
+  if (/^zaowu_external_handoff_/i.test(toolName)) {
+    const hf = asObject(d.handoff);
+    const hfId = cleanText(hf.id || d.handoffId || a.handoffId || '', 80);
+    const assetPath = cleanText(d.assetPath || hf.watchDir || (hfId ? `handoff:${hfId}` : ''), 400);
+    if (assetPath) {
+      addMaterial(state, {
+        kind: 'external_handoff',
+        fileName: cleanText(hf.label || d.target || hfId || toolName, 120),
+        path: assetPath,
+        source: toolName,
+        title: cleanText(summary || toolName, 120),
+        at: now,
+      });
+    }
+    return;
+  }
+
+  if (/^zaowu_skill_/i.test(toolName)) {
+    const skill = asObject(d.skill);
+    const skillName = cleanText(skill.name || skill.id || a.skillId || '', 80);
+    if (skillName) {
+      addDecision(state, {
+        kind: 'skill_selected',
+        topic: '垂直导演技能',
+        text: cleanText(`已启用垂直技能：${skillName}`, 120),
+        status: 'confirmed',
+        keywords: [skillName],
+        updatedAt: now,
+      });
+    }
+  }
+}
+
+const TOOL_STEP_KEYWORDS = [
+  [/infinite_build_storyboard|infinite_add_node|infinite_organize_board|infinite_auto_layout/i, /(分镜|建板|画布|排版|卡片|storyboard|canvas)/i],
+  [/zaowu_character_turnaround_lock/i, /(角色|三视图|锁角|人设|character|turnaround)/i],
+  [/zaowu_director_grid9_previs/i, /(九宫格|9宫格|预演|构图|previs|grid)/i],
+  [/infinite_generate_node|generate_media/i, /(生图|生视频|出图|出片|渲染|生成画面|media|video|image)/i],
+  [/zaowu_live_artifact_|zaowu_brand_kit_/i, /(设计|原型|海报|品牌|token|design|artifact|brand)/i],
+  [/zaowu_timeline_|compose/i, /(时间线|剪辑|精剪|成片|导出|合成|timeline|export|compose)/i],
+  [/zaowu_external_handoff_/i, /(接力|回流|handoff)/i],
+];
+
+function advancePlanStepsFromTool(state, { toolName = '', args = {}, data = {}, summary = '' } = {}) {
+  const steps = Array.isArray(state.plan?.steps) ? state.plan.steps : [];
+  if (steps.length === 0) return;
+
+  const a = asObject(args);
+  const d = asObject(data);
+  const explicitIdx = Number.isInteger(a.stepIndex)
+    ? a.stepIndex
+    : (Number.isInteger(d.stepIndex) ? d.stepIndex : -1);
+  if (explicitIdx >= 0 && explicitIdx < steps.length) {
+    steps[explicitIdx].status = 'done';
+    return;
+  }
+  const explicitId = cleanText(a.stepId || d.stepId || '', 60);
+  if (explicitId) {
+    const hit = steps.find((s) => s.id === explicitId);
+    if (hit) {
+      hit.status = 'done';
+      return;
+    }
+  }
+
+  const matchedRule = TOOL_STEP_KEYWORDS.find(([toolRe]) => toolRe.test(toolName));
+  if (!matchedRule) return;
+  const [, stepRe] = matchedRule;
+  const target = steps.find((s) => s.status !== 'done' && stepRe.test(String(s.title || '')));
+  if (target) {
+    target.status = 'done';
+  } else if (summary) {
+    const bySummary = steps.find((s) => s.status !== 'done' && String(summary).includes(String(s.title || '')));
+    if (bySummary) bySummary.status = 'done';
+  }
 }
 
 function normalKeywordsForQuestion(questionText) {

@@ -8,7 +8,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
-const { execFile } = require('child_process');
+const { execFile, spawn } = require('child_process');
 const { normalizeShot } = require('../../shared/shot-normalizer.cjs');
 
 const SUPPORTED_XFADE_TRANSITIONS = new Set([
@@ -173,6 +173,11 @@ function normalizeVideoClips(videoClips = []) {
 
 function killChildProcess(child) {
   if (!child || child.killed) return;
+  if (process.platform === 'win32' && child.pid) {
+    try {
+      execFile('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true }, () => {});
+    } catch {}
+  }
   try {
     child.kill('SIGKILL');
   } catch {
@@ -180,46 +185,101 @@ function killChildProcess(child) {
   }
 }
 
-function runFfmpeg(ffmpegPath, args, cwd, abortSignal = null) {
+function runFfmpeg(ffmpegPath, args, cwd, abortSignal = null, options = {}) {
   if (abortSignal?.aborted) {
     return Promise.reject(createAbortError());
   }
+  const idleTimeoutMs = Math.max(15000, Number(options?.idleTimeoutMs) || 120000);
+  const spawnImpl = typeof options?.spawnImpl === 'function' ? options.spawnImpl : spawn;
   return new Promise((resolve, reject) => {
     let settled = false;
-    const child = execFile(
-      ffmpegPath,
-      args,
-      { cwd, timeout: 120000, maxBuffer: 4 * 1024 * 1024, windowsHide: true },
-      (err, _stdout, stderr) => {
-        if (abortSignal) {
-          try { abortSignal.removeEventListener('abort', onAbort); } catch {}
-        }
+    let stderrTail = '';
+    const MAX_STDERR_CHARS = 16384;
+    let idleTimer = null;
+
+    const child = spawnImpl(ffmpegPath, args, {
+      cwd,
+      windowsHide: true,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+
+    const cleanup = () => {
+      if (idleTimer) {
+        clearTimeout(idleTimer);
+        idleTimer = null;
+      }
+      if (abortSignal) {
+        try { abortSignal.removeEventListener('abort', onAbort); } catch {}
+      }
+    };
+
+    const resetIdleTimer = () => {
+      if (settled) return;
+      if (idleTimer) clearTimeout(idleTimer);
+      idleTimer = setTimeout(() => {
         if (settled) return;
         settled = true;
-        if (abortSignal?.aborted) {
-          reject(createAbortError());
-        } else if (err) {
-          reject(new Error(`FFmpeg 执行出错：${(stderr || err.message || '').slice(-400)}`));
-        } else {
-          resolve();
-        }
-      },
-    );
+        cleanup();
+        killChildProcess(child);
+        reject(new Error(`FFmpeg 持续无进度输出超时（空闲 >${Math.round(idleTimeoutMs / 1000)} 秒）：${stderrTail.slice(-400)}`));
+      }, idleTimeoutMs);
+    };
+    resetIdleTimer();
 
     const onAbort = () => {
       killChildProcess(child);
       if (settled) return;
       settled = true;
+      cleanup();
       reject(createAbortError());
     };
 
     if (abortSignal) {
       if (abortSignal.aborted) {
         onAbort();
-      } else {
-        abortSignal.addEventListener('abort', onAbort, { once: true });
+        return;
       }
+      abortSignal.addEventListener('abort', onAbort, { once: true });
     }
+
+    child.stdout?.on('data', () => {
+      resetIdleTimer();
+    });
+
+    child.stderr?.on('data', (chunk) => {
+      resetIdleTimer();
+      const text = Buffer.isBuffer(chunk) ? chunk.toString('utf8') : String(chunk || '');
+      if (text) {
+        stderrTail += text;
+        if (stderrTail.length > MAX_STDERR_CHARS) {
+          stderrTail = stderrTail.slice(-MAX_STDERR_CHARS);
+        }
+      }
+    });
+
+    child.on('error', (err) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      if (abortSignal?.aborted) {
+        reject(createAbortError());
+      } else {
+        reject(new Error(`FFmpeg 执行出错：${(stderrTail || err?.message || '').slice(-400)}`));
+      }
+    });
+
+    child.on('close', (code) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      if (abortSignal?.aborted) {
+        reject(createAbortError());
+      } else if (code !== 0) {
+        reject(new Error(`FFmpeg 执行出错（exit ${code}）：${stderrTail.slice(-400)}`));
+      } else {
+        resolve();
+      }
+    });
   });
 }
 
@@ -1078,5 +1138,6 @@ module.exports = {
   buildCallSheetHtml,
   computeSegmentFingerprint,
   probeDurationSec,
+  runFfmpeg,
   composeFilm,
 };
