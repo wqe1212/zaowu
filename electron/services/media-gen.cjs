@@ -418,33 +418,17 @@ function probeLocalImageDimensions(filePath) {
 }
 
 /**
- * CV24 + 切片卡 4：统一画幅比例与清晰度 -> 生图尺寸映射（向后兼容无 resolution 的 1:1 / 9:16 / 16:9 默认输出）
+ * CV24 + 切片卡 4 + WP-1B：统一委托 shared/media-capabilities.cjs 单一真源像素表。
  */
 function resolveImageSize(aspectRatio = '', isVertical = false, resolution = '', refImagePath = '', delimiter = 'x') {
-  const raw = String(aspectRatio || '').trim().toLowerCase();
-  const cleanRes = String(resolution || '').trim();
-  if (/^\d{3,4}[x×*]\d{3,4}$/i.test(raw)) {
-    return raw.replace(/[x×*]/gi, delimiter);
-  }
-  if (!cleanRes && delimiter === 'x') {
-    if (raw === '1:1' || /1\s*[:：]\s*1/.test(raw) || raw === 'square' || raw.includes('方')) {
-      return '1024x1024';
-    }
-    if (raw === '9:16' || /9\s*[:：]\s*16/.test(raw) || raw.includes('竖') || (!raw && isVertical)) {
-      return '1024x1792';
-    }
-    if (!raw || raw === '16:9' || /16\s*[:：]\s*9/.test(raw) || raw.includes('横')) {
-      return '1792x1024';
-    }
-  }
   const inputDimensions = refImagePath ? probeLocalImageDimensions(refImagePath) : null;
-  return mediaCapabilities.resolvePixelDimensions({
-    aspectRatio: aspectRatio || (isVertical ? '9:16' : '16:9'),
-    resolution: cleanRes || '1K',
-    delimiter,
+  return mediaCapabilities.resolveLegacyOrStandardSize({
+    aspectRatio,
     isVertical,
+    resolution,
     inputDimensions,
-  }).size;
+    delimiter,
+  });
 }
 
 function resolveStoryboardDimensions(aspectRatio = '', isVertical = false) {
@@ -917,6 +901,7 @@ async function fetchWithHeaderTimeout(fetchImpl, url, init = {}, headerTimeoutMs
 async function readResponseBufferWithStallTimeout(res, {
   stallTimeoutMs = MEDIA_RESILIENCE_DEFAULTS.streamStallTimeoutMs,
   maxTotalMs = MEDIA_RESILIENCE_DEFAULTS.maxBodyTransferMs,
+  enforceHardTotalTimeout = false,
   effSignal = null,
   requestCtrl = null,
   cleanup = null,
@@ -943,7 +928,9 @@ async function readResponseBufferWithStallTimeout(res, {
             try { await reader.cancel(); } catch {}
             throw createAbortError();
           }
-          const remainingTotalMs = safeMaxMs - (Date.now() - startedAt);
+          const remainingTotalMs = enforceHardTotalTimeout === true
+            ? safeMaxMs - (Date.now() - startedAt)
+            : Infinity;
           if (remainingTotalMs <= 0) {
             timeoutReason = createStreamTimeoutError('STREAM_STALL', `下载响应体总时长超限（${Math.round(safeMaxMs / 1000)}s）`);
             try { requestCtrl?.abort(timeoutReason); } catch {}
@@ -952,7 +939,7 @@ async function readResponseBufferWithStallTimeout(res, {
           }
 
           let stallTimer = null;
-          const stepMs = Math.min(safeStallMs, remainingTotalMs);
+          const stepMs = Number.isFinite(remainingTotalMs) ? Math.min(safeStallMs, remainingTotalMs) : safeStallMs;
           let readRes;
           try {
             readRes = await new Promise((resolve, reject) => {
@@ -2628,7 +2615,23 @@ async function callImageGenerationCore({
 
   let reqSize = targetSize;
   let includeResponseFormat = true;
-  let paramDowngraded = false;
+  let downgradeAttempt = 0;
+  const triedSizes = new Set([reqSize]);
+  const buildAspectPreservingDowngradeQueue = () => {
+    const ratioKey = mediaCapabilities.normalizeAspectRatioKey(aspectRatio, isVertical);
+    const out = [];
+    const curMatch = /^(\d+)x(\d+)$/i.exec(reqSize);
+    const curMax = curMatch ? Math.max(Number(curMatch[1]), Number(curMatch[2])) : 1024;
+    if (curMax >= 3000) {
+      out.push(mediaCapabilities.resolvePixelDimensions({ aspectRatio: ratioKey, resolution: '2K', delimiter: 'x', isVertical }).size);
+      out.push(mediaCapabilities.resolvePixelDimensions({ aspectRatio: ratioKey, resolution: '1K', delimiter: 'x', isVertical }).size);
+    } else if (curMax >= 2000) {
+      out.push(mediaCapabilities.resolvePixelDimensions({ aspectRatio: ratioKey, resolution: '1K', delimiter: 'x', isVertical }).size);
+    }
+    out.push('1024x1024');
+    return out.filter((s, idx, arr) => s && !triedSizes.has(s) && arr.indexOf(s) === idx);
+  };
+  const downgradeQueue = buildAspectPreservingDowngradeQueue();
   let transientRetryCount = 0;
   let json = null;
   let genSubmittedStatus = 0;
@@ -2671,7 +2674,9 @@ async function callImageGenerationCore({
       }
       const errDetail = await readErrorBodyText(res, { apiKey, requestUrl: genEndpoint });
       const cls = classifyMediaFailure(res.status, errDetail);
-      const canDowngradeParams = !paramDowngraded
+      const hasNextDowngrade = downgradeQueue.length > 0 || includeResponseFormat;
+      const canDowngradeParams = downgradeAttempt < 3
+        && hasNextDowngrade
         && [400, 422].includes(res.status)
         && cls.code !== 'CONTENT_POLICY'
         && (
@@ -2680,11 +2685,16 @@ async function callImageGenerationCore({
           || includeResponseFormat
         );
       if (canDowngradeParams) {
-        paramDowngraded = true;
+        downgradeAttempt += 1;
         includeResponseFormat = false;
-        const mSize = /^(\d+)x(\d+)$/i.exec(reqSize);
-        if (mSize && (Number(mSize[1]) > 1024 || Number(mSize[2]) > 1024)) {
+        // 如果上游明确要求 1024x1024，则直接跳转至 1024x1024，否则按 4K -> 2K -> 1K 保持原画幅阶梯降级
+        if (/1024x1024/i.test(errDetail) && !triedSizes.has('1024x1024')) {
           reqSize = '1024x1024';
+          triedSizes.add(reqSize);
+          downgradeQueue.length = 0;
+        } else if (downgradeQueue.length > 0) {
+          reqSize = downgradeQueue.shift();
+          triedSizes.add(reqSize);
         }
         continue;
       }
