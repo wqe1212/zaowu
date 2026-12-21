@@ -1,7 +1,7 @@
 # 造物（ZaoWu）上游 Apache-2.0 复用与新增 LOC 审计报告
 
-- **审计时间**：2026-12-21T12:56:28.468Z
-- **目标分支 / 提交**：`feat/design-studio-director-v2` (`0b035b5`)
+- **审计时间**：2026-12-21T12:59:31.742Z
+- **目标分支 / 提交**：`feat/design-studio-director-v2` (`72daced`)
 - **对比基线**：`refactor/continuous-creation-v1`
 - **合规裁决**：**PASS（全部红线通过）**
 - **新增运行时 npm 依赖**：**0**（保持 `electron-updater, jszip, ws` 极简依赖栈，零 Puppeteer/Playwright/yt-dlp）
@@ -43,7 +43,7 @@
 | 设计工作室与导演画布前端 (src/) | 16 | +6706 | -131 | +6575 |
 | 声明式垂直导演 Skills (skills/) | 4 | +410 | -0 | +410 |
 | Apache-2.0 许可与归属资产 (NOTICE + third_party/) | 4 | +653 | -0 | +653 |
-| 真实链路测试与审计脚本 (test/ + scripts/ + docs/) | 15 | +1691 | -0 | +1691 |
+| 真实链路测试与审计脚本 (test/ + scripts/ + docs/) | 15 | +1692 | -0 | +1692 |
 
 ### 核心后端与共享契约明细（`electron/` + `shared/` + `bin/`）
 

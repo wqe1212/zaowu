@@ -22,7 +22,6 @@ import {
   DirectorMinimalVideoCard,
   DirectorFallbackNoticeCard,
   DirectorErrorGuideCard,
-  VerticalSkillLaunchpad,
   Grid9PrevisApprovalCard,
 } from './DirectorGuidedCards.jsx';
 import { sanitizeUiText } from '../utils/markdown-sanitize.js';
@@ -824,38 +823,6 @@ export default function DirectorPanel({
     () => (Array.isArray(activeDirectorSkillIds) ? activeDirectorSkillIds : []),
     [activeDirectorSkillIds],
   );
-
-  const handleInvokeVerticalSkill = useCallback(async (skill) => {
-    if (!skill?.id) return;
-    const prompt = String(skill.prompt || '').trim();
-    try {
-      if (window.zaowuAPI?.dispatchCommand) {
-        const res = await window.zaowuAPI.dispatchCommand('skill.invoke', {
-          skillId: skill.id,
-          title: skill.title,
-          prompt,
-          source: 'director_launchpad',
-        });
-        if (res?.ok && res?.handled) {
-          onShowToast?.(
-            isEn ? `Launched ${skill.titleEn || skill.title}` : `已启动「${skill.title}」`,
-            'ok',
-          );
-          return;
-        }
-      }
-    } catch {
-      // 命令通道未接通时优雅回退至结构化引导会话
-    }
-    if (onToggleDirectorSkill && !safeActiveSkillIds.includes(skill.id) && safeDirectorSkills.some((s) => s.id === skill.id)) {
-      onToggleDirectorSkill(skill.id);
-    }
-    if (prompt) {
-      setChatInput(prompt);
-      stickToBottomRef.current = true;
-      submitMessageRef.current?.(prompt, false);
-    }
-  }, [isEn, onShowToast, onToggleDirectorSkill, safeActiveSkillIds, safeDirectorSkills]);
   const mountedDirectorSkills = useMemo(
     () => safeActiveSkillIds
       .map((id) => safeDirectorSkills.find((s) => s.id === id))
@@ -2492,12 +2459,9 @@ export default function DirectorPanel({
         </button>
       )}
 
-      {/* 极简净化首页：居中大气标题 + 一句副标 + 4 枚轻盈的一行式灵感胶囊 + 3 条标杆垂直场景引导台 */}
+      {/* 极简净化首页：居中大气标题 + 一句副标 + 4 枚轻盈的一行式灵感胶囊 */}
       {isEmpty && (
-        <div
-          className="zw-hero zw-hero-clean"
-          style={{ overflowX: 'hidden', boxSizing: 'border-box', justifyContent: 'safe center' }}
-        >
+        <div className="zw-hero zw-hero-clean">
           <BrandTile size={46} />
           <h1>{isEn ? 'What would you like to create today?' : '今天想创作什么？'}</h1>
           <p className="zw-hero-lead">
@@ -2552,12 +2516,6 @@ export default function DirectorPanel({
               <span>{isEn ? 'Design a social visual matrix' : '设计一套小红书多图视觉矩阵'}</span>
             </button>
           </div>
-
-          <VerticalSkillLaunchpad
-            onSelectSkill={handleInvokeVerticalSkill}
-            language={language}
-            disabled={assisting}
-          />
 
           {resumeSession && (
             <div className="zw-resume">

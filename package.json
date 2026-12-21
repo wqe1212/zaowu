@@ -72,6 +72,8 @@
       "bin/**/*",
       "build/icon.*",
       "LICENSE",
+      "NOTICE",
+      "third_party/licenses/**/*",
       "!README.md",
       "!node_modules/**/*.map",
       "!node_modules/**/*.d.ts",

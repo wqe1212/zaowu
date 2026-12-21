@@ -1,5 +1,5 @@
 {
-  "startedAt": "2026-12-21T12:54:47.585Z",
+  "startedAt": "2026-12-21T12:59:25.293Z",
   "gates": {
     "windowAnd1080px": {
       "ok": true,
@@ -16,8 +16,8 @@
         "deck",
         "hyperframes"
       ],
-      "tweakMs": 2.8,
-      "domPatchMs": 32.4,
+      "tweakMs": 15,
+      "domPatchMs": 31.3,
       "zeroReload": true,
       "tokenScore": 100,
       "exports": {
@@ -32,7 +32,7 @@
       "ok": true,
       "cardCount": 56,
       "fps": 60,
-      "avgFrameMs": 16.66,
+      "avgFrameMs": 16.67,
       "undoRedoVerified": true
     },
     "verticalShortDrama": {
@@ -54,7 +54,7 @@
   "screenshots": [
     {
       "file": "docs/audit/screenshots/01-desktop-1080px.png",
-      "bytes": 213830
+      "bytes": 101638
     },
     {
       "file": "docs/audit/screenshots/02-design-studio-live.png",
@@ -66,5 +66,5 @@
     }
   ],
   "ok": true,
-  "finishedAt": "2026-12-21T12:56:02.290Z"
+  "finishedAt": "2026-12-21T12:59:30.879Z"
 }
