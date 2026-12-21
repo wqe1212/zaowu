@@ -1,5 +1,7 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useLayoutEffect, useRef } from 'react';
+import { createPortal } from 'react-dom';
 import { Handle, Position } from '@xyflow/react';
+import './CardNode.agent-tag.css';
 import { toMediaUrl } from '../../utils/output-format.js';
 import useThumbnail from '../../hooks/useThumbnail.js';
 import Stage3DViewport from '../Stage3DViewport.jsx';
@@ -490,6 +492,8 @@ function CanvasCardNode({ id, data, selected }) {
   const dims = getCardDimensions(kind, effRatio, effWidth, effHeight);
   const [editingTitle, setEditingTitle] = useState(false);
   const [draftTitle, setDraftTitle] = useState(data.title || metaLabel);
+  const cardRef = useRef(null);
+  const [agentTagTarget, setAgentTagTarget] = useState(null);
   const audioRef = useRef(null);
   const [audioPlaying, setAudioPlaying] = useState(false);
   const [errorExpanded, setErrorExpanded] = useState(false);
@@ -514,6 +518,25 @@ function CanvasCardNode({ id, data, selected }) {
     setErrorExpanded(false);
     setCopiedError(false);
   }, [data.errorText]);
+
+  useLayoutEffect(() => {
+    if (kind === 'note' || !data.isAgentFocus) {
+      setAgentTagTarget(null);
+      return undefined;
+    }
+    const resolveTarget = () => {
+      const scope = cardRef.current?.closest('.zw-pcard');
+      const target = scope?.querySelector('.zw-pfoot') || document.querySelector('.zw-pfoot');
+      setAgentTagTarget((prev) => (prev === target ? prev : target));
+    };
+    resolveTarget();
+    const raf = typeof requestAnimationFrame === 'function' ? requestAnimationFrame(resolveTarget) : 0;
+    const timer = setTimeout(resolveTarget, 120);
+    return () => {
+      if (raf && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(raf);
+      clearTimeout(timer);
+    };
+  }, [kind, data.isAgentFocus]);
 
   const imgPath = getResultImage(data);
   const thumb = useThumbnail(imgPath, {
@@ -615,13 +638,16 @@ function CanvasCardNode({ id, data, selected }) {
     );
   }
 
+  const agentTagText = `${isEn ? 'ZaoWu Agent is working' : '造物 Agent 正在操作'}${data.agentActionLabel ? ` · ${data.agentActionLabel}` : ''}`;
+
   return (
-    <div className={`zw-inf-card${data.isAgentFocus ? ' is-agent-focus' : ''}`} style={{ width: dims.w }}>
-      {data.isAgentFocus && (
-        <div className="zw-inf-agent-tag">
+    <div ref={cardRef} className={`zw-inf-card${data.isAgentFocus ? ' is-agent-focus' : ''}`} style={{ width: dims.w }}>
+      {data.isAgentFocus && agentTagTarget && createPortal(
+        <div className="zw-inf-agent-tag" title={agentTagText}>
           <ZwIcon name="sparkles" size={11} />
-          <span>{isEn ? 'ZaoWu Agent is working' : '造物 Agent 正在操作'}{data.agentActionLabel ? ` · ${data.agentActionLabel}` : ''}</span>
-        </div>
+          <span>{agentTagText}</span>
+        </div>,
+        agentTagTarget,
       )}
       <Handle type="target" position={Position.Left} style={{ borderColor: meta.portVar, background: 'var(--surface)' }} />
       <div className="zw-inf-hd">
