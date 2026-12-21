@@ -1841,7 +1841,7 @@ function isAsyncImagePendingResponse(status, json) {
   return ['queued', 'pending', 'processing', 'running', 'in_progress', 'submitted'].includes(st);
 }
 
-async function callImageGeneration({
+async function callImageGenerationCore({
   baseUrl,
   apiKey,
   customHeaders = '',
@@ -2746,6 +2746,199 @@ async function callImageGeneration({
     };
   }
   return outPngPath;
+}
+
+/* ------------------------- 媒体任务持久化防护包装 ------------------------- */
+
+let mediaJobRuntimeMod = null;
+function getMediaJobRuntime() {
+  if (mediaJobRuntimeMod === null) {
+    try {
+      mediaJobRuntimeMod = require('./media-job-runtime.cjs');
+    } catch {
+      mediaJobRuntimeMod = false;
+    }
+  }
+  return mediaJobRuntimeMod || null;
+}
+
+function isUsableOutputFile(filePath) {
+  try {
+    const st = fs.statSync(String(filePath || '')); // [legacy-sync]
+    return st.isFile() && st.size > 0;
+  } catch {
+    return false;
+  }
+}
+
+function buildRecoveredImageResult(record = {}, options = {}, imgPath = '') {
+  const hasRefs = Array.isArray(options.refImagePaths)
+    ? options.refImagePaths.length > 0
+    : Boolean(options.refImagePaths);
+  const wantObject = record && record.resultWantObject !== undefined
+    ? Boolean(record.resultWantObject)
+    : Boolean(options.returnMeta || (String(options.mode || '').trim() !== 't2i' && hasRefs));
+  if (!wantObject) return imgPath;
+  const tpl = record && record.resultTemplate && typeof record.resultTemplate === 'object'
+    ? record.resultTemplate
+    : {};
+  let refList = [];
+  try {
+    refList = options.mode === 't2i' ? [] : normalizeRefImagePaths(options.refImagePaths, 10);
+  } catch {
+    refList = [];
+  }
+  return {
+    ok: true,
+    filePath: imgPath,
+    path: imgPath,
+    size: String(tpl.size || ''),
+    endpointUsed: String(tpl.endpointUsed || record?.remoteTask?.endpointUsed || ''),
+    idempotencyKey: String(record?.idempotencyKey || ''),
+    tier: String(tpl.tier || ''),
+    refImagePaths: refList,
+    refImageCount: refList.length,
+    refImageUsed: refList.length > 0,
+    refImageUnsupported: false,
+    refImageMessage: '',
+    recoveredFromMediaJob: true,
+  };
+}
+
+/**
+ * 生图统一入口：传入 jobContext（项目目录 / 板 / 节点）时启用媒体任务防重复提交与恢复；
+ * 未传时保持原有 callImageGenerationCore 行为完全不变。
+ */
+async function callImageGeneration(options = {}) {
+  const opts = (options && typeof options === 'object') ? options : {};
+  const jobContext = opts.jobContext && typeof opts.jobContext === 'object' ? opts.jobContext : null;
+  if (!jobContext) return callImageGenerationCore(opts);
+  const runtime = getMediaJobRuntime();
+  const outDir = String(jobContext.outDir || '').trim() || (opts.outPngPath ? path.dirname(opts.outPngPath) : '');
+  const boardId = String(jobContext.boardId || '').trim();
+  const nodeId = String(jobContext.nodeId || '').trim();
+  if (!runtime || typeof runtime.runGuardedMediaJob !== 'function' || !outDir || !boardId || !nodeId) {
+    return callImageGenerationCore(opts);
+  }
+
+  const rawRefs = Array.isArray(opts.refImagePaths)
+    ? opts.refImagePaths
+    : (opts.refImagePaths ? [opts.refImagePaths] : []);
+  const refFiles = [];
+  for (let i = 0; i < rawRefs.length; i += 1) {
+    const item = rawRefs[i];
+    const filePath = typeof item === 'string' ? item : String(item?.path || item?.filePath || '').trim();
+    if (filePath) refFiles.push({ role: `ref_${i}`, path: filePath });
+  }
+
+  const mode = String(opts.mode || '').trim();
+  const wantMeta = Boolean(opts.returnMeta || (mode !== 't2i' && refFiles.length > 0));
+  const baseUrl = opts.baseUrl || '';
+  const providerId = opts.providerId || '';
+  const model = opts.model || '';
+  const fetchImpl = opts.fetchImpl || globalThis.fetch;
+  const effSignal = opts.abortSignal || opts.signal || null;
+  const providerAuth = {
+    baseUrl,
+    imageBaseUrl: baseUrl,
+    apiKey: opts.apiKey || '',
+    imageApiKey: opts.apiKey || '',
+    customHeaders: opts.customHeaders || '',
+    imageCustomHeaders: opts.customHeaders || '',
+  };
+
+  const scope = {
+    kind: 'image',
+    outDir,
+    boardId,
+    nodeId,
+    model,
+    providerId,
+    baseUrl,
+    prompt: opts.prompt || '',
+    params: {
+      mode,
+      isVertical: Boolean(opts.isVertical),
+      aspectRatio: opts.aspectRatio || '',
+      resolution: opts.resolution || '',
+      negativePrompt: opts.negativePrompt || '',
+      protocol: opts.protocol || '',
+      useResponsesApi: Boolean(opts.useResponsesApi),
+      returnMeta: Boolean(opts.returnMeta),
+      ...(jobContext.params && typeof jobContext.params === 'object' ? jobContext.params : {}),
+    },
+    inputFiles: refFiles,
+  };
+
+  return runtime.runGuardedMediaJob({
+    scope,
+    forceNewSubmit: jobContext.forceNewSubmit !== undefined
+      ? Boolean(jobContext.forceNewSubmit)
+      : Boolean(opts.forceNewSubmit),
+    signal: effSignal,
+    onTaskSubmitted: typeof opts.onTaskSubmitted === 'function' ? opts.onTaskSubmitted : null,
+    plannedArtifacts: opts.outPngPath ? [{ role: 'primary', path: opts.outPngPath }] : [],
+    submit: async ({ notifySubmitted }) => {
+      const result = await callImageGenerationCore({
+        ...opts,
+        onTaskSubmitted: (meta) => {
+          try {
+            notifySubmitted(meta, {
+              resultWantObject: wantMeta,
+              resultTemplate: {
+                size: meta?.size || meta?.remoteTask?.size || '',
+                endpointUsed: meta?.endpointUsed || '',
+                tier: meta?.tier || '',
+              },
+            });
+          } catch {}
+        },
+      });
+      const artifactPath = typeof result === 'string'
+        ? result
+        : (result?.filePath || result?.path || opts.outPngPath || '');
+      return {
+        result,
+        artifacts: artifactPath ? [{ role: 'primary', path: artifactPath }] : [],
+      };
+    },
+    poll: async (record) => {
+      const rt = normalizeRemoteTask(record.remoteTask || {
+        kind: 'image',
+        taskId: record.taskId || '',
+        outPath: record.plannedArtifacts?.[0]?.path || opts.outPngPath || '',
+      });
+      const outPngPath = rt.outPath || record.plannedArtifacts?.[0]?.path || opts.outPngPath || '';
+      if (outPngPath && isUsableOutputFile(outPngPath)) {
+        const result = buildRecoveredImageResult(record, opts, outPngPath);
+        return { outcome: 'done', result, artifacts: [{ role: 'primary', path: outPngPath }], recordPatch: { plannedArtifacts: [] } };
+      }
+      const polled = await pollRemoteMediaTaskOnce({
+        remoteTask: rt,
+        providerConfig: providerAuth,
+        outDir,
+        outPngPath,
+        boardId,
+        nodeId,
+        onProgress: typeof opts.onProgress === 'function' ? opts.onProgress : null,
+        fetchImpl,
+        abortSignal: effSignal,
+        ffprobePath: opts.ffprobePath || '',
+      });
+      if (polled.state === 'done') {
+        const imgPath = polled.imagePath || polled.path || outPngPath;
+        const result = buildRecoveredImageResult(record, opts, imgPath);
+        return { outcome: 'done', result, artifacts: [{ role: 'primary', path: imgPath }] };
+      }
+      if (polled.state === 'pending') {
+        return { outcome: 'pending', remoteTask: polled.remoteTask };
+      }
+      return {
+        outcome: polled.state === 'expired' ? 'expired' : 'failed',
+        error: polled.error || new Error('上游生图任务失败'),
+      };
+    },
+  });
 }
 
 function escapeHtml(s) {
@@ -4058,7 +4251,7 @@ async function cancelRemoteMediaTask({
 /**
  * 标准异步 Submit + Poll 视频模型直出接口（A3 / I-23 / U301 + 切片卡 4 方舟/首尾帧/伴音扩展）
  */
-async function callVideoGeneration({
+async function callVideoGenerationCore({
   baseUrl,
   apiKey,
   customHeaders = '',
@@ -4209,6 +4402,154 @@ async function callVideoGeneration({
     requestedDurationSec,
     ...(actualDurationSec > 0 ? { actualDurationSec } : {}),
   };
+}
+
+/**
+ * 视频生成统一入口：传入 jobContext（项目目录 / 板 / 节点）时启用媒体任务防重复提交、远程任务号只轮询与产物凭证恢复；
+ * 未传时保持原有 callVideoGenerationCore 行为完全不变。
+ */
+async function callVideoGeneration(options = {}) {
+  const opts = (options && typeof options === 'object') ? options : {};
+  const jobContext = opts.jobContext && typeof opts.jobContext === 'object' ? opts.jobContext : null;
+  if (!jobContext) return callVideoGenerationCore(opts);
+  const runtime = getMediaJobRuntime();
+  const outDir = String(jobContext.outDir || '').trim() || (opts.outMp4Path ? path.dirname(opts.outMp4Path) : '');
+  const boardId = String(jobContext.boardId || '').trim();
+  const nodeId = String(jobContext.nodeId || '').trim();
+  if (!runtime || typeof runtime.runGuardedMediaJob !== 'function' || !outDir || !boardId || !nodeId) {
+    return callVideoGenerationCore(opts);
+  }
+
+  const inputFiles = [];
+  const pushInput = (role, rawPath) => {
+    const item = typeof rawPath === 'string' ? rawPath : String(rawPath?.path || rawPath?.filePath || '').trim();
+    if (!item) return;
+    if (inputFiles.some((f) => f.role === role && f.path === item)) return;
+    inputFiles.push({ role, path: item });
+  };
+  pushInput('firstFrame', opts.firstFramePath || opts.imagePath || '');
+  pushInput('lastFrame', opts.lastFramePath || '');
+  const extraRefs = Array.isArray(opts.refImagePaths) ? opts.refImagePaths : (opts.refImagePaths ? [opts.refImagePaths] : []);
+  extraRefs.forEach((p, idx) => {
+    const clean = typeof p === 'string' ? p : String(p?.path || p?.filePath || '').trim();
+    if (!clean) return;
+    if (inputFiles.some((f) => f.path === clean)) return;
+    pushInput(`ref_${idx}`, clean);
+  });
+
+  const rawDuration = opts.durationSec;
+  const isAutoDur = rawDuration === 'auto' || Number(rawDuration) === -1;
+  const requestedDurationSec = isAutoDur ? -1 : (Number(rawDuration) || 4);
+  const baseUrl = opts.baseUrl || '';
+  const fetchImpl = opts.fetchImpl || globalThis.fetch;
+  const effSignal = opts.abortSignal || opts.signal || null;
+  const providerAuth = {
+    baseUrl,
+    videoBaseUrl: baseUrl,
+    apiKey: opts.apiKey || '',
+    videoApiKey: opts.apiKey || '',
+    customHeaders: opts.customHeaders || '',
+    videoCustomHeaders: opts.customHeaders || '',
+  };
+
+  const scope = {
+    kind: 'video',
+    outDir,
+    boardId,
+    nodeId,
+    model: opts.model || '',
+    providerId: opts.providerId || '',
+    baseUrl,
+    prompt: opts.prompt || 'Natural cinematic video shot',
+    params: {
+      videoMode: opts.videoMode || '',
+      requestedDurationSec,
+      aspectRatio: opts.aspectRatio || '',
+      resolution: opts.resolution || '',
+      generateAudio: typeof opts.generateAudio === 'boolean' ? opts.generateAudio : null,
+      ...(jobContext.params && typeof jobContext.params === 'object' ? jobContext.params : {}),
+    },
+    inputFiles,
+  };
+
+  return runtime.runGuardedMediaJob({
+    scope,
+    forceNewSubmit: jobContext.forceNewSubmit !== undefined
+      ? Boolean(jobContext.forceNewSubmit)
+      : Boolean(opts.forceNewSubmit),
+    signal: effSignal,
+    onTaskSubmitted: typeof opts.onTaskSubmitted === 'function' ? opts.onTaskSubmitted : null,
+    plannedArtifacts: opts.outMp4Path ? [{ role: 'primary', path: opts.outMp4Path }] : [],
+    submit: async ({ notifySubmitted }) => {
+      const result = await callVideoGenerationCore({
+        ...opts,
+        onTaskSubmitted: (meta) => {
+          try { notifySubmitted(meta); } catch {}
+        },
+      });
+      const videoPath = result?.videoPath || result?.filePath || result?.path || opts.outMp4Path || '';
+      return {
+        result,
+        artifacts: videoPath ? [{ role: 'primary', path: videoPath }] : [],
+      };
+    },
+    poll: async (record) => {
+      const rt = normalizeRemoteTask(record.remoteTask || {
+        kind: 'video',
+        taskId: record.taskId || '',
+        outPath: record.plannedArtifacts?.[0]?.path || opts.outMp4Path || '',
+      });
+      const outMp4Path = rt.outPath || record.plannedArtifacts?.[0]?.path || opts.outMp4Path || '';
+      const buildVideoResult = (videoPath, actualDurationSec) => {
+        const actualDur = Number(actualDurationSec) || 0;
+        const requested = Number(scope.params.requestedDurationSec);
+        const finalDur = actualDur || (requested > 0 ? requested : 5);
+        return {
+          ok: true,
+          filePath: videoPath,
+          path: videoPath,
+          videoPath,
+          modelUsed: opts.model || '',
+          tier: 'standard',
+          costUsd: 0,
+          taskId: String(rt.taskId || record.taskId || ''),
+          videoModeUsed: String(scope.params.videoMode || ''),
+          durationSec: finalDur,
+          requestedDurationSec: requested,
+          ...(actualDur > 0 ? { actualDurationSec: actualDur } : {}),
+          recoveredFromMediaJob: true,
+        };
+      };
+      if (outMp4Path && isUsableOutputFile(outMp4Path)) {
+        const result = buildVideoResult(outMp4Path, 0);
+        return { outcome: 'done', result, artifacts: [{ role: 'primary', path: outMp4Path }], recordPatch: { plannedArtifacts: [] } };
+      }
+      const polled = await pollRemoteMediaTaskOnce({
+        remoteTask: rt,
+        providerConfig: providerAuth,
+        outDir,
+        outMp4Path,
+        boardId,
+        nodeId,
+        onProgress: typeof opts.onProgress === 'function' ? opts.onProgress : null,
+        fetchImpl,
+        abortSignal: effSignal,
+        ffprobePath: opts.ffprobePath || '',
+      });
+      if (polled.state === 'done') {
+        const videoPath = polled.videoPath || outMp4Path;
+        const result = buildVideoResult(videoPath, polled.durationSec);
+        return { outcome: 'done', result, artifacts: [{ role: 'primary', path: videoPath }] };
+      }
+      if (polled.state === 'pending') {
+        return { outcome: 'pending', remoteTask: polled.remoteTask };
+      }
+      return {
+        outcome: polled.state === 'expired' ? 'expired' : 'failed',
+        error: polled.error || new Error('上游视频任务失败'),
+      };
+    },
+  });
 }
 
 /**

@@ -830,6 +830,7 @@ function createM2CommandHandlers({
             }
           }
           const res = await infiniteRunner.runInfiniteAudioGen({
+            forceNewSubmit,
             boardId: board.id,
             nodeId,
             text: effectivePrompt || up.notes.join('；'),
@@ -909,6 +910,7 @@ function createM2CommandHandlers({
             route || target.data?.route || ((effectiveModel || effectiveGenMode) ? 'model' : 'motion'),
           ).trim() || 'motion';
           const runVideoOnce = () => infiniteRunner.runInfiniteVideoNode({
+            forceNewSubmit,
             boardId: board.id,
             nodeId,
             route: resolvedVideoRoute,
@@ -968,6 +970,7 @@ function createM2CommandHandlers({
         const combinedPrompt = [effectivePrompt, ...up.notes].filter(Boolean).join('；');
         const imgProviderCfg = buildNodeProviderCfg('image');
         const runImageOnce = () => infiniteRunner.runInfiniteImageDraw({
+          forceNewSubmit,
           boardId: board.id,
           nodeId,
           prompt: combinedPrompt,
