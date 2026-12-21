@@ -107,12 +107,107 @@ function fallbackT(key, vars) {
   return key;
 }
 
-export function formatToolDuration(ms) {
+/**
+ * 统一耗时口径格式化：消除同一视图内 ms / s / 空白混杂的问题
+ * - < 1000ms 统一显示 `<1秒`
+ * - < 60s 统一显示 `XX.X秒`
+ * - >= 60s 统一显示 `X分XX秒`
+ */
+export function formatDurationUnified(ms, { isEn = false } = {}) {
   if (ms === null || ms === undefined || ms === '') return '';
   const n = Number(ms);
   if (!Number.isFinite(n) || n < 0) return '';
-  if (n < 1000) return `${Math.max(1, Math.round(n))}ms`;
-  return `${(n / 1000).toFixed(1)}s`;
+  if (n < 1000) return isEn ? '<1s' : '<1秒';
+  if (n < 60000) {
+    const sec = (n / 1000).toFixed(1);
+    return isEn ? `${sec}s` : `${sec}秒`;
+  }
+  const totalSec = Math.floor(n / 1000);
+  const mins = Math.floor(totalSec / 60);
+  const secs = totalSec % 60;
+  return isEn ? `${mins}m${String(secs).padStart(2, '0')}s` : `${mins}分${String(secs).padStart(2, '0')}秒`;
+}
+
+export function formatToolDuration(ms) {
+  return formatDurationUnified(ms);
+}
+
+const NODE_SUFFIX_LABELS = {
+  script: '脚本环节',
+  story: '故事环节',
+  storyboard: '分镜环节',
+  shot: '镜头环节',
+  grid9: '9宫格预演',
+  previs: '预演环节',
+  image: '画面生成环节',
+  img: '画面生成环节',
+  video: '视频生成环节',
+  vid: '视频生成环节',
+  audio: '配音音效环节',
+  voice: '配音环节',
+  tts: '配音环节',
+  compose: '合成环节',
+  review: '审核环节',
+  export: '导出环节',
+};
+
+/**
+ * 面向导演的执行流文本净化器：隐藏裸节点 ID、内部卡片/画布/运行标识与 tool_call 标记，
+ * 替换为友好的中文阶段描述，避免程序员视角的调试噪音。
+ */
+export function sanitizeDirectorText(text) {
+  if (text === null || text === undefined) return '';
+  let out = String(text);
+  if (!out.trim()) return '';
+  out = out
+    .replace(/\[tool_call:[^\]]*\]/gi, '')
+    .replace(/\[tool_result:[^\]]*\]/gi, '')
+    .replace(/Error invoking remote method '[^']+':\s*(?:Error:\s*)?/gi, '')
+    .replace(/\bn\d+_([a-z][a-z0-9_]*)\b/gi, (_, suffix) => {
+      const key = String(suffix || '').toLowerCase().split('_')[0];
+      return NODE_SUFFIX_LABELS[key] || '制作环节';
+    })
+    .replace(/\bcard_[a-zA-Z0-9_-]{4,}\b/gi, '画布卡片')
+    .replace(/\bnode_[a-zA-Z0-9_-]{4,}\b/gi, '制作节点')
+    .replace(/\bboard_[a-zA-Z0-9_-]{3,}\b/gi, '当前画布')
+    .replace(/\brun_[a-zA-Z0-9_-]{4,}\b/gi, '本次制作')
+    .replace(/\bsess_[a-zA-Z0-9_-]{4,}\b/gi, '当前会话')
+    .replace(/\bchat_[a-zA-Z0-9_-]{4,}\b/gi, '当前对话')
+    .replace(/\binteraction_[a-zA-Z0-9_-]{4,}\b/gi, '当前确认项')
+    .replace(/[ \t]{2,}/g, ' ')
+    .replace(/\(\s*\)|（\s*）/g, '')
+    .trim();
+  return out;
+}
+
+const LIVE_ARTIFACT_TOOL_RE = /render_poster_png|design|brand|deck|pptx|hyperframes|motion|prototype|landing/i;
+const LIVE_ARTIFACT_TEXT_RE = /DESIGN\.md|HyperFrames|发布会\s*Deck|PPTX|品牌手册|落地页原型|动态发布片|主视觉海报|设计原型|活产物/i;
+
+function detectLiveArtifactFromSteps(steps) {
+  if (!Array.isArray(steps) || steps.length === 0) return null;
+  for (let i = steps.length - 1; i >= 0; i -= 1) {
+    const st = steps[i];
+    if (!st || typeof st !== 'object') continue;
+    const explicit = st.designArtifact || st.artifact;
+    if (explicit && typeof explicit === 'object') return explicit;
+    const tool = String(st.tool || '');
+    const textBlob = [
+      st.toolLabel,
+      st.summary,
+      st.progressText,
+      st.thoughtSummary,
+      Array.isArray(st.outputTail) ? st.outputTail.join(' ') : st.outputTail,
+    ].filter(Boolean).join(' ');
+    if (LIVE_ARTIFACT_TOOL_RE.test(tool) || LIVE_ARTIFACT_TEXT_RE.test(textBlob)) {
+      return {
+        tool,
+        title: String(st.toolLabel || '').trim() || '设计活产物',
+        summary: sanitizeDirectorText(st.summary || st.progressText || st.thoughtSummary || ''),
+        stepId: st.id || '',
+      };
+    }
+  }
+  return null;
 }
 
 function toEpochMs(value) {
@@ -253,7 +348,7 @@ function cleanOriginSummary(raw) {
 }
 
 /** 独立秒级计时子组件，避免执行流整卡每秒重渲染。 */
-function RunningSeconds({ startedAt, label = '' }) {
+function RunningSeconds({ startedAt, label = '', isEn = false }) {
   const safeStart = toEpochMs(startedAt);
   const [seconds, setSeconds] = useState(() => (
     safeStart > 0 ? Math.max(0, Math.floor((Date.now() - safeStart) / 1000)) : 0
@@ -267,14 +362,17 @@ function RunningSeconds({ startedAt, label = '' }) {
     return () => clearInterval(timer);
   }, [safeStart]);
 
-  return <>{`${label ? `${label} ` : ''}${seconds}s`}</>;
+  const formatted = seconds < 1
+    ? (isEn ? '<1s' : '<1秒')
+    : formatDurationUnified(seconds * 1000, { isEn });
+  return <>{`${label ? `${label} ` : ''}${formatted}`}</>;
 }
 
-function TurnElapsedText({ startedAt, endedAt, active }) {
+function TurnElapsedText({ startedAt, endedAt, active, isEn = false }) {
   const start = toEpochMs(startedAt);
   const end = toEpochMs(endedAt);
-  if (active && start > 0) return <RunningSeconds startedAt={start} />;
-  if (start > 0 && end > start) return <>{formatToolDuration(end - start)}</>;
+  if (active && start > 0) return <RunningSeconds startedAt={start} isEn={isEn} />;
+  if (start > 0 && end > start) return <>{formatDurationUnified(end - start, { isEn })}</>;
   return null;
 }
 
@@ -322,6 +420,8 @@ export default function ExecutionFeed({
   turnStartedAt = 0,
   headline = '',
   iconFor = null,
+  hideRawNodeIds = true,
+  onOpenDesignStudio = null,
 }) {
   const [groupToggles, setGroupToggles] = useState({});
   const [groupOrigins, setGroupOrigins] = useState({});
@@ -331,23 +431,26 @@ export default function ExecutionFeed({
   const isEn = isEnglish(language);
   const normalizedSteps = useMemo(() => normalizeFeedSteps(steps, activeStreaming), [steps, activeStreaming]);
   const groups = useMemo(() => buildStepGroups(normalizedSteps, isEn), [normalizedSteps, isEn]);
+  const liveArtifact = useMemo(() => detectLiveArtifactFromSteps(normalizedSteps), [normalizedSteps]);
 
   if (normalizedSteps.length === 0) return null;
+
+  const formatDirectorDisplay = (raw) => (hideRawNodeIds ? sanitizeDirectorText(raw) : String(raw || ''));
 
   const runningStep = normalizedSteps.find((st) => statusIsActive(st.effectiveStatus)) || null;
   const finishedSteps = normalizedSteps.filter((st) => !statusIsActive(st.effectiveStatus));
   const errorCount = finishedSteps.filter((st) => statusIsError(st.effectiveStatus)).length;
   const abortedCount = finishedSteps.filter((st) => st.effectiveStatus === 'aborted').length;
   const hasActiveRunning = Boolean(activeStreaming && runningStep);
-  const headlineText = headline || formatFallbackHeadline({
+  const headlineText = formatDirectorDisplay(headline || formatFallbackHeadline({
     total: normalizedSteps.length,
     finished: finishedSteps.length,
     errorCount,
     abortedCount,
     hasActiveRunning,
     t,
-  });
-  const headSummary = buildHeadSummary(runningStep, groups, isEn, errorCount, abortedCount, t);
+  }));
+  const headSummary = formatDirectorDisplay(buildHeadSummary(runningStep, groups, isEn, errorCount, abortedCount, t));
   const timing = resolveTurnTiming(normalizedSteps, turnStartedAt, activeStreaming);
   const headIcon = errorCount > 0 ? 'triangle-alert' : (abortedCount > 0 ? 'circle-x' : 'terminal');
 
@@ -377,7 +480,7 @@ export default function ExecutionFeed({
         {timing && (
           <span className="zw-xf-turn zw-mono" data-testid="execution-turn-elapsed">
             <span className="zw-xf-turn-label">{isEn ? 'Group' : '本组'}</span>
-            <TurnElapsedText startedAt={timing.start} endedAt={timing.end} active={timing.active} />
+            <TurnElapsedText startedAt={timing.start} endedAt={timing.end} active={timing.active} isEn={isEn} />
           </span>
         )}
       </div>
@@ -403,8 +506,10 @@ export default function ExecutionFeed({
             ? 'is-err'
             : (groupHasActive ? 'is-running' : 'is-done');
           const runningProgressText = groupRunningStep
-            ? (String(groupRunningStep.progressText || '').trim()
-              || getToolDisplayLabel(groupRunningStep.tool, groupRunningStep.toolLabel))
+            ? formatDirectorDisplay(
+              String(groupRunningStep.progressText || '').trim()
+              || getToolDisplayLabel(groupRunningStep.tool, groupRunningStep.toolLabel),
+            )
             : '';
           const groupStatusText = groupHasActive
             ? `${groupDone}/${group.steps.length}`
@@ -413,9 +518,9 @@ export default function ExecutionFeed({
               : groupAborts > 0
                 ? t('tools.summaryAborted', { total: group.steps.length, aborted: groupAborts })
                 : `${group.steps.length} ${t('tools.done')}`;
-          const originLabel = groupOriginOpen
-            ? (isEn ? 'Hide source' : '收起原文')
-            : (isEn ? 'Source' : '原文');
+          const originLabel = hideRawNodeIds
+            ? (groupOriginOpen ? (isEn ? 'Hide technical details' : '收起技术详情') : (isEn ? 'Technical details' : '技术详情'))
+            : (groupOriginOpen ? (isEn ? 'Hide source' : '收起原文') : (isEn ? 'Source' : '原文'));
 
           return (
             <div key={group.key} className={`zw-xf-group${groupHasActive ? ' is-running' : ''}`}>
@@ -448,7 +553,7 @@ export default function ExecutionFeed({
                     <span className="zw-xf-group-dur">
                       {isEn ? 'Step' : '步骤'}
                       {' '}
-                      {formatToolDuration(groupDuration)}
+                      {formatDurationUnified(groupDuration, { isEn })}
                     </span>
                   )}
                 </button>
@@ -497,11 +602,11 @@ export default function ExecutionFeed({
                     const iconName = typeof iconFor === 'function'
                       ? iconFor(st)
                       : (statusIsError(status) || status === 'aborted' ? 'circle-x' : 'circle-check');
-                    const toolTitle = getToolDisplayLabel(st.tool, st.toolLabel);
-                    const progressText = String(st.progressText || '').trim();
+                    const toolTitle = formatDirectorDisplay(getToolDisplayLabel(st.tool, st.toolLabel));
+                    const progressText = formatDirectorDisplay(String(st.progressText || '').trim());
                     const stepStartMs = toEpochMs(st.startedAt);
                     const durationMs = resolveStepDurationMs(st);
-                    const durationText = durationMs > 0 ? formatToolDuration(durationMs) : '';
+                    const durationText = durationMs > 0 ? formatDurationUnified(durationMs, { isEn }) : '';
                     const originVisible = groupOriginOpen || Boolean(stepOrigins[originKey]);
                     const statusLabel = status === 'waiting_approval'
                       ? t('tools.waitingApproval')
@@ -534,7 +639,7 @@ export default function ExecutionFeed({
                             {running && stepStartMs > 0 && (
                               <>
                                 <span> · </span>
-                                <RunningSeconds startedAt={stepStartMs} label={isEn ? 'Step' : '步骤'} />
+                                <RunningSeconds startedAt={stepStartMs} label={isEn ? 'Step' : '步骤'} isEn={isEn} />
                               </>
                             )}
                             {!running && durationText && (
@@ -549,7 +654,11 @@ export default function ExecutionFeed({
                             onClick={() => toggleStepOrigin(group.key, originKey, groupOriginOpen)}
                           >
                             <ZwIcon name={originVisible ? 'chevron-up' : 'chevron-down'} size={11} />
-                            <span>{originVisible ? (isEn ? 'Hide source' : '收起原文') : (isEn ? 'Source' : '原文')}</span>
+                            <span>
+                              {hideRawNodeIds
+                                ? (originVisible ? (isEn ? 'Hide technical details' : '收起技术详情') : (isEn ? 'Technical details' : '技术详情'))
+                                : (originVisible ? (isEn ? 'Hide source' : '收起原文') : (isEn ? 'Source' : '原文'))}
+                            </span>
                           </button>
                         </div>
 
@@ -606,6 +715,47 @@ export default function ExecutionFeed({
           );
         })}
       </div>
+
+      {liveArtifact && typeof onOpenDesignStudio === 'function' && (
+        <div
+          className="zw-xf-artifact-cta"
+          data-testid="execution-open-design-studio"
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 10,
+            marginTop: 8,
+            padding: '7px 10px',
+            borderRadius: 8,
+            border: '1px solid var(--line)',
+            background: 'var(--surface-2, var(--surface))',
+            flexWrap: 'wrap',
+          }}
+        >
+          <span
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 6,
+              fontSize: 'var(--fs-12, 12px)',
+              color: 'var(--text-2)',
+              minWidth: 0,
+            }}
+          >
+            <ZwIcon name="palette" size={13} />
+            <span>{isEn ? 'Live design artifact ready for refinement' : '检测到设计活产物，可前往工作室继续精修'}</span>
+          </span>
+          <button
+            type="button"
+            className="zw-btn sm pri"
+            onClick={() => onOpenDesignStudio(liveArtifact)}
+          >
+            <ZwIcon name="external-link" size={12} />
+            <span>{isEn ? 'Refine in Design Studio' : '在设计工作室精修'}</span>
+          </button>
+        </div>
+      )}
     </div>
   );
 }

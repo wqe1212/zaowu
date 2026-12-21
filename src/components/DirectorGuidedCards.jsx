@@ -1036,3 +1036,689 @@ export function DirectorErrorGuideCard({
     </div>
   );
 }
+
+/**
+ * 3 条标杆垂直导演 Skill 声明式元数据（与 skills/catalog.json 对齐，零 Emoji）
+ */
+export const VERTICAL_DIRECTOR_SKILLS = [
+  {
+    id: 'vertical-short-drama-director',
+    icon: 'clapperboard',
+    title: '短剧 / 漫剧垂直导演',
+    titleEn: 'Short Drama / Comic Director',
+    badge: '6 步导拍',
+    badgeEn: '6 Steps',
+    summary: '锁角三视图 + 9 宫格低成本构图门禁 + 逐镜视频配音成片',
+    summaryEn: '3-view character lock, 9-grid previs gate, shot-by-shot render & dubbing',
+    steps: [
+      '一句话立项',
+      '节奏/画风/画幅确认',
+      '角色三视图锁角',
+      '9 宫格预演',
+      '逐镜视频配音',
+      '成片导出',
+    ],
+    stepsEn: [
+      'One-line Pitch',
+      'Style & Aspect',
+      'Character Lock',
+      '9-Grid Previs',
+      'Shot & Voice',
+      '1080P Export',
+    ],
+    prompt: '启动「短剧 / 漫剧垂直导演」流程（Skill: vertical-short-drama-director）。请按 6 步引导我完成：一句话立项 → 节奏/画风/画幅确认 → 角色三视图锁角 → 9 宫格低成本构图预演与确认门禁 → 逐镜图像/视频/配音生成 → 1080P 带字幕成片导出。请先用选择卡确认关键立项参数，未确认 9 宫格构图前不要直接启动视频生成。',
+  },
+  {
+    id: 'brand-campaign-studio',
+    icon: 'palette',
+    title: '品牌全案设计工作室',
+    titleEn: 'Brand Campaign Studio',
+    badge: '5 步全案',
+    badgeEn: '5 Steps',
+    summary: 'DESIGN.md Brand Kit + 海报 / 落地页原型 / 发布会 Deck 并行衍生',
+    summaryEn: 'DESIGN.md Brand Kit, posters, landing prototype & launch deck in parallel',
+    steps: [
+      '品牌简报对齐',
+      'DESIGN.md 规范',
+      '海报/落地页/Deck 衍生',
+      '标注精修队列',
+      '多格式包导出',
+    ],
+    stepsEn: [
+      'Brand Brief',
+      'DESIGN.md Kit',
+      'Multi-Asset Gen',
+      'Touch Edit',
+      'Bundle Export',
+    ],
+    prompt: '启动「品牌全案设计工作室」流程（Skill: brand-campaign-studio）。请按 5 步引导我完成：一句话品牌简报与调性对齐 → 生成项目级 DESIGN.md Brand Kit（DTCG Token）→ 并行衍生 Logo / 主视觉海报 / 落地页交互原型 / 发布会 Deck → 标注局部精修 → 一键导出多格式交付包。请先确认品牌调性与核心交付物。',
+  },
+  {
+    id: 'product-launch-motion',
+    icon: 'film',
+    title: '产品动态发布片',
+    titleEn: 'Product Launch Motion',
+    badge: '4 步出片',
+    badgeEn: '4 Steps',
+    summary: 'HyperFrames 声明式动态分镜 + 60fps 实时 Tweaks + 1080P MP4',
+    summaryEn: 'HyperFrames declarative storyboard, 60fps live Tweaks & 1080P MP4',
+    steps: [
+      '卖点与截图输入',
+      'HyperFrames 动态分镜',
+      '60fps 实时 Tweaks',
+      '1080P MP4 导出',
+    ],
+    stepsEn: [
+      'Screenshots & Value',
+      'HyperFrames Script',
+      '60fps Tweaks',
+      '1080P MP4',
+    ],
+    prompt: '启动「产品动态发布片」流程（Skill: product-launch-motion）。请按 4 步引导我完成：产品截图与核心卖点结构化输入 → 编写 HyperFrames 声明式动态分镜脚本 → 浏览器 60fps 实时 Tweaks 调参 → 确定性 1080P MP4 导出。请先让我提供或选择产品卖点与节奏偏好。',
+  },
+];
+
+/**
+ * 垂直导演场景快速启航台（呈现 3 条标杆垂直 Skill 及其步进阶段预览）
+ */
+export function VerticalSkillLaunchpad({
+  skills = VERTICAL_DIRECTOR_SKILLS,
+  onSelectSkill,
+  language = 'zh-CN',
+  disabled = false,
+}) {
+  const isEn = String(language || '').toLowerCase().startsWith('en');
+  const list = Array.isArray(skills) && skills.length > 0 ? skills : VERTICAL_DIRECTOR_SKILLS;
+
+  return (
+    <div
+      className="zw-skill-launchpad"
+      data-testid="vertical-skill-launchpad"
+      aria-label={isEn ? 'Vertical Director Skills' : '标杆垂直导演场景'}
+      style={{
+        width: '100%',
+        maxWidth: 780,
+        marginTop: 20,
+        boxSizing: 'border-box',
+        textAlign: 'left',
+      }}
+    >
+      <div
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          gap: 8,
+          marginBottom: 10,
+          padding: '0 2px',
+          flexWrap: 'wrap',
+        }}
+      >
+        <span
+          style={{
+            fontSize: 'var(--fs-12, 12px)',
+            fontWeight: 600,
+            color: 'var(--text-2)',
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: 6,
+          }}
+        >
+          <ZwIcon name="layers" size={13} />
+          <span>{isEn ? 'Guided vertical workflows' : '垂直场景步进引导'}</span>
+        </span>
+        <span style={{ fontSize: 'var(--fs-11, 11px)', color: 'var(--text-3)' }}>
+          {isEn ? 'Select a skill to launch structured direction' : '选择一条标杆场景，自动带入结构化导演流程'}
+        </span>
+      </div>
+
+      <div
+        style={{
+          display: 'grid',
+          gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))',
+          gap: 10,
+          width: '100%',
+          boxSizing: 'border-box',
+        }}
+      >
+        {list.map((skill) => {
+          const title = isEn ? (skill.titleEn || skill.title) : skill.title;
+          const badge = isEn ? (skill.badgeEn || skill.badge) : skill.badge;
+          const summary = isEn ? (skill.summaryEn || skill.summary) : skill.summary;
+          const stepList = isEn
+            ? (Array.isArray(skill.stepsEn) ? skill.stepsEn : (skill.steps || []))
+            : (Array.isArray(skill.steps) ? skill.steps : []);
+
+          return (
+            <button
+              key={skill.id}
+              type="button"
+              disabled={disabled}
+              data-skill-id={skill.id}
+              data-testid={`vertical-skill-card-${skill.id}`}
+              onClick={() => onSelectSkill?.(skill)}
+              style={{
+                display: 'flex',
+                flexDirection: 'column',
+                alignItems: 'stretch',
+                gap: 8,
+                padding: '12px 13px',
+                minWidth: 0,
+                width: '100%',
+                boxSizing: 'border-box',
+                textAlign: 'left',
+                borderRadius: 'var(--r-md, 10px)',
+                border: '1px solid var(--line)',
+                background: 'var(--surface)',
+                color: 'var(--text)',
+                cursor: disabled ? 'not-allowed' : 'pointer',
+                opacity: disabled ? 0.6 : 1,
+                transition: 'border-color 0.16s ease, transform 0.16s ease, background 0.16s ease',
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+                <span
+                  className="zw-guide-ic is-acc"
+                  style={{ width: 26, height: 26, borderRadius: 7, flexShrink: 0 }}
+                >
+                  <ZwIcon name={skill.icon || 'clapperboard'} size={14} />
+                </span>
+                <div style={{ minWidth: 0, flex: 1 }}>
+                  <div
+                    style={{
+                      fontSize: 'var(--fs-13, 13px)',
+                      fontWeight: 600,
+                      color: 'var(--text)',
+                      whiteSpace: 'nowrap',
+                      overflow: 'hidden',
+                      textOverflow: 'ellipsis',
+                    }}
+                  >
+                    {title}
+                  </div>
+                </div>
+                {badge && (
+                  <span className="zw-badge acc" style={{ flexShrink: 0 }}>
+                    {badge}
+                  </span>
+                )}
+              </div>
+
+              <div
+                style={{
+                  fontSize: 'var(--fs-12, 12px)',
+                  lineHeight: 1.45,
+                  color: 'var(--text-3)',
+                  display: '-webkit-box',
+                  WebkitLineClamp: 2,
+                  WebkitBoxOrient: 'vertical',
+                  overflow: 'hidden',
+                }}
+              >
+                {summary}
+              </div>
+
+              {stepList.length > 0 && (
+                <div
+                  style={{
+                    display: 'flex',
+                    flexWrap: 'wrap',
+                    alignItems: 'center',
+                    gap: '4px 5px',
+                    fontSize: 'var(--fs-11, 11px)',
+                    color: 'var(--text-2)',
+                    lineHeight: 1.4,
+                    marginTop: 2,
+                  }}
+                >
+                  {stepList.map((st, idx) => (
+                    <React.Fragment key={`${skill.id}_st_${idx}`}>
+                      <span
+                        style={{
+                          padding: '1px 6px',
+                          borderRadius: 5,
+                          background: 'var(--surface-2, var(--surface))',
+                          border: '1px solid var(--line)',
+                          whiteSpace: 'nowrap',
+                          maxWidth: '100%',
+                          overflow: 'hidden',
+                          textOverflow: 'ellipsis',
+                        }}
+                      >
+                        {`${idx + 1}.${st}`}
+                      </span>
+                      {idx < stepList.length - 1 && (
+                        <ZwIcon name="chevron-right" size={10} />
+                      )}
+                    </React.Fragment>
+                  ))}
+                </div>
+              )}
+
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  marginTop: 'auto',
+                  paddingTop: 6,
+                  borderTop: '1px solid var(--line)',
+                  fontSize: 'var(--fs-11, 11px)',
+                  color: 'var(--accent, var(--text-2))',
+                  fontWeight: 500,
+                }}
+              >
+                <span>{isEn ? 'Launch guided flow' : '一键带入并启动引导'}</span>
+                <ZwIcon name="arrow-right" size={12} />
+              </div>
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+const DEFAULT_GRID9_CELLS = [
+  { index: 1, shotType: '远景', label: '开场建立环境与空间氛围' },
+  { index: 2, shotType: '中景', label: '主角登场与动作引入' },
+  { index: 3, shotType: '近景', label: '眼神与情绪核心钩子' },
+  { index: 4, shotType: '特写', label: '关键道具或细节线索' },
+  { index: 5, shotType: '过肩', label: '冲突对话与关系张力' },
+  { index: 6, shotType: '低仰拍', label: '转折瞬间与压迫感' },
+  { index: 7, shotType: '跟拍', label: '情绪推进或追逐节奏' },
+  { index: 8, shotType: '反打', label: '反转揭示与高潮落点' },
+  { index: 9, shotType: '定格', label: '收束悬念与片尾记忆点' },
+];
+
+function normalizeGrid9Cells(card) {
+  const raw = Array.isArray(card?.cells)
+    ? card.cells
+    : (Array.isArray(card?.frames)
+      ? card.frames
+      : (Array.isArray(card?.panels) ? card.panels : []));
+  const out = [];
+  for (let i = 0; i < 9; i += 1) {
+    const item = raw[i];
+    if (typeof item === 'string') {
+      out.push({
+        index: i + 1,
+        shotType: `镜 ${String(i + 1).padStart(2, '0')}`,
+        label: item,
+        imagePath: '',
+        imageUrl: '',
+        camera: '',
+      });
+    } else if (item && typeof item === 'object') {
+      out.push({
+        index: Number(item.index || item.shotNo || item.no) || i + 1,
+        shotType: String(item.shotType || item.framing || item.title || `镜 ${String(i + 1).padStart(2, '0')}`),
+        label: String(item.label || item.caption || item.summary || item.description || item.prompt || ''),
+        imagePath: String(item.imagePath || item.path || ''),
+        imageUrl: String(item.imageUrl || item.url || ''),
+        camera: String(item.camera || item.cameraMove || ''),
+      });
+    } else {
+      out.push({ ...DEFAULT_GRID9_CELLS[i], imagePath: '', imageUrl: '', camera: '' });
+    }
+  }
+  return out;
+}
+
+/**
+ * 9 宫格低成本构图预演确认卡（避免未确认构图直接启动视频生成消耗算力）
+ */
+export function Grid9PrevisApprovalCard({
+  card,
+  onApprove,
+  onAdjust,
+  disabled = false,
+  language = 'zh-CN',
+}) {
+  const isEn = String(language || '').toLowerCase().startsWith('en');
+  const [editing, setEditing] = useState(false);
+  const [feedback, setFeedback] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+  const [detailExpanded, setDetailExpanded] = useState(false);
+
+  const interactionId = card?.interactionId || '';
+  const status = card?.status || 'pending';
+  const isPending = status === 'pending';
+
+  const cells = useMemo(() => normalizeGrid9Cells(card), [card]);
+  const lockTags = useMemo(() => {
+    const raw = card?.lockedCharacters || card?.characterLocks || card?.lockTags || [];
+    if (!Array.isArray(raw)) return [];
+    return raw
+      .map((item) => {
+        if (typeof item === 'string') return item.trim();
+        if (item && typeof item === 'object') return String(item.name || item.label || item.role || '').trim();
+        return '';
+      })
+      .filter(Boolean);
+  }, [card?.lockedCharacters, card?.characterLocks, card?.lockTags]);
+
+  if (!card) return null;
+
+  const statusBadge = status === 'pending'
+    ? { cls: 'acc', label: isEn ? 'Awaiting approval' : '待确认构图' }
+    : status === 'approved'
+      ? { cls: 'ok', label: isEn ? 'Approved for video' : '已确认 · 启动视频生成' }
+      : status === 'revised' || status === 'adjusted' || status === 'free_text'
+        ? { cls: 'warn', label: isEn ? 'Adjustments requested' : '已提交微调意见' }
+        : { cls: '', label: isEn ? 'Aborted' : '已中止' };
+
+  const handleApproveClick = async () => {
+    if (!isPending || disabled || submitting || !onApprove) return;
+    setSubmitting(true);
+    try {
+      await onApprove(card);
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleAdjustSubmit = async () => {
+    if (!isPending || disabled || submitting || !onAdjust) return;
+    const text = feedback.trim() || (isEn ? 'Please adjust the 9-grid framing composition.' : '请微调当前 9 宫格构图与景别节奏');
+    setSubmitting(true);
+    try {
+      await onAdjust(text, card);
+      setEditing(false);
+      setFeedback('');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const renderGridPreview = () => (
+    <div className="zw-guide-b">
+      {lockTags.length > 0 && (
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            flexWrap: 'wrap',
+            gap: 6,
+            marginBottom: 10,
+          }}
+          aria-label={isEn ? 'Locked characters and anchors' : '角色与场景锁角标签'}
+        >
+          <span
+            style={{
+              fontSize: 'var(--fs-11, 11px)',
+              color: 'var(--text-3)',
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 4,
+            }}
+          >
+            <ZwIcon name="lock" size={11} />
+            <span>{isEn ? 'Locked:' : '锁角锚点：'}</span>
+          </span>
+          {lockTags.map((tag, idx) => (
+            <span key={`${tag}_${idx}`} className="zw-badge ok">
+              {tag}
+            </span>
+          ))}
+        </div>
+      )}
+
+      <div
+        className="zw-grid9-matrix"
+        data-testid="grid9-previs-matrix"
+        style={{
+          display: 'grid',
+          gridTemplateColumns: 'repeat(3, minmax(0, 1fr))',
+          gap: 8,
+          width: '100%',
+          boxSizing: 'border-box',
+        }}
+      >
+        {cells.map((cell) => {
+          const mediaSrc = cell.imageUrl || (cell.imagePath ? toMediaUrl(cell.imagePath) : '');
+          return (
+            <div
+              key={`g9_${cell.index}`}
+              style={{
+                display: 'flex',
+                flexDirection: 'column',
+                justifyContent: 'space-between',
+                gap: 4,
+                minHeight: 74,
+                padding: 7,
+                minWidth: 0,
+                borderRadius: 8,
+                border: '1px solid var(--line)',
+                background: 'var(--surface-2, var(--surface))',
+                overflow: 'hidden',
+                boxSizing: 'border-box',
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 4 }}>
+                <span className="zw-mono" style={{ fontSize: 10, color: 'var(--text-3)' }}>
+                  {String(cell.index).padStart(2, '0')}
+                </span>
+                <span
+                  style={{
+                    fontSize: 10,
+                    fontWeight: 600,
+                    color: 'var(--text-2)',
+                    whiteSpace: 'nowrap',
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                  }}
+                >
+                  {cell.shotType}
+                </span>
+              </div>
+              {mediaSrc ? (
+                <img
+                  src={mediaSrc}
+                  alt={`${cell.index} ${cell.shotType}`}
+                  style={{
+                    width: '100%',
+                    height: 54,
+                    objectFit: 'cover',
+                    borderRadius: 5,
+                    display: 'block',
+                  }}
+                />
+              ) : (
+                <div
+                  style={{
+                    flex: 1,
+                    display: 'flex',
+                    alignItems: 'center',
+                    fontSize: 11,
+                    lineHeight: 1.35,
+                    color: 'var(--text-2)',
+                  }}
+                >
+                  {cell.label || (isEn ? 'Framing preview' : '构图占位')}
+                </div>
+              )}
+              {cell.camera && (
+                <div
+                  style={{
+                    fontSize: 10,
+                    color: 'var(--text-3)',
+                    whiteSpace: 'nowrap',
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                  }}
+                >
+                  {cell.camera}
+                </div>
+              )}
+            </div>
+          );
+        })}
+      </div>
+
+      <div className="zw-plan-cost-note is-zero" style={{ marginTop: 10 }}>
+        <ZwIcon name="shield-check" size={14} />
+        <span>
+          {card.costNotice
+            || (isEn
+              ? 'Low-cost 9-grid previs gate: video generation will NOT start until you confirm this framing.'
+              : '低成本 9 宫格构图门禁：未确认构图前不会启动逐镜视频生成，避免直接消耗视频算力。')}
+        </span>
+      </div>
+
+      {isPending && editing && (
+        <div className="zw-plan-fb-box">
+          <div className="u-flex u-ac u-g6 u-wrap">
+            <span className="u-fs12 u-c3">{isEn ? 'Quick hints:' : '常见微调：'}</span>
+            {[
+              '强化第 3 镜近景情绪钩子',
+              '把第 1 镜改为俯拍全景',
+              '保持角色服化道与三视图一致',
+            ].map((hint) => (
+              <button
+                key={hint}
+                type="button"
+                className="zw-btn sm ghost"
+                disabled={disabled || submitting}
+                onClick={() => setFeedback(hint)}
+              >
+                {hint}
+              </button>
+            ))}
+          </div>
+          <textarea
+            className="zw-ta"
+            rows={2}
+            value={feedback}
+            disabled={disabled || submitting}
+            placeholder={isEn ? 'Describe framing or pacing adjustments...' : '输入构图微调意见，例如：第 4 镜改为特写推镜头，第 8 镜增加反打留白…'}
+            onChange={(e) => setFeedback(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && !e.shiftKey && feedback.trim()) {
+                e.preventDefault();
+                handleAdjustSubmit();
+              }
+            }}
+          />
+          <div className="u-flex u-je u-g8">
+            <button
+              type="button"
+              className="zw-btn sm ghost"
+              disabled={submitting}
+              onClick={() => setEditing(false)}
+            >
+              {isEn ? 'Cancel' : '收起'}
+            </button>
+            <button
+              type="button"
+              className="zw-btn sm pri"
+              disabled={disabled || submitting || !feedback.trim()}
+              onClick={handleAdjustSubmit}
+            >
+              <ZwIcon name="send" size={13} />
+              <span>{submitting ? (isEn ? 'Submitting...' : '提交中…') : (isEn ? 'Submit adjustments' : '提交微调意见')}</span>
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+
+  if (!isPending) {
+    return (
+      <div
+        className="zw-guide-card zw-grid9-card is-resolved is-compact"
+        role="region"
+        aria-label={isEn ? '9-Grid Previs Approval Card' : '9 宫格构图预演确认卡'}
+        data-interaction-id={interactionId}
+        data-interaction-kind="grid9_previs_approval"
+        data-interaction-status={status}
+      >
+        <div className="zw-guide-compact">
+          <span className={`zw-guide-compact-ic${status === 'approved' ? ' is-ok' : status === 'aborted' ? ' is-aborted' : ' is-warn'}`}>
+            <ZwIcon name={status === 'approved' ? 'circle-check' : status === 'aborted' ? 'circle-x' : 'square-pen'} size={14} />
+          </span>
+          <div className="zw-guide-compact-main">
+            <span className="zw-guide-compact-title">{card.title || '9 宫格构图预演'}</span>
+            <span className="zw-guide-compact-summary">
+              {card.submittedSummary || (status === 'approved' ? '已确认构图并放行视频生成' : '已提交构图微调意见')}
+            </span>
+          </div>
+          <span className={`zw-badge${statusBadge.cls ? ` ${statusBadge.cls}` : ''}`}>
+            {statusBadge.label}
+          </span>
+          <button
+            type="button"
+            className="zw-guide-toggle"
+            aria-expanded={detailExpanded}
+            onClick={() => setDetailExpanded((v) => !v)}
+          >
+            <span>{detailExpanded ? (isEn ? 'Collapse' : '收起') : (isEn ? 'Details' : '展开详情')}</span>
+            <ZwIcon name={detailExpanded ? 'chevron-up' : 'chevron-down'} size={13} />
+          </button>
+        </div>
+        {detailExpanded && (
+          <div className="zw-guide-compact-detail-wrap">
+            {renderGridPreview()}
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  return (
+    <div
+      className="zw-guide-card zw-grid9-card zw-msg-enter is-pending"
+      role="region"
+      aria-label={isEn ? '9-Grid Previs Approval Card' : '9 宫格构图预演确认卡'}
+      data-interaction-id={interactionId}
+      data-interaction-kind="grid9_previs_approval"
+      data-interaction-status={status}
+      data-testid="grid9-previs-approval-card"
+    >
+      <div className="zw-guide-h">
+        <span className="zw-guide-ic is-acc">
+          <ZwIcon name="layout-grid" size={15} />
+        </span>
+        <div className="u-minw0 u-f1">
+          <b>{card.title || (isEn ? '9-Grid Framing Previs Confirmation' : '9 宫格低成本构图预演确认')}</b>
+          <div className="zw-guide-sub">
+            {card.summary || (isEn ? 'Review framing and locked character tags before spending video compute' : '先低成本核对 3×3 构图节奏与锁角一致性，确认后再启动逐镜视频生成')}
+          </div>
+        </div>
+        <span className={`zw-badge${statusBadge.cls ? ` ${statusBadge.cls}` : ''}`}>
+          {statusBadge.label}
+        </span>
+      </div>
+
+      {renderGridPreview()}
+
+      <div className="zw-guide-f">
+        <span className="zw-guide-tip">
+          <ZwIcon name="info" size={12} />
+          <span>{isEn ? 'Unapproved previs never triggers video generation.' : '确认前仅保留预演稿，不会直接烧视频算力'}</span>
+        </span>
+        <div className="u-flex u-ac u-g8 u-wrap">
+          <button
+            type="button"
+            className="zw-btn sm"
+            disabled={disabled || submitting}
+            onClick={() => setEditing((v) => !v)}
+          >
+            <ZwIcon name="square-pen" size={13} />
+            <span>{isEn ? 'Adjust framing' : '微调构图'}</span>
+          </button>
+          <button
+            type="button"
+            className="zw-btn sm pri"
+            disabled={disabled || submitting}
+            onClick={handleApproveClick}
+          >
+            <ZwIcon name="play" size={13} />
+            <span>{submitting ? (isEn ? 'Starting...' : '启动中…') : (isEn ? 'Confirm & Start Video' : '确认构图并启动视频生成')}</span>
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
