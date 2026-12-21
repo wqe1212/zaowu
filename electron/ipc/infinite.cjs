@@ -419,14 +419,19 @@ function registerInfiniteIpc(ctx) {
       const existingNode = (existingBoard.nodes || []).find((n) => n.id === nodeId) || null;
       const existingRt = existingNode?.data?.remoteTask;
       if (existingRt && String(existingRt.taskId || '').trim()) {
-        const refreshed = await remoteTaskService.refreshRemoteTask({
-          boardId,
-          nodeId,
-          providerConfig: providerConfig,
-          outDir,
-          ffprobePath: ffmpegInfo?.ffprobePath || '',
-          emit: (p) => sendInfiniteProgress(boardId, nodeId, p),
-        });
+        let refreshed;
+        try {
+          refreshed = await remoteTaskService.refreshRemoteTask({
+            boardId,
+            nodeId,
+            providerConfig: providerConfig,
+            outDir,
+            ffprobePath: ffmpegInfo?.ffprobePath || '',
+            emit: (p) => sendInfiniteProgress(boardId, nodeId, p),
+          });
+        } catch {
+          return { ok: true, pendingRemote: true, status: 'remote_pending', boardId, nodeId, taskId: existingRt.taskId, remoteTask: existingRt, message: '只读续查暂时失败，保留原任务编号，不重复提交。' };
+        }
         if (refreshed.state === 'done') {
           return {
             ...refreshed,
@@ -455,6 +460,10 @@ function registerInfiniteIpc(ctx) {
             message: '上游处理中，正在续查原任务，未重复提交。',
           };
         }
+        // 已有远程编号时只做只读查询：查询失败/过期/渠道切换也绝不自动重新 POST 付费任务。
+        throw new Error(refreshed.state === 'stale'
+          ? '检测到渠道或模型已切换，旧上游任务已作废；请手动重新生成。'
+          : (refreshed.error || '上游任务查询未完成，已保留只读状态，未重复提交。'));
       }
     }
 

@@ -537,13 +537,15 @@ function CanvasCardNode({ id, data, selected }) {
     ? 'error'
     : data.status === 'remote_pending'
       ? 'remote_pending'
-      : (data.isBusy || data.status === 'running' || data.status === 'queued')
-        ? 'busy'
-        : hasResult
-          ? 'done'
-          : data.prompt
-            ? 'prompted'
-            : 'empty';
+      : data.status === 'interrupted'
+        ? 'interrupted'
+        : ((data.isBusy && !['done', 'error', 'interrupted', 'cancelled', 'prompted'].includes(data.status)) || data.status === 'running' || data.status === 'queued')
+          ? 'busy'
+          : hasResult
+            ? 'done'
+            : data.prompt
+              ? 'prompted'
+              : 'empty';
 
   const rawVideoRouteInfo = kind === 'video'
     ? (data.effectiveVideoRoute || { route: 'motion', label: '本机动态运镜', missingExplicitModel: false })
@@ -727,7 +729,18 @@ function CanvasCardNode({ id, data, selected }) {
               </button>
             </div>
           );
-        })() : status === 'remote_pending' ? (() => {
+        })() : status === 'interrupted' ? (
+          <div className="u-h100 u-flex u-col u-ac u-jc u-g8 u-surf2 u-p12 u-tc">
+            <div className="u-flex u-ac u-jc u-g6">
+              <ZwIcon name="triangle-alert" size={16} />
+              <span className="zw-inf-busy-stage">{isEn ? 'Interrupted · Needs review' : '已中断待核实'}</span>
+            </div>
+            <span className="u-fs11 u-c2 u-lh145">{isEn ? 'Task stopped before completion. It will not be resent automatically.' : '任务未完成即中断，不会自动重发；请核实后手动重新生成。'}</span>
+            <button type="button" className="zw-btn sm pri nodrag" onClick={(e) => { e.stopPropagation(); data.onRunNode?.(id); }}>
+              {isEn ? 'Regenerate' : '重新生成'}
+            </button>
+          </div>
+        ) : status === 'remote_pending' ? (() => {
           const rt = data.remoteTask || {};
           const submittedMs = Number(rt.submittedAt) > 0 ? Number(rt.submittedAt) : Date.now();
           const elapsedSec = Math.max(0, Math.floor((remoteTick - submittedMs) / 1000));
