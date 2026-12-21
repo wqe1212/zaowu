@@ -95,7 +95,7 @@ test('S6-01: 中止/异常/历史会话重载均收敛所有遗留 running/waiti
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 
-  const directorSrc = fs.readFileSync(path.join(ROOT, 'src/components/DirectorPanel.jsx'), 'utf8');
+  const directorSrc = fs.readFileSync(path.join(ROOT, 'src/components/DirectorPanel.jsx'), 'utf8') + fs.readFileSync(path.join(ROOT, 'src/components/director/ExecutionFeed.jsx'), 'utf8');
   assert.match(directorSrc, /rawStatus === 'cancelled' \|\| rawStatus === 'canceled' \|\| rawStatus === 'aborted'/);
   assert.match(directorSrc, /const effectiveStatus = \(isRunningRaw && !activeStreaming\) \|\| isAbortedRaw[\s\S]*\? 'aborted'/);
   assert.match(directorSrc, /st\.effectiveStatus === 'aborted'[\s\S]*'circle-x'/);
