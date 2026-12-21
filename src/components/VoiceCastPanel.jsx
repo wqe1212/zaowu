@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { ZwIcon } from './Icons.jsx';
+import { ZwSelect } from './ui/index.js';
 import { toMediaUrl } from '../utils/output-format.js';
 
 function normalizeRows(list) {
@@ -133,11 +134,16 @@ export default function VoiceCastPanel({
           <div className="zw-grid2">
             <div className="zw-fld">
               <label>项目音频模式</label>
-              <select className="zw-sel" value={audioMode} onChange={(e) => setAudioMode(e.target.value)}>
-                <option value="tts_override">外置 TTS 覆盖配音（推荐短剧跨镜一致）</option>
-                <option value="keep_native">保留视频原生声（MiniMax H3 等音画同步）</option>
-                <option value="mix_native_bgm">保留原生声并混 BGM</option>
-              </select>
+              <ZwSelect
+                ariaLabel="项目音频模式"
+                value={audioMode}
+                onValueChange={setAudioMode}
+                options={[
+                  { value: 'tts_override', label: '外置 TTS 覆盖配音（推荐短剧跨镜一致）' },
+                  { value: 'keep_native', label: '保留视频原生声（MiniMax H3 等音画同步）' },
+                  { value: 'mix_native_bgm', label: '保留原生声并混 BGM' },
+                ]}
+              />
             </div>
             <div className="zw-fld">
               <label>说明</label>
@@ -163,16 +169,15 @@ export default function VoiceCastPanel({
                 </div>
                 <div className="zw-fld">
                   <label>TTS 服务商</label>
-                  <select
-                    className="zw-sel"
+                  <ZwSelect
+                    ariaLabel="TTS 服务商"
                     value={row.providerId}
-                    onChange={(e) => updateRow(row.id, { providerId: e.target.value })}
-                  >
-                    <option value="">跟随项目 TTS 槽位</option>
-                    {providerOptions.map((p) => (
-                      <option key={p.id} value={p.id}>{p.name || p.id}</option>
-                    ))}
-                  </select>
+                    onValueChange={(nextVal) => updateRow(row.id, { providerId: nextVal })}
+                    options={[
+                      { value: '', label: '跟随项目 TTS 槽位' },
+                      ...providerOptions.map((p) => ({ value: p.id, label: p.name || p.id })),
+                    ]}
+                  />
                 </div>
               </div>
               <div className="zw-grid2">

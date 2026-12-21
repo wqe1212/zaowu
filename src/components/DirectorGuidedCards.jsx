@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { ZwIcon } from './Icons.jsx';
 import { toMediaUrl } from '../utils/output-format.js';
+import { useI18n } from '../hooks/useI18n.js';
 import {
   classifyDirectorError,
   formatAskResolvedSummary,
@@ -9,9 +10,21 @@ import {
 
 export { classifyDirectorError, formatAskResolvedSummary };
 
-// 按 interactionId 暂存未提交草稿，确保切换会话后再切回原会话时勾选与输入内容不丢失
+// 按 interactionId 暂存未提交草稿（有界 LRU，上限 24 条防长期使用内存常驻泄漏）
+const MAX_DRAFT_CACHE = 24;
 const askDraftCache = new Map();
 const planDraftCache = new Map();
+
+function setBoundedDraft(cache, key, value) {
+  if (!key) return;
+  if (cache.has(key)) cache.delete(key);
+  cache.set(key, value);
+  while (cache.size > MAX_DRAFT_CACHE) {
+    const oldestKey = cache.keys().next().value;
+    if (oldestKey === undefined) break;
+    cache.delete(oldestKey);
+  }
+}
 
 export function clearInteractionDraft(interactionId) {
   if (!interactionId) return;
@@ -102,7 +115,7 @@ export function DirectorAskChoicesCard({
 
   useEffect(() => {
     if (!interactionId || (card?.status || 'pending') !== 'pending') return;
-    askDraftCache.set(interactionId, { selections, customText });
+    setBoundedDraft(askDraftCache, interactionId, { selections, customText });
   }, [interactionId, card?.status, selections, customText]);
 
   const hasAnySelection = useMemo(
@@ -399,12 +412,16 @@ export function DirectorProductionPlanCard({
   onApprove,
   onRequestChanges,
   disabled = false,
+  language = 'zh-CN',
 }) {
+  const { isEn } = useI18n(language);
+  const tr = (zh, en) => (isEn ? en : zh);
   const interactionId = card?.interactionId || '';
   const cachedDraft = interactionId ? planDraftCache.get(interactionId) : null;
 
   const [editingFeedback, setEditingFeedback] = useState(() => Boolean(cachedDraft?.editingFeedback));
   const [feedbackText, setFeedbackText] = useState(() => cachedDraft?.feedbackText || '');
+  const [shotEdits, setShotEdits] = useState(() => cachedDraft?.shotEdits || {});
   const [submitting, setSubmitting] = useState(false);
   const [detailExpanded, setDetailExpanded] = useState(false);
 
@@ -412,6 +429,7 @@ export function DirectorProductionPlanCard({
     const draft = interactionId ? planDraftCache.get(interactionId) : null;
     setEditingFeedback(Boolean(draft?.editingFeedback));
     setFeedbackText(draft?.feedbackText || '');
+    setShotEdits(draft?.shotEdits || {});
     setSubmitting(false);
     setDetailExpanded(false);
   }, [interactionId]);
@@ -424,10 +442,40 @@ export function DirectorProductionPlanCard({
 
   useEffect(() => {
     if (!interactionId || (card?.status || 'pending') !== 'pending') return;
-    planDraftCache.set(interactionId, { editingFeedback, feedbackText });
-  }, [interactionId, card?.status, editingFeedback, feedbackText]);
+    setBoundedDraft(planDraftCache, interactionId, { editingFeedback, feedbackText, shotEdits });
+  }, [interactionId, card?.status, editingFeedback, feedbackText, shotEdits]);
 
   const shots = useMemo(() => normalizeShots(card?.shots), [card?.shots]);
+
+  const shotAdjustmentLines = useMemo(() => {
+    const lines = [];
+    shots.forEach((shot, idx) => {
+      const edit = shotEdits[idx];
+      if (!edit) return;
+      if (edit.omitted) {
+        lines.push(tr(`删除第 ${shot.no} 镜「${shot.title}」`, `Remove shot #${shot.no} "${shot.title}"`));
+      } else if (typeof edit.durationSec === 'number' && edit.durationSec !== shot.durationSec) {
+        lines.push(tr(`第 ${shot.no} 镜「${shot.title}」时长改为 ${edit.durationSec}s`, `Set shot #${shot.no} "${shot.title}" duration to ${edit.durationSec}s`));
+      }
+    });
+    return lines;
+  }, [shots, shotEdits, isEn]);
+
+  const adjustShotDuration = (idx, baseSec, delta) => {
+    setShotEdits((prev) => {
+      const cur = prev[idx] || {};
+      const curSec = typeof cur.durationSec === 'number' ? cur.durationSec : (Number(baseSec) || 4);
+      const nextSec = Math.max(1, Math.min(30, curSec + delta));
+      return { ...prev, [idx]: { ...cur, durationSec: nextSec } };
+    });
+  };
+
+  const toggleShotOmit = (idx) => {
+    setShotEdits((prev) => {
+      const cur = prev[idx] || {};
+      return { ...prev, [idx]: { ...cur, omitted: !cur.omitted } };
+    });
+  };
 
   if (!card) return null;
 
@@ -439,14 +487,28 @@ export function DirectorProductionPlanCard({
   const durationSource = card.durationSource
     || (typeof card.durationSec === 'number' && card.durationSec > 0 && shotsEstSec > 0 && card.durationSec !== shotsEstSec ? 'manual' : 'auto_estimated');
   const durationLabel = typeof card.durationSec === 'number' && card.durationSec > 0
-    ? `${card.durationSec} 秒`
-    : (card.duration || card.durationText || (shotsEstSec > 0 ? `${shotsEstSec} 秒` : ''));
+    ? `${card.durationSec}${tr(' 秒', 's')}`
+    : (card.duration || card.durationText || (shotsEstSec > 0 ? `${shotsEstSec}${tr(' 秒', 's')}` : ''));
   const durationSourceLabel = durationLabel
-    ? (durationSource === 'manual' ? '已手动指定总时长' : '按分镜智能估算（支持随时修改）')
+    ? (durationSource === 'manual'
+      ? tr('已手动指定总时长', 'Manual total duration')
+      : tr('按分镜智能估算（支持随时修改）', 'Estimated from shots (editable)'))
     : '';
 
   const handleApproveClick = async () => {
-    if (!isPending || disabled || submitting || !onApprove) return;
+    if (!isPending || disabled || submitting) return;
+    if (shotAdjustmentLines.length > 0 && onRequestChanges) {
+      setSubmitting(true);
+      try {
+        clearInteractionDraft(interactionId);
+        const note = `${tr('按以下分镜微调并立即开拍：', 'Apply these shot adjustments and start production: ')}${shotAdjustmentLines.join('；')}`;
+        await onRequestChanges(note);
+      } finally {
+        setSubmitting(false);
+      }
+      return;
+    }
+    if (!onApprove) return;
     setSubmitting(true);
     try {
       clearInteractionDraft(interactionId);
@@ -458,23 +520,26 @@ export function DirectorProductionPlanCard({
 
   const handleFeedbackSubmit = async () => {
     const clean = feedbackText.trim();
-    if (!isPending || disabled || submitting || !clean || !onRequestChanges) return;
+    const merged = [clean, shotAdjustmentLines.length > 0 ? `${tr('分镜微调：', 'Shot edits: ')}${shotAdjustmentLines.join('；')}` : '']
+      .filter(Boolean)
+      .join('\n');
+    if (!isPending || disabled || submitting || !merged || !onRequestChanges) return;
     setSubmitting(true);
     try {
       clearInteractionDraft(interactionId);
-      await onRequestChanges(clean);
+      await onRequestChanges(merged);
     } finally {
       setSubmitting(false);
     }
   };
 
   const statusBadge = status === 'pending'
-    ? { cls: 'acc', label: '待你拍板' }
+    ? { cls: 'acc', label: tr('待你拍板', 'Awaiting approval') }
     : status === 'approved'
-      ? { cls: 'ok', label: '已批准开拍' }
+      ? { cls: 'ok', label: tr('已批准开拍', 'Approved') }
       : status === 'revised' || status === 'free_text'
-        ? { cls: 'warn', label: '已提修改意见' }
-        : { cls: '', label: '已中止' };
+        ? { cls: 'warn', label: tr('已提修改意见', 'Revision requested') }
+        : { cls: '', label: tr('已中止', 'Aborted') };
 
   const compactSummary = formatProductionPlanCompactSummary(card);
 
@@ -483,19 +548,19 @@ export function DirectorProductionPlanCard({
       <div className="zw-plan-meta-grid">
         {card.positioning && (
           <div className="zw-plan-meta-item">
-            <span>片子定位</span>
+            <span>{tr('片子定位', 'Positioning')}</span>
             <b>{card.positioning}</b>
           </div>
         )}
         {card.style && (
           <div className="zw-plan-meta-item">
-            <span>视觉风格</span>
+            <span>{tr('视觉风格', 'Visual Style')}</span>
             <b>{card.style}</b>
           </div>
         )}
         {(durationLabel || card.aspectRatio) && (
           <div className="zw-plan-meta-item">
-            <span>规格与时长</span>
+            <span>{tr('规格与时长', 'Specs & Duration')}</span>
             <b className="zw-num">
               {[durationLabel, card.aspectRatio].filter(Boolean).join(' · ')}
             </b>
@@ -506,7 +571,7 @@ export function DirectorProductionPlanCard({
         )}
         {enginesText && (
           <div className="zw-plan-meta-item">
-            <span>将动用引擎</span>
+            <span>{tr('将动用引擎', 'Engines')}</span>
             <b>{enginesText}</b>
           </div>
         )}
@@ -517,54 +582,90 @@ export function DirectorProductionPlanCard({
         <span>
           {card.costNotice
             || (zeroCost
-              ? '零成本本机渲染：无需外接生图或视频模型，直接通过本机高清动效与语音合成 1080P 有声 MP4 成片。'
-              : '本次制作将调用已配置的外接媒体模型算力，关键调用会按当前授权模式把控。')}
+              ? tr('零成本本机渲染：无需外接生图或视频模型，直接通过本机高清动效与语音合成 1080P 有声 MP4 成片。', 'Zero-cost local render: builds 1080p MP4 locally without external media API charges.')
+              : tr('本次制作将调用已配置的外接媒体模型算力，关键调用会按当前授权模式把控。', 'Uses configured media generation models under your current approval policy.'))}
         </span>
       </div>
 
       {shots.length > 0 && (
         <div className="zw-plan-shots">
           <div className="zw-plan-shots-h">
-            <span>分镜梗概（共 {shots.length} 镜）</span>
+            <span>{tr(`分镜梗概（共 ${shots.length} 镜）`, `Shot Breakdown (${shots.length} shots)`)}</span>
           </div>
           <div className="zw-plan-shots-list">
-            {shots.map((shot, idx) => (
-              <div key={`${shot.no}_${idx}`} className="zw-plan-shot-row">
-                <span className="zw-plan-shot-no zw-mono">
-                  {String(shot.no).padStart(2, '0')}
-                </span>
-                <div className="u-minw0 u-f1">
-                  <div className="zw-plan-shot-t">
-                    <b>{shot.title}</b>
-                    {shot.camera && <span className="zw-badge">{shot.camera}</span>}
-                    {shot.durationSec > 0 && (
-                      <span className="zw-mono u-fs11 u-c3">{shot.durationSec}s</span>
+            {shots.map((shot, idx) => {
+              const edit = shotEdits[idx] || {};
+              const displaySec = typeof edit.durationSec === 'number' ? edit.durationSec : shot.durationSec;
+              const isOmitted = Boolean(edit.omitted);
+              return (
+                <div key={`${shot.no}_${idx}`} className={`zw-plan-shot-row${isOmitted ? ' is-omitted' : ''}`}>
+                  <span className="zw-plan-shot-no zw-mono">
+                    {String(shot.no).padStart(2, '0')}
+                  </span>
+                  <div className="u-minw0 u-f1">
+                    <div className="zw-plan-shot-t">
+                      <b>{shot.title}</b>
+                      {shot.camera && <span className="zw-badge">{shot.camera}</span>}
+                      {displaySec > 0 && (
+                        <span className="zw-mono u-fs11 u-c3">{displaySec}s</span>
+                      )}
+                      {isPending && !disabled && (
+                        <span className="zw-plan-shot-ctrls">
+                          <button
+                            type="button"
+                            className="zw-btn sm ghost"
+                            title={tr('缩短 1 秒', '-1s')}
+                            disabled={isOmitted || submitting}
+                            onClick={() => adjustShotDuration(idx, shot.durationSec, -1)}
+                          >
+                            -1s
+                          </button>
+                          <button
+                            type="button"
+                            className="zw-btn sm ghost"
+                            title={tr('延长 1 秒', '+1s')}
+                            disabled={isOmitted || submitting}
+                            onClick={() => adjustShotDuration(idx, shot.durationSec, 1)}
+                          >
+                            +1s
+                          </button>
+                          <button
+                            type="button"
+                            className="zw-btn sm ghost"
+                            title={isOmitted ? tr('恢复此镜', 'Restore shot') : tr('标记删减此镜', 'Omit shot')}
+                            disabled={submitting}
+                            onClick={() => toggleShotOmit(idx)}
+                          >
+                            {isOmitted ? tr('恢复', 'Restore') : tr('删减', 'Omit')}
+                          </button>
+                        </span>
+                      )}
+                    </div>
+                    {shot.detail && <div className="zw-plan-shot-d">{shot.detail}</div>}
+                    {shot.narration && (
+                      <div className="zw-plan-shot-vo">{tr('旁白：', 'VO: ')}{shot.narration}</div>
                     )}
                   </div>
-                  {shot.detail && <div className="zw-plan-shot-d">{shot.detail}</div>}
-                  {shot.narration && (
-                    <div className="zw-plan-shot-vo">旁白：{shot.narration}</div>
-                  )}
                 </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         </div>
       )}
 
       {card.notes && card.summary && card.notes !== card.summary && (
-        <div className="u-fs12 u-c3 u-lh15">备注：{card.notes}</div>
+        <div className="u-fs12 u-c3 u-lh15">{tr('备注：', 'Note: ')}{card.notes}</div>
       )}
 
       {isPending && editingFeedback && (
         <div className="zw-plan-fb-box">
           <div className="u-flex u-ac u-g6 u-wrap">
-            <span className="u-fs12 u-c3">快捷指定时长：</span>
+            <span className="u-fs12 u-c3">{tr('快捷指定时长：', 'Quick duration: ')}</span>
             {[
-              { label: '15 秒', hint: '请将总时长手动指定为 15 秒并精简分镜' },
-              { label: '30 秒', hint: '请将总时长手动指定为 30 秒调整节奏' },
-              { label: '60 秒', hint: '请将总时长手动指定为 60 秒扩展细节' },
-              { label: '按分镜智能估算', hint: '请取消固定时长，改为按分镜内容智能估算总时长' },
+              { label: tr('15 秒', '15s'), hint: tr('请将总时长手动指定为 15 秒并精简分镜', 'Set total duration to 15s and tighten shots') },
+              { label: tr('30 秒', '30s'), hint: tr('请将总时长手动指定为 30 秒调整节奏', 'Set total duration to 30s and adjust pacing') },
+              { label: tr('60 秒', '60s'), hint: tr('请将总时长手动指定为 60 秒扩展细节', 'Set total duration to 60s and expand details') },
+              { label: tr('按分镜智能估算', 'Auto-estimate'), hint: tr('请取消固定时长，改为按分镜内容智能估算总时长', 'Estimate duration automatically from shots') },
             ].map((preset) => (
               <button
                 key={preset.label}
@@ -582,10 +683,10 @@ export function DirectorProductionPlanCard({
             rows={2}
             value={feedbackText}
             disabled={disabled || submitting}
-            placeholder="输入你的修改意见，例如：把节奏加快到 30 秒，第 2 镜突出产品特写…"
+            placeholder={tr('输入你的修改意见，例如：把节奏加快到 30 秒，第 2 镜突出产品特写…', 'Enter revisions, e.g. tighten to 30s and highlight product close-up in shot 2…')}
             onChange={(e) => setFeedbackText(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key === 'Enter' && !e.shiftKey && feedbackText.trim()) {
+              if (e.key === 'Enter' && !e.shiftKey && (feedbackText.trim() || shotAdjustmentLines.length > 0)) {
                 e.preventDefault();
                 handleFeedbackSubmit();
               }
@@ -598,16 +699,16 @@ export function DirectorProductionPlanCard({
               disabled={submitting}
               onClick={() => setEditingFeedback(false)}
             >
-              收起
+              {tr('收起', 'Collapse')}
             </button>
             <button
               type="button"
               className="zw-btn sm pri"
-              disabled={disabled || submitting || !feedbackText.trim()}
+              disabled={disabled || submitting || (!feedbackText.trim() && shotAdjustmentLines.length === 0)}
               onClick={handleFeedbackSubmit}
             >
               <ZwIcon name="send" size={13} />
-              <span>{submitting ? '提交中…' : '提交修改意见'}</span>
+              <span>{submitting ? tr('提交中…', 'Submitting…') : tr('提交修改意见', 'Submit revisions')}</span>
             </button>
           </div>
         </div>
@@ -671,14 +772,14 @@ export function DirectorProductionPlanCard({
           <ZwIcon name="clapperboard" size={15} />
         </span>
         <div className="u-minw0 u-f1">
-          <b>{card.title || card.filmTitle || '拍摄制作计划'}</b>
+          <b>{card.title || card.filmTitle || tr('拍摄制作计划', 'Production Plan')}</b>
           <div className="zw-guide-sub">
-            {card.summary || card.notes || '请核对片名、定位、风格、分镜与引擎方案，确认后立即开拍'}
+            {card.summary || card.notes || tr('请核对片名、定位、风格、分镜与引擎方案，确认后立即开拍', 'Review title, style, shots, and engines before starting production')}
           </div>
         </div>
         <div className="u-flex u-ac u-g6 u-wrap">
           <span className={`zw-badge ${zeroCost ? 'ok' : 'warn'}`}>
-            {zeroCost ? '零成本 · 本机出片' : '将动用外接模型'}
+            {zeroCost ? tr('零成本 · 本机出片', 'Zero-cost local') : tr('将动用外接模型', 'External models')}
           </span>
           <span className={`zw-badge${statusBadge.cls ? ` ${statusBadge.cls}` : ''}`}>
             {statusBadge.label}
@@ -691,7 +792,7 @@ export function DirectorProductionPlanCard({
       <div className="zw-guide-f">
         <span className="zw-guide-tip">
           <ZwIcon name="message-square" size={12} />
-          <span>在下方主输入框直接打字也将自动视为本计划的修改意见</span>
+          <span>{tr('在下方主输入框直接打字也将自动视为本计划的修改意见', 'Typing below also sends revision notes for this plan')}</span>
         </span>
         <div className="u-flex u-ac u-g8 u-wrap">
           <button
@@ -701,7 +802,7 @@ export function DirectorProductionPlanCard({
             onClick={() => setEditingFeedback((v) => !v)}
           >
             <ZwIcon name="square-pen" size={13} />
-            <span>输入修改意见</span>
+            <span>{tr('输入修改意见', 'Request changes')}</span>
           </button>
           <button
             type="button"
@@ -710,7 +811,13 @@ export function DirectorProductionPlanCard({
             onClick={handleApproveClick}
           >
             <ZwIcon name="play" size={13} />
-            <span>{submitting ? '启动中…' : '批准开拍并执行'}</span>
+            <span>
+              {submitting
+                ? tr('启动中…', 'Starting…')
+                : (shotAdjustmentLines.length > 0
+                  ? tr(`应用 ${shotAdjustmentLines.length} 处分镜微调并开拍`, `Apply ${shotAdjustmentLines.length} shot edits & start`)
+                  : tr('批准开拍并执行', 'Approve & start'))}
+            </span>
           </button>
         </div>
       </div>

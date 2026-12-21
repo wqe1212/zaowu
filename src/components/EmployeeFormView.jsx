@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { ZwIcon } from './Icons.jsx';
+import { ZwSelect } from './ui/index.js';
 import { usePresence } from '../hooks/usePresence.js';
 import ReviewCard from './ReviewCard.jsx';
 import ResultSummary from './ResultSummary.jsx';
@@ -282,28 +283,27 @@ export default function EmployeeFormView({
           <b className="u-nowrap">{t('employee.title')}</b>
 
           {validSops.length > 0 && onSwitchSop ? (
-            <select
-              className="zw-sel zw-form-sop-sel"
-              aria-label={t('employee.ariaSwitch')}
+            <ZwSelect
+              size="sm"
+              className="zw-form-sop-sel"
+              ariaLabel={t('employee.ariaSwitch')}
               value={selectedSopValue}
               onChange={handleSelectTemplateChange}
-            >
-              {!selectedSopValue && sop.meta?.name && (
-                <option value="">{sop.meta.name}</option>
-              )}
-              {validSops.map((item) => {
-                const sid = item.sop?.meta?.id || '';
-                const rMeta = sid ? runningRunsBySopId?.[sid] : null;
-                const runTag = rMeta
-                  ? (rMeta.isWaitingReview ? t('employee.runTagWaiting') : t('employee.runTagRunning', { step: rMeta.stepText || '' }))
-                  : '';
-                return (
-                  <option key={item.filePath} value={item.filePath}>
-                    {(item.sop?.meta?.name || item.fileName) + runTag}
-                  </option>
-                );
-              })}
-            </select>
+              options={[
+                ...(!selectedSopValue && sop.meta?.name ? [{ value: '', label: sop.meta.name }] : []),
+                ...validSops.map((item) => {
+                  const sid = item.sop?.meta?.id || '';
+                  const rMeta = sid ? runningRunsBySopId?.[sid] : null;
+                  const runTag = rMeta
+                    ? (rMeta.isWaitingReview ? t('employee.runTagWaiting') : t('employee.runTagRunning', { step: rMeta.stepText || '' }))
+                    : '';
+                  return {
+                    value: item.filePath,
+                    label: (item.sop?.meta?.name || item.fileName) + runTag,
+                  };
+                }),
+              ]}
+            />
           ) : (
             <span className="u-ellipsis u-fw5 u-c1">{sop.meta?.name}</span>
           )}
@@ -477,15 +477,13 @@ export default function EmployeeFormView({
                               onChange={(e) => handleFieldValueChange(field.key, e.target.value)}
                             />
                           ) : field.type === 'select' && Array.isArray(field.options) && field.options.length > 0 ? (
-                            <select
-                              className={`zw-sel${isBad ? ' bad' : ''}`}
+                            <ZwSelect
+                              className={isBad ? 'bad' : ''}
+                              ariaLabel={field.label || field.key}
                               value={val}
-                              onChange={(e) => handleFieldValueChange(field.key, e.target.value)}
-                            >
-                              {field.options.map((opt) => (
-                                <option key={opt} value={opt}>{opt}</option>
-                              ))}
-                            </select>
+                              onValueChange={(nextVal) => handleFieldValueChange(field.key, nextVal)}
+                              options={field.options.map((opt) => ({ value: opt, label: opt }))}
+                            />
                           ) : (
                             <div className="u-flex u-g8">
                               <input

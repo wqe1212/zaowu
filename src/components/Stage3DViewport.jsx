@@ -8,6 +8,7 @@ import { STAGE3D_ITEM_COLORS, STAGE3D_THREE_COLORS, resolveStageItemColor } from
 import { usePresence } from '../hooks/usePresence.js';
 import { useI18n } from '../hooks/useI18n.js';
 import { ZwIcon } from './Icons.jsx';
+import { ZwSelect, ZwMenu } from './ui/index.js';
 
 export const POSE_PRESETS = {
   stand_talk: { label: '站立交谈', labelKey: 'stage3d.pose.standTalk', torsoY: 0.92, torsoRotX: 0, lArmZ: 0.25, rArmZ: -0.45, lArmX: 0, rArmX: 0, lLegX: 0, rLegX: 0, headRotY: 0, headRotX: 0 },
@@ -1514,36 +1515,40 @@ export function Stage3DModal({ open, data, onCaptureSnapshot, onClose }) {
             <span>{t('stage3d.addCharacter')}</span>
           </button>
 
-          <button
-            type="button"
-            className="mac-3d-dock-btn"
-            onClick={(e) => {
-              e.stopPropagation();
-              setPropMenuOpen((v) => !v);
-            }}
-          >
-            <ZwIcon name="box" size={13} />
-            <span>{t('stage3d.propsAndSet', { n: ITEM_CATALOG.length - 1 })}</span>
-          </button>
-
-          {propMenuPresence.mounted && (
-            <div className="zw-menu from-tl" data-state={propMenuPresence.state} style={{ position: 'absolute', top: '100%', left: 96, marginTop: 6 }} onClick={(e) => e.stopPropagation()}>
-              <h6>{t('stage3d.propsMenuTitle')}</h6>
-              {ITEM_CATALOG.slice(1).map((entry) => (
-                <button
-                  key={entry.kind}
-                  type="button"
-                  onClick={() => {
-                    handleAddCatalogItem(entry);
-                    setPropMenuOpen(false);
-                  }}
-                >
-                  <span style={{ width: 10, height: 10, borderRadius: '50%', background: resolveStageItemColor({ kind: entry.kind, colorToken: entry.colorToken }), flex: 'none' }} />
-                  <span>{t(entry.labelKey)}</span>
-                </button>
-              ))}
-            </div>
-          )}
+          <ZwMenu
+            open={propMenuOpen}
+            onOpenChange={setPropMenuOpen}
+            align="start"
+            trigger={(
+              <button
+                type="button"
+                className="mac-3d-dock-btn"
+              >
+                <ZwIcon name="box" size={13} />
+                <span>{t('stage3d.propsAndSet', { n: ITEM_CATALOG.length - 1 })}</span>
+              </button>
+            )}
+            items={[
+              { type: 'label', label: t('stage3d.propsMenuTitle') },
+              ...ITEM_CATALOG.slice(1).map((entry) => ({
+                key: entry.kind,
+                icon: (
+                  <span
+                    style={{
+                      width: 10,
+                      height: 10,
+                      borderRadius: '50%',
+                      background: resolveStageItemColor({ kind: entry.kind, colorToken: entry.colorToken }),
+                      display: 'inline-block',
+                      flex: 'none',
+                    }}
+                  />
+                ),
+                label: t(entry.labelKey),
+                onSelect: () => handleAddCatalogItem(entry),
+              })),
+            ]}
+          />
 
           <button type="button" className="mac-3d-dock-btn is-accent" onClick={handleImportExternalModel}>
             <ZwIcon name="upload" size={13} />
@@ -1754,45 +1759,61 @@ export function Stage3DModal({ open, data, onCaptureSnapshot, onClose }) {
             <button type="button" className="mac-3d-hud-btn" onClick={handleAddKeyframeHere}>
               {t('stage3d.addKeyframe')}
             </button>
-            <select
-              className="zw-sel xs"
-              value={durationSec}
-              onChange={(e) => setDurationSec(Number(e.target.value))}
+            <ZwSelect
+              size="xs"
+              value={String(durationSec)}
+              onValueChange={(nextVal) => setDurationSec(Number(nextVal))}
               title={t('stage3d.durationTitle')}
-            >
-              <option value={3}>{t('stage3d.sec3')}</option>
-              <option value={4}>{t('stage3d.sec4')}</option>
-              <option value={6}>{t('stage3d.sec6')}</option>
-              <option value={8}>{t('stage3d.sec8')}</option>
-            </select>
-            <select
-              className="zw-sel xs"
-              value={focalMm}
-              onChange={(e) => {
-                const mm = Number(e.target.value);
+              ariaLabel={t('stage3d.durationTitle')}
+              options={[
+                { value: '3', label: t('stage3d.sec3') },
+                { value: '4', label: t('stage3d.sec4') },
+                { value: '6', label: t('stage3d.sec6') },
+                { value: '8', label: t('stage3d.sec8') },
+              ]}
+            />
+            <ZwSelect
+              size="xs"
+              value={String(focalMm)}
+              onValueChange={(nextVal) => {
+                const mm = Number(nextVal);
                 setFocalMm(mm);
                 setKeyframes((prev) => prev.map((k) => ({ ...k, focalMm: mm })));
               }}
-            >
-              <option value={24}>{t('stage3d.lens24')}</option>
-              <option value={35}>{t('stage3d.lens35')}</option>
-              <option value={50}>{t('stage3d.lens50')}</option>
-              <option value={85}>{t('stage3d.lens85')}</option>
-            </select>
-            <select className="zw-sel xs" value={framing} onChange={(e) => setFraming(e.target.value)}>
-              <option value="远景 · 全场">{t('stage3d.framingWide')}</option>
-              <option value="中景 · 人物">{t('stage3d.framingMedium')}</option>
-              <option value="中近景 · 平视">{t('stage3d.framingMediumCloseUp')}</option>
-              <option value="特写 · 细节">{t('stage3d.framingCloseUp')}</option>
-            </select>
-            <select className="zw-sel xs" value={cameraMove} onChange={(e) => applyCameraMovePreset(e.target.value)}>
-              <option value="手绘自定义运镜轨迹">{t('stage3d.moveHandDrawn')}</option>
-              <option value="缓慢前推（Dolly In）">{t('stage3d.moveDollyIn')}</option>
-              <option value="缓慢拉远（Dolly Out）">{t('stage3d.moveDollyOut')}</option>
-              <option value="左横移摇镜（Truck Left）">{t('stage3d.moveTruckLeft')}</option>
-              <option value="180° 环绕运镜（Orbit）">{t('stage3d.moveOrbit')}</option>
-              <option value="升格俯仰升降（Crane）">{t('stage3d.moveCrane')}</option>
-            </select>
+              ariaLabel={t('stage3d.lens35')}
+              options={[
+                { value: '24', label: t('stage3d.lens24') },
+                { value: '35', label: t('stage3d.lens35') },
+                { value: '50', label: t('stage3d.lens50') },
+                { value: '85', label: t('stage3d.lens85') },
+              ]}
+            />
+            <ZwSelect
+              size="xs"
+              value={framing}
+              onValueChange={setFraming}
+              ariaLabel={t('stage3d.framingMedium')}
+              options={[
+                { value: '远景 · 全场', label: t('stage3d.framingWide') },
+                { value: '中景 · 人物', label: t('stage3d.framingMedium') },
+                { value: '中近景 · 平视', label: t('stage3d.framingMediumCloseUp') },
+                { value: '特写 · 细节', label: t('stage3d.framingCloseUp') },
+              ]}
+            />
+            <ZwSelect
+              size="xs"
+              value={cameraMove}
+              onValueChange={applyCameraMovePreset}
+              ariaLabel={t('stage3d.moveDollyIn')}
+              options={[
+                { value: '手绘自定义运镜轨迹', label: t('stage3d.moveHandDrawn') },
+                { value: '缓慢前推（Dolly In）', label: t('stage3d.moveDollyIn') },
+                { value: '缓慢拉远（Dolly Out）', label: t('stage3d.moveDollyOut') },
+                { value: '左横移摇镜（Truck Left）', label: t('stage3d.moveTruckLeft') },
+                { value: '180° 环绕运镜（Orbit）', label: t('stage3d.moveOrbit') },
+                { value: '升格俯仰升降（Crane）', label: t('stage3d.moveCrane') },
+              ]}
+            />
           </div>
         </div>
       </div>
