@@ -35,6 +35,20 @@ const {
   applyDesignCommand,
 } = require('../../shared/visual-code-sync.cjs');
 const { extractTokens } = require('../../shared/design-token-evidence.cjs');
+const {
+  FIRST_CLASS_ARTIFACT_KINDS,
+  TWEAK_CATEGORIES,
+  BRIDGE_MESSAGE_TYPES,
+  normalizeArtifactKind,
+  normalizeTouchEditQueueItem,
+  normalizePinnedAnnotation,
+} = require('../../shared/live-artifact-contract.cjs');
+const {
+  renderHyperframesHtml,
+  parseHyperframesComposition,
+  buildArtifactSvgSnapshot,
+  buildDeterministicPngBuffer,
+} = require('./hyperframes-adapter.cjs');
 
 // 启动段瘦身：JSZip 延后到首次打包/导出时再加载。
 let __zwJSZip = null;
@@ -57,6 +71,15 @@ const TEMPLATE_CATALOG = Object.freeze([
   { id: 'email-edm', label: '高转化营销邮件 EDM', description: '邮件客户端兼容窄版高可读结构，适配新品发布与会员召回' },
   { id: 'brand-guide', label: '可视化品牌规范手册', description: '活体展示色彩令牌、字阶比例、圆角间距与视频字幕安全区' },
 ]);
+
+const HYPERFRAMES_TEMPLATE = Object.freeze({
+  id: 'hyperframes',
+  kind: 'hyperframes',
+  label: 'HyperFrames 动效短片',
+  description: '声明式时间轴 60fps 动效合成稿，支持播放/拖拽预览与 PNG/SVG/MP4 确定性导出',
+});
+
+const ALL_TEMPLATES = Object.freeze([...TEMPLATE_CATALOG, HYPERFRAMES_TEMPLATE]);
 
 let __zwLlmClient = null;
 function loadLlmClientSafe() {
@@ -204,7 +227,7 @@ function finalizeLlmHtml(rawHtml, { title, tokens, designSystem }) {
 }
 
 function buildDesignSystemPrompt({ templateId, title, brief, designSystem, tokens }) {
-  const tplMeta = TEMPLATE_CATALOG.find((t) => t.id === templateId) || TEMPLATE_CATALOG[0];
+  const tplMeta = ALL_TEMPLATES.find((t) => t.id === templateId) || TEMPLATE_CATALOG[0];
   const cssVars = tokensToCssVariables(tokens, ':root');
   const rulesList = Array.isArray(designSystem?.rules) && designSystem.rules.length > 0
     ? designSystem.rules.map((r, i) => `${i + 1}. ${r}`).join('\n')
@@ -247,8 +270,13 @@ function isUsableLlmConfig(cfg) {
   const baseUrl = String(cfg.baseUrl || '').trim();
   const model = String(cfg.model || '').trim();
   const apiKey = String(cfg.apiKey || '').trim();
-  const isAcp = cfg.providerType === 'acp' || cfg.apiProtocol === 'acp' || cfg.protocol === 'acp' || /^acp:\/\//i.test(baseUrl);
-  if (isAcp) return Boolean(baseUrl || cfg.providerId);
+  const providerId = String(cfg.providerId || '').trim().toLowerCase();
+  const proto = String(cfg.providerType || cfg.apiProtocol || cfg.protocol || '').trim().toLowerCase();
+  const isTrackA = proto === 'acp'
+    || proto === 'cli'
+    || /^(?:acp|cli):\/\//i.test(baseUrl)
+    || (['claude', 'codex', 'gemini'].includes(providerId) && Boolean(model));
+  if (isTrackA) return Boolean(baseUrl || providerId || model);
   return Boolean(baseUrl && model && apiKey);
 }
 
@@ -320,7 +348,7 @@ function readJsonSafe(filePath, fallback = null) {
   }
 }
 
-function buildTweaksManifest(designSystem) {
+function buildTweaksManifest(designSystem, extra = {}) {
   const tokens = normalizeTokens(designSystem?.tokens || {});
   const paletteOptions = Array.isArray(designSystem?.paletteOptions) && designSystem.paletteOptions.length > 0
     ? designSystem.paletteOptions
@@ -329,74 +357,137 @@ function buildTweaksManifest(designSystem) {
       { id: 'ink-warm', label: '墨炭暖橙', primary: '#18181B', accent: '#D9774F' },
       { id: 'celadon-slate', label: '青瓷石板', primary: '#2C6E69', accent: '#3E7FA6' },
     ];
+  const baseControls = [
+    {
+      id: 'palette',
+      category: 'color',
+      type: 'palette',
+      label: '主辅色组合',
+      cssVars: ['--zw-ds-primary', '--zw-ds-accent'],
+      value: paletteOptions[0].id,
+      options: paletteOptions,
+    },
+    {
+      id: 'surfaceMode',
+      category: 'color',
+      type: 'segmented',
+      label: '画布明暗',
+      value: 'system',
+      options: [
+        { id: 'system', label: '跟随预设' },
+        { id: 'light', label: '浅色纸感' },
+        { id: 'dark', label: '深邃暗场' },
+      ],
+    },
+    {
+      id: 'baseSize',
+      category: 'typography',
+      type: 'range',
+      label: '基准字号',
+      unit: 'px',
+      cssVar: '--zw-ds-fs-base',
+      min: 12,
+      max: 18,
+      step: 1,
+      value: tokens.typography.baseSize,
+    },
+    {
+      id: 'lineHeightBody',
+      category: 'typography',
+      type: 'range',
+      label: '正文行高',
+      unit: '',
+      cssVar: '--zw-ds-lh-body',
+      min: 1.3,
+      max: 2.0,
+      step: 0.04,
+      value: tokens.typography.lineHeightBody,
+    },
+    {
+      id: 'radiusLg',
+      category: 'radius',
+      type: 'range',
+      label: '卡片圆角',
+      unit: 'px',
+      cssVar: '--zw-ds-r-lg',
+      min: 2,
+      max: 28,
+      step: 1,
+      value: tokens.radius.lg,
+    },
+    {
+      id: 'density',
+      category: 'spacing',
+      type: 'range',
+      label: '留白密度',
+      unit: 'x',
+      cssVar: '--zw-ds-density',
+      min: 0.78,
+      max: 1.38,
+      step: 0.04,
+      value: tokens.spacing.density,
+    },
+    {
+      id: 'motionDurationBase',
+      category: 'motion',
+      type: 'range',
+      label: '动效基准时长',
+      unit: 'ms',
+      cssVar: '--zw-ds-duration-base',
+      min: 120,
+      max: 900,
+      step: 20,
+      value: tokens.motion.durationBase,
+    },
+    {
+      id: 'motionScale',
+      category: 'motion',
+      type: 'range',
+      label: '动效播放速率',
+      unit: 'x',
+      cssVar: '--zw-ds-motion-scale',
+      min: 0.25,
+      max: 2.0,
+      step: 0.05,
+      value: 1,
+    },
+    {
+      id: 'copyTitle',
+      category: 'copy',
+      type: 'text',
+      label: '主标题文案',
+      dataZwId: extra.titleZwId || 'hero-title',
+      selector: extra.titleSelector || '[data-zw-id="hero-title"], h1',
+      value: String(extra.title || ''),
+    },
+    {
+      id: 'copySubtitle',
+      category: 'copy',
+      type: 'text',
+      label: '副标题文案',
+      dataZwId: extra.subtitleZwId || 'hero-sub',
+      selector: extra.subtitleSelector || '[data-zw-id="hero-sub"], p',
+      value: String(extra.brief || ''),
+    },
+  ];
+  const customControls = Array.isArray(extra.customManifest?.controls) ? extra.customManifest.controls : [];
+  const byId = new Map(baseControls.map((c) => [c.id, c]));
+  for (const ctrl of customControls) {
+    if (ctrl && ctrl.id) byId.set(ctrl.id, { ...byId.get(ctrl.id), ...ctrl });
+  }
+  const controls = Array.from(byId.values());
+  const presentCats = new Set(controls.map((c) => c.category));
+  for (const reqCat of TWEAK_CATEGORIES) {
+    if (!presentCats.has(reqCat)) {
+      const fallback = baseControls.find((c) => c.category === reqCat);
+      if (fallback) controls.push(fallback);
+    }
+  }
   return {
-    version: '1.0.0',
+    version: '2.0.0',
     designSystemId: designSystem?.id || 'custom',
-    controls: [
-      {
-        id: 'palette',
-        type: 'palette',
-        label: '主辅色组合',
-        cssVars: ['--zw-ds-primary', '--zw-ds-accent'],
-        value: paletteOptions[0].id,
-        options: paletteOptions,
-      },
-      {
-        id: 'baseSize',
-        type: 'range',
-        label: '基准字号',
-        unit: 'px',
-        cssVar: '--zw-ds-fs-base',
-        min: 12,
-        max: 18,
-        step: 1,
-        value: tokens.typography.baseSize,
-      },
-      {
-        id: 'radiusLg',
-        type: 'range',
-        label: '卡片圆角',
-        unit: 'px',
-        cssVar: '--zw-ds-r-lg',
-        min: 2,
-        max: 28,
-        step: 1,
-        value: tokens.radius.lg,
-      },
-      {
-        id: 'density',
-        type: 'range',
-        label: '留白密度',
-        unit: 'x',
-        cssVar: '--zw-ds-density',
-        min: 0.78,
-        max: 1.38,
-        step: 0.04,
-        value: tokens.spacing.density,
-      },
-      {
-        id: 'lineHeightBody',
-        type: 'range',
-        label: '正文行高',
-        unit: '',
-        cssVar: '--zw-ds-lh-body',
-        min: 1.3,
-        max: 2.0,
-        step: 0.04,
-        value: tokens.typography.lineHeightBody,
-      },
-      {
-        id: 'surfaceMode',
-        type: 'segmented',
-        label: '画布明暗',
-        value: 'system',
-        options: [
-          { id: 'system', label: '跟随预设' },
-          { id: 'light', label: '浅色纸感' },
-          { id: 'dark', label: '深邃暗场' },
-        ],
-      },
-    ],
+    categories: [...TWEAK_CATEGORIES],
+    controls,
   };
 }
 
@@ -414,8 +505,17 @@ function buildBridgeScript() {
   var overlay = document.createElement('div');
   overlay.id = '__zw_pin_overlay';
   overlay.style.cssText = 'position:fixed;pointer-events:none;z-index:99999;border:2px solid var(--zw-ds-accent);border-radius:6px;display:none;transition:all 80ms ease;box-sizing:border-box;';
-  document.addEventListener('DOMContentLoaded', function () { document.body.appendChild(overlay); });
-  if (document.body) { document.body.appendChild(overlay); }
+  var pinLayer = document.createElement('div');
+  pinLayer.id = '__zw_pin_badges_layer';
+  pinLayer.style.cssText = 'position:fixed;inset:0;pointer-events:none;z-index:99998;';
+  document.addEventListener('DOMContentLoaded', function () {
+    document.body.appendChild(overlay);
+    document.body.appendChild(pinLayer);
+  });
+  if (document.body) {
+    document.body.appendChild(overlay);
+    document.body.appendChild(pinLayer);
+  }
 
   function buildSelector(el) {
     if (!el || el === document.body) return 'body';
@@ -505,15 +605,102 @@ function buildBridgeScript() {
       if (!pinMode) overlay.style.display = 'none';
       return;
     }
-    if (data.type === 'zw-design:apply-tweaks') {
+    if (data.type === '${BRIDGE_MESSAGE_TYPES.APPLY_TWEAKS}') {
       var vars = data.vars || {};
       var root = document.documentElement;
       Object.keys(vars).forEach(function (k) {
-        if (k.indexOf('--') === 0) root.style.setProperty(k, String(vars[k]));
+        if (k.indexOf('--') === 0) {
+          root.style.setProperty(k, String(vars[k]));
+          if (k === '--zw-ds-duration-base') root.style.setProperty('--zw-ds-dur-base', String(vars[k]));
+          if (k === '--zw-ds-motion-scale' && window.__timelines && window.__timelines.main && typeof window.__timelines.main.timeScale === 'function') {
+            window.__timelines.main.timeScale(Number(vars[k]) || 1);
+          }
+        }
       });
+      if (data.motionScale !== undefined) {
+        var ms = Number(data.motionScale) || 1;
+        root.style.setProperty('--zw-ds-motion-scale', String(ms));
+        if (window.__timelines && window.__timelines.main && typeof window.__timelines.main.timeScale === 'function') {
+          window.__timelines.main.timeScale(ms);
+        }
+      }
+      if (data.copy && typeof data.copy === 'object') {
+        var copyItems = Array.isArray(data.copy)
+          ? data.copy
+          : Object.keys(data.copy).map(function (key) { return { dataZwId: key, value: data.copy[key] }; });
+        copyItems.forEach(function (slot) {
+          if (!slot || slot.value === undefined) return;
+          var cSel = slot.selector || (slot.dataZwId ? '[data-zw-id="' + slot.dataZwId + '"]' : '');
+          if (!cSel) return;
+          try {
+            var cEl = document.querySelector(cSel);
+            if (cEl) cEl.textContent = String(slot.value);
+          } catch (_err) {}
+        });
+      }
       if (data.surfaceMode) {
         root.setAttribute('data-zw-surface', String(data.surfaceMode));
       }
+      return;
+    }
+    if (data.type === '${BRIDGE_MESSAGE_TYPES.APPLY_DOM_PATCH}') {
+      var t0 = (window.performance && window.performance.now) ? window.performance.now() : Date.now();
+      var pSel = data.selector || (data.dataZwId ? '[data-zw-id="' + data.dataZwId + '"]' : '');
+      var patchedOk = false;
+      try {
+        if (data.vars && typeof data.vars === 'object') {
+          Object.keys(data.vars).forEach(function (vk) {
+            if (vk.indexOf('--') === 0) document.documentElement.style.setProperty(vk, String(data.vars[vk]));
+          });
+          patchedOk = true;
+        }
+        var pEl = pSel ? document.querySelector(pSel) : null;
+        if (pEl) {
+          if (data.textContent !== undefined && data.textContent !== null) pEl.textContent = String(data.textContent);
+          else if (data.textPatch) pEl.textContent = String(data.textPatch);
+          if (data.innerHTML !== undefined && data.innerHTML !== null) pEl.innerHTML = String(data.innerHTML);
+          var pStyle = data.style || data.stylePatch;
+          if (pStyle && typeof pStyle === 'object') {
+            Object.keys(pStyle).forEach(function (sk) {
+              var cssKey = sk.replace(/[A-Z]/g, function (m) { return '-' + m.toLowerCase(); });
+              pEl.style.setProperty(cssKey, String(pStyle[sk]));
+            });
+          }
+          patchedOk = true;
+        }
+      } catch (_err) {}
+      var t1 = (window.performance && window.performance.now) ? window.performance.now() : Date.now();
+      window.parent.postMessage({
+        type: '${BRIDGE_MESSAGE_TYPES.DOM_PATCH_ACK}',
+        id: data.id || '',
+        selector: pSel,
+        dataZwId: data.dataZwId || '',
+        ok: patchedOk,
+        durationMs: Number((t1 - t0).toFixed(2))
+      }, '*');
+      return;
+    }
+    if (data.type === '${BRIDGE_MESSAGE_TYPES.SYNC_PINS}') {
+      pinLayer.innerHTML = '';
+      var pinsList = Array.isArray(data.pins) ? data.pins : [];
+      pinsList.forEach(function (pin, idx) {
+        if (!pin || pin.resolved) return;
+        var badge = document.createElement('button');
+        badge.type = 'button';
+        badge.textContent = String(idx + 1);
+        badge.title = String(pin.comment || pin.label || pin.instruction || ('批注 #' + (idx + 1)));
+        badge.style.cssText = 'position:absolute;pointer-events:auto;width:22px;height:22px;border-radius:999px;border:2px solid #fff;background:var(--zw-ds-accent,#D9774F);color:#fff;font-size:11px;font-weight:700;cursor:pointer;transform:translate(-50%,-50%);box-shadow:0 2px 8px rgba(0,0,0,0.22);display:flex;align-items:center;justify-content:center;padding:0;';
+        badge.style.left = (Number(pin.xPct) || 50) + '%';
+        badge.style.top = (Number(pin.yPct) || 50) + '%';
+        badge.addEventListener('click', function () {
+          window.parent.postMessage({
+            type: '${BRIDGE_MESSAGE_TYPES.HIGHLIGHT_ELEMENT}',
+            dataZwId: pin.dataZwId || '',
+            selector: pin.selector || ''
+          }, '*');
+        });
+        pinLayer.appendChild(badge);
+      });
       return;
     }
     if (data.type === 'zw-design:highlight-element') {
@@ -686,13 +873,25 @@ function buildDeckSlides(title, brief, designSystem) {
   ];
 }
 
-function renderArtifactHtml({ templateId, title, brief, designSystem }) {
+function renderArtifactHtml({ templateId, title, brief, designSystem, durationSec, fps }) {
   const tokens = normalizeTokens(designSystem?.tokens || {});
   const styles = buildSharedStyles(tokens);
   const safeTitle = escapeHtml(title || '未命名设计产物');
   const safeBrief = escapeHtml(brief || '以统一 DESIGN.md 令牌构建的高审美活交互产物，支持实时调优与元素级定点批注。');
   const safeBrand = escapeHtml(designSystem?.name || 'ZaoWu Design');
   const bridge = buildBridgeScript();
+
+  if (templateId === 'hyperframes') {
+    return renderHyperframesHtml({
+      title: title || 'HyperFrames 动效短片',
+      brief,
+      designSystem: { ...designSystem, tokens },
+      durationSec,
+      fps,
+      bridgeScript: bridge,
+      sharedStyles: styles,
+    });
+  }
 
   let bodyHtml = '';
   let inlineScript = '';
@@ -2166,7 +2365,8 @@ function createDesignStudioService(options = {}) {
     return {
       ok: true,
       systems: [...presets, ...customs],
-      templates: TEMPLATE_CATALOG,
+      templates: ALL_TEMPLATES,
+      firstClassKinds: FIRST_CLASS_ARTIFACT_KINDS,
     };
   };
 
@@ -2309,11 +2509,13 @@ function createDesignStudioService(options = {}) {
         list.push({
           id: meta.id,
           title: meta.title,
+          kind: normalizeArtifactKind(meta.kind || meta.templateId),
           templateId: meta.templateId,
           designSystemId: meta.designSystemId,
           designSystemName: meta.designSystemName,
           updatedAt: meta.updatedAt,
           createdAt: meta.createdAt,
+          refreshedAt: meta.refreshedAt || null,
           pinCount: Array.isArray(meta.pins) ? meta.pins.length : 0,
           reviewScore: meta.latestReview?.totalScore ?? null,
           reviewGrade: meta.latestReview?.grade || '',
@@ -2336,6 +2538,7 @@ function createDesignStudioService(options = {}) {
       ok: true,
       artifact: {
         ...meta,
+        kind: normalizeArtifactKind(meta.kind || meta.templateId),
         dir,
         htmlPath,
         html: fs.existsSync(htmlPath) ? fs.readFileSync(htmlPath, 'utf8') : '',
@@ -2349,12 +2552,17 @@ function createDesignStudioService(options = {}) {
 
   const createArtifact = async (payload = {}) => {
     ensureWorkspace();
-    const templateId = TEMPLATE_CATALOG.some((t) => t.id === payload.templateId) ? payload.templateId : 'prototype';
+    const rawTpl = payload.templateId || payload.kind || 'prototype';
+    const templateId = ALL_TEMPLATES.some((t) => t.id === rawTpl) ? rawTpl : 'prototype';
+    const kind = normalizeArtifactKind(payload.kind || templateId);
     const system = payload.designSystem
       ? payload.designSystem
       : (findSystemById(payload.designSystemId) || { id: 'default', name: '默认设计系统', tokens: normalizeTokens({}) });
-    const title = String(payload.title || `${TEMPLATE_CATALOG.find((t) => t.id === templateId).label}`).trim();
+    const tplLabel = (ALL_TEMPLATES.find((t) => t.id === templateId) || ALL_TEMPLATES[0]).label;
+    const title = String(payload.title || tplLabel).trim();
     const brief = String(payload.brief || payload.prompt || '').trim();
+    const durationSec = Math.max(1, Math.min(120, Number(payload.durationSec) || 4));
+    const fps = Math.max(12, Math.min(60, Number(payload.fps) || 30));
     const requestId = String(payload.requestId || `ds-${crypto.randomBytes(4).toString('hex')}`);
     const id = safeId(payload.id || `${templateId}-${crypto.randomBytes(3).toString('hex')}`, `art-${Date.now().toString(36)}`);
     const dir = getArtifactDir(id);
@@ -2364,18 +2572,23 @@ function createDesignStudioService(options = {}) {
     const designMd = payload.designMd
       ? String(payload.designMd)
       : serializeDesignMarkdown({ ...system, tokens });
-    const tweaksManifest = buildTweaksManifest({ ...system, tokens });
+    const tweaksManifest = buildTweaksManifest({ ...system, tokens }, {
+      title,
+      brief,
+      customManifest: payload.tweaksManifest,
+    });
 
+    const rawCustomHtml = payload.html || payload.templateHtml;
     let html = '';
     let usedLlm = false;
     let mode = 'local-engine';
     let modelUsed = '';
-    const wantsLlm = !payload.html && payload.offlineOnly !== true && Boolean(brief);
+    const wantsLlm = !rawCustomHtml && payload.offlineOnly !== true && (Boolean(brief) || payload.useLlm === true);
     const llmCfg = wantsLlm ? await resolveLlmConfigSafe() : null;
-    const llmClient = llmCfg ? loadLlmClientSafe() : null;
+    const llmClient = llmCfg ? (options.llmClient || loadLlmClientSafe()) : null;
 
-    if (payload.html) {
-      html = String(payload.html);
+    if (rawCustomHtml) {
+      html = String(rawCustomHtml);
       mode = 'custom-html';
     } else if (llmCfg && llmClient && typeof llmClient.callChatCompletion === 'function') {
       emitStream({
@@ -2402,6 +2615,7 @@ function createDesignStudioService(options = {}) {
       let lastEmitChars = 0;
       try {
         const llmRes = await llmClient.callChatCompletion({
+          cfg: llmCfg,
           baseUrl: llmCfg.baseUrl,
           apiKey: llmCfg.apiKey,
           model: llmCfg.model,
@@ -2439,7 +2653,7 @@ function createDesignStudioService(options = {}) {
             }
           },
         });
-        const finalRaw = llmRes?.content || llmRes?.cleanText || rawBuffer;
+        const finalRaw = llmRes?.content || llmRes?.cleanText || llmRes?.text || rawBuffer;
         const finalized = finalizeLlmHtml(finalRaw, { title, tokens, designSystem: system });
         if (finalized) {
           html = finalized;
@@ -2470,7 +2684,14 @@ function createDesignStudioService(options = {}) {
         usedLlm: false,
         mode: 'local-engine',
       });
-      html = renderArtifactHtml({ templateId, title, brief, designSystem: { ...system, tokens } });
+      html = renderArtifactHtml({
+        templateId,
+        title,
+        brief,
+        designSystem: { ...system, tokens },
+        durationSec,
+        fps,
+      });
       emitStream({
         requestId,
         artifactId: id,
@@ -2491,9 +2712,12 @@ function createDesignStudioService(options = {}) {
       id,
       title,
       brief,
+      kind,
       templateId,
       designSystemId: system.id || 'custom',
       designSystemName: system.name || '自定义设计系统',
+      durationSec: kind === 'hyperframes' ? durationSec : undefined,
+      fps: kind === 'hyperframes' ? fps : undefined,
       createdAt: now,
       updatedAt: now,
       version: 1,
@@ -2744,6 +2968,229 @@ function createDesignStudioService(options = {}) {
     };
   };
 
+  const extractZwNodeContents = (htmlStr) => {
+    const map = new Map();
+    const re = /<([a-zA-Z0-9-]+)[^>]*\bdata-zw-id=["']([^"']+)["'][^>]*>([\s\S]*?)<\/\1>/gi;
+    let m;
+    while ((m = re.exec(String(htmlStr || ''))) !== null) {
+      map.set(m[2], m[3]);
+    }
+    return map;
+  };
+
+  const updateArtifact = async (payload = {}) => {
+    const dir = getArtifactDir(payload.artifactId);
+    const meta = readJsonSafe(path.join(dir, 'meta.json'));
+    if (!meta) return { ok: false, error: '未找到目标产物' };
+
+    const htmlPath = path.join(dir, 'index.html');
+    const tokensPath = path.join(dir, 'tokens.json');
+    const mdPath = path.join(dir, 'DESIGN.md');
+    const manifestPath = path.join(dir, 'tweaks.manifest.json');
+    let html = payload.templateHtml !== undefined
+      ? String(payload.templateHtml)
+      : (fs.existsSync(htmlPath) ? fs.readFileSync(htmlPath, 'utf8') : '');
+    const tokens = normalizeTokens(readJsonSafe(tokensPath, {}));
+
+    if (payload.vars && typeof payload.vars === 'object') {
+      for (const [k, v] of Object.entries(payload.vars)) {
+        if (!k.startsWith('--')) continue;
+        html = updateRootCssVar(html, k, String(v));
+        if (k === '--zw-ds-primary') tokens.colors.primary = String(v);
+        if (k === '--zw-ds-accent') tokens.colors.accent = String(v);
+        if (k === '--zw-ds-bg') tokens.colors.bg = String(v);
+        if (k === '--zw-ds-surface') tokens.colors.surface = String(v);
+        if (k === '--zw-ds-text') tokens.colors.text = String(v);
+      }
+    }
+
+    if (Array.isArray(payload.domPatches)) {
+      for (const dp of payload.domPatches) {
+        if (!dp || (!dp.dataZwId && !dp.selector)) continue;
+        const pRes = applySurgicalPatchToHtml(html, {
+          dataZwId: dp.dataZwId || '',
+          selector: dp.selector || '',
+          instruction: dp.instruction || '',
+          stylePatch: dp.stylePatch || dp.style || null,
+          textPatch: dp.textPatch !== undefined ? dp.textPatch : (dp.textContent || ''),
+        });
+        html = pRes.html;
+      }
+    }
+
+    if (typeof payload.title === 'string' && payload.title.trim()) meta.title = payload.title.trim();
+    if (typeof payload.brief === 'string') meta.brief = payload.brief.trim();
+    meta.kind = normalizeArtifactKind(meta.kind || meta.templateId);
+
+    const existingManifest = readJsonSafe(manifestPath, null);
+    const nextManifest = buildTweaksManifest(
+      { id: meta.designSystemId, name: meta.designSystemName, tokens },
+      { title: meta.title, brief: meta.brief, customManifest: payload.tweaksManifest || existingManifest }
+    );
+    const designMd = serializeDesignMarkdown({ id: meta.designSystemId, name: meta.designSystemName, tokens });
+    const nextReview = evaluateDesignArtifact({ html, tokens, designMd });
+    const now = new Date().toISOString();
+    meta.version = (meta.version || 1) + 1;
+    meta.updatedAt = now;
+    meta.latestReview = nextReview;
+    meta.history = [
+      ...(meta.history || []),
+      { version: meta.version, action: 'update', summary: `增量更新产物「${meta.title}」`, at: now },
+    ];
+
+    fs.writeFileSync(htmlPath, html, 'utf8');
+    writeJsonAtomic(tokensPath, tokens);
+    fs.writeFileSync(mdPath, designMd, 'utf8');
+    writeJsonAtomic(manifestPath, nextManifest);
+    writeJsonAtomic(path.join(dir, 'meta.json'), meta);
+    return getArtifact({ artifactId: meta.id });
+  };
+
+  const refreshArtifact = async (payload = {}) => {
+    const dir = getArtifactDir(payload.artifactId);
+    const meta = readJsonSafe(path.join(dir, 'meta.json'));
+    if (!meta) return { ok: false, error: '未找到目标产物' };
+
+    const targetSysId = payload.designSystemId || meta.designSystemId;
+    const system = findSystemById(targetSysId) || {
+      id: targetSysId || 'default',
+      name: meta.designSystemName || '默认设计系统',
+      tokens: readJsonSafe(path.join(dir, 'tokens.json'), {}),
+    };
+    const tokens = normalizeTokens(system.tokens || {});
+    const htmlPath = path.join(dir, 'index.html');
+    let html = fs.existsSync(htmlPath) ? fs.readFileSync(htmlPath, 'utf8') : '';
+    const cssVarsBlock = tokensToCssVariables(tokens, ':root');
+    const varDeclRe = /(--zw-ds-[a-z0-9-]+)\s*:\s*([^;}{]+);/gi;
+    let varMatch;
+    while ((varMatch = varDeclRe.exec(cssVarsBlock)) !== null) {
+      html = updateRootCssVar(html, varMatch[1], varMatch[2].trim());
+    }
+
+    const designMd = serializeDesignMarkdown({ ...system, tokens });
+    const manifest = buildTweaksManifest({ ...system, tokens }, { title: meta.title, brief: meta.brief });
+    const nextReview = evaluateDesignArtifact({ html, tokens, designMd });
+    const now = new Date().toISOString();
+
+    meta.designSystemId = system.id || meta.designSystemId;
+    meta.designSystemName = system.name || meta.designSystemName;
+    meta.kind = normalizeArtifactKind(meta.kind || meta.templateId);
+    meta.refreshedAt = now;
+    meta.updatedAt = now;
+    meta.latestReview = nextReview;
+    meta.history = [
+      ...(meta.history || []),
+      { version: meta.version || 1, action: 'refresh', summary: `刷新品牌系统令牌（${meta.designSystemName}）`, at: now },
+    ];
+
+    fs.writeFileSync(htmlPath, html, 'utf8');
+    writeJsonAtomic(path.join(dir, 'tokens.json'), tokens);
+    fs.writeFileSync(path.join(dir, 'DESIGN.md'), designMd, 'utf8');
+    writeJsonAtomic(path.join(dir, 'tweaks.manifest.json'), manifest);
+    writeJsonAtomic(path.join(dir, 'meta.json'), meta);
+
+    const loaded = await getArtifact({ artifactId: meta.id });
+    const subtitleStyle = tokensToSubtitleStyle(tokens);
+    return {
+      ...loaded,
+      tokens,
+      ...(payload.syncBrandKit ? { subtitleStyle, brandKitSynced: true } : {}),
+    };
+  };
+
+  const applyTouchEditQueue = async (payload = {}) => {
+    const dir = getArtifactDir(payload.artifactId);
+    const meta = readJsonSafe(path.join(dir, 'meta.json'));
+    if (!meta) return { ok: false, error: '未找到目标产物' };
+
+    const rawItems = Array.isArray(payload.items) ? payload.items : [];
+    const htmlPath = path.join(dir, 'index.html');
+    const origHtml = fs.readFileSync(htmlPath, 'utf8');
+    const histDir = ensureDir(path.join(dir, 'history'));
+    fs.writeFileSync(path.join(histDir, `v${meta.version || 1}.html`), origHtml, 'utf8');
+
+    const beforeNodes = extractZwNodeContents(origHtml);
+    const touchedIds = new Set();
+    const domPatches = [];
+    const appliedItems = [];
+    let currentHtml = origHtml;
+
+    for (let i = 0; i < rawItems.length; i++) {
+      const item = normalizeTouchEditQueueItem(rawItems[i], i);
+      if (!item.dataZwId && !item.selector) continue;
+      if (item.dataZwId) touchedIds.add(item.dataZwId);
+
+      const patchResult = applySurgicalPatchToHtml(currentHtml, {
+        dataZwId: item.dataZwId,
+        selector: item.selector,
+        instruction: item.instruction,
+        stylePatch: item.stylePatch,
+        textPatch: item.textPatch,
+      });
+      currentHtml = patchResult.html;
+
+      const patchMsg = {
+        type: BRIDGE_MESSAGE_TYPES.APPLY_DOM_PATCH,
+        id: item.id,
+        dataZwId: item.dataZwId,
+        selector: patchResult.targetSelector,
+        textContent: patchResult.textReplaced ? patchResult.appliedText : undefined,
+        stylePatch: item.stylePatch || null,
+        appliedCss: patchResult.appliedCss,
+        preservedPct: patchResult.preservedPct,
+      };
+      domPatches.push(patchMsg);
+      appliedItems.push({ ...item, status: 'applied' });
+    }
+
+    const afterNodes = extractZwNodeContents(currentHtml);
+    let lockedIntact = true;
+    for (const [nodeId, beforeContent] of beforeNodes.entries()) {
+      if (touchedIds.has(nodeId)) continue;
+      if (afterNodes.get(nodeId) !== beforeContent) {
+        lockedIntact = false;
+        break;
+      }
+    }
+
+    const now = new Date().toISOString();
+    const tokens = readJsonSafe(path.join(dir, 'tokens.json'), {});
+    const designMd = fs.existsSync(path.join(dir, 'DESIGN.md')) ? fs.readFileSync(path.join(dir, 'DESIGN.md'), 'utf8') : '';
+    const nextReview = evaluateDesignArtifact({ html: currentHtml, tokens, designMd });
+    const newPins = appliedItems.map((it, idx) => normalizePinnedAnnotation({
+      id: it.id,
+      dataZwId: it.dataZwId,
+      selector: it.selector,
+      label: it.label,
+      comment: it.instruction,
+      xPct: it.rect?.xPct,
+      yPct: it.rect?.yPct,
+      resolved: true,
+    }, idx));
+
+    meta.version = (meta.version || 1) + 1;
+    meta.updatedAt = now;
+    meta.pins = [...(meta.pins || []), ...newPins];
+    meta.touchEditQueue = appliedItems;
+    meta.latestReview = nextReview;
+    meta.history = [
+      ...(meta.history || []),
+      { version: meta.version, action: 'touch-edit-queue', summary: `批量应用 ${domPatches.length} 条定点修改队列（锁定区 intact=${lockedIntact}）`, at: now },
+    ];
+
+    fs.writeFileSync(htmlPath, currentHtml, 'utf8');
+    writeJsonAtomic(path.join(dir, 'meta.json'), meta);
+    const loaded = await getArtifact({ artifactId: meta.id });
+
+    return {
+      ok: true,
+      artifact: loaded.artifact,
+      domPatches,
+      lockedIntact,
+      appliedCount: domPatches.length,
+    };
+  };
+
   const exportHandoff = async (payload = {}) => {
     ensureWorkspace();
     const loaded = await getArtifact({ artifactId: payload.artifactId });
@@ -2752,6 +3199,89 @@ function createDesignStudioService(options = {}) {
     const format = String(payload.format || 'html').toLowerCase();
     const stamp = Date.now().toString(36);
     const baseName = `${safeId(art.id)}-${stamp}`;
+
+    if (format === 'svg') {
+      const svgContent = buildArtifactSvgSnapshot({
+        title: art.title,
+        brief: art.brief,
+        tokens: art.tokens,
+        html: art.html,
+        kind: normalizeArtifactKind(art.kind || art.templateId),
+      });
+      const fileName = `${baseName}.svg`;
+      const outputPath = path.join(exportsDir, fileName);
+      fs.writeFileSync(outputPath, svgContent, 'utf8');
+      return { ok: true, format: 'svg', outputPath, fileName, size: Buffer.byteLength(svgContent, 'utf8') };
+    }
+
+    if (format === 'png') {
+      const pngBuf = await buildDeterministicPngBuffer({
+        width: payload.width || (art.kind === 'poster' ? 900 : 1280),
+        height: payload.height || (art.kind === 'poster' ? 1200 : 720),
+        tokens: art.tokens,
+        title: art.title,
+        offscreenCapture: options.capturePngBuffer || null,
+      });
+      const fileName = `${baseName}.png`;
+      const outputPath = path.join(exportsDir, fileName);
+      fs.writeFileSync(outputPath, pngBuf);
+      return { ok: true, format: 'png', outputPath, fileName, size: pngBuf.length };
+    }
+
+    if (format === 'mp4') {
+      const fps = Math.max(12, Math.min(60, Number(payload.fps || art.fps) || 30));
+      const durationSec = Math.max(1, Math.min(120, Number(payload.durationSec || art.durationSec) || 4));
+      const composition = parseHyperframesComposition(art.html, { fps, durationSec });
+      const fileName = `${baseName}.mp4`;
+      const outputPath = path.join(exportsDir, fileName);
+
+      if (typeof options.renderMp4 === 'function') {
+        const customRes = await options.renderMp4({ artifact: art, composition, outputPath, fps, durationSec });
+        return { ok: true, format: 'mp4', outputPath: customRes?.outputPath || outputPath, fileName, composition, ...(customRes || {}) };
+      }
+
+      if (typeof options.captureAnimationFrames === 'function' && options.ffmpegPath) {
+        const motionRenderer = require('./html-motion-renderer.cjs');
+        const renderRes = await motionRenderer.renderMotionScenes(
+          [{ shotNo: 1, title: art.title, html: art.html, durationSec: composition.durationSec }],
+          {
+            captureAnimationFrames: options.captureAnimationFrames,
+            ffmpegPath: options.ffmpegPath,
+            width: payload.width || 1280,
+            height: payload.height || 720,
+            fps: composition.fps,
+            outDir: path.join(exportsDir, `${baseName}-mp4-work`),
+          }
+        );
+        const clipPath = renderRes.clips?.[0]?.videoPath;
+        if (clipPath && fs.existsSync(clipPath)) {
+          fs.copyFileSync(clipPath, outputPath);
+          return { ok: true, format: 'mp4', outputPath, fileName, size: fs.statSync(outputPath).size, composition };
+        }
+      }
+
+      const manifestFileName = `${baseName}.hyperframes-manifest.json`;
+      const manifestPath = path.join(exportsDir, manifestFileName);
+      const manifest = {
+        protocol: 'zaowu.hyperframes.export/v1',
+        artifactId: art.id,
+        title: art.title,
+        status: 'manifest-fallback',
+        reason: '当前运行环境未注入 Electron 离屏帧捕获器或 FFmpeg，已生成确定性帧清单',
+        composition,
+        generatedAt: new Date().toISOString(),
+      };
+      writeJsonAtomic(manifestPath, manifest);
+      return {
+        ok: true,
+        format: 'mp4',
+        outputPath: manifestPath,
+        fileName: manifestFileName,
+        size: Buffer.byteLength(JSON.stringify(manifest, null, 2), 'utf8'),
+        composition,
+        fallbackMode: 'manifest',
+      };
+    }
 
     if (format === 'html') {
       const fileName = `${baseName}.html`;
@@ -2874,6 +3404,9 @@ function createDesignStudioService(options = {}) {
     exportDesignMarkdown,
     listArtifacts,
     createArtifact,
+    updateArtifact,
+    refreshArtifact,
+    applyTouchEditQueue,
     generateStream: createArtifact,
     getArtifact,
     patchElement,

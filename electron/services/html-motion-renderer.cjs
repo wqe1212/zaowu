@@ -60,6 +60,15 @@ function buildDeterministicClockScript({ fps = 24, startEpochMs = 1700000000000 
   window.__zaowuClockStep = function(targetMs){
     var next = Math.max(0, Number(targetMs) || 0);
     _virtualMs = next;
+    if (window.__timelines && typeof window.__timelines === 'object') {
+      var tlKeys = Object.keys(window.__timelines);
+      for (var tIdx = 0; tIdx < tlKeys.length; tIdx++) {
+        var tl = window.__timelines[tlKeys[tIdx]];
+        if (tl && typeof tl.seek === 'function') {
+          try { tl.seek(_virtualMs / 1000); } catch (e) {}
+        }
+      }
+    }
     var callbacks = Array.from(_rafQueue.values());
     _rafQueue.clear();
     for (var i = 0; i < callbacks.length; i++) {
