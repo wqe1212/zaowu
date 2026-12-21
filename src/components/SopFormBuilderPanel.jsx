@@ -1,5 +1,6 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import { ZwIcon } from './Icons.jsx';
+import { ZwSelect } from './ui/index.js';
 import { validateSopInputsFields } from '../hooks/useSopLibrary.js';
 import {
   IMAGE_ASPECT_RATIO_OPTIONS,
@@ -344,15 +345,12 @@ export default function SopFormBuilderPanel({
                       <div className="zw-fb-row2 u-ac">
                         <div>
                           <label className="u-block u-fs11 u-c3 u-mb3">字段类型</label>
-                          <select
-                            className="zw-sel"
+                          <ZwSelect
+                            ariaLabel="字段类型"
                             value={field.type || 'text'}
-                            onChange={(e) => handlePatchField(idx, { type: e.target.value })}
-                          >
-                            {INPUT_FIELD_TYPES.map((t) => (
-                              <option key={t.value} value={t.value}>{t.label}</option>
-                            ))}
-                          </select>
+                            onValueChange={(nextVal) => handlePatchField(idx, { type: nextVal })}
+                            options={INPUT_FIELD_TYPES.map((t) => ({ value: t.value, label: t.label }))}
+                          />
                         </div>
                         <div className="u-flex u-ac u-jb u-pt10">
                           <span className="u-fs12 u-c2">是否必填</span>
@@ -432,15 +430,15 @@ export default function SopFormBuilderPanel({
                       <div>
                         <label className="u-block u-fs11 u-c3 u-mb3">默认值</label>
                         {field.type === 'select' ? (
-                          <select
-                            className="zw-sel"
+                          <ZwSelect
+                            ariaLabel="默认值"
                             value={field.defaultValue || (field.options || [])[0] || ''}
-                            onChange={(e) => handlePatchField(idx, { defaultValue: e.target.value })}
-                          >
-                            {(Array.isArray(field.options) ? field.options : []).map((opt, oi) => (
-                              <option key={`def-${oi}`} value={opt}>{opt || `(空选项 ${oi + 1})`}</option>
-                            ))}
-                          </select>
+                            onValueChange={(nextVal) => handlePatchField(idx, { defaultValue: nextVal })}
+                            options={(Array.isArray(field.options) ? field.options : []).map((opt, oi) => ({
+                              value: opt,
+                              label: opt || `(空选项 ${oi + 1})`,
+                            }))}
+                          />
                         ) : field.type === 'textarea' ? (
                           <textarea
                             className="zw-ta"

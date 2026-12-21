@@ -423,7 +423,6 @@ export default function App() {
 
   useEffect(() => {
     refreshAll();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   useEffect(() => {
@@ -453,15 +452,47 @@ export default function App() {
 
   useEffect(() => {
     if (!hasElectron || !window.zaowuAPI) return undefined;
-    const cmdClient = createRendererCommandClient({ zaowuAPI: window.zaowuAPI });
+    const applyViewSwitch = (vm) => {
+      if (vm === 'canvas') toggleLeftCanvas(true);
+      else if (vm === 'infinite') toggleRightCanvas(true);
+      else if (vm === 'form') setFormOpen(true);
+      else if (vm === 'stage3d') {
+        setActiveCanvasTarget('infinite');
+        toggleRightCanvas(true);
+        window.dispatchEvent(new CustomEvent('zaowu:open-stage3d'));
+      } else if (vm === 'agent') {
+        setOpenLeft(false);
+        setOpenRight(false);
+        setMaxPanel('');
+      }
+    };
+    const cmdClient = createRendererCommandClient({
+      zaowuAPI: window.zaowuAPI,
+      localHandlers: {
+        'view.openSettings': (args = {}) => {
+          setSettingsModal({
+            open: true,
+            page: String(args.page || args.tab || 'general'),
+            teamTab: String(args.teamTab || 'connect'),
+          });
+          return { opened: true };
+        },
+        'view.switch': (args = {}) => {
+          if (args.viewMode) applyViewSwitch(args.viewMode);
+          return { viewMode: args.viewMode || '' };
+        },
+      },
+    });
+    window.__zaowuCommandClient = cmdClient;
     return cmdClient.subscribeRemoteExecutions((envelope) => {
       // SH07: 严格校验 command-bus 广播归属会话，非前台会话绝不改写前台画布或强拽切视图
       const envSessionId = extractEnvelopeSessionId(envelope);
       const isForegroundEnvelope = shouldApplyRemoteCommandEnvelope(envelope, activeSessionRef.current?.id || '');
-      if (envelope.commandId === 'workflow.patchNodes' && envelope.data?.sop && applyPatchedSopRef.current) {
+      const cmdId = String(envelope.commandId || '');
+      if (cmdId === 'workflow.patchNodes' && envelope.data?.sop && applyPatchedSopRef.current) {
         if (!isForegroundEnvelope) return;
         applyPatchedSopRef.current(envelope.data.sop);
-      } else if (envelope.source === 'agent' && String(envelope.commandId || '').startsWith('infinite.')) {
+      } else if (envelope.source === 'agent' && cmdId.startsWith('infinite.')) {
         const isTurnRunning = envSessionId
           ? Boolean(agentStatesRef.current?.[envSessionId]?.assisting)
           : Object.values(agentStatesRef.current || {}).some((s) => Boolean(s?.assisting));
@@ -479,15 +510,27 @@ export default function App() {
         if (!isForegroundEnvelope) return;
         setAgentCanvasFocus(focusObj);
         if (followAgentRef.current) { setActiveCanvasTarget('infinite'); toggleRightCanvas(true); }
-      } else if (envelope.commandId === 'theme.toggle' && envelope.data?.state) {
+      } else if (cmdId === 'theme.toggle' && envelope.data?.state) {
         setAppState(envelope.data.state);
-      } else if (envelope.commandId === 'view.switch' && envelope.args?.viewMode) {
+      } else if (cmdId === 'view.openSettings') {
         if (!isForegroundEnvelope) return;
-        const vm = envelope.args.viewMode;
-        if (vm === 'canvas') toggleLeftCanvas(true);
-        else if (vm === 'infinite') toggleRightCanvas(true);
-        else if (vm === 'form') setFormOpen(true);
-        else if (vm === 'agent') { setOpenLeft(false); setOpenRight(false); setMaxPanel(''); }
+        setSettingsModal({
+          open: true,
+          page: String(envelope.args?.page || envelope.args?.tab || 'general'),
+          teamTab: String(envelope.args?.teamTab || 'connect'),
+        });
+      } else if (cmdId === 'view.switch' && envelope.args?.viewMode) {
+        if (!isForegroundEnvelope) return;
+        applyViewSwitch(envelope.args.viewMode);
+      } else if (
+        cmdId.startsWith('design.')
+        || cmdId.startsWith('timeline.')
+        || cmdId.startsWith('director.')
+        || cmdId.startsWith('handoff.')
+        || cmdId === 'canvas.undo'
+        || cmdId === 'canvas.redo'
+      ) {
+        window.dispatchEvent(new CustomEvent('zaowu:command-sync', { detail: envelope }));
       }
     });
   }, [hasElectron, applyPatchedSopRef, setActiveCanvasTarget, setOpenLeft, setOpenRight, setMaxPanel, toggleLeftCanvas, toggleRightCanvas]);
@@ -804,6 +847,8 @@ export default function App() {
       accent: tokens.colors?.accent || '',
       bg: tokens.colors?.bg || '',
       fontSizePx: subtitleStyle?.subtitle?.fontSizePx,
+      tokens,
+      subtitleStyle: subtitleStyle && typeof subtitleStyle === 'object' ? subtitleStyle : null,
       updatedAt: new Date().toISOString(),
     };
     if (hasElectron && activeProjectId && window.zaowuAPI?.updateProject) {
@@ -1184,7 +1229,13 @@ export default function App() {
             onCancelRun={handleCancelRun} onRerunFailedNode={handleRerunFailedNode}
             onCopyMarkdown={handleCopyMarkdown} onExportMarkdown={handleExportMarkdown}
             onOpenSettings={(pageId = 'model') => setSettingsModal({ open: true, page: pageId, teamTab: 'connect' })}
-            onOpenDesignStudio={(promptText = '') => handleOpenDesignTab(promptText)}
+            onOpenDesignStudio={(payload = '') => {
+              if (payload && typeof payload === 'object') {
+                handleOpenDesignTab(payload.prompt || payload.summary || '', payload.artifactId || payload.id || '');
+              } else {
+                handleOpenDesignTab(String(payload || ''), '');
+              }
+            }}
             onOpenWorkflowTab={(preferredSopId = '') => handleOpenWorkflowTab(preferredSopId)}
             onInspireVideoAd={handleInspireVideoAd}
             onOpenCanvasSide={(side) => ((side === 'R' || side === 'infinite') ? toggleRightCanvas(true) : toggleLeftCanvas(true))}

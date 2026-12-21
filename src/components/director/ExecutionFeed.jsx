@@ -53,6 +53,70 @@ const STAGE_DEFS = [
       'infinite_generate_node',
       'infinite_build_storyboard',
       'infinite_auto_layout',
+      'infinite_create_board',
+      'infinite_rename_board',
+      'infinite_switch_board',
+      'infinite_organize_board',
+    ],
+  },
+  {
+    key: 'design',
+    zh: '设计工作室与活产物',
+    en: 'Design Studio & Artifacts',
+    tools: [
+      'zaowu_live_artifact_create',
+      'zaowu_live_artifact_list',
+      'zaowu_live_artifact_update',
+      'zaowu_live_artifact_refresh',
+      'zaowu_live_artifact_export',
+      'zaowu_design_touch_edit_apply',
+      'zaowu_brand_kit_evaluate',
+      'zaowu_brand_kit_sync',
+      'zaowu_design_create_artifact',
+      'design.createArtifact',
+      'design.updateArtifact',
+      'design.refreshArtifact',
+      'design.patchElement',
+      'design.applyTweaks',
+      'design.exportArtifact',
+      'design.syncBrandKit',
+    ],
+  },
+  {
+    key: 'previs',
+    zh: '锁角与分镜预演',
+    en: 'Character Lock & Previs',
+    tools: [
+      'zaowu_director_grid9_previs',
+      'zaowu_character_turnaround_lock',
+      'director.previs.grid9',
+      'director.character.turnaround',
+    ],
+  },
+  {
+    key: 'timeline',
+    zh: '多轨时间线编排',
+    en: 'Timeline Editing',
+    tools: [
+      'zaowu_timeline_inspect',
+      'zaowu_timeline_mutate',
+      'zaowu_timeline_preflight',
+      'zaowu_timeline_export',
+      'timeline.inspect',
+      'timeline.mutate',
+      'timeline.preflight',
+      'timeline.export',
+    ],
+  },
+  {
+    key: 'handoff',
+    zh: '会员网页接力与资产回流',
+    en: 'External Handoff & Ingest',
+    tools: [
+      'zaowu_external_handoff_prepare',
+      'zaowu_external_handoff_ingest',
+      'handoff.prepare',
+      'handoff.ingest',
     ],
   },
   {
@@ -189,7 +253,12 @@ function detectLiveArtifactFromSteps(steps) {
     const st = steps[i];
     if (!st || typeof st !== 'object') continue;
     const explicit = st.designArtifact || st.artifact;
-    if (explicit && typeof explicit === 'object') return explicit;
+    if (explicit && typeof explicit === 'object') {
+      return {
+        ...explicit,
+        artifactId: explicit.artifactId || explicit.id || st.artifactId || st.args?.artifactId || '',
+      };
+    }
     const tool = String(st.tool || '');
     const textBlob = [
       st.toolLabel,
@@ -199,8 +268,10 @@ function detectLiveArtifactFromSteps(steps) {
       Array.isArray(st.outputTail) ? st.outputTail.join(' ') : st.outputTail,
     ].filter(Boolean).join(' ');
     if (LIVE_ARTIFACT_TOOL_RE.test(tool) || LIVE_ARTIFACT_TEXT_RE.test(textBlob)) {
+      const idMatch = textBlob.match(/\b(art_[a-zA-Z0-9_-]{4,}|artifact_[a-zA-Z0-9_-]{4,})\b/);
       return {
         tool,
+        artifactId: st.artifactId || st.result?.artifactId || st.result?.artifact?.id || st.args?.artifactId || (idMatch ? idMatch[1] : ''),
         title: String(st.toolLabel || '').trim() || '设计活产物',
         summary: sanitizeDirectorText(st.summary || st.progressText || st.thoughtSummary || ''),
         stepId: st.id || '',
@@ -720,36 +791,19 @@ export default function ExecutionFeed({
         <div
           className="zw-xf-artifact-cta"
           data-testid="execution-open-design-studio"
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            gap: 10,
-            marginTop: 8,
-            padding: '7px 10px',
-            borderRadius: 8,
-            border: '1px solid var(--line)',
-            background: 'var(--surface-2, var(--surface))',
-            flexWrap: 'wrap',
-          }}
+          data-artifact-id={liveArtifact.artifactId || ''}
         >
-          <span
-            style={{
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: 6,
-              fontSize: 'var(--fs-12, 12px)',
-              color: 'var(--text-2)',
-              minWidth: 0,
-            }}
-          >
+          <span className="zw-xf-artifact-cta-label">
             <ZwIcon name="palette" size={13} />
             <span>{isEn ? 'Live design artifact ready for refinement' : '检测到设计活产物，可前往工作室继续精修'}</span>
           </span>
           <button
             type="button"
             className="zw-btn sm pri"
-            onClick={() => onOpenDesignStudio(liveArtifact)}
+            onClick={() => onOpenDesignStudio({
+              ...liveArtifact,
+              artifactId: liveArtifact.artifactId || liveArtifact.id || '',
+            })}
           >
             <ZwIcon name="external-link" size={12} />
             <span>{isEn ? 'Refine in Design Studio' : '在设计工作室精修'}</span>

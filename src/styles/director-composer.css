@@ -100,6 +100,41 @@
   border-top: 0;
 }
 
+.zw-xf-artifact-cta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 8px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+  flex-wrap: wrap;
+}
+
+.zw-xf-artifact-cta-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--fs-12);
+  color: var(--text-2);
+  min-width: 0;
+}
+
+.zw-plan-shot-ctrls {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+  flex-shrink: 0;
+}
+
+.zw-plan-shot-row.is-omitted {
+  opacity: 0.48;
+  text-decoration: line-through;
+}
+
 .zw-xf-group-head {
   display: flex;
   align-items: center;

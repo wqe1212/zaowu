@@ -2,6 +2,7 @@ import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { ACTION_OPTIONS, ROLE_PRESETS } from '../constants.js';
 import { toMediaUrl } from '../utils/output-format.js';
 import { ZwIcon } from './Icons.jsx';
+import { ZwSelect } from './ui/index.js';
 import { extractBoundInputKeysForNode } from './SopFormBuilderPanel.jsx';
 
 function hasPlaceholderInOutput(out) {
@@ -688,15 +689,12 @@ export default function InspectorDrawer({
 
             <div>
               <label className="u-block u-fs12 u-c3 u-mb4">{isEn ? 'What does this step do?' : '这一步主要做什么？'}</label>
-              <select
-                className="zw-sel"
+              <ZwSelect
+                ariaLabel={isEn ? 'What does this step do?' : '这一步主要做什么？'}
                 value={node.kind || 'llm'}
-                onChange={(e) => handleActionChange(e.target.value)}
-              >
-                {ACTION_OPTIONS.map((opt) => (
-                  <option key={opt.kind} value={opt.kind}>{opt.label}</option>
-                ))}
-              </select>
+                onValueChange={(nextVal) => handleActionChange(nextVal)}
+                options={ACTION_OPTIONS.map((opt) => ({ value: opt.kind, label: opt.label }))}
+              />
               {node.slot && node.slot !== 'none' && (
                 <div className="u-fs12 u-c3 u-mt5">
                   {isEn ? 'Model: ' : '已配模型：'}{currentSlotModel || (isEn ? 'Built-in engine' : '自动启用内置引擎处理')}
@@ -738,16 +736,18 @@ export default function InspectorDrawer({
                     <div className="u-fs13 u-fw5">{isEn ? 'Audio mode' : '音频模式'}</div>
                     <div className="u-fs11 u-c3">{isEn ? 'Override voice-over / keep native audio / mix native with BGM' : '覆盖配音 / 保留原生声 / 原生声混 BGM'}</div>
                   </div>
-                  <select
-                    className="zw-sel xs"
+                  <ZwSelect
+                    size="xs"
+                    ariaLabel={isEn ? 'Audio mode' : '音频模式'}
                     value={node.audioMode || ''}
-                    onChange={(e) => updateField('audioMode', e.target.value)}
-                  >
-                    <option value="">{isEn ? 'Follow project' : '跟随项目'}</option>
-                    <option value="tts_override">{isEn ? 'External TTS override' : '外置 TTS 覆盖'}</option>
-                    <option value="keep_native">{isEn ? 'Keep native audio' : '保留原生声'}</option>
-                    <option value="mix_native_bgm">{isEn ? 'Native audio + BGM' : '原生声 + BGM'}</option>
-                  </select>
+                    onValueChange={(nextVal) => updateField('audioMode', nextVal)}
+                    options={[
+                      { value: '', label: isEn ? 'Follow project' : '跟随项目' },
+                      { value: 'tts_override', label: isEn ? 'External TTS override' : '外置 TTS 覆盖' },
+                      { value: 'keep_native', label: isEn ? 'Keep native audio' : '保留原生声' },
+                      { value: 'mix_native_bgm', label: isEn ? 'Native audio + BGM' : '原生声 + BGM' },
+                    ]}
+                  />
                 </div>
               )}
 
@@ -767,27 +767,31 @@ export default function InspectorDrawer({
 
               <div className="u-flex u-ac u-jb u-g10">
                 <span className="u-fs13">{isEn ? 'Auto-retry on failure' : '失败自动重试'}</span>
-                <select
-                  className="zw-sel xs"
-                  value={failurePolicy.retryCount}
-                  onChange={(e) => updateFailurePolicy({ retryCount: Number(e.target.value) || 0 })}
-                >
-                  <option value={0}>{isEn ? 'No retry' : '不重试'}</option>
-                  <option value={1}>{isEn ? 'Retry once' : '自动重试 1 次'}</option>
-                  <option value={2}>{isEn ? 'Retry twice' : '自动重试 2 次'}</option>
-                </select>
+                <ZwSelect
+                  size="xs"
+                  ariaLabel={isEn ? 'Auto-retry on failure' : '失败自动重试'}
+                  value={String(failurePolicy.retryCount)}
+                  onValueChange={(nextVal) => updateFailurePolicy({ retryCount: Number(nextVal) || 0 })}
+                  options={[
+                    { value: '0', label: isEn ? 'No retry' : '不重试' },
+                    { value: '1', label: isEn ? 'Retry once' : '自动重试 1 次' },
+                    { value: '2', label: isEn ? 'Retry twice' : '自动重试 2 次' },
+                  ]}
+                />
               </div>
 
               <div className="u-flex u-ac u-jb u-g10">
                 <span className="u-fs13">{isEn ? 'On failure' : '失败后策略'}</span>
-                <select
-                  className="zw-sel xs"
+                <ZwSelect
+                  size="xs"
+                  ariaLabel={isEn ? 'On failure' : '失败后策略'}
                   value={failurePolicy.onFailure}
-                  onChange={(e) => updateFailurePolicy({ onFailure: e.target.value === 'skip' ? 'skip' : 'stop' })}
-                >
-                  <option value="stop">{isEn ? 'Stop and report' : '停止并报错'}</option>
-                  <option value="skip">{isEn ? 'Skip and continue' : '跳过继续下一步'}</option>
-                </select>
+                  onValueChange={(nextVal) => updateFailurePolicy({ onFailure: nextVal === 'skip' ? 'skip' : 'stop' })}
+                  options={[
+                    { value: 'stop', label: isEn ? 'Stop and report' : '停止并报错' },
+                    { value: 'skip', label: isEn ? 'Skip and continue' : '跳过继续下一步' },
+                  ]}
+                />
               </div>
             </div>
 
@@ -886,12 +890,24 @@ export default function InspectorDrawer({
               </div>
               {activeSourceObj && (
                 <div className="u-flex u-g6">
-                  <select className="zw-sel" value={pickedSourceId} onChange={(e) => setPickedSourceId(e.target.value)}>
-                    {upstreamSources.map((s) => <option key={s.id} value={s.id}>{s.title}</option>)}
-                  </select>
-                  <select className="zw-sel" value={pickedFieldKey} onChange={(e) => setPickedFieldKey(e.target.value)}>
-                    {activeSourceObj.fields.map((f) => <option key={f.key} value={f.key}>{f.label}</option>)}
-                  </select>
+                  <div className="u-f1 u-minw0">
+                    <ZwSelect
+                      size="sm"
+                      ariaLabel={isEn ? 'Source step' : '来源步骤'}
+                      value={pickedSourceId}
+                      onValueChange={setPickedSourceId}
+                      options={upstreamSources.map((s) => ({ value: s.id, label: s.title }))}
+                    />
+                  </div>
+                  <div className="u-f1 u-minw0">
+                    <ZwSelect
+                      size="sm"
+                      ariaLabel={isEn ? 'Source field' : '来源字段'}
+                      value={pickedFieldKey}
+                      onValueChange={setPickedFieldKey}
+                      options={activeSourceObj.fields.map((f) => ({ value: f.key, label: f.label }))}
+                    />
+                  </div>
                   <button type="button" className="zw-ib" onClick={handleAddVisualMapping} title={isEn ? 'Add reference' : '加入参考'}>
                     <ZwIcon name="plus" size={14} />
                   </button>

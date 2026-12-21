@@ -3,6 +3,7 @@ import '@xyflow/react/dist/style.css';
 import { ReactFlow, Background } from '@xyflow/react';
 import { usePresence } from '../hooks/usePresence.js';
 import { ZwIcon } from './Icons.jsx';
+import { ZwSelect, ZwMenu } from './ui/index.js';
 import ContextualHint from './ContextualHint.jsx';
 import InspectorDrawer from './InspectorDrawer.jsx';
 import SopFormBuilderPanel from './SopFormBuilderPanel.jsx';
@@ -376,113 +377,106 @@ export default function ExpertCanvasPanel({
           </button>
         )}
 
-        <div className="u-rel">
-          <button
-            type="button"
-            className={`zw-tbtn${toolsMenuOpen ? ' on' : ''}`}
-            data-testid="workflow-tools-menu-btn"
-            onClick={(e) => {
-              e.stopPropagation();
-              setToolsMenuOpen((v) => !v);
-            }}
-            title={tr('打开编排工具与 SOP 管理菜单', 'Open authoring tools & SOP menu')}
-          >
-            <ZwIcon name="sliders-horizontal" size={14} />
-            <span className="lb">{tr('编排工具', 'Tools')}</span>
-            <ZwIcon name="chevron-down" size={12} />
-          </button>
-          {toolsMenuPresence.mounted && (
-            <div className="zw-menu u-abs u-top100 u-right0 u-mt4 zw-tools-menu" data-state={toolsMenuPresence.state} onClick={(e) => e.stopPropagation()}>
-              <h6>{tr('新增环节', 'Add Step')}</h6>
-              {ADD_NODE_PRESETS.map((p) => (
-                <button
-                  key={p.title}
-                  type="button"
-                  onClick={() => {
-                    onAddNodePreset?.(p);
-                    setToolsMenuOpen(false);
-                  }}
-                >
-                  <span>{p.title}</span>
-                  <small>{p.roleLabel}</small>
-                </button>
-              ))}
-              <hr />
-              <h6>{tr('配置与画布', 'Config & Canvas')}</h6>
-              <button
-                type="button"
-                disabled={!activeSop}
-                onClick={() => {
-                  setToolsMenuOpen(false);
-                  setInspectorOpen(false);
-                  setFormBuilderOpen((v) => !v);
-                }}
-              >
-                <ZwIcon name="sliders-horizontal" size={14} />
-                <span>{tr('表单配置', 'Form fields')} ({sopInputCount})</span>
-              </button>
-              <button
-                type="button"
-                disabled={!activeSop}
-                onClick={() => {
-                  setToolsMenuOpen(false);
-                  onOpenFormRun?.();
-                }}
-              >
-                <ZwIcon name="list-checks" size={14} />
-                <span>{tr('表单运行', 'Run form')}</span>
-              </button>
-              <button
-                type="button"
-                disabled={!activeSop}
-                onClick={() => {
-                  setToolsMenuOpen(false);
-                  onSyncToInfinite?.();
-                }}
-              >
-                <ZwIcon name="columns-3" size={14} />
-                <span>{tr('同步无限画布', 'Sync to canvas')}</span>
-              </button>
-              <button
-                type="button"
-                disabled={!activeSop || saving}
-                onClick={() => {
-                  setToolsMenuOpen(false);
-                  onSaveSop?.();
-                }}
-              >
-                <ZwIcon name={dirty ? 'save' : 'check'} size={14} />
-                <span>{saving ? tr('保存中…', 'Saving…') : dirty ? tr('保存 SOP (未保存)', 'Save SOP (unsaved)') : tr('保存 SOP (已保存)', 'Save SOP (saved)')}</span>
-              </button>
-              <hr />
-              <h6>{tr('SOP 文件与分享', 'SOP Management')}</h6>
-              <button type="button" onClick={() => { setToolsMenuOpen(false); onOpenMarket?.('new'); }}>
-                <ZwIcon name="plus" size={14} />
-                <span>{tr('新建空白 SOP', 'New blank SOP')}</span>
-              </button>
-              <button type="button" onClick={() => { setToolsMenuOpen(false); onCloneSop?.(); }}>
-                <ZwIcon name="copy" size={14} />
-                <span>{tr('复制为自定义副本', 'Duplicate as custom')}</span>
-              </button>
-              <button type="button" onClick={() => { setToolsMenuOpen(false); onImportLocalSop?.(); }}>
-                <ZwIcon name="file-up" size={14} />
-                <span>{tr('导入 .sop.json 文件', 'Import .sop.json')}</span>
-              </button>
-              <button type="button" onClick={() => { setToolsMenuOpen(false); onExportSop?.(); }}>
-                <ZwIcon name="download" size={14} />
-                <span>{tr('导出 SOP 胶囊文件', 'Export SOP capsule')}</span>
-              </button>
-              <button type="button" onClick={() => { setToolsMenuOpen(false); onPublishToTeam?.(); }}>
-                <ZwIcon name="users" size={14} />
-                <span>{tr('发布给团队全员', 'Publish to team')}</span>
-              </button>
-              <button type="button" onClick={() => { setToolsMenuOpen(false); onShareToCommunity?.(); }}>
-                <ZwIcon name="share-2" size={14} />
-                <span>{tr('分享到 GitHub 社区市场', 'Share to GitHub marketplace')}</span>
-              </button>
-            </div>
+        <ZwMenu
+          open={toolsMenuOpen}
+          onOpenChange={setToolsMenuOpen}
+          align="end"
+          className="zw-tools-menu"
+          trigger={(
+            <button
+              type="button"
+              className={`zw-tbtn${toolsMenuOpen ? ' on' : ''}`}
+              data-testid="workflow-tools-menu-btn"
+              title={tr('打开编排工具与 SOP 管理菜单', 'Open authoring tools & SOP menu')}
+            >
+              <ZwIcon name="sliders-horizontal" size={14} />
+              <span className="lb">{tr('编排工具', 'Tools')}</span>
+              <ZwIcon name="chevron-down" size={12} />
+            </button>
           )}
-        </div>
+          items={[
+            { type: 'label', label: tr('新增环节', 'Add Step') },
+            ...ADD_NODE_PRESETS.map((p) => ({
+              key: `add-${p.title}`,
+              label: p.title,
+              badge: p.roleLabel,
+              onSelect: () => onAddNodePreset?.(p),
+            })),
+            { type: 'separator' },
+            { type: 'label', label: tr('配置与画布', 'Config & Canvas') },
+            {
+              key: 'form-fields',
+              icon: <ZwIcon name="sliders-horizontal" size={14} />,
+              label: `${tr('表单配置', 'Form fields')} (${sopInputCount})`,
+              disabled: !activeSop,
+              onSelect: () => {
+                setInspectorOpen(false);
+                setFormBuilderOpen((v) => !v);
+              },
+            },
+            {
+              key: 'form-run',
+              icon: <ZwIcon name="list-checks" size={14} />,
+              label: tr('表单运行', 'Run form'),
+              disabled: !activeSop,
+              onSelect: () => onOpenFormRun?.(),
+            },
+            {
+              key: 'sync-infinite',
+              icon: <ZwIcon name="columns-3" size={14} />,
+              label: tr('同步无限画布', 'Sync to canvas'),
+              disabled: !activeSop,
+              onSelect: () => onSyncToInfinite?.(),
+            },
+            {
+              key: 'save-sop',
+              icon: <ZwIcon name={dirty ? 'save' : 'check'} size={14} />,
+              label: saving
+                ? tr('保存中…', 'Saving…')
+                : (dirty ? tr('保存 SOP (未保存)', 'Save SOP (unsaved)') : tr('保存 SOP (已保存)', 'Save SOP (saved)')),
+              disabled: !activeSop || saving,
+              onSelect: () => onSaveSop?.(),
+            },
+            { type: 'separator' },
+            { type: 'label', label: tr('SOP 文件与分享', 'SOP Management') },
+            {
+              key: 'new-sop',
+              icon: <ZwIcon name="plus" size={14} />,
+              label: tr('新建空白 SOP', 'New blank SOP'),
+              onSelect: () => onOpenMarket?.('new'),
+            },
+            {
+              key: 'clone-sop',
+              icon: <ZwIcon name="copy" size={14} />,
+              label: tr('复制为自定义副本', 'Duplicate as custom'),
+              onSelect: () => onCloneSop?.(),
+            },
+            {
+              key: 'import-sop',
+              icon: <ZwIcon name="file-up" size={14} />,
+              label: tr('导入 .sop.json 文件', 'Import .sop.json'),
+              onSelect: () => onImportLocalSop?.(),
+            },
+            {
+              key: 'export-sop',
+              icon: <ZwIcon name="download" size={14} />,
+              label: tr('导出 SOP 胶囊文件', 'Export SOP capsule'),
+              onSelect: () => onExportSop?.(),
+            },
+            {
+              key: 'publish-team',
+              icon: <ZwIcon name="users" size={14} />,
+              label: tr('发布给团队全员', 'Publish to team'),
+              onSelect: () => onPublishToTeam?.(),
+            },
+            {
+              key: 'share-community',
+              icon: <ZwIcon name="share-2" size={14} />,
+              label: tr('分享到 GitHub 社区市场', 'Share to GitHub marketplace'),
+              onSelect: () => onShareToCommunity?.(),
+            },
+          ]}
+        />
 
         <button
           type="button"
@@ -540,16 +534,15 @@ export default function ExpertCanvasPanel({
                       {field.required && <span className="zw-qs-req">*</span>}
                     </label>
                     {field.type === 'select' && Array.isArray(field.options) ? (
-                      <select
+                      <ZwSelect
                         id={`qs-input-${fKey}`}
+                        size="sm"
                         className="zw-qs-control"
+                        ariaLabel={field.label || fKey}
                         value={fVal}
-                        onChange={(e) => setFieldValue(fKey, e.target.value)}
-                      >
-                        {field.options.map((opt) => (
-                          <option key={opt} value={opt}>{opt}</option>
-                        ))}
-                      </select>
+                        onValueChange={(nextVal) => setFieldValue(fKey, nextVal)}
+                        options={field.options.map((opt) => ({ value: opt, label: opt }))}
+                      />
                     ) : field.type === 'textarea' ? (
                       <textarea
                         id={`qs-input-${fKey}`}
@@ -869,8 +862,8 @@ export default function ExpertCanvasPanel({
               kind: 'node',
               nodeId: node.id,
               nodeTitle: node.data?.title || tr('环节', 'Step'),
-              x: Math.min(e.clientX, window.innerWidth - 220),
-              y: Math.min(e.clientY, window.innerHeight - 220),
+              x: e.clientX,
+              y: e.clientY,
             });
           }}
           onEdgeContextMenu={(e, edge) => {
@@ -879,8 +872,8 @@ export default function ExpertCanvasPanel({
               kind: 'edge',
               edgeId: edge.id,
               isReject: edge.style?.strokeDasharray === '6 4' || /驳回|打回/.test(String(edge.label || '')),
-              x: Math.min(e.clientX, window.innerWidth - 220),
-              y: Math.min(e.clientY, window.innerHeight - 160),
+              x: e.clientX,
+              y: e.clientY,
             });
           }}
           onPaneContextMenu={(e) => {
@@ -891,8 +884,8 @@ export default function ExpertCanvasPanel({
             setCtxMenu({
               kind: 'pane',
               flowPos: pos,
-              x: Math.min(e.clientX, window.innerWidth - 240),
-              y: Math.min(e.clientY, window.innerHeight - 280),
+              x: e.clientX,
+              y: e.clientY,
             });
           }}
           onPaneClick={() => {
@@ -907,147 +900,118 @@ export default function ExpertCanvasPanel({
           <Background gap={22} size={1} color="var(--rf-grid)" />
         </ReactFlow>
 
-        {ctxMenuPresence.mounted && activeCtx && (
-          <div className="zw-menu from-tl" data-state={ctxMenuPresence.state} style={{ left: activeCtx.x, top: activeCtx.y }} onClick={(e) => e.stopPropagation()}>
-            {activeCtx.kind === 'pane' && (
-              <>
-                <h6>{tr("在鼠标处新建工作流环节", "Add a workflow step here")}</h6>
-                {ADD_NODE_PRESETS.map((p) => (
-                  <button
-                    key={p.title}
-                    type="button"
-                    onClick={() => {
-                      onAddNodePreset?.({ ...p, position: activeCtx.flowPos });
-                      setCtxMenu(null);
-                    }}
-                  >
-                    <span>{p.title}</span>
-                    <small>{p.roleLabel}</small>
-                  </button>
-                ))}
-                <hr />
-                <button
-                  type="button"
-                  onClick={() => {
-                    onAutoLayout?.();
-                    setCtxMenu(null);
-                  }}
-                >
-                  <ZwIcon name="layout-grid" size={14} />
-                  <span>{tr("整理画布节点布局", "Tidy node layout")}</span>
-                </button>
-              </>
-            )}
-
-            {activeCtx.kind === 'edge' && (
-              <>
-                <h6>{tr("连线方向与审校闭环", "Edge direction & review loop")}</h6>
-                <button
-                  type="button"
-                  onClick={() => {
-                    onToggleEdgeType?.(activeCtx.edgeId);
-                    setCtxMenu(null);
-                  }}
-                >
-                  <ZwIcon name="corner-up-left" size={14} />
-                  <span>{activeCtx.isReject ? tr("转为普通正向流转线", "Make it a normal forward edge") : tr("设为「驳回打回重做线」", "Mark as \"reject & redo\" edge")}</span>
-                </button>
-                <hr />
-                <button
-                  type="button"
-                  style={{ color: 'var(--err)' }}
-                  onClick={() => {
-                    onDeleteEdge?.(activeCtx.edgeId);
-                    setCtxMenu(null);
-                  }}
-                >
-                  <ZwIcon name="trash" size={14} />
-                  <span>{tr("删除此连线", "Delete this edge")}</span>
-                </button>
-              </>
-            )}
-
-            {activeCtx.kind === 'node' && (
-              <>
-                <h6>{isEn ? `Step "${activeCtx.nodeTitle}"` : `环节「${activeCtx.nodeTitle}」`}</h6>
-                <button
-                  type="button"
-                  onClick={() => {
-                    onSelectNode?.(activeCtx.nodeId);
-                    setFormBuilderOpen(false);
-                    setInspectorOpen(true);
-                    setCtxMenu(null);
-                  }}
-                >
-                  <ZwIcon name="sliders-horizontal" size={14} />
-                  <span>{tr("查看产出 / 配置岗位职责", "View output / configure role")}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    const targetNode = (activeSop?.nodes || []).find((n) => n.id === activeCtx.nodeId);
-                    onDrillToInfinite?.(targetNode, runState?.nodeOutputs?.[activeCtx.nodeId]);
-                    setCtxMenu(null);
-                  }}
-                >
-                  <ZwIcon name="zw-infinite" size={14} />
-                  <span>{tr("进入无限画布精调", "Refine on Infinite Canvas")}</span>
-                </button>
-                <button
-                  type="button"
-                  disabled={isRunning}
-                  title={isRunning ? tr("工作流运行中，暂不可单步运行", "Workflow is running; single-step run is disabled") : tr("保留上下游已有产物，仅运行这单一步骤", "Keep existing outputs; run only this step")}
-                  onClick={() => {
-                    if (isRunning) return;
-                    if (onRunSingleNode) onRunSingleNode(activeCtx.nodeId, { singleNodeOnly: true });
-                    else onRerunFromNode?.(activeCtx.nodeId, { singleNodeOnly: true });
-                    setCtxMenu(null);
-                  }}
-                >
-                  <ZwIcon name="play" size={14} />
-                  <span>{isRunning ? tr("运行此步（运行中禁用）", "Run this step (disabled while running)") : tr("运行此步（不清空下游）", "Run this step (keep downstream)")}</span>
-                </button>
-                <button
-                  type="button"
-                  disabled={isRunning}
-                  title={isRunning ? tr("工作流运行中，暂不可从此步重跑（防止并发覆盖目录）", "Workflow is running; rerun from here is disabled") : tr("保留上游产物，从此步向后重新执行", "Keep upstream outputs and rerun from this step")}
-                  onClick={() => {
-                    if (isRunning) return;
-                    onRerunFromNode?.(activeCtx.nodeId, { singleNodeOnly: false });
-                    setCtxMenu(null);
-                  }}
-                >
-                  <ZwIcon name="refresh-cw" size={14} />
-                  <span>{isRunning ? tr("从此步重新执行（运行中禁用）", "Rerun from this step (disabled while running)") : tr("从此步重新执行", "Rerun from this step")}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    onDuplicateNode?.(activeCtx.nodeId);
-                    setCtxMenu(null);
-                  }}
-                >
-                  <ZwIcon name="copy" size={14} />
-                  <span>{tr("复制此环节", "Duplicate this step")}</span>
-                </button>
-                <hr />
-                <button
-                  type="button"
-                  className="u-cerr"
-                  disabled={isRunning}
-                  title={isRunning ? tr("工作流运行中，暂不可删除环节", "Workflow is running; cannot delete a step") : tr("删除此环节及其连线", "Delete this step and its edges")}
-                  onClick={() => {
-                    if (isRunning) return;
-                    onDeleteNode?.(activeCtx.nodeId);
-                    setCtxMenu(null);
-                  }}
-                >
-                  <ZwIcon name="trash" size={14} />
-                  <span>{isRunning ? tr("删除此环节（运行中禁用）", "Delete this step (disabled while running)") : tr("删除此环节", "Delete this step")}</span>
-                </button>
-              </>
-            )}
-          </div>
+        {ctxMenu && (
+          <ZwMenu
+            open={Boolean(ctxMenu)}
+            onOpenChange={(nextOpen) => { if (!nextOpen) setCtxMenu(null); }}
+            anchorPoint={{ x: ctxMenu.x, y: ctxMenu.y }}
+            items={
+              ctxMenu.kind === 'pane'
+                ? [
+                    { type: 'label', label: tr('在鼠标处新建工作流环节', 'Add a workflow step here') },
+                    ...ADD_NODE_PRESETS.map((p) => ({
+                      key: `pane-add-${p.title}`,
+                      label: p.title,
+                      badge: p.roleLabel,
+                      onSelect: () => onAddNodePreset?.({ ...p, position: ctxMenu.flowPos }),
+                    })),
+                    { type: 'separator' },
+                    {
+                      key: 'pane-layout',
+                      icon: <ZwIcon name="layout-grid" size={14} />,
+                      label: tr('整理画布节点布局', 'Tidy node layout'),
+                      onSelect: () => onAutoLayout?.(),
+                    },
+                  ]
+                : ctxMenu.kind === 'edge'
+                  ? [
+                      { type: 'label', label: tr('连线方向与审校闭环', 'Edge direction & review loop') },
+                      {
+                        key: 'edge-toggle',
+                        icon: <ZwIcon name="corner-up-left" size={14} />,
+                        label: ctxMenu.isReject
+                          ? tr('转为普通正向流转线', 'Make it a normal forward edge')
+                          : tr('设为「驳回打回重做线」', 'Mark as "reject & redo" edge'),
+                        onSelect: () => onToggleEdgeType?.(ctxMenu.edgeId),
+                      },
+                      { type: 'separator' },
+                      {
+                        key: 'edge-del',
+                        icon: <ZwIcon name="trash" size={14} />,
+                        label: tr('删除此连线', 'Delete this edge'),
+                        danger: true,
+                        onSelect: () => onDeleteEdge?.(ctxMenu.edgeId),
+                      },
+                    ]
+                  : [
+                      { type: 'label', label: isEn ? `Step "${ctxMenu.nodeTitle}"` : `环节「${ctxMenu.nodeTitle}」` },
+                      {
+                        key: 'node-inspect',
+                        icon: <ZwIcon name="sliders-horizontal" size={14} />,
+                        label: tr('查看产出 / 配置岗位职责', 'View output / configure role'),
+                        onSelect: () => {
+                          onSelectNode?.(ctxMenu.nodeId);
+                          setFormBuilderOpen(false);
+                          setInspectorOpen(true);
+                        },
+                      },
+                      {
+                        key: 'node-drill',
+                        icon: <ZwIcon name="zw-infinite" size={14} />,
+                        label: tr('进入无限画布精调', 'Refine on Infinite Canvas'),
+                        onSelect: () => {
+                          const targetNode = (activeSop?.nodes || []).find((n) => n.id === ctxMenu.nodeId);
+                          onDrillToInfinite?.(targetNode, runState?.nodeOutputs?.[ctxMenu.nodeId]);
+                        },
+                      },
+                      {
+                        key: 'node-run-single',
+                        icon: <ZwIcon name="play" size={14} />,
+                        label: isRunning
+                          ? tr('运行此步（运行中禁用）', 'Run this step (disabled while running)')
+                          : tr('运行此步（不清空下游）', 'Run this step (keep downstream)'),
+                        disabled: isRunning,
+                        onSelect: () => {
+                          if (isRunning) return;
+                          if (onRunSingleNode) onRunSingleNode(ctxMenu.nodeId, { singleNodeOnly: true });
+                          else onRerunFromNode?.(ctxMenu.nodeId, { singleNodeOnly: true });
+                        },
+                      },
+                      {
+                        key: 'node-rerun',
+                        icon: <ZwIcon name="refresh-cw" size={14} />,
+                        label: isRunning
+                          ? tr('从此步重新执行（运行中禁用）', 'Rerun from this step (disabled while running)')
+                          : tr('从此步重新执行', 'Rerun from this step'),
+                        disabled: isRunning,
+                        onSelect: () => {
+                          if (isRunning) return;
+                          onRerunFromNode?.(ctxMenu.nodeId, { singleNodeOnly: false });
+                        },
+                      },
+                      {
+                        key: 'node-dup',
+                        icon: <ZwIcon name="copy" size={14} />,
+                        label: tr('复制此环节', 'Duplicate this step'),
+                        onSelect: () => onDuplicateNode?.(ctxMenu.nodeId),
+                      },
+                      { type: 'separator' },
+                      {
+                        key: 'node-del',
+                        icon: <ZwIcon name="trash" size={14} />,
+                        label: isRunning
+                          ? tr('删除此环节（运行中禁用）', 'Delete this step (disabled while running)')
+                          : tr('删除此环节', 'Delete this step'),
+                        disabled: isRunning,
+                        danger: true,
+                        onSelect: () => {
+                          if (isRunning) return;
+                          onDeleteNode?.(ctxMenu.nodeId);
+                        },
+                      },
+                    ]
+            }
+          />
         )}
       </div>
       </div>

@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { usePresence } from '../hooks/usePresence.js';
 import { ZwIcon } from './Icons.jsx';
+import { ZwSelect } from './ui/index.js';
 import { normalizeShotsList } from '../../shared/shot-normalizer.cjs';
 import {
   computeRejectImpact,
@@ -622,18 +623,18 @@ export default function ReviewCard({
           </div>
           <div className="u-flex u-ac u-g8">
             <span className="u-fs12 u-c3">{t('review.jumpBack')}</span>
-            <select
-              className="zw-sel"
-              style={{ width: 'auto', minWidth: 160 }}
-              value={selectedTarget}
-              onChange={(e) => setSelectedTarget(e.target.value)}
-            >
-              {upstreamChoices.map((tChoice) => (
-                <option key={tChoice.targetNodeId} value={tChoice.targetNodeId}>
-                  {tChoice.targetTitle}
-                </option>
-              ))}
-            </select>
+            <div style={{ minWidth: 160 }}>
+              <ZwSelect
+                size="sm"
+                ariaLabel={t('review.jumpBack')}
+                value={selectedTarget}
+                onValueChange={setSelectedTarget}
+                options={upstreamChoices.map((tChoice) => ({
+                  value: tChoice.targetNodeId,
+                  label: tChoice.targetTitle,
+                }))}
+              />
+            </div>
             <span className="u-f1" />
             <button type="button" className="zw-btn sm ghost" onClick={() => setShowRejectBox(false)}>
               {t('review.cancel')}

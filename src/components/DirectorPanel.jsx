@@ -6,6 +6,7 @@ import { usePresence, prefersReducedMotion } from '../hooks/usePresence.js';
 import { useI18n } from '../hooks/useI18n.js';
 import { BrandTile } from './BrandMark.jsx';
 import { ZwIcon } from './Icons.jsx';
+import { ZwSelect } from './ui/index.js';
 import { DirectorPlanBoard } from './DirectorPlanBoard.jsx';
 import ReviewCard from './ReviewCard.jsx';
 import ResultSummary from './ResultSummary.jsx';
@@ -589,12 +590,21 @@ export default function DirectorPanel({
     setPermArgsExpanded(false);
   }, [pendingPerm?.requestId]);
 
+  const extractModelIdString = (raw) => {
+    if (!raw) return '';
+    if (typeof raw === 'string') return raw.trim();
+    if (typeof raw === 'object') {
+      return String(raw.modelId || raw.model || raw.id || raw.name || '').trim();
+    }
+    return String(raw).trim();
+  };
+
   const activeLlmBinding = useMemo(() => {
-    const b = slotBindings.llm || {};
+    const b = slotBindings.llm && typeof slotBindings.llm === 'object' ? slotBindings.llm : {};
     return {
-      providerId: b.providerId || appState?.provider?.id || '',
-      modelId: b.modelId || slots.llm || '',
-      thoughtLevel: b.thoughtLevel || '',
+      providerId: String(b.providerId || appState?.provider?.id || '').trim(),
+      modelId: extractModelIdString(b.modelId || b.model || slots.llm),
+      thoughtLevel: String(b.thoughtLevel || '').trim(),
     };
   }, [slotBindings.llm, appState?.provider?.id, slots.llm]);
 
@@ -1293,10 +1303,18 @@ export default function DirectorPanel({
     setSlashTrigger(null);
     const rect = e.currentTarget.getBoundingClientRect();
     const menuW = kind === 'att' ? 316 : (kind === 'mode' ? 290 : 268);
+    const safeLeft = Math.min(Math.max(12, rect.left), Math.max(12, window.innerWidth - menuW - 12));
+    const spaceAbove = Math.max(120, rect.top - 20);
+    const maxHeight = Math.min(420, spaceAbove);
+    const safeBottom = Math.min(
+      Math.max(12, window.innerHeight - rect.top + 8),
+      Math.max(12, window.innerHeight - maxHeight - 12),
+    );
     setFloatMenu((prev) => (prev?.kind === kind ? null : {
       kind,
-      left: Math.min(Math.max(10, rect.left), Math.max(10, window.innerWidth - menuW - 12)),
-      bottom: window.innerHeight - rect.top + 8,
+      left: safeLeft,
+      bottom: safeBottom,
+      maxHeight,
     }));
   };
 
@@ -3033,7 +3051,12 @@ export default function DirectorPanel({
           ref={activeFloatMenu.kind === 'mdl' ? mdlMenuRef : undefined}
           className={`zw-menu from-bottom${activeFloatMenu.kind === 'mdl' ? ' zw-mdl-menu' : ''}${activeFloatMenu.kind === 'att' ? ' zw-att-menu' : ''}`}
           data-state={floatMenuPresence.state}
-          style={{ left: activeFloatMenu.left, bottom: activeFloatMenu.bottom }}
+          style={{
+            left: activeFloatMenu.left,
+            bottom: activeFloatMenu.bottom,
+            maxHeight: activeFloatMenu.maxHeight || 400,
+            overflowY: 'auto',
+          }}
           onClick={(e) => e.stopPropagation()}
           onMouseLeave={() => {
             if (activeFloatMenu.kind === 'mdl') setHoveredModel(null);
@@ -3372,16 +3395,15 @@ export default function DirectorPanel({
                       {f.required && <span style={{ color: 'var(--err)', marginLeft: 4 }}>{t('director.required')}</span>}
                     </label>
                     {f.type === 'select' && Array.isArray(f.options) ? (
-                      <select
-                        className="zw-sel"
+                      <ZwSelect
+                        ariaLabel={f.label || f.key}
                         value={inputs?.[f.key] ?? f.default ?? ''}
-                        onChange={(e) => {
+                        onValueChange={(nextVal) => {
                           setParamsSavedTip(false);
-                          onInputsChange?.({ ...inputs, [f.key]: e.target.value });
+                          onInputsChange?.({ ...inputs, [f.key]: nextVal });
                         }}
-                      >
-                        {f.options.map((o) => <option key={o} value={o}>{o}</option>)}
-                      </select>
+                        options={f.options.map((o) => ({ value: o, label: o }))}
+                      />
                     ) : f.type === 'textarea' ? (
                       <textarea
                         className="zw-ta"
