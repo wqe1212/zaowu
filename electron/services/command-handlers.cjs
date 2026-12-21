@@ -20,13 +20,12 @@ const {
   computeStoryboardAutoLayout,
 } = require('./storyboard-transaction.cjs');
 
+const { orderedUpstream } = require('../../shared/upstream-order.cjs');
+
 function findInfiniteUpstream(board, targetId) {
   const edges = Array.isArray(board?.edges) ? board.edges : [];
   const nodes = Array.isArray(board?.nodes) ? board.nodes : [];
-  const sourceIds = edges.filter((e) => e.target === targetId).map((e) => e.source);
-  const upNodes = nodes
-    .filter((n) => sourceIds.includes(n.id))
-    .sort((a, b) => ((Number(a?.position?.y) || 0) - (Number(b?.position?.y) || 0)) || ((Number(a?.position?.x) || 0) - (Number(b?.position?.x) || 0)));
+  const upNodes = orderedUpstream(nodes, edges, targetId);
 
   const resolveNodeImagePath = (n) => {
     if (!n) return '';
@@ -486,6 +485,7 @@ function createM2CommandHandlers({
         type,
         position: nextBoardNodePosition(board.nodes, node.position, type, node.data?.ratio),
         data: {
+          ...(type === 'compose' ? { clipOrder: 'connections' } : {}),
           title: node.data?.title || defaultTitleMap[type] || '创作节点',
           ...(node.data || {}),
         },

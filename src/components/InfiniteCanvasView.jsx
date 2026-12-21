@@ -1,3 +1,4 @@
+import { orderedUpstream } from '../../shared/upstream-order.cjs';
 import React, { useState, useEffect, useCallback, useRef, useMemo } from 'react';
 import '@xyflow/react/dist/style.css';
 import { ReactFlow, Background, addEdge } from '@xyflow/react';
@@ -352,11 +353,7 @@ export default function InfiniteCanvasView({
   }, [hasElectron, patchNodeData]);
 
   const collectUpstream = useCallback((targetId) => {
-    const srcIds = edgesRef.current.filter((e) => e.target === targetId).map((e) => e.source);
-    const up = nodesRef.current
-      .filter((n) => srcIds.includes(n.id))
-      .slice()
-      .sort((a, b) => ((a.position?.y || 0) - (b.position?.y || 0)) || ((a.position?.x || 0) - (b.position?.x || 0)));
+    const up = orderedUpstream(nodesRef.current, edgesRef.current, targetId);
     const notes = up
       .filter((n) => ['note', 'text'].includes(normalizeNodeKind(n.type)))
       .map((n) => n.data?.textResult || n.data?.content || n.data?.prompt || '')
@@ -1297,6 +1294,7 @@ export default function InfiniteCanvasView({
           type: 'compose',
           position: { x: Math.max(1580, Math.round(maxVideoX + 380)), y: Math.round(avgY) },
           data: {
+            clipOrder: 'connections',
             title: t('infinite.composeOut'),
             ratio: srcNode.data?.ratio || '16:9',
           },
