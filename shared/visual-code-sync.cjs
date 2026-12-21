@@ -389,8 +389,9 @@ function serializeNodeStyle(node) {
   return parts.join(';');
 }
 
-function renderNodeHtml(node) {
+function renderNodeHtml(node, frameMode) {
   const idAttr = escapeAttr(node.id);
+  const frameClass = frameMode ? ` class="${idAttr}"` : '';
   const kindAttr = escapeAttr(node.kind);
   const nameAttr = node.name && node.name !== node.id ? ` data-zw-name="${escapeAttr(node.name)}"` : '';
   const styleAttr = escapeAttr(serializeNodeStyle(node));
@@ -398,15 +399,15 @@ function renderNodeHtml(node) {
   if (node.kind === 'svg') {
     const vbWidth = Math.max(1, toFiniteNumber(node.width, 100));
     const vbHeight = Math.max(1, toFiniteNumber(node.height, 100));
-    return `<svg data-zw-node="${idAttr}" data-zw-kind="svg"${nameAttr} viewBox="0 0 ${vbWidth} ${vbHeight}" style="${styleAttr}">${node.svgContent || ''}</svg>`;
+    return `<svg data-zw-node="${idAttr}"${frameClass} data-zw-kind="svg"${nameAttr} viewBox="0 0 ${vbWidth} ${vbHeight}" style="${styleAttr}">${node.svgContent || ''}</svg>`;
   }
 
   if (node.kind === 'button') {
-    return `<button type="button" data-zw-node="${idAttr}" data-zw-kind="button"${nameAttr} style="${styleAttr}">${escapeHtml(node.text)}</button>`;
+    return `<button type="button" data-zw-node="${idAttr}"${frameClass} data-zw-kind="button"${nameAttr} style="${styleAttr}">${escapeHtml(node.text)}</button>`;
   }
 
   const tagKind = kindAttr || 'rect';
-  return `<div data-zw-node="${idAttr}" data-zw-kind="${tagKind}"${nameAttr} style="${styleAttr}">${escapeHtml(node.text)}</div>`;
+  return `<div data-zw-node="${idAttr}"${frameClass} data-zw-kind="${tagKind}"${nameAttr} style="${styleAttr}">${escapeHtml(node.text)}</div>`;
 }
 
 /**
@@ -430,7 +431,7 @@ function compileSceneToCode(scene, options = {}) {
     .join('\n');
 
   const nodesHtml = normalizedScene.nodes
-    .map((node) => `    ${renderNodeHtml(node)}`)
+    .map((node) => `    ${renderNodeHtml(node, opts.frameMode)}`)
     .join('\n');
 
   const astPayload = {
@@ -459,7 +460,7 @@ function compileSceneToCode(scene, options = {}) {
     '    * { box-sizing: border-box; }',
     '    body {',
     '      margin: 0;',
-    '      padding: 24px;',
+    opts.frameMode ? '      padding: 0;' : '      padding: 24px;',
     '      min-height: 100vh;',
     '      display: flex;',
     '      align-items: center;',
