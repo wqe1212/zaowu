@@ -16,6 +16,7 @@ const { resolveVoiceForShot, normalizeAudioMode } = require('../../shared/voice-
 const textCreativeEngine = require('./text-creative-engine.cjs');
 const workflowRunner = require('./workflow-runner.cjs');
 const cliBridge = require('./cli-subscription-bridge.cjs');
+const mediaJobRuntime = require('./media-job-runtime.cjs');
 
 // 批次 4：无限画布节点运行态取消控制器表
 const activeNodeControllers = new Map();
@@ -336,6 +337,7 @@ async function runInfiniteImageDraw({
   mode = '',
   generationMode = '',
   forceLocal = false,
+  forceNewSubmit = false,
   model = '',
   modelProviderId = '',
   outDir,
@@ -437,6 +439,7 @@ async function runInfiniteImageDraw({
       if (effSignal.aborted) throw createAbortError();
       const spec = variantSpecs[i];
       const outPng = path.join(assetDir, `${nodeId}_${stamp}_${spec.label}.png`);
+      let resolvedPng = outPng;
       let source = 'local_storyboard';
       let note = spec.styleName;
       let placeholderReason = forceLocal
@@ -448,6 +451,17 @@ async function runInfiniteImageDraw({
         const promptToSend = variantSpecs.length > 1
           ? `${combinedPrompt}. ${spec.promptBoost}`
           : (combinedPrompt || '电影质感写实画面');
+        const jobContext = {
+          outDir,
+          boardId,
+          nodeId,
+          forceNewSubmit: Boolean(forceNewSubmit),
+          params: {
+            count: variantSpecs.length,
+            variantIndex: i,
+            variantLabel: spec.label,
+          },
+        };
         try {
           const genRes = await mediaGen.callImageGeneration({
             baseUrl: imgBaseUrl,
@@ -463,6 +477,7 @@ async function runInfiniteImageDraw({
             refImagePaths: effectiveRefsForGen,
             userDataDir: providerConfig.userDataDir || '',
             providerId: imgProviderId,
+            jobContext,
             sessionObj,
             BrowserWindow,
             renderHtmlToPng,
@@ -486,7 +501,11 @@ async function runInfiniteImageDraw({
           source = webTarget ? 'web_member_image' : 'remote_image';
           note = `${targetImageModel} · ${spec.styleName}`;
           placeholderReason = '';
-          if (genRes && typeof genRes === 'object') {
+          if (typeof genRes === 'string' && genRes.trim()) {
+            resolvedPng = genRes.trim();
+          } else if (genRes && typeof genRes === 'object') {
+            const returnedPath = String(genRes.filePath || genRes.path || '').trim();
+            if (returnedPath) resolvedPng = returnedPath;
             refMeta = {
               ...(genRes.refImageUsed ? { refImageUsed: true } : {}),
               ...(genRes.refImageUnsupported ? {
@@ -510,6 +529,10 @@ async function runInfiniteImageDraw({
           if (err?.remoteTask) wrapped.remoteTask = err.remoteTask;
           if (err?.isGatewayTimeout !== undefined) wrapped.isGatewayTimeout = Boolean(err.isGatewayTimeout);
           if (err?.retryable !== undefined) wrapped.retryable = Boolean(err.retryable);
+          if (err?.mediaJobStatus) wrapped.mediaJobStatus = err.mediaJobStatus;
+          if (err?.requiresVerification) wrapped.requiresVerification = true;
+          if (err?.fingerprint) wrapped.fingerprint = err.fingerprint;
+          if (err?.mediaJobCode) wrapped.mediaJobCode = err.mediaJobCode;
           if (err?.refImageUnsupported || err?.code === 'REF_IMAGE_UNSUPPORTED') {
             wrapped.code = 'REF_IMAGE_UNSUPPORTED';
             wrapped.refImageUnsupported = true;
@@ -523,7 +546,7 @@ async function runInfiniteImageDraw({
 
       if (effSignal.aborted) throw createAbortError();
       const isPlaceholder = source === 'local_storyboard';
-      if (!fs.existsSync(outPng)) {
+      if (!fs.existsSync(resolvedPng)) {
         if (typeof onProgress === 'function') {
           try {
             onProgress({
@@ -550,13 +573,13 @@ async function runInfiniteImageDraw({
           });
           const w = aspectRatio === '9:16' ? 720 : (aspectRatio === '1:1' ? 1024 : (aspectRatio === '16:9' ? 1280 : previewDims.width));
           const h = aspectRatio === '9:16' ? 1280 : (aspectRatio === '1:1' ? 1024 : (aspectRatio === '16:9' ? 720 : previewDims.height));
-          await renderHtmlToPng(html, outPng, w, h);
+          await renderHtmlToPng(html, resolvedPng, w, h);
         } else {
-          await fs.promises.writeFile(outPng, createSolidPngBuffer(64, 36, 36 + i * 24, 52, 84));
+          await fs.promises.writeFile(resolvedPng, createSolidPngBuffer(64, 36, 36 + i * 24, 52, 84));
         }
       }
 
-      const probed = mediaGen.probeLocalImageDimensions(outPng);
+      const probed = mediaGen.probeLocalImageDimensions(resolvedPng);
       const probedW = Number(probed?.width) || 0;
       const probedH = Number(probed?.height) || 0;
       const inferredRatio = probedW > 0 && probedH > 0
@@ -567,7 +590,7 @@ async function runInfiniteImageDraw({
         shotNo: i + 1,
         label: `方案 ${spec.label}`,
         mediaKind: 'image',
-        path: outPng,
+        path: resolvedPng,
         source,
         note,
         promptUsed: combinedPrompt,
@@ -772,6 +795,7 @@ async function runInfiniteAudioGen({
   outDir,
   providerConfig = {},
   ffmpegInfo = { ok: false },
+  forceNewSubmit = false,
   abortSignal = null,
   signal = null,
   fetchImpl = globalThis.fetch,
@@ -806,31 +830,71 @@ async function runInfiniteAudioGen({
       || (configuredTts ? '' : 'zh-CN-XiaoxiaoNeural');
     const assetDir = path.join(outDir, 'assets', String(boardId).replace(/[^a-zA-Z0-9_-]/g, '_'));
     fs.mkdirSync(assetDir, { recursive: true });
-    const res = await ttsEngine.synthesizeShotAudio({
-      shot: {
-        shotNo: nodeId,
-        narration: clean,
+    const ttsModel = String(effectiveProviderCfg.ttsModel || resolvedCast.modelId || '').trim();
+    const ttsProviderId = String(effectiveProviderCfg.ttsProviderId || resolvedCast.providerId || '').trim();
+    const ttsBaseUrl = String(effectiveProviderCfg.ttsBaseUrl || effectiveProviderCfg.baseUrl || '').trim();
+    const scope = {
+      kind: 'audio',
+      outDir,
+      boardId,
+      nodeId,
+      model: ttsModel,
+      providerId: ttsProviderId,
+      baseUrl: ttsBaseUrl,
+      prompt: clean,
+      params: {
         voice: effectiveVoice,
-        speechRate,
-        voiceCastSpeed: resolvedCast.speed,
-        emotion: resolvedCast.emotion,
-        roleName: resolvedCast.roleName || roleName || speaker || title,
-        durationSec: 5,
+        roleName: String(resolvedCast.roleName || roleName || speaker || title || ''),
+        speaker: String(speaker || ''),
+        title: String(title || ''),
+        emotion: String(resolvedCast.emotion || effectiveProviderCfg.ttsEmotion || ''),
+        speed: resolvedCast.speed !== undefined ? resolvedCast.speed : (effectiveProviderCfg.ttsSpeed !== undefined ? effectiveProviderCfg.ttsSpeed : null),
+        speechRate: String(speechRate || ''),
+        ttsModel,
+        ttsProviderId,
+        ttsProtocol: String(effectiveProviderCfg.ttsProtocol || ''),
+        ttsEndpoint: String(effectiveProviderCfg.ttsEndpoint || '').split(/[?#]/)[0],
       },
-      index: 0,
-      outDir: assetDir,
-      providerConfig: effectiveProviderCfg,
-      ffmpegPath: ffmpegInfo?.ffmpegPath || '',
-      ffprobePath: ffmpegInfo?.ffprobePath || '',
-      abortSignal: effSignal,
-      fetchImpl,
-    });
-    return {
-      audioPath: res.audioPath,
-      durationSec: res.durationSec,
-      engineUsed: res.engineUsed,
-      text: clean,
+      inputFiles: [],
     };
+    const audioResult = await mediaJobRuntime.runGuardedMediaJob({
+      scope,
+      forceNewSubmit: Boolean(forceNewSubmit),
+      signal: effSignal,
+      plannedArtifacts: [],
+      submit: async () => {
+        const res = await ttsEngine.synthesizeShotAudio({
+          shot: {
+            shotNo: nodeId,
+            narration: clean,
+            voice: effectiveVoice,
+            speechRate,
+            voiceCastSpeed: resolvedCast.speed,
+            emotion: resolvedCast.emotion,
+            roleName: resolvedCast.roleName || roleName || speaker || title,
+            durationSec: 5,
+          },
+          index: 0,
+          outDir: assetDir,
+          providerConfig: effectiveProviderCfg,
+          ffmpegPath: ffmpegInfo?.ffmpegPath || '',
+          ffprobePath: ffmpegInfo?.ffprobePath || '',
+          abortSignal: effSignal,
+          fetchImpl,
+        });
+        const result = {
+          audioPath: res.audioPath,
+          durationSec: res.durationSec,
+          engineUsed: res.engineUsed,
+          text: clean,
+        };
+        return {
+          result,
+          artifacts: res.audioPath ? [{ role: 'primary', path: res.audioPath }] : [],
+        };
+      },
+    });
+    return audioResult;
   } finally {
     cleanup();
   }
@@ -859,6 +923,7 @@ async function runInfiniteVideoNode({
   resolution = '',
   generateAudio = undefined,
   forceLocal = false,
+  forceNewSubmit = false,
   cameraMove = '缓慢前推（Dolly In）',
   durationSec = 4,
   duration = undefined,
@@ -898,6 +963,13 @@ async function runInfiniteVideoNode({
         throw new Error('未配置视频模型');
       }
       const outMp4 = path.join(assetDir, `${nodeId}_api_${Date.now().toString(36)}.mp4`);
+      const jobContext = {
+        outDir,
+        boardId,
+        nodeId,
+        forceNewSubmit: Boolean(forceNewSubmit),
+        params: { route: 'model' },
+      };
       const res = await mediaGen.callVideoGeneration({
         baseUrl: vidBaseUrl,
         apiKey: vidApiKey,
@@ -918,6 +990,7 @@ async function runInfiniteVideoNode({
         ffprobePath: ffmpegInfo?.ffprobePath || '',
         userDataDir: providerConfig.userDataDir || '',
         providerId: vidProviderId,
+        jobContext,
         sessionObj,
         BrowserWindow,
         abortSignal: effSignal,
