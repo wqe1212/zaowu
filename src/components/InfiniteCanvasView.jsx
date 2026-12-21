@@ -28,6 +28,7 @@ import {
   BoardFloatingMenus,
   BoardHeader,
 } from './infinite/AssetsAndBoardsDrawer.jsx';
+import { getBoardPreviewPath } from './infinite/BoardSwitcher.jsx';
 
 const infNodeTypes = {
   text: CanvasCardNode,
@@ -179,6 +180,7 @@ export default function InfiniteCanvasView({
   const nodesRef = useRef([]);
   const edgesRef = useRef([]);
   const boardMetaRef = useRef(boardMeta);
+  const boardsListRef = useRef(boardsList);
   const saveTimerRef = useRef(null);
   const pendingSaveRef = useRef(null);
   const cancelledIdsRef = useRef(new Set());
@@ -199,6 +201,7 @@ export default function InfiniteCanvasView({
   agentAssistingRef.current = Boolean(agentAssisting);
 
   boardMetaRef.current = boardMeta;
+  boardsListRef.current = boardsList;
 
   const scheduleSave = useCallback((nextNodes, nextEdges) => {
     if (!hasElectron) return;
@@ -661,19 +664,138 @@ export default function InfiniteCanvasView({
     focusTimerRefs.current.push(setTimeout(() => applyCenter(200), 320));
   }, []);
 
+  const refreshBoardsList = useCallback(async () => {
+    if (!hasElectron || typeof window.zaowuAPI?.listInfiniteBoards !== 'function') return [];
+    try {
+      const list = await window.zaowuAPI.listInfiniteBoards();
+      if (Array.isArray(list)) setBoardsList(list);
+      return Array.isArray(list) ? list : [];
+    } catch {
+      return [];
+    }
+  }, [hasElectron]);
+
   const loadBoardById = useCallback(async (boardId, targetFocusNodeId = '', opts = {}) => {
     if (!hasElectron) return;
     flushSave();
-    const [list, loaded] = await Promise.all([
-      window.zaowuAPI.listInfiniteBoards(),
+    const listPromise = typeof window.zaowuAPI?.listInfiniteBoards === 'function'
+      ? window.zaowuAPI.listInfiniteBoards()
+      : Promise.resolve([]);
+    const [listResult, loadedResult] = await Promise.allSettled([
+      listPromise,
       window.zaowuAPI.loadInfiniteBoard({ boardId }),
     ]);
-    setBoardsList(Array.isArray(list) ? list : []);
+    if (listResult.status === 'fulfilled' && Array.isArray(listResult.value)) {
+      setBoardsList(listResult.value);
+    }
+    const loaded = loadedResult.status === 'fulfilled' ? loadedResult.value : null;
     if (loaded) {
       const hydrated = hydrateBoard(loaded, '', opts);
       if (targetFocusNodeId) focusCanvasNode(targetFocusNodeId, hydrated);
     }
   }, [hasElectron, flushSave, hydrateBoard, focusCanvasNode]);
+
+  // 通过现有 IPC 立即保存一块空白新画板，并切入或仅刷新列表。
+  const createBlankBoard = useCallback(async ({ id = '', title = '', activate = true } = {}) => {
+    flushSave();
+    const currentList = Array.isArray(boardsListRef.current) ? boardsListRef.current : [];
+    const cleanTitle = String(title || '').trim() || t('infinite.newBoard', { n: currentList.length + 1 });
+    let bid = String(id || '').trim() || `board_${Date.now().toString(36)}`;
+    if (!String(id || '').trim() && currentList.some((b) => b && b.id === bid)) {
+      bid = `${bid}_${Math.random().toString(36).slice(2, 6)}`;
+    }
+    const emptyBoard = { id: bid, title: cleanTitle, nodes: [], edges: [] };
+    let saved = null;
+    if (hasElectron && window.zaowuAPI?.saveInfiniteBoard) {
+      try {
+        saved = await window.zaowuAPI.saveInfiniteBoard(emptyBoard);
+      } catch {
+        setSaveFailed(true);
+      }
+    }
+    const nextId = String(saved?.id || bid);
+    const nextTitle = String(saved?.title || cleanTitle);
+    const nextMeta = { id: nextId, title: nextTitle };
+    if (activate) {
+      dropSave();
+      hydrateBoard({
+        ...(saved && typeof saved === 'object' ? saved : {}),
+        ...nextMeta,
+        nodes: [],
+        edges: [],
+      }, '', { reconcileRestored: false });
+    }
+    setBoardsList((prev) => {
+      const rest = Array.isArray(prev) ? prev.filter((b) => b && b.id !== nextId) : [];
+      return [{
+        id: nextId,
+        title: nextTitle,
+        nodeCount: 0,
+        updatedAt: saved?.updatedAt || new Date().toISOString(),
+      }, ...rest];
+    });
+    refreshBoardsList();
+    return nextMeta;
+  }, [hasElectron, flushSave, dropSave, hydrateBoard, refreshBoardsList, t]);
+
+  // 响应 Agent 的 infinite.createBoard 命令：兼容返回完整画板、摘要或仅 boardId 的形态。
+  const respondCreateBoardCommand = useCallback(async (env) => {
+    const shouldActivate = env?.source !== 'agent' || followAgentRef.current;
+    const data = env?.data && typeof env.data === 'object' ? env.data : {};
+    const args = env?.args && typeof env.args === 'object' ? env.args : {};
+    const embedded = [data.board, data.activeBoard, data.createdBoard]
+      .find((b) => b && typeof b === 'object' && Array.isArray(b.nodes));
+    if (embedded && String(embedded.id || '').trim()) {
+      const embeddedId = String(embedded.id).trim();
+      setBoardsList((prev) => {
+        const rest = Array.isArray(prev) ? prev.filter((b) => b && b.id !== embeddedId) : [];
+        return [{
+          id: embeddedId,
+          title: embedded.title || embeddedId,
+          nodeCount: Array.isArray(embedded.nodes) ? embedded.nodes.length : 0,
+          updatedAt: embedded.updatedAt || '',
+        }, ...rest];
+      });
+      if (shouldActivate) {
+        if (embeddedId === boardMetaRef.current?.id) dropSave();
+        else flushSave();
+        hydrateBoard(embedded, '', { reconcileRestored: false });
+      }
+      refreshBoardsList();
+      return;
+    }
+    const candidate = data.board && typeof data.board === 'object'
+      ? data.board
+      : (data.activeBoard && typeof data.activeBoard === 'object' ? data.activeBoard : null);
+    const boardId = String(candidate?.id || data.boardId || data.id || args.boardId || args.id || '').trim();
+    const title = String(candidate?.title || data.title || args.title || args.boardTitle || '').trim();
+    if (boardId) {
+      let existing = null;
+      if (hasElectron && typeof window.zaowuAPI?.listInfiniteBoards === 'function') {
+        try {
+          const fresh = await window.zaowuAPI.listInfiniteBoards();
+          if (Array.isArray(fresh)) {
+            setBoardsList(fresh);
+            existing = fresh.find((b) => b && b.id === boardId) || null;
+          }
+        } catch {}
+      }
+      if (!existing && Array.isArray(data.boards)) {
+        existing = data.boards.find((b) => b && b.id === boardId) || null;
+      }
+      if (existing) {
+        if (shouldActivate && window.zaowuAPI?.loadInfiniteBoard) {
+          flushSave();
+          const loaded = await window.zaowuAPI.loadInfiniteBoard({ boardId }).catch(() => null);
+          if (loaded) hydrateBoard(loaded, '', { reconcileRestored: false });
+        }
+        return;
+      }
+      await createBlankBoard({ id: boardId, title, activate: shouldActivate });
+      return;
+    }
+    await createBlankBoard({ title, activate: shouldActivate });
+  }, [hasElectron, flushSave, dropSave, hydrateBoard, createBlankBoard, refreshBoardsList]);
 
   useEffect(() => {
     if (initBoardDoneRef.current) return;
@@ -743,7 +865,62 @@ export default function InfiniteCanvasView({
       const cmdId = String(env?.commandId || '');
       if (!cmdId.startsWith('infinite.')) return;
       const isAgent = env.source === 'agent';
-      const b = env.data?.board;
+
+      // Agent 显式切板：优先使用命令随附的完整画板；否则通过现有 IPC 读取目标板。
+      if (cmdId === 'infinite.switchBoard') {
+        const data = env.data && typeof env.data === 'object' ? env.data : {};
+        const args = env.args && typeof env.args === 'object' ? env.args : {};
+        const embedded = [data.board, data.activeBoard]
+          .find((item) => item && typeof item === 'object' && Array.isArray(item.nodes));
+        const targetId = String(
+          embedded?.id || data.board?.id || data.activeBoard?.id || data.boardId || args.boardId || args.id || '',
+        ).trim();
+        const isSameBoard = targetId === boardMetaRef.current?.id;
+        // 跟随关闭时 Agent 不得强切当前视角，但仍刷新画板列表
+        const shouldSwitch = !isAgent || followAgentRef.current;
+        if (targetId && (isSameBoard || shouldSwitch)) {
+          if (embedded && embedded.id === targetId) {
+            if (isSameBoard) dropSave();
+            else flushSave();
+            hydrateBoard(embedded, '', { reconcileRestored: false });
+            refreshBoardsList();
+          } else {
+            loadBoardById(targetId).catch(() => {});
+          }
+        } else {
+          refreshBoardsList();
+        }
+        return;
+      }
+
+      if (cmdId === 'infinite.createBoard') {
+        respondCreateBoardCommand(env).catch(() => {});
+        return;
+      }
+
+      if (cmdId === 'infinite.deleteBoard') {
+        const deletedId = String(env.data?.deletedId || env.args?.boardId || '').trim();
+        const nextBoard = env.data?.nextBoard;
+        if (deletedId && deletedId === boardMetaRef.current?.id) {
+          if (nextBoard && Array.isArray(nextBoard.nodes)) {
+            dropSave();
+            hydrateBoard(nextBoard, '', { reconcileRestored: true });
+            refreshBoardsList();
+          } else {
+            refreshBoardsList().then((fresh) => {
+              const fallbackId = Array.isArray(fresh) && fresh[0]?.id ? fresh[0].id : 'default-board';
+              loadBoardById(fallbackId).catch(() => {});
+            });
+          }
+        } else {
+          refreshBoardsList();
+        }
+        return;
+      }
+
+      // 仅完整画板才 hydrate，避免旧版/摘要型事件误清空当前节点
+      const rawBoard = env.data?.board;
+      const b = rawBoard && Array.isArray(rawBoard.nodes) ? rawBoard : null;
       const isSameBoard = Boolean(b && b.id === boardMetaRef.current?.id);
       const isPrioritySync = IMMEDIATE_SYNC_COMMANDS.has(cmdId);
       if (b && (isSameBoard || (isAgent && followAgentRef.current))) {
@@ -764,13 +941,9 @@ export default function InfiniteCanvasView({
           focusCanvasNode(focusNid, hydrated);
         }
       }
-      if (window.zaowuAPI?.listInfiniteBoards) {
-        window.zaowuAPI.listInfiniteBoards()
-          .then((freshList) => { if (Array.isArray(freshList)) setBoardsList(freshList); })
-          .catch(() => {});
-      }
+      refreshBoardsList();
     });
-  }, [hasElectron, dropSave, flushSave, hydrateBoard, focusCanvasNode]);
+  }, [hasElectron, dropSave, flushSave, hydrateBoard, focusCanvasNode, loadBoardById, refreshBoardsList, respondCreateBoardCommand]);
 
   // 订阅无限画布后台节点实时进度流（同步 Agent 触发的 running 状态、阶段与真实百分比，不触发重度 save）
   useEffect(() => {
@@ -921,13 +1094,48 @@ export default function InfiniteCanvasView({
   }, [hasElectron, patchNodeData]);
 
   const handleRenameBoardConfirm = async (targetBoardId, newName) => {
+    const targetId = String(targetBoardId || '').trim();
     const clean = String(newName || '').trim();
     setRenamingBoardId('');
-    if (!clean || !hasElectron || !window.zaowuAPI?.renameInfiniteBoard) return;
-    const res = await window.zaowuAPI.renameInfiniteBoard({ boardId: targetBoardId, title: clean });
-    if (Array.isArray(res?.boards)) setBoardsList(res.boards);
-    if (res?.board && res.board.id === boardMetaRef.current?.id) {
-      setBoardMeta({ id: res.board.id, title: res.board.title || clean });
+    if (!targetId || !clean) return;
+    const currentMeta = boardMetaRef.current;
+    const isCurrent = currentMeta?.id === targetId;
+    const prevTitle = String(
+      (isCurrent ? currentMeta?.title : '')
+      || (Array.isArray(boardsListRef.current)
+        ? (boardsListRef.current.find((b) => b && b.id === targetId)?.title || '')
+        : ''),
+    );
+    const applyTitle = (title) => {
+      setBoardsList((prev) => (
+        Array.isArray(prev)
+          ? prev.map((b) => (b && b.id === targetId ? { ...b, title } : b))
+          : prev
+      ));
+      if (isCurrent) {
+        const nextMeta = { ...(boardMetaRef.current || currentMeta || { id: targetId }), id: targetId, title };
+        boardMetaRef.current = nextMeta;
+        setBoardMeta(nextMeta);
+      }
+    };
+    if (!hasElectron || !window.zaowuAPI?.renameInfiniteBoard) {
+      applyTitle(clean);
+      return;
+    }
+    // 乐观更新标题，确保挂起中的自动保存与头部标题立即使用新名称
+    applyTitle(clean);
+    try {
+      const res = await window.zaowuAPI.renameInfiniteBoard({ boardId: targetId, title: clean });
+      const savedTitle = String(res?.board?.title || clean);
+      if (Array.isArray(res?.boards)) setBoardsList(res.boards);
+      else applyTitle(savedTitle);
+      if (isCurrent) {
+        const nextMeta = { ...(boardMetaRef.current || currentMeta || { id: targetId }), id: targetId, title: savedTitle };
+        boardMetaRef.current = nextMeta;
+        setBoardMeta(nextMeta);
+      }
+    } catch {
+      if (prevTitle) applyTitle(prevTitle);
     }
   };
 
@@ -948,8 +1156,17 @@ export default function InfiniteCanvasView({
     if (targetBoardId === boardMetaRef.current?.id) dropSave();
     const res = await window.zaowuAPI.deleteInfiniteBoard({ boardId: targetBoardId });
     if (Array.isArray(res?.boards)) setBoardsList(res.boards);
-    if (targetBoardId === boardMetaRef.current?.id && res?.nextBoard) {
-      hydrateBoard(res.nextBoard, '', { reconcileRestored: true });
+    if (targetBoardId === boardMetaRef.current?.id) {
+      if (res?.nextBoard) {
+        hydrateBoard(res.nextBoard, '', { reconcileRestored: true });
+      } else {
+        refreshBoardsList().then((fresh) => {
+          const fallbackId = Array.isArray(fresh) && fresh[0]?.id ? fresh[0].id : 'default-board';
+          loadBoardById(fallbackId).catch(() => {});
+        });
+      }
+    } else if (!Array.isArray(res?.boards)) {
+      refreshBoardsList();
     }
   };
 
@@ -1582,6 +1799,7 @@ export default function InfiniteCanvasView({
     () => nodes.filter((n) => getResultImage(n.data) || n.data?.videoPath || n.data?.audioPath || n.data?.textResult),
     [nodes],
   );
+  const currentBoardPreviewPath = useMemo(() => getBoardPreviewPath(nodes), [nodes]);
   const active3dNode = useMemo(() => nodes.find((n) => n.id === editing3dNodeId) || null, [nodes, editing3dNodeId]);
   const renderedEdges = useMemo(() => {
     const busyIds = new Set(
@@ -1776,26 +1994,15 @@ export default function InfiniteCanvasView({
       <BoardHeader
         boardsList={boardsList}
         boardMeta={boardMeta}
+        currentPreviewPath={currentBoardPreviewPath}
+        currentNodeCount={nodes.length}
         agentFocus={agentFocus}
         renamingBoardId={renamingBoardId}
         renameDraft={renameDraft}
         setRenameDraft={setRenameDraft}
         setRenamingBoardId={setRenamingBoardId}
         onConfirmRename={handleRenameBoardConfirm}
-        onCreateNewBoard={() => {
-          flushSave();
-          const bid = `board_${Date.now().toString(36)}`;
-          const isEnLang = uiPrefs?.language === 'en-US';
-          const newMeta = { id: bid, title: t('infinite.newBoard', { n: boardsList.length + 1 }) };
-          setBoardMeta(newMeta);
-          boardMetaRef.current = newMeta;
-          nodesRef.current = [];
-          edgesRef.current = [];
-          setNodes([]);
-          setEdges([]);
-          scheduleSave([], []);
-          setBoardsList((prev) => [{ id: bid, title: newMeta.title, nodeCount: 0, updatedAt: new Date().toISOString() }, ...prev]);
-        }}
+        onCreateNewBoard={() => { createBlankBoard({ activate: true }).catch(() => {}); }}
         onLoadBoard={loadBoardById}
         onDeleteBoard={handleDeleteBoardById}
         followAgent={followAgent}

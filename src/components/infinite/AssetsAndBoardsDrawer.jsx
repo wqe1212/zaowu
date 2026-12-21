@@ -4,6 +4,7 @@ import { useI18n } from '../../hooks/useI18n.js';
 import { toMediaUrl } from '../../utils/output-format.js';
 import { ZwIcon } from '../Icons.jsx';
 import { CARD_TYPE_META, normalizeNodeKind, getResultImage, resolveNodeDownloadable } from './CardNode.jsx';
+import { BoardSwitcher } from './BoardSwitcher.jsx';
 
 export function AssetsAndBoardsDrawer({
   drawerKind,
@@ -535,6 +536,8 @@ export function BoardFloatingMenus({
 export function BoardHeader({
   boardsList,
   boardMeta,
+  currentPreviewPath = '',
+  currentNodeCount = null,
   agentFocus,
   renamingBoardId,
   renameDraft,
@@ -610,40 +613,22 @@ export function BoardHeader({
     <>
       <div className="zw-phead">
         <ZwIcon name="zw-infinite" size={16} />
-        <b>{t('infinite.title')}</b>
-        {renamingBoardId === boardMeta.id ? (
-          <input
-            type="text"
-            className="zw-inp xs"
-            style={{ maxWidth: 168, height: 26, fontSize: 'var(--fs-12)' }}
-            value={renameDraft}
-            autoFocus
-            onChange={(e) => setRenameDraft(e.target.value)}
-            onBlur={() => onConfirmRename(boardMeta.id, renameDraft)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter') onConfirmRename(boardMeta.id, renameDraft);
-              else if (e.key === 'Escape') setRenamingBoardId('');
-            }}
-          />
-        ) : (
-          <select
-            className="zw-sel xs"
-            style={{ maxWidth: 210, minWidth: 120 }}
-            value={boardMeta.id}
-            onChange={(e) => {
-              setMoreMenuOpen(false);
-              if (e.target.value === '__new__') onCreateNewBoard();
-              else onLoadBoard(e.target.value);
-            }}
-          >
-            {boardsList.map((b) => (
-              <option key={b.id} value={b.id}>
-                {b.title}{agentFocus?.targetCanvas === 'infinite' && agentFocus?.boardId === b.id ? (isEn ? ' [Agent Active]' : ' [Agent 操作中]') : ''}
-              </option>
-            ))}
-            <option value="__new__">{isEn ? '+ New Blank Board…' : '+ 新建空白画板…'}</option>
-          </select>
-        )}
+        <BoardSwitcher
+          boardsList={boardsList}
+          boardMeta={boardMeta}
+          agentFocus={agentFocus}
+          renamingBoardId={renamingBoardId}
+          renameDraft={renameDraft}
+          setRenameDraft={setRenameDraft}
+          setRenamingBoardId={setRenamingBoardId}
+          onConfirmRename={onConfirmRename}
+          onCreateBoard={onCreateNewBoard}
+          onLoadBoard={onLoadBoard}
+          onDeleteBoard={onDeleteBoard}
+          currentPreviewPath={currentPreviewPath}
+          currentNodeCount={currentNodeCount}
+          language={language}
+        />
 
         <span className="sp" />
 
