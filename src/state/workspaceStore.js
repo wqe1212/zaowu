@@ -2,6 +2,7 @@ import { useSyncExternalStore } from 'react';
 import documentGraph from '../../shared/document-graph.cjs';
 import commandTransaction from '../../shared/command-transaction.cjs';
 import lifecycleStatecharts from '../../shared/lifecycle-statecharts.cjs';
+import { createExecutionProjection } from './executionProjection.js';
 
 const {
   createEmptyDocument,
@@ -64,6 +65,7 @@ function createWorkspaceStore(initial = DEFAULT_STATE) {
   // 显式 Statecharts 注册表
   const turnMachines = new Map();
   const nodeMachines = new Map();
+  const executionProjection = createExecutionProjection();
 
   const emit = () => {
     listeners.forEach((fn) => {
@@ -108,6 +110,8 @@ function createWorkspaceStore(initial = DEFAULT_STATE) {
   });
 
   return {
+    executionProjection,
+
     getState() {
       return state;
     },
@@ -125,6 +129,7 @@ function createWorkspaceStore(initial = DEFAULT_STATE) {
     reset() {
       turnMachines.clear();
       nodeMachines.clear();
+      executionProjection.clear();
       txManager.replaceDocument(
         createEmptyDocument({ docId: 'default-board', title: '默认创作画板' }),
         { resetHistory: true },

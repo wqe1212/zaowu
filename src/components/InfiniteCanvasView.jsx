@@ -20,6 +20,7 @@ import CanvasCardNode, {
 import PromptToolbar from './infinite/PromptToolbar.jsx';
 import { executeInfiniteCanvasNode } from './infinite/node-runner.js';
 import { reconcileRestoredNodeData, hasLiveRunToken } from '../../shared/infinite-recovery.cjs';
+import { projectRestoredNodeData, projectProgressEvent, clearBusyPatch } from '../state/executionProjection.js';
 import { workspaceStore } from '../state/workspaceStore.js';
 import {
   AssetsAndBoardsDrawer,
@@ -306,6 +307,8 @@ export default function InfiniteCanvasView({
   }, []);
 
   const patchNodeData = useCallback((nodeId, patch) => {
+    const patchBoardId = boardMetaRef.current?.id || 'default-board';
+    workspaceStore.executionProjection.observePatch(patchBoardId, nodeId, patch);
     const isUndoableEdit = patch && typeof patch === 'object' && [
       'title', 'prompt', 'systemPrompt', 'content', 'ratio', 'durationSec',
       'model', 'cameraMove', 'locked', 'stageSpec', 'assetRefs', 'characterId', 'sceneId',
@@ -331,6 +334,19 @@ export default function InfiniteCanvasView({
     });
     scheduleSopWriteBack(nodeId, patch);
   }, [scheduleSave, scheduleSopWriteBack]);
+
+  // 活跃任务跨板写完：写回所属画板并保留执行投影，不打断当前画板视图。
+  const patchNodeDataForBoard = useCallback((targetBoardId, nodeId, patch = {}) => {
+    const bid = String(targetBoardId || 'default-board');
+    if (bid === (boardMetaRef.current?.id || 'default-board')) return patchNodeData(nodeId, patch);
+    workspaceStore.executionProjection.observePatch(bid, nodeId, patch);
+    if (!hasElectron || !window.zaowuAPI?.loadInfiniteBoard || !window.zaowuAPI?.saveInfiniteBoard) return;
+    workspaceStore.enqueueScopeWrite(`board:${bid}`, async () => {
+      const board = await window.zaowuAPI.loadInfiniteBoard({ boardId: bid });
+      if (!board || !Array.isArray(board.nodes)) return;
+      await window.zaowuAPI.saveInfiniteBoard({ ...board, nodes: board.nodes.map((n) => (n && n.id === nodeId ? { ...n, data: { ...(n.data || {}), ...patch } } : n)) });
+    }).catch(() => {});
+  }, [hasElectron, patchNodeData]);
 
   const collectUpstream = useCallback((targetId) => {
     const srcIds = edgesRef.current.filter((e) => e.target === targetId).map((e) => e.source);
@@ -385,6 +401,7 @@ export default function InfiniteCanvasView({
       : `tok_${Date.now().toString(36)}_${runTokenSeqRef.current}`;
     runTokenByNodeRef.current.set(key, token);
     cancelledIdsRef.current.delete(nid);
+    workspaceStore.executionProjection.begin(boardId, nid, token, (nodesRef.current.find((n) => n.id === nid)?.data) || {});
     return token;
   }, []);
 
@@ -394,15 +411,16 @@ export default function InfiniteCanvasView({
     workspaceStore.sendNodeEvent(boardId, nid, 'CANCEL', { boardId, reason: 'invalidated' });
     runTokenSeqRef.current += 1;
     runTokenByNodeRef.current.set(key, `cancelled_${runTokenSeqRef.current}`);
+    workspaceStore.executionProjection.endLive(boardId, nid);
   }, []);
 
   const isRunActive = useCallback((expectedBoardId, targetNodeId, expectedToken) => {
-    if (!expectedBoardId || boardMetaRef.current?.id !== expectedBoardId) return false;
-    if (!nodesRef.current.some((n) => n.id === targetNodeId)) return false;
+    if (!expectedBoardId) return false;
     const key = `${expectedBoardId}::${targetNodeId}`;
     if (runTokenByNodeRef.current.get(key) !== expectedToken) return false;
     if (cancelledIdsRef.current.has(targetNodeId)) return false;
-    return true;
+    if (boardMetaRef.current?.id === expectedBoardId) return nodesRef.current.some((n) => n.id === targetNodeId);
+    return workspaceStore.executionProjection.hasLive(expectedBoardId, targetNodeId, expectedToken);
   }, []);
 
   const handleCancelNode = useCallback((nid) => {
@@ -538,7 +556,8 @@ export default function InfiniteCanvasView({
     let repaired = false;
     const hydrated = (board.nodes || []).map((node) => {
       const localNode = nodesRef.current.find((n) => n && n.id === node.id) || null;
-      const hasLiveRun = hasLiveRunToken(
+      const hasLiveSnap = workspaceStore.executionProjection.hasLive(board.id, node.id);
+      const hasLiveRun = hasLiveSnap || hasLiveRunToken(
         runTokenByNodeRef.current,
         board.id,
         node.id,
@@ -546,16 +565,19 @@ export default function InfiniteCanvasView({
       );
       let nextData = node.data || {};
       if (reconcileRestored && !hasLiveRun) {
-        const restored = reconcileRestoredNodeData(nextData);
+        const restored = projectRestoredNodeData(nextData, { base: reconcileRestoredNodeData(nextData) });
         if (restored.changed) {
           repaired = true;
           nextData = restored.data;
         }
       }
+      const liveData = hasLiveSnap ? workspaceStore.executionProjection.getLiveData(board.id, node.id) : null;
+      if (liveData) nextData = { ...nextData, ...liveData };
       if (hasLiveRun && localNode?.data) {
         // 运行期广播刷新：活跃卡片以内存态为准，避免磁盘滞后数据把 running 覆盖回 prompted。
         nextData = { ...nextData, ...localNode.data };
       }
+      if (nextData?.isBusy || nextData?.status === 'running' || nextData?.status === 'queued') workspaceStore.executionProjection.unlock(board.id, node.id);
       const baseNode = hasLiveRun && localNode
         ? { ...node, ...localNode, data: nextData }
         : (nextData === node.data ? node : { ...node, data: nextData });
@@ -757,9 +779,17 @@ export default function InfiniteCanvasView({
       if (!ev || !ev.nodeId) return;
       const expectedBoardId = String(ev.boardId || '');
       const curBoardId = String(boardMetaRef.current?.id || '');
-      if (expectedBoardId && curBoardId && expectedBoardId !== curBoardId) return;
-      const key = `${curBoardId || expectedBoardId || 'default-board'}::${ev.nodeId}`;
+      const activeBoardId = expectedBoardId || curBoardId || 'default-board';
+      const key = `${activeBoardId}::${ev.nodeId}`;
       if (ev.runToken && runTokenByNodeRef.current.get(key) !== ev.runToken) return;
+      if (expectedBoardId && curBoardId && expectedBoardId !== curBoardId) {
+        const proj = workspaceStore.executionProjection;
+        if (proj.hasLive(expectedBoardId, ev.nodeId)) {
+          const bgPatch = projectProgressEvent(proj.getLiveData(expectedBoardId, ev.nodeId) || {}, ev, { locked: proj.isLocked(expectedBoardId, ev.nodeId) });
+          if (bgPatch) proj.observePatch(expectedBoardId, ev.nodeId, bgPatch);
+        }
+        return;
+      }
 
       const msg = String(ev.message || ev.progressText || '').trim();
       const evStage = String(ev.stage || ev.phase || '').trim();
@@ -774,9 +804,10 @@ export default function InfiniteCanvasView({
         : null;
       const forceRunning = ev.status === 'running' || ev.isBusy === true;
       const forcePending = ev.status === 'remote_pending';
-      const forceTerminal = ev.status === 'done' || ev.status === 'error' || ev.status === 'prompted';
+      const forceTerminal = ev.status === 'done' || ev.status === 'error' || ev.status === 'prompted' || ev.status === 'interrupted' || ev.status === 'cancelled';
 
       if (!msg && !evStage && !hasPctField && !forceRunning && !forcePending && !forceTerminal) return;
+      if (!forceTerminal && workspaceStore.executionProjection.isLocked(activeBoardId, ev.nodeId)) return;
 
       setNodes((prev) => {
         let changed = false;
@@ -788,6 +819,7 @@ export default function InfiniteCanvasView({
             || n.data?.status === 'queued'
             || n.data?.status === 'remote_pending',
           );
+          if (['done', 'error', 'interrupted', 'cancelled'].includes(n.data?.status) && !forceTerminal) return n;
           if (!isCurActive && !forceRunning && !forcePending && !forceTerminal) return n;
 
           const patch = {};
@@ -826,6 +858,7 @@ export default function InfiniteCanvasView({
           const diff = Object.keys(patch).some((k) => n.data?.[k] !== patch[k]);
           if (!diff) return n;
           changed = true;
+          workspaceStore.executionProjection.observePatch(activeBoardId, ev.nodeId, patch);
           return { ...n, data: { ...n.data, ...patch } };
         });
         if (changed) nodesRef.current = next;
@@ -833,6 +866,25 @@ export default function InfiniteCanvasView({
       });
     });
   }, [hasElectron]);
+
+  // 断线清忙碌：网络/通道断开后不再保留假转圈，转为已中断待核实等待手动重试。
+  useEffect(() => {
+    if (typeof window === 'undefined') return undefined;
+    const onOffline = () => {
+      const bid = boardMetaRef.current?.id || 'default-board';
+      let changed = false;
+      const next = nodesRef.current.map((n) => {
+        const d = n.data || {};
+        if (!(d.isBusy || d.status === 'running' || d.status === 'queued')) return n;
+        changed = true;
+        workspaceStore.executionProjection.endLive(bid, n.id);
+        return { ...n, data: { ...d, ...clearBusyPatch({ status: 'interrupted', errorText: '', interruptedReason: 'disconnect' }) } };
+      });
+      if (changed) { nodesRef.current = next; setNodes(next); scheduleSave(next, edgesRef.current); }
+    };
+    window.addEventListener('offline', onOffline);
+    return () => window.removeEventListener('offline', onOffline);
+  }, [scheduleSave]);
 
   // 超长排队后台低频静默续查：串行逐个查询，避免多张卡同时请求上游造成雪崩。
   useEffect(() => {
@@ -1070,7 +1122,7 @@ export default function InfiniteCanvasView({
     nextRunToken,
     isRunActive,
     collectUpstream,
-    patchNodeData,
+    patchNodeData: ((runBid) => (targetNodeId, patch) => patchNodeDataForBoard(runBid, targetNodeId, patch))(boardMetaRef.current.id || 'default-board'),
     appendSideCards,
     forceLocal: Boolean(opts?.forceLocal),
   });
