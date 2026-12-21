@@ -1,4 +1,4 @@
-/* 无限画布 Agent 焦点标签：由 CardNode 经 portal 挂载到当前画布底部固定状态条，避免随画布缩放遮挡卡片标题 */
+/* 无限画布 Agent 焦点标签：由 CardNode 经 portal 挂载到所属画布底部固定状态条，避免随画布缩放遮挡卡片标题或挤裁底栏计数 */
 .zw-pfoot:has(.zw-inf-agent-tag) .opt {
   display: none;
 }
@@ -8,7 +8,7 @@
   gap: 5px;
   flex: 0 1 auto;
   min-width: 0;
-  max-width: min(60%, 420px);
+  max-width: min(46%, 320px);
   height: 22px;
   min-height: 22px;
   padding: 0 10px;
@@ -20,6 +20,7 @@
   line-height: 1;
   letter-spacing: 0.01em;
   overflow: hidden;
+  text-overflow: ellipsis;
 }
 .zw-pfoot .zw-inf-agent-tag > svg {
   flex: none;
@@ -29,4 +30,43 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* 卡片底部视频音轨紧凑条：与视频原生控制条物理分离，杜绝重叠抢点 */
+.zw-inf-audio-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-top: 6px;
+  padding: 4px 6px;
+  border-radius: var(--r-sm);
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  font-size: var(--fs-11);
+  color: var(--text-2);
+}
+.zw-inf-audio-bar-label {
+  flex: none;
+  font-size: var(--fs-11);
+  color: var(--text-3);
+  white-space: nowrap;
+}
+.zw-inf-audio-bar .zw-ui-select-trigger {
+  flex: 1;
+  min-width: 0;
+}
+
+/* 卡片底部渐进披露操作条：悬浮/选中时浮现，不破坏静态画布间距 */
+.zw-inf-card-footer-dock {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.zw-inf-prompt-preview {
+  cursor: pointer;
+  transition: color var(--dur-fast) var(--ease-out);
+}
+.zw-inf-prompt-preview:hover {
+  color: var(--text);
 }

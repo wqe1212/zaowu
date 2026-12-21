@@ -12,7 +12,7 @@
 
 import React, { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ZwIcon } from '../Icons.jsx';
-import { usePlayheadSec } from '../../state/playheadStore.js';
+import { usePlayheadSec, usePlayheadPlaying } from '../../state/playheadStore.js';
 import timelineContract from '../../../shared/timeline-contract.cjs';
 import timelineEngine from '../../../shared/timeline-engine.cjs';
 import './editor-timeline.css';
@@ -42,10 +42,72 @@ const {
   deleteClipFromTimeline,
 } = timelineEngine;
 
-const HEADER_COL_PX = 168;
+const HEADER_COL_PX = 164;
 const TIMELINE_PAD_LEFT = 14;
-const WAVEFORM_HEIGHTS = [7, 15, 10, 19, 13, 17, 8, 14, 18, 11, 16, 9, 15, 12, 20, 11];
 const EMPTY_SET = new Set();
+
+function buildWaveformBars(clipId, durationSec, barCount = 36) {
+  const seedStr = `${clipId || 'aud'}:${Number(durationSec || 3).toFixed(2)}`;
+  let hash = 2166136261;
+  for (let i = 0; i < seedStr.length; i += 1) {
+    hash ^= seedStr.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  const count = Math.max(12, Math.min(64, barCount));
+  const bars = new Array(count);
+  for (let i = 0; i < count; i += 1) {
+    hash ^= hash << 13;
+    hash ^= hash >>> 17;
+    hash ^= hash << 5;
+    const norm = ((hash >>> 0) % 1000) / 1000;
+    const phase = (i / Math.max(1, count - 1)) * Math.PI;
+    const envelope = 0.35 + 0.65 * Math.sin(phase);
+    const beat = 0.65 + 0.35 * Math.abs(Math.sin(i * 0.72 + (hash & 7)));
+    const h = Math.round(3 + 17 * Math.min(1, norm * 0.55 + envelope * beat * 0.62));
+    bars[i] = Math.max(3, Math.min(20, h));
+  }
+  return bars;
+}
+
+const PlayheadTransport = memo(function PlayheadTransport({ store, maxDuration, isZh }) {
+  const playing = usePlayheadPlaying(store);
+  const [rate, setRate] = useState(1);
+
+  useEffect(() => {
+    if (typeof store?.setDuration === 'function') {
+      store.setDuration(maxDuration);
+    }
+  }, [store, maxDuration]);
+
+  const cycleRate = () => {
+    const next = rate === 1 ? 1.5 : (rate === 1.5 ? 2 : (rate === 2 ? 0.5 : 1));
+    setRate(next);
+    store?.setPlaybackRate?.(next);
+  };
+
+  return (
+    <>
+      <button
+        type="button"
+        className={`zw-tl-btn ${playing ? 'is-play-active' : ''}`}
+        aria-label={playing ? (isZh ? '暂停 (Space)' : 'Pause (Space)') : (isZh ? '播放 (Space)' : 'Play (Space)')}
+        title={playing ? (isZh ? '暂停 (Space)' : 'Pause (Space)') : (isZh ? '播放 (Space)' : 'Play (Space)')}
+        onClick={() => store?.togglePlay?.(maxDuration)}
+      >
+        <ZwIcon name={playing ? 'pause' : 'play'} size={12} />
+        <span>{playing ? (isZh ? '暂停' : 'Pause') : (isZh ? '播放' : 'Play')}</span>
+      </button>
+      <button
+        type="button"
+        className="zw-tl-btn"
+        title={isZh ? '切换播放倍速' : 'Playback speed'}
+        onClick={cycleRate}
+      >
+        <span>{rate}x</span>
+      </button>
+    </>
+  );
+});
 
 function resolveMissingIds(missingClipIds) {
   if (!missingClipIds) return EMPTY_SET;
@@ -148,26 +210,29 @@ const TrackClipItem = memo(function TrackClipItem({
           <span className="zw-tl-clip-title">{clip.label}</span>
           <span className="zw-tl-clip-dur">{Number(clip.durationSec).toFixed(1)}s</span>
         </div>
-        {isAudio ? (
-          <svg
-            className="zw-tl-waveform"
-            viewBox={`0 0 ${WAVEFORM_HEIGHTS.length * 6} 22`}
-            preserveAspectRatio="none"
-            aria-hidden="true"
-          >
-            {WAVEFORM_HEIGHTS.map((h, i) => (
-              <rect
-                key={i}
-                x={i * 6 + 1}
-                y={(22 - h) / 2}
-                width={3}
-                height={h}
-                rx={1.5}
-                fill="currentColor"
-              />
-            ))}
-          </svg>
-        ) : (
+        {isAudio ? (() => {
+          const bars = buildWaveformBars(clip.id, clip.durationSec, Math.round(widthPx / 5));
+          return (
+            <svg
+              className="zw-tl-waveform"
+              viewBox={`0 0 ${bars.length * 5} 22`}
+              preserveAspectRatio="none"
+              aria-hidden="true"
+            >
+              {bars.map((h, i) => (
+                <rect
+                  key={i}
+                  x={i * 5 + 1}
+                  y={(22 - h) / 2}
+                  width={2.6}
+                  height={h}
+                  rx={1.3}
+                  fill="currentColor"
+                />
+              ))}
+            </svg>
+          );
+        })() : (
           <div className="zw-tl-clip-meta">
             {isMissing && (
               <span className="zw-tl-badge is-err">
@@ -197,11 +262,22 @@ const SubtitleClipItem = memo(function SubtitleClipItem({
   onStartDrag,
   onSelectSubtitle,
   onSeekTo,
+  onEditSubtitleText,
 }) {
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState(String(sub.text || ''));
   const dur = Math.max(MIN_CLIP_DURATION_SEC, (Number(sub.endSec) || 0) - (Number(sub.startSec) || 0));
   const leftPx = TIMELINE_PAD_LEFT + Math.round((Number(sub.startSec) || 0) * pxPerSec);
   const widthPx = Math.max(28, Math.round(dur * pxPerSec));
   const label = String(sub.text || '').trim() || (isZh ? '空字幕' : 'Empty subtitle');
+
+  const commitEdit = () => {
+    setEditing(false);
+    const clean = draft.trim();
+    if (clean !== String(sub.text || '').trim() && typeof onEditSubtitleText === 'function') {
+      onEditSubtitleText(sub.id, clean);
+    }
+  };
 
   const className = [
     'zw-tl-clip',
@@ -217,13 +293,22 @@ const SubtitleClipItem = memo(function SubtitleClipItem({
       tabIndex={0}
       className={className}
       style={{ left: leftPx, width: widthPx }}
-      title={sub.speaker ? `${sub.speaker}: ${label}` : label}
-      onPointerDown={(e) => onStartDrag(e, sub, 'move')}
+      title={isZh ? `双击编辑字幕 · ${sub.speaker ? `${sub.speaker}: ` : ''}${label}` : `Double-click to edit · ${label}`}
+      onPointerDown={(e) => {
+        if (editing) {
+          e.stopPropagation();
+          return;
+        }
+        onStartDrag(e, sub, 'move');
+      }}
       onDoubleClick={(e) => {
         e.stopPropagation();
         onSeekTo(sub.startSec);
+        setDraft(String(sub.text || ''));
+        setEditing(true);
       }}
       onKeyDown={(e) => {
+        if (editing) return;
         if (e.key === 'Enter' || e.key === ' ') {
           e.preventDefault();
           onSelectSubtitle(sub.id);
@@ -235,11 +320,33 @@ const SubtitleClipItem = memo(function SubtitleClipItem({
         onPointerDown={(e) => onStartDrag(e, sub, 'trim-left')}
         aria-hidden="true"
       />
-      <div className="zw-tl-clip-body">
-        <div className="zw-tl-clip-header">
-          <span className="zw-tl-clip-title">{label}</span>
-          <span className="zw-tl-clip-dur">{dur.toFixed(1)}s</span>
-        </div>
+      <div className={`zw-tl-clip-body ${editing ? 'is-editing' : ''}`}>
+        {editing ? (
+          <input
+            type="text"
+            className="zw-tl-subtitle-input"
+            value={draft}
+            autoFocus
+            onPointerDown={(e) => e.stopPropagation()}
+            onChange={(e) => setDraft(e.target.value)}
+            onBlur={commitEdit}
+            onKeyDown={(e) => {
+              e.stopPropagation();
+              if (e.key === 'Enter') {
+                e.preventDefault();
+                commitEdit();
+              } else if (e.key === 'Escape') {
+                e.preventDefault();
+                setEditing(false);
+              }
+            }}
+          />
+        ) : (
+          <div className="zw-tl-clip-header">
+            <span className="zw-tl-clip-title">{label}</span>
+            <span className="zw-tl-clip-dur">{dur.toFixed(1)}s</span>
+          </div>
+        )}
       </div>
       <div
         className="zw-tl-trim-handle is-right"
@@ -271,6 +378,7 @@ const TrackList = memo(function TrackList({
   onToggleSubtitles,
   onRequestAddMedia,
   onAddSubtitle,
+  onEditSubtitleText,
 }) {
   const isMutedGroup = (list) => list.length > 0 && list.every((c) => Boolean(c.muted));
   const videoMuted = isMutedGroup(videoClips);
@@ -377,6 +485,7 @@ const TrackList = memo(function TrackList({
               onStartDrag={onStartSubtitleDrag}
               onSelectSubtitle={onSelectSubtitle}
               onSeekTo={onSeekTo}
+              onEditSubtitleText={onEditSubtitleText}
             />
           ))}
         </div>
@@ -720,6 +829,41 @@ export function EditorTimeline({
     emitChange(TIMELINE_COMMAND_IDS.RIPPLE_COMPACT, {}, next, true);
   }, [emitChange]);
 
+  const handleEditSubtitleText = useCallback((subtitleId, nextText) => {
+    const cur = timelineRef.current;
+    const nextSubs = (cur.subtitles || []).map((s) => (s.id === subtitleId ? { ...s, text: nextText } : s));
+    emitChange(TIMELINE_COMMAND_IDS.MUTATE, { subtitleId, text: nextText }, { ...cur, subtitles: nextSubs }, true);
+  }, [emitChange]);
+
+  const handleRootKeyDown = useCallback((e) => {
+    const tag = String(e.target?.tagName || '').toLowerCase();
+    if (tag === 'input' || tag === 'textarea' || e.target?.isContentEditable) return;
+    if (e.code === 'Space') {
+      e.preventDefault();
+      store?.togglePlay?.(actualContentEnd);
+    } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
+      e.preventDefault();
+      if (e.shiftKey) {
+        if (canRedo && onRedo) onRedo();
+      } else if (canUndo && onUndo) {
+        onUndo();
+      }
+    } else if (!e.ctrlKey && !e.metaKey && !e.altKey && e.key.toLowerCase() === 's') {
+      e.preventDefault();
+      handleSplit();
+    } else if ((e.key === 'Delete' || e.key === 'Backspace') && selection) {
+      e.preventDefault();
+      handleDelete();
+    }
+  }, [store, actualContentEnd, canUndo, canRedo, onUndo, onRedo, handleSplit, handleDelete, selection]);
+
+  const handleTimelineWheel = useCallback((e) => {
+    if (!e.ctrlKey && !e.metaKey) return;
+    e.preventDefault();
+    const factor = e.deltaY < 0 ? 1.18 : 1 / 1.18;
+    zoomTo(pxPerSecRef.current * factor);
+  }, [zoomTo]);
+
   const handleFocusMissing = useCallback(() => {
     const el = scrollRef.current?.querySelector('.zw-tl-clip.is-missing');
     if (el && typeof el.scrollIntoView === 'function') {
@@ -749,16 +893,21 @@ export function EditorTimeline({
   const hasMissing = Boolean(missingMessage) || missingSet.size > 0;
 
   return (
-    <div className="zw-tl-root">
+    <div
+      className="zw-tl-root"
+      tabIndex={0}
+      onKeyDown={handleRootKeyDown}
+    >
       <div className="zw-tl-toolbar">
         <div className="zw-tl-tool-group">
+          {store && <PlayheadTransport store={store} maxDuration={actualContentEnd} isZh={isZh} />}
           {store && <PlayheadTimecode store={store} fps={fps} />}
           <span className="zw-tl-duration-pill">{actualContentEnd.toFixed(1)}s</span>
           <span className="zw-tl-divider" aria-hidden="true" />
           <button
             type="button"
             className="zw-tl-btn"
-            title={isZh ? '在播放头位置分割片段' : 'Split clip at playhead'}
+            title={isZh ? '在播放头位置分割片段 (S)' : 'Split clip at playhead (S)'}
             onClick={handleSplit}
           >
             <ZwIcon name="sliders-horizontal" size={13} />
@@ -768,7 +917,7 @@ export function EditorTimeline({
             type="button"
             className="zw-tl-btn"
             disabled={!selection}
-            title={isZh ? '删除选中项' : 'Delete selected'}
+            title={isZh ? '删除选中项 (Delete)' : 'Delete selected (Delete)'}
             onClick={handleDelete}
           >
             <ZwIcon name="trash-2" size={13} />
@@ -886,7 +1035,7 @@ export function EditorTimeline({
         </div>
       )}
 
-      <div className="zw-tl-scroll" ref={scrollRef}>
+      <div className="zw-tl-scroll" ref={scrollRef} onWheel={handleTimelineWheel}>
         <div className="zw-tl-grid" style={{ minWidth: HEADER_COL_PX + trackWidthPx }}>
           <div className="zw-tl-row is-ruler">
             <div className="zw-tl-track-header is-ruler">
@@ -947,6 +1096,7 @@ export function EditorTimeline({
             onToggleSubtitles={handleToggleSubtitles}
             onRequestAddMedia={onRequestAddMedia}
             onAddSubtitle={onAddSubtitle}
+            onEditSubtitleText={handleEditSubtitleText}
           />
 
           {store && <PlayheadNeedle store={store} pxPerSec={pxPerSec} />}

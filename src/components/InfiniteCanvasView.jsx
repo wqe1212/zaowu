@@ -6,6 +6,7 @@ import { Stage3DModal } from './Stage3DViewport.jsx';
 import ContextualHint from './ContextualHint.jsx';
 import { useI18n } from '../hooks/useI18n.js';
 import { ZwIcon } from './Icons.jsx';
+import { ZwMenu } from './ui/index.js';
 import { toMediaUrl } from '../utils/output-format.js';
 import { closestStandardRatio } from '../../shared/media-capabilities.cjs';
 import CanvasCardNode, {
@@ -323,7 +324,10 @@ export default function InfiniteCanvasView({
   const downloadToastTimerRef = useRef(null);
   // 独立瞬态播放头 Store：拖动播放头仅重绘播放针，绝不触发 50+ 卡片画布全树重绘。
   const playheadStore = useMemo(() => createPlayheadStore(0), []);
+  useEffect(() => () => playheadStore.dispose?.(), [playheadStore]);
   const [timelineOpen, setTimelineOpen] = useState(false);
+  const [timelineHeight, setTimelineHeight] = useState(244);
+  const [tlResizing, setTlResizing] = useState(false);
   const [timelineSelection, setTimelineSelection] = useState(null);
   const [timelineOverride, setTimelineOverride] = useState(null);
   const [timelineUndoStack, setTimelineUndoStack] = useState([]);
@@ -2112,6 +2116,70 @@ export default function InfiniteCanvasView({
     setTimelineSelection({ kind: 'subtitle', id: nextSub.id });
   }, [playheadStore, handleTimelineCommand, uiPrefs?.language]);
 
+  const handleTimelineRequestAddMedia = useCallback((trackKind) => {
+    const cur = activeTimelineRef.current;
+    const isEn = uiPrefs?.language === 'en-US';
+    const startSec = roundSec(playheadStore.getSec());
+    const isAudioTrack = trackKind === 'audio' || trackKind === 'voice';
+    const candidateNodes = (nodesRef.current || []).filter((n) => {
+      const k = normalizeNodeKind(n.type);
+      const d = n.data || {};
+      if (isAudioTrack) return Boolean(d.audioPath) || k === 'audio';
+      return Boolean(d.videoPath || getResultImage(d)) || k === 'video' || k === 'image';
+    });
+    const picked = candidateNodes.find((n) => !(cur.clips || []).some((c) => c.sourceNodeId === n.id)) || candidateNodes[0];
+    const assetPath = isAudioTrack
+      ? (picked?.data?.audioPath || '')
+      : (picked?.data?.videoPath || getResultImage(picked?.data || {}) || '');
+    const newClip = {
+      id: `clip_${trackKind}_${Date.now().toString(36)}`,
+      track: trackKind,
+      sourceNodeId: picked?.id || '',
+      label: picked?.data?.title || (isEn ? `New ${trackKind} clip` : (trackKind === 'voice' ? '新配音片段' : (trackKind === 'audio' ? '新音频片段' : '新视频片段'))),
+      assetPath,
+      startSec,
+      durationSec: Number(picked?.data?.durationSec || picked?.data?.duration) || (isAudioTrack ? 4 : 5),
+      trimStartSec: 0,
+      muted: false,
+    };
+    const next = { ...cur, clips: [...(cur.clips || []), newClip] };
+    handleTimelineCommand({
+      id: TIMELINE_COMMAND_IDS.MUTATE,
+      payload: { addClip: newClip },
+      timeline: next,
+      recordHistory: true,
+    });
+    setTimelineSelection({ kind: 'clip', id: newClip.id });
+  }, [playheadStore, handleTimelineCommand, uiPrefs?.language]);
+
+  const handleStartTimelineResize = useCallback((e) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    const startY = e.clientY;
+    const startH = timelineHeight;
+    setTlResizing(true);
+    const onMove = (ev) => {
+      const delta = startY - ev.clientY;
+      const nextH = Math.max(180, Math.min(420, Math.round(startH + delta)));
+      setTimelineHeight(nextH);
+    };
+    const onUp = () => {
+      setTlResizing(false);
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+  }, [timelineHeight]);
+
+  const handleDeleteCharacterFromBank = useCallback((charId) => {
+    setCharacterBank((prev) => {
+      const next = (Array.isArray(prev) ? prev : []).filter((c) => c?.id !== charId);
+      try { localStorage.setItem('zaowu_char_bank', JSON.stringify(next)); } catch {}
+      return next;
+    });
+  }, []);
+
   const handleTimelinePreflight = useCallback(async () => {
     const cur = activeTimelineRef.current;
     const isZhLang = uiPrefs?.language !== 'en-US';
@@ -2478,7 +2546,8 @@ export default function InfiniteCanvasView({
       />
 
       <div
-        className="zw-pbody"
+        className={`zw-pbody${timelineOpen ? ' has-tl-open' : ''}`}
+        style={timelineOpen ? { '--zw-tl-offset': `${timelineHeight}px` } : undefined}
         onMouseDown={clearSelection}
         onDragOver={(e) => {
           if (Array.from(e.dataTransfer?.types || []).includes('Files')) {
@@ -2608,17 +2677,17 @@ export default function InfiniteCanvasView({
           onDoubleClick={(e) => {
             if (e.target.closest('.react-flow__node')) return;
             const flowPos = rfInstance?.screenToFlowPosition ? rfInstance.screenToFlowPosition({ x: e.clientX, y: e.clientY }) : { x: 200, y: 160 };
-            setAddMenuPos({ x: Math.min(e.clientX, window.innerWidth - 260), y: Math.min(e.clientY, window.innerHeight - 360), flowPos });
+            setAddMenuPos({ x: e.clientX, y: e.clientY, flowPos });
           }}
           onNodeContextMenu={(e, node) => {
             e.preventDefault();
             setSelectedId(node.id);
-            setCtxMenu({ kind: 'node', nodeId: node.id, x: Math.min(e.clientX, Math.max(16, window.innerWidth - 240)), y: Math.min(e.clientY, Math.max(16, window.innerHeight - 310)) });
+            setCtxMenu({ kind: 'node', nodeId: node.id, x: e.clientX, y: e.clientY });
           }}
           onPaneContextMenu={(e) => {
             e.preventDefault();
             const flowPos = rfInstance?.screenToFlowPosition ? rfInstance.screenToFlowPosition({ x: e.clientX, y: e.clientY }) : { x: 200, y: 160 };
-            setCtxMenu({ kind: 'pane', flowPos, x: Math.min(e.clientX, window.innerWidth - 220), y: Math.min(e.clientY, window.innerHeight - 220) });
+            setCtxMenu({ kind: 'pane', flowPos, x: e.clientX, y: e.clientY });
           }}
           onPaneClick={() => { setSelectedId(''); setCtxMenu(null); setAddMenuPos(null); }}
           fitView
@@ -2660,27 +2729,68 @@ export default function InfiniteCanvasView({
             title={uiPrefs?.language === 'en-US' ? 'Add Node' : '新增节点'}
             onClick={(e) => {
               const r = e.currentTarget.getBoundingClientRect();
-              setAddMenuPos({ x: r.left, y: Math.max(60, r.top - 320), flowPos: { x: 180, y: 140 } });
+              setAddMenuPos({ x: r.left, y: r.top, flowPos: { x: 180, y: 140 } });
             }}
           >
             <ZwIcon name="plus" size={13} />
             <span>{uiPrefs?.language === 'en-US' ? 'Add Node' : '新增节点'}</span>
           </button>
-          <button type="button" title={uiPrefs?.language === 'en-US' ? 'Arrange by Type' : '按类型整理'} onClick={handleArrangeByType}>
-            <ZwIcon name="layout-grid" size={13} />
-            <span>{uiPrefs?.language === 'en-US' ? 'Arrange' : '按类型整理'}</span>
-          </button>
-          <button type="button" title={uiPrefs?.language === 'en-US' ? 'Fit View' : '适应屏幕'} onClick={() => rfInstance?.fitView?.({ padding: 0.2, duration: 280 })}>
-            <ZwIcon name="crosshair" size={13} />
-            <span>{uiPrefs?.language === 'en-US' ? 'Fit' : '适应屏幕'}</span>
-          </button>
-          <button type="button" title={uiPrefs?.language === 'en-US' ? 'Zoom Out' : '缩小视图'} onClick={() => rfInstance?.zoomOut?.({ duration: 150 })}>
-            <ZwIcon name="zoom-out" size={13} />
-          </button>
+          <span className="zw-inf-dock-secondary">
+            <button type="button" title={uiPrefs?.language === 'en-US' ? 'Arrange by Type' : '按类型整理'} onClick={handleArrangeByType}>
+              <ZwIcon name="layout-grid" size={13} />
+              <span>{uiPrefs?.language === 'en-US' ? 'Arrange' : '按类型整理'}</span>
+            </button>
+            <button type="button" title={uiPrefs?.language === 'en-US' ? 'Fit View' : '适应屏幕'} onClick={() => rfInstance?.fitView?.({ padding: 0.2, duration: 280 })}>
+              <ZwIcon name="crosshair" size={13} />
+              <span>{uiPrefs?.language === 'en-US' ? 'Fit' : '适应屏幕'}</span>
+            </button>
+            <button type="button" title={uiPrefs?.language === 'en-US' ? 'Zoom Out' : '缩小视图'} onClick={() => rfInstance?.zoomOut?.({ duration: 150 })}>
+              <ZwIcon name="zoom-out" size={13} />
+            </button>
+          </span>
           <span className="zw-mono zw-num u-p0-4 u-fs11 u-c3">{zoomPct}%</span>
-          <button type="button" title={uiPrefs?.language === 'en-US' ? 'Zoom In' : '放大视图'} onClick={() => rfInstance?.zoomIn?.({ duration: 150 })}>
-            <ZwIcon name="zoom-in" size={13} />
-          </button>
+          <span className="zw-inf-dock-secondary">
+            <button type="button" title={uiPrefs?.language === 'en-US' ? 'Zoom In' : '放大视图'} onClick={() => rfInstance?.zoomIn?.({ duration: 150 })}>
+              <ZwIcon name="zoom-in" size={13} />
+            </button>
+          </span>
+          <span className="zw-inf-dock-more">
+            <ZwMenu
+              side="top"
+              align="center"
+              items={[
+                {
+                  key: 'arrange',
+                  icon: <ZwIcon name="layout-grid" size={13} />,
+                  label: uiPrefs?.language === 'en-US' ? 'Arrange by Type' : '按类型整理',
+                  onSelect: handleArrangeByType,
+                },
+                {
+                  key: 'fit',
+                  icon: <ZwIcon name="crosshair" size={13} />,
+                  label: uiPrefs?.language === 'en-US' ? 'Fit View' : '适应屏幕',
+                  onSelect: () => rfInstance?.fitView?.({ padding: 0.2, duration: 280 }),
+                },
+                {
+                  key: 'zoom-in',
+                  icon: <ZwIcon name="zoom-in" size={13} />,
+                  label: uiPrefs?.language === 'en-US' ? 'Zoom In' : '放大视图',
+                  onSelect: () => rfInstance?.zoomIn?.({ duration: 150 }),
+                },
+                {
+                  key: 'zoom-out',
+                  icon: <ZwIcon name="zoom-out" size={13} />,
+                  label: uiPrefs?.language === 'en-US' ? 'Zoom Out' : '缩小视图',
+                  onSelect: () => rfInstance?.zoomOut?.({ duration: 150 }),
+                },
+              ]}
+              trigger={
+                <button type="button" title={uiPrefs?.language === 'en-US' ? 'Canvas Tools' : '更多画布视角工具'}>
+                  <ZwIcon name="more-horizontal" size={13} />
+                </button>
+              }
+            />
+          </span>
           <button
             type="button"
             className={timelineOpen ? 'on' : ''}
@@ -2706,6 +2816,7 @@ export default function InfiniteCanvasView({
           onRunNode={(nid) => runNodeRef.current?.(nid)}
           onDeleteNode={handleDeleteNode}
           onCloseCtx={() => setCtxMenu(null)}
+          onCloseAdd={() => setAddMenuPos(null)}
           language={uiPrefs?.language === 'en-US' ? 'en-US' : 'zh-CN'}
         />
 
@@ -2728,9 +2839,20 @@ export default function InfiniteCanvasView({
             loadBoardById(b.id);
           }}
           onDeleteBoard={handleDeleteBoardById}
+          onDeleteCharacter={handleDeleteCharacterFromBank}
           onFocusCompletedNode={(n) => {
             setSelectedId(n.id);
-            rfInstance?.setCenter?.(n.position.x + 140, n.position.y + 80, { zoom: 1, duration: 250 });
+            const nd = getCardDimensions(
+              normalizeNodeKind(n.type),
+              n.data?.ratio || '16:9',
+              n.data?.actualWidth || 0,
+              n.data?.actualHeight || 0,
+            );
+            rfInstance?.setCenter?.(
+              (n.position?.x || 0) + nd.w / 2,
+              (n.position?.y || 0) + nd.h / 2,
+              { zoom: 1, duration: 250 },
+            );
           }}
           onDownloadNode={handleDownloadNode}
           onDownloadFile={handleDownloadDirectFile}
@@ -2767,7 +2889,18 @@ export default function InfiniteCanvasView({
       </div>
 
       {timelineOpen && (
-        <section className="zw-inf-tl-drawer" aria-label={uiPrefs?.language === 'en-US' ? 'Multi-track timeline' : '多轨时间线'}>
+        <section
+          className="zw-inf-tl-drawer"
+          style={{ height: timelineHeight }}
+          aria-label={uiPrefs?.language === 'en-US' ? 'Multi-track timeline' : '多轨时间线'}
+        >
+          <div
+            className={`zw-inf-tl-resizer${tlResizing ? ' is-dragging' : ''}`}
+            role="separator"
+            aria-orientation="horizontal"
+            title={uiPrefs?.language === 'en-US' ? 'Drag to resize timeline' : '上下拖拽调节时间线高度'}
+            onPointerDown={handleStartTimelineResize}
+          />
           <div className="zw-inf-tl-head">
             <span className="zw-inf-tl-title">
               <ZwIcon name="film" size={13} />
@@ -2817,6 +2950,7 @@ export default function InfiniteCanvasView({
               onDispatchCommand={handleTimelineCommand}
               onUndo={handleTimelineUndo}
               onRedo={handleTimelineRedo}
+              onRequestAddMedia={handleTimelineRequestAddMedia}
               onAddSubtitle={handleTimelineAddSubtitle}
             />
           </div>
