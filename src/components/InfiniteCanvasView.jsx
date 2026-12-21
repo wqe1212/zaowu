@@ -30,6 +30,153 @@ import {
   BoardHeader,
 } from './infinite/AssetsAndBoardsDrawer.jsx';
 import { getBoardPreviewPath } from './infinite/BoardSwitcher.jsx';
+import EditorTimeline from './timeline/EditorTimeline.jsx';
+import HandoffBridgeModal from './HandoffBridgeModal.jsx';
+import { createPlayheadStore } from '../state/playheadStore.js';
+import timelineContract from '../../shared/timeline-contract.cjs';
+import timelineEngine from '../../shared/timeline-engine.cjs';
+import '../styles/longform.css';
+
+const { DEFAULT_TIMELINE_FPS, TIMELINE_COMMAND_IDS, normalizeTimelineState } = timelineContract;
+const {
+  roundSec,
+  checkTimelineSources,
+  missingClipMessage,
+} = timelineEngine;
+
+function deriveTimelineFromCanvas(boardId, nodes, edges) {
+  const list = Array.isArray(nodes) ? nodes : [];
+  const edgeList = Array.isArray(edges) ? edges : [];
+  const incomingOrder = new Map();
+  edgeList.forEach((e, idx) => {
+    if (e?.target && !incomingOrder.has(e.target)) incomingOrder.set(e.target, idx);
+  });
+  const byPos = (a, b) => {
+    const oy = (Number(a?.position?.y) || 0) - (Number(b?.position?.y) || 0);
+    if (Math.abs(oy) > 40) return oy;
+    return (Number(a?.position?.x) || 0) - (Number(b?.position?.x) || 0);
+  };
+  const sorted = list.slice().sort(byPos);
+
+  const clips = [];
+  const subtitles = [];
+  let videoCursor = 0;
+  let audioCursor = 0;
+  let voiceCursor = 0;
+
+  sorted.forEach((n, idx) => {
+    if (!n) return;
+    const kind = normalizeNodeKind(n.type);
+    const data = n.data || {};
+    if (kind === 'note' || kind === 'compose') return;
+
+    const rawDur = Number(data.durationSec || data.duration || 0);
+    const dur = rawDur > 0 ? Math.max(0.5, rawDur) : 4;
+    const title = String(data.title || n.id || `镜头 ${idx + 1}`);
+
+    if (kind === 'video') {
+      const assetPath = String(data.videoPath || data.imagePath || '');
+      clips.push({
+        id: `tl_v_${n.id}`,
+        track: 'video',
+        label: title,
+        assetPath,
+        nodeId: n.id,
+        startSec: roundSec(videoCursor),
+        durationSec: roundSec(dur),
+        trimStartSec: 0,
+        volume: 1,
+        muted: false,
+        transition: '',
+        filter: '',
+      });
+      videoCursor += dur;
+      if (data.subtitle || data.caption) {
+        subtitles.push({
+          id: `tl_s_${n.id}`,
+          startSec: roundSec(videoCursor - dur),
+          endSec: roundSec(videoCursor),
+          text: String(data.subtitle || data.caption).trim(),
+          speaker: String(data.speaker || '').trim(),
+        });
+      }
+      return;
+    }
+
+    if ((kind === 'image' || kind === 'character' || kind === 'stage3d') && (data.videoPath || data.previsMp4Path || getResultImage(data))) {
+      const imgDur = rawDur > 0 ? Math.max(0.5, rawDur) : 3;
+      const assetPath = String(data.videoPath || data.previsMp4Path || getResultImage(data) || '');
+      clips.push({
+        id: `tl_v_${n.id}`,
+        track: 'video',
+        label: title,
+        assetPath,
+        nodeId: n.id,
+        startSec: roundSec(videoCursor),
+        durationSec: roundSec(imgDur),
+        trimStartSec: 0,
+        volume: 1,
+        muted: false,
+        transition: '',
+        filter: '',
+      });
+      videoCursor += imgDur;
+      return;
+    }
+
+    if (kind === 'audio' && (data.audioPath || data.prompt || data.textResult)) {
+      const isVoice = /配音|旁白|vo|voice|口播|tts/i.test(`${title} ${data.engineUsed || ''} ${data.role || ''}`) || !data.isBgm;
+      const track = isVoice ? 'voice' : 'audio';
+      const startSec = track === 'voice' ? voiceCursor : audioCursor;
+      clips.push({
+        id: `tl_a_${n.id}`,
+        track,
+        label: title,
+        assetPath: String(data.audioPath || ''),
+        nodeId: n.id,
+        startSec: roundSec(startSec),
+        durationSec: roundSec(dur),
+        trimStartSec: 0,
+        volume: 1,
+        muted: false,
+        transition: '',
+        filter: '',
+      });
+      if (track === 'voice') voiceCursor += dur;
+      else audioCursor += dur;
+      const subText = String(data.subtitle || data.textResult || '').trim();
+      if (subText) {
+        subtitles.push({
+          id: `tl_s_${n.id}`,
+          startSec: roundSec(startSec),
+          endSec: roundSec(startSec + dur),
+          text: subText.slice(0, 64),
+          speaker: String(data.speaker || '').trim(),
+        });
+      }
+      return;
+    }
+
+    if (kind === 'text' && String(data.subtitle || data.caption || '').trim()) {
+      const startSec = subtitles.length > 0 ? subtitles[subtitles.length - 1].endSec : 0;
+      subtitles.push({
+        id: `tl_s_${n.id}`,
+        startSec: roundSec(startSec),
+        endSec: roundSec(startSec + 3),
+        text: String(data.subtitle || data.caption).trim().slice(0, 64),
+        speaker: '',
+      });
+    }
+  });
+
+  return normalizeTimelineState({
+    projectId: String(boardId || 'default-board'),
+    fps: DEFAULT_TIMELINE_FPS,
+    burnSubtitles: true,
+    clips,
+    subtitles,
+  });
+}
 
 const infNodeTypes = {
   text: CanvasCardNode,
@@ -174,6 +321,17 @@ export default function InfiniteCanvasView({
   const [saveFailed, setSaveFailed] = useState(false);
   const [downloadToast, setDownloadToast] = useState(null);
   const downloadToastTimerRef = useRef(null);
+  // 独立瞬态播放头 Store：拖动播放头仅重绘播放针，绝不触发 50+ 卡片画布全树重绘。
+  const playheadStore = useMemo(() => createPlayheadStore(0), []);
+  const [timelineOpen, setTimelineOpen] = useState(false);
+  const [timelineSelection, setTimelineSelection] = useState(null);
+  const [timelineOverride, setTimelineOverride] = useState(null);
+  const [timelineUndoStack, setTimelineUndoStack] = useState([]);
+  const [timelineRedoStack, setTimelineRedoStack] = useState([]);
+  const [timelineMissingIds, setTimelineMissingIds] = useState([]);
+  const [timelineMissingMsg, setTimelineMissingMsg] = useState('');
+  const [timelineStatus, setTimelineStatus] = useState(null);
+  const [handoffNodeId, setHandoffNodeId] = useState('');
   const [characterBank, setCharacterBank] = useState(() => {
     try { return JSON.parse(localStorage.getItem('zaowu_char_bank') || '[]'); } catch { return []; }
   });
@@ -223,6 +381,8 @@ export default function InfiniteCanvasView({
           onSwitchToAutoVideo,
           onSwitchModel,
           onDeriveNextStep,
+          onExternalHandoff,
+          onTouchEdit,
           nodeType,
           hasUpstreamVisual,
           upstreamImages,
@@ -491,6 +651,25 @@ export default function InfiniteCanvasView({
     }
   }, [patchNodeData]);
 
+  const handleExternalHandoff = useCallback((nid) => {
+    setSelectedId(nid);
+    setHandoffNodeId(nid);
+  }, []);
+
+  const handleTouchEdit = useCallback((nid) => {
+    setSelectedId(nid);
+    const target = nodesRef.current.find((n) => n.id === nid);
+    if (!target) return;
+    const artifactId = String(target.data?.artifactId || target.data?.designArtifactId || '').trim();
+    if (artifactId) {
+      window.dispatchEvent(new CustomEvent('zaowu:open-design-studio', {
+        detail: { artifactId, nodeId: nid, boardId: boardMetaRef.current?.id || 'default-board' },
+      }));
+      return;
+    }
+    patchNodeData(nid, { touchEditRequestedAt: Date.now() });
+  }, [patchNodeData]);
+
   const decorateNodeHandlers = useCallback((n) => {
     const k = normalizeNodeKind(n.type);
     return {
@@ -544,9 +723,11 @@ export default function InfiniteCanvasView({
         onRefreshRemoteTask: (nid) => handleRefreshRemoteTask(nid),
         onAbandonRemoteTask: (nid) => handleAbandonRemoteTask(nid),
         onDeriveNextStep: (nid, actionKind) => deriveNextStepRef.current?.(nid, actionKind),
+        onExternalHandoff: handleExternalHandoff,
+        onTouchEdit: handleTouchEdit,
       },
     };
-  }, [patchNodeData, handleCancelNode, handleRefreshRemoteTask, handleAbandonRemoteTask]);
+  }, [patchNodeData, handleCancelNode, handleRefreshRemoteTask, handleAbandonRemoteTask, handleExternalHandoff, handleTouchEdit]);
 
   const hydrateBoard = useCallback((board, focusNodeId = '', { reconcileRestored = false } = {}) => {
     if (!board) return [];
@@ -609,15 +790,9 @@ export default function InfiniteCanvasView({
 
   useEffect(() => {
     if (typeof window === 'undefined') return undefined;
-    const onUndoRedoKeyDown = (e) => {
-      if (editing3dNodeId) return;
-      const tag = String(e.target?.tagName || '').toLowerCase();
-      if (tag === 'input' || tag === 'textarea' || tag === 'select' || e.target?.isContentEditable) return;
-      const isMod = Boolean(e.ctrlKey || e.metaKey);
-      if (!isMod || String(e.key || '').toLowerCase() !== 'z') return;
-      const res = e.shiftKey ? workspaceStore.redoDocument() : workspaceStore.undoDocument();
-      if (!res?.ok) return;
-      e.preventDefault();
+    const applyLocalUndoRedo = (isRedo) => {
+      const res = isRedo ? workspaceStore.redoDocument() : workspaceStore.undoDocument();
+      if (!res?.ok) return false;
       const restored = workspaceStore.exportLegacyBoard();
       const restoredNodes = (restored.nodes || []).map((n) => decorateNodeHandlers(n));
       const restoredEdges = (restored.edges || []).map((ed) => ({
@@ -629,10 +804,45 @@ export default function InfiniteCanvasView({
       setNodes(restoredNodes);
       setEdges(restoredEdges);
       scheduleSave(restoredNodes, restoredEdges);
+      return true;
+    };
+
+    const onUndoRedoKeyDown = (e) => {
+      if (editing3dNodeId || handoffNodeId) return;
+      const tag = String(e.target?.tagName || '').toLowerCase();
+      if (tag === 'input' || tag === 'textarea' || tag === 'select' || e.target?.isContentEditable) return;
+      const isMod = Boolean(e.ctrlKey || e.metaKey);
+      if (!isMod) return;
+      const key = String(e.key || '').toLowerCase();
+      const isUndo = key === 'z' && !e.shiftKey;
+      const isRedo = (key === 'z' && e.shiftKey) || (key === 'y' && !e.shiftKey);
+      if (!isUndo && !isRedo) return;
+
+      const boardId = boardMetaRef.current?.id || 'default-board';
+      const cmdId = isRedo ? 'canvas.redo' : 'canvas.undo';
+      if (typeof window.zaowuAPI?.dispatchCommand === 'function') {
+        e.preventDefault();
+        Promise.resolve(window.zaowuAPI.dispatchCommand(cmdId, { boardId }, 'ui'))
+          .then((res) => {
+            const nextBoard = res?.data?.board || res?.board;
+            if (nextBoard && Array.isArray(nextBoard.nodes)) {
+              hydrateBoard(nextBoard, '', { reconcileRestored: false });
+              return;
+            }
+            if (!applyLocalUndoRedo(isRedo) && res?.data?.timeline) {
+              setTimelineOverride(normalizeTimelineState(res.data.timeline));
+            }
+          })
+          .catch(() => {
+            applyLocalUndoRedo(isRedo);
+          });
+        return;
+      }
+      if (applyLocalUndoRedo(isRedo)) e.preventDefault();
     };
     window.addEventListener('keydown', onUndoRedoKeyDown);
     return () => window.removeEventListener('keydown', onUndoRedoKeyDown);
-  }, [editing3dNodeId, decorateNodeHandlers, scheduleSave]);
+  }, [editing3dNodeId, handoffNodeId, decorateNodeHandlers, scheduleSave, hydrateBoard]);
 
   const focusTimerRefs = useRef([]);
 
@@ -1793,6 +2003,253 @@ export default function InfiniteCanvasView({
   }, [selectedId]);
 
   const viewerNode = useMemo(() => nodes.find((n) => n.id === viewerNodeId) || null, [nodes, viewerNodeId]);
+  const handoffNode = useMemo(() => nodes.find((n) => n.id === handoffNodeId) || null, [nodes, handoffNodeId]);
+  const handoffRefImages = useMemo(() => {
+    if (!handoffNode) return [];
+    const seen = new Set();
+    const refs = [];
+    const pushRef = (p) => {
+      const clean = String(p || '').trim();
+      if (!clean || seen.has(clean)) return;
+      seen.add(clean);
+      refs.push(clean);
+    };
+    const up = collectUpstream(handoffNode.id);
+    (up.imagePaths || []).forEach(pushRef);
+    const selfImg = getResultImage(handoffNode.data);
+    if (selfImg) pushRef(selfImg);
+    const promptText = String(handoffNode.data?.prompt || '');
+    (Array.isArray(characterBank) ? characterBank : []).forEach((ch) => {
+      if (ch?.path && ch?.name && promptText.includes(`@${ch.name}`)) pushRef(ch.path);
+    });
+    return refs;
+  }, [handoffNode, collectUpstream, characterBank]);
+
+  const handoffCharacterAnchor = useMemo(() => {
+    if (!handoffNode) return '';
+    const promptText = String(handoffNode.data?.prompt || '');
+    const hits = (Array.isArray(characterBank) ? characterBank : [])
+      .filter((ch) => ch?.name && promptText.includes(`@${ch.name}`));
+    if (hits.length === 0) return '';
+    return hits.map((ch) => `${ch.name}: ${ch.prompt || '保持与参考图一致的人物造型与面部特征'}`).join('；');
+  }, [handoffNode, characterBank]);
+
+  const derivedTimeline = useMemo(
+    () => deriveTimelineFromCanvas(boardMeta?.id || 'default-board', nodes, edges),
+    [boardMeta?.id, nodes, edges],
+  );
+  const activeTimeline = timelineOverride || derivedTimeline;
+  const activeTimelineRef = useRef(activeTimeline);
+  activeTimelineRef.current = activeTimeline;
+
+  // 切换画板时清理上一板的时间线临时覆盖状态与缺素材标记。
+  useEffect(() => {
+    setTimelineOverride(null);
+    setTimelineUndoStack([]);
+    setTimelineRedoStack([]);
+    setTimelineSelection(null);
+    setTimelineMissingIds([]);
+    setTimelineMissingMsg('');
+    setTimelineStatus(null);
+  }, [boardMeta?.id]);
+
+  const handleTimelineCommand = useCallback(({ id: cmdId, payload, timeline: nextTimeline, recordHistory }) => {
+    if (!nextTimeline) return;
+    const normalized = normalizeTimelineState(nextTimeline);
+    if (recordHistory) {
+      const prev = activeTimelineRef.current;
+      setTimelineUndoStack((stack) => [...stack.slice(-49), prev]);
+      setTimelineRedoStack([]);
+    }
+    setTimelineOverride(normalized);
+    if (recordHistory && typeof window.zaowuAPI?.dispatchCommand === 'function') {
+      const boardId = boardMetaRef.current?.id || 'default-board';
+      Promise.resolve(window.zaowuAPI.dispatchCommand(cmdId || TIMELINE_COMMAND_IDS.MUTATE, {
+        boardId,
+        timeline: normalized,
+        ...(payload || {}),
+      }, 'ui')).catch(() => {});
+    }
+  }, []);
+
+  const handleTimelineUndo = useCallback(() => {
+    setTimelineUndoStack((stack) => {
+      if (stack.length === 0) return stack;
+      const prev = stack[stack.length - 1];
+      setTimelineRedoStack((redo) => [...redo.slice(-49), activeTimelineRef.current]);
+      setTimelineOverride(prev);
+      return stack.slice(0, -1);
+    });
+  }, []);
+
+  const handleTimelineRedo = useCallback(() => {
+    setTimelineRedoStack((stack) => {
+      if (stack.length === 0) return stack;
+      const next = stack[stack.length - 1];
+      setTimelineUndoStack((undo) => [...undo.slice(-49), activeTimelineRef.current]);
+      setTimelineOverride(next);
+      return stack.slice(0, -1);
+    });
+  }, []);
+
+  const handleTimelineAddSubtitle = useCallback(() => {
+    const cur = activeTimelineRef.current;
+    const startSec = roundSec(playheadStore.getSec());
+    const nextSub = {
+      id: `sub_${Date.now().toString(36)}`,
+      startSec,
+      endSec: roundSec(startSec + 2.5),
+      text: uiPrefs?.language === 'en-US' ? 'New subtitle' : '新字幕片段',
+      speaker: '',
+    };
+    const next = { ...cur, subtitles: [...(cur.subtitles || []), nextSub] };
+    handleTimelineCommand({
+      id: TIMELINE_COMMAND_IDS.MUTATE,
+      payload: { addSubtitle: nextSub },
+      timeline: next,
+      recordHistory: true,
+    });
+    setTimelineSelection({ kind: 'subtitle', id: nextSub.id });
+  }, [playheadStore, handleTimelineCommand, uiPrefs?.language]);
+
+  const handleTimelinePreflight = useCallback(async () => {
+    const cur = activeTimelineRef.current;
+    const isZhLang = uiPrefs?.language !== 'en-US';
+    const boardId = boardMetaRef.current?.id || 'default-board';
+    if (typeof window.zaowuAPI?.dispatchCommand === 'function') {
+      try {
+        const res = await window.zaowuAPI.dispatchCommand(TIMELINE_COMMAND_IDS.PREFLIGHT, {
+          boardId,
+          timeline: cur,
+        }, 'ui');
+        if (res?.ok && res.data) {
+          const affected = Array.isArray(res.data.affected) ? res.data.affected : [];
+          setTimelineMissingIds(affected.map((c) => c.id));
+          setTimelineMissingMsg(affected.length > 0 ? missingClipMessage(affected, cur.fps, isZhLang) : '');
+          setTimelineStatus(affected.length === 0
+            ? { kind: 'ok', text: isZhLang ? '素材预检通过，全部片段就绪' : 'Preflight passed' }
+            : { kind: 'err', text: isZhLang ? `发现 ${affected.length} 个缺素材片段` : `${affected.length} missing clip(s)` });
+          return;
+        }
+      } catch {
+        // 回退至本地纯核预检
+      }
+    }
+    const { affected } = await checkTimelineSources(
+      boardId,
+      cur,
+      async (_owner, assetPath) => Boolean(String(assetPath || '').trim()),
+    );
+    setTimelineMissingIds(affected.map((c) => c.id));
+    setTimelineMissingMsg(affected.length > 0 ? missingClipMessage(affected, cur.fps, isZhLang) : '');
+    setTimelineStatus(affected.length === 0
+      ? { kind: 'ok', text: isZhLang ? '时间线结构检查通过' : 'Timeline check passed' }
+      : { kind: 'err', text: isZhLang ? `发现 ${affected.length} 个片段缺少素材路径` : `${affected.length} clip(s) missing asset path` });
+  }, [uiPrefs?.language]);
+
+  const handleTimelineExport = useCallback(async () => {
+    const cur = activeTimelineRef.current;
+    const isZhLang = uiPrefs?.language !== 'en-US';
+    const boardId = boardMetaRef.current?.id || 'default-board';
+    if (typeof window.zaowuAPI?.dispatchCommand !== 'function') {
+      setTimelineStatus({
+        kind: 'info',
+        text: isZhLang ? '当前预览环境未连接桌面合成器' : 'Desktop exporter unavailable',
+      });
+      return;
+    }
+    setTimelineStatus({ kind: 'info', text: isZhLang ? '正在提交导出成片任务…' : 'Submitting export…' });
+    try {
+      const res = await window.zaowuAPI.dispatchCommand(TIMELINE_COMMAND_IDS.EXPORT, {
+        boardId,
+        timeline: cur,
+      }, 'ui');
+      if (res?.ok) {
+        const outPath = res.data?.outputPath || res.data?.filePath || '';
+        setTimelineStatus({
+          kind: 'ok',
+          text: outPath
+            ? (isZhLang ? `成片已导出：${outPath}` : `Exported: ${outPath}`)
+            : (isZhLang ? '成片导出命令已派发' : 'Export dispatched'),
+        });
+      } else {
+        setTimelineStatus({
+          kind: 'err',
+          text: res?.error || (isZhLang ? '导出失败，请检查素材与合成器配置' : 'Export failed'),
+        });
+      }
+    } catch (err) {
+      setTimelineStatus({
+        kind: 'err',
+        text: String(err?.message || (isZhLang ? '导出命令执行异常' : 'Export error')),
+      });
+    }
+  }, [uiPrefs?.language]);
+
+  const handleHandoffIngested = useCallback((res) => {
+    if (!res?.ok || !res.assetPath) return;
+    const targetId = String(res.boundCardId || handoffNodeId || '').trim();
+    if (!targetId) return;
+    const isVideoAsset = /\.(mp4|mov|webm|mkv)$/i.test(String(res.assetPath));
+    patchNodeData(targetId, {
+      ...(isVideoAsset ? { videoPath: res.assetPath } : { imagePath: res.assetPath }),
+      status: 'done',
+      isBusy: false,
+      busyText: '',
+      busyPercent: null,
+      busyStage: '',
+      errorText: '',
+      _placeholder: false,
+      badgeText: isVideoAsset ? '外部接力视频' : '外部接力回流',
+    });
+  }, [handoffNodeId, patchNodeData]);
+
+  // 轻量性能探针：供实机回归测量 50+ 卡片视口平移与瞬态播放头拖动 FPS。
+  useEffect(() => {
+    if (typeof window === 'undefined') return undefined;
+    const metrics = { lastScrubFps: 0, lastPanFps: 0, nodeCount: 0 };
+    const runRafLoop = (steps, onStep) => new Promise((resolve) => {
+      let i = 0;
+      const t0 = performance.now();
+      const tick = () => {
+        if (i >= steps) {
+          const elapsedSec = Math.max(0.001, (performance.now() - t0) / 1000);
+          resolve(Math.round((steps / elapsedSec) * 10) / 10);
+          return;
+        }
+        onStep(i, steps);
+        i += 1;
+        requestAnimationFrame(tick);
+      };
+      requestAnimationFrame(tick);
+    });
+    window.__zwCanvasPerfProbe = {
+      getNodeCount: () => nodesRef.current.length,
+      getMetrics: () => ({ ...metrics, nodeCount: nodesRef.current.length, playheadSec: playheadStore.getSec() }),
+      setPlayheadSec: (sec) => playheadStore.setSec(Number(sec) || 0),
+      openTimeline: (open = true) => setTimelineOpen(Boolean(open)),
+      measurePlayheadScrub: async ({ steps = 40, durationSec = 20 } = {}) => {
+        const fps = await runRafLoop(steps, (i, total) => {
+          playheadStore.setSec((i / Math.max(1, total)) * durationSec);
+        });
+        metrics.lastScrubFps = fps;
+        return { fps, nodeCount: nodesRef.current.length, steps };
+      },
+      measureViewportPan: async ({ steps = 30, dx = 12, dy = 4 } = {}) => {
+        const inst = rfInstanceRef.current;
+        const base = inst?.getViewport?.() || { x: 0, y: 0, zoom: 1 };
+        const fps = await runRafLoop(steps, (i) => {
+          inst?.setViewport?.({ x: base.x + dx * i, y: base.y + dy * i, zoom: base.zoom });
+        });
+        inst?.setViewport?.(base);
+        metrics.lastPanFps = fps;
+        return { fps, nodeCount: nodesRef.current.length, steps };
+      },
+    };
+    return () => {
+      try { delete window.__zwCanvasPerfProbe; } catch {}
+    };
+  }, [playheadStore]);
   const completedNodes = useMemo(
     () => nodes.filter((n) => getResultImage(n.data) || n.data?.videoPath || n.data?.audioPath || n.data?.textResult),
     [nodes],
@@ -2224,6 +2681,16 @@ export default function InfiniteCanvasView({
           <button type="button" title={uiPrefs?.language === 'en-US' ? 'Zoom In' : '放大视图'} onClick={() => rfInstance?.zoomIn?.({ duration: 150 })}>
             <ZwIcon name="zoom-in" size={13} />
           </button>
+          <button
+            type="button"
+            className={timelineOpen ? 'on' : ''}
+            aria-pressed={timelineOpen}
+            title={uiPrefs?.language === 'en-US' ? 'Toggle Multi-track Timeline' : '展开/收起多轨时间线'}
+            onClick={() => setTimelineOpen((v) => !v)}
+          >
+            <ZwIcon name="film" size={13} />
+            <span>{uiPrefs?.language === 'en-US' ? 'Timeline' : '时间线'}</span>
+          </button>
         </div>
 
         <BoardFloatingMenus
@@ -2252,6 +2719,7 @@ export default function InfiniteCanvasView({
           agentFocus={agentFocus}
           characterBank={characterBank}
           completedNodes={completedNodes}
+          allNodes={nodes}
           onAppendSideCards={appendSideCards}
           onLoadBoard={loadBoardById}
           onStartRenameBoard={(b) => {
@@ -2298,6 +2766,63 @@ export default function InfiniteCanvasView({
         )}
       </div>
 
+      {timelineOpen && (
+        <section className="zw-inf-tl-drawer" aria-label={uiPrefs?.language === 'en-US' ? 'Multi-track timeline' : '多轨时间线'}>
+          <div className="zw-inf-tl-head">
+            <span className="zw-inf-tl-title">
+              <ZwIcon name="film" size={13} />
+              <span>{uiPrefs?.language === 'en-US' ? 'Multi-track Timeline' : '多轨时间线'}</span>
+            </span>
+            <span className="zw-mono zw-num u-fs11 u-c3">
+              {activeTimeline.clips.length} {uiPrefs?.language === 'en-US' ? 'clips' : '片段'} · {activeTimeline.subtitles.length} {uiPrefs?.language === 'en-US' ? 'subs' : '字幕'}
+            </span>
+            {timelineStatus && (
+              <span className={`zw-inf-tl-status is-${timelineStatus.kind || 'info'}`} title={timelineStatus.text}>
+                {timelineStatus.text}
+              </span>
+            )}
+            <span className="u-f1" />
+            <button type="button" className="zw-btn sm ghost" onClick={() => setTimelineOverride(null)}>
+              <ZwIcon name="refresh-cw" size={12} />
+              <span>{uiPrefs?.language === 'en-US' ? 'Sync Canvas' : '同步画布'}</span>
+            </button>
+            <button type="button" className="zw-btn sm ghost" onClick={handleTimelinePreflight}>
+              <ZwIcon name="shield-check" size={12} />
+              <span>{uiPrefs?.language === 'en-US' ? 'Preflight' : '缺素材预检'}</span>
+            </button>
+            <button type="button" className="zw-btn sm pri" onClick={handleTimelineExport}>
+              <ZwIcon name="clapperboard" size={12} />
+              <span>{uiPrefs?.language === 'en-US' ? 'Export Film' : '导出成片'}</span>
+            </button>
+            <button
+              type="button"
+              className="zw-ib"
+              aria-label={uiPrefs?.language === 'en-US' ? 'Collapse timeline' : '收起时间线'}
+              onClick={() => setTimelineOpen(false)}
+            >
+              <ZwIcon name="chevron-down" size={14} />
+            </button>
+          </div>
+          <div className="zw-inf-tl-body">
+            <EditorTimeline
+              timeline={activeTimeline}
+              playheadStore={playheadStore}
+              missingClipIds={timelineMissingIds}
+              missingMessage={timelineMissingMsg}
+              selection={timelineSelection}
+              canUndo={timelineUndoStack.length > 0}
+              canRedo={timelineRedoStack.length > 0}
+              isZh={uiPrefs?.language !== 'en-US'}
+              onSelect={setTimelineSelection}
+              onDispatchCommand={handleTimelineCommand}
+              onUndo={handleTimelineUndo}
+              onRedo={handleTimelineRedo}
+              onAddSubtitle={handleTimelineAddSubtitle}
+            />
+          </div>
+        </section>
+      )}
+
       <div className="zw-pfoot">
         {uiPrefs?.language === 'en-US' ? (
           <span><span className="zw-num">{nodes.length}</span> cards · <span className="zw-num">{edges.length}</span> edges</span>
@@ -2322,6 +2847,22 @@ export default function InfiniteCanvasView({
         data={active3dNode?.data}
         onCaptureSnapshot={handleStage3DCapture}
         onClose={() => setEditing3dNodeId('')}
+      />
+
+      <HandoffBridgeModal
+        open={Boolean(handoffNodeId && handoffNode)}
+        boardId={boardMeta?.id || 'default-board'}
+        cardId={handoffNode?.id || ''}
+        cardTitle={handoffNode?.data?.title || handoffNode?.id || ''}
+        artifactId={handoffNode?.data?.artifactId || ''}
+        prompt={handoffNode?.data?.prompt || handoffNode?.data?.textResult || ''}
+        style={handoffNode?.data?.style || ''}
+        aspectRatio={handoffNode?.data?.ratio || '16:9'}
+        characterAnchor={handoffCharacterAnchor}
+        negativePrompt={handoffNode?.data?.negativePrompt || ''}
+        refImagePaths={handoffRefImages}
+        onIngested={handleHandoffIngested}
+        onClose={() => setHandoffNodeId('')}
       />
     </div>
   );
