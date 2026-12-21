@@ -305,7 +305,7 @@ export default function App() {
 
   const {
     agentState, queuedMessages, runningChatIds, updateChatAgentState, handleSendAgentMessage, handleRespondInteraction,
-    handleResolvePermission, handleSteerAgent, handleQueueMessage, handleCancelQueuedMessage, handleAbortAgent,
+    handleResolvePermission, handleSteerAgent, handleQueueMessage, handleCancelQueuedMessage, handlePauseAgent, handleAbortAgent,
   } = useAgentTurn({
     hasElectron, setAppState, activeProjectId, activeSessionRef, setActiveSession, activeSessionId, language,
     defaultChatMode: uiPrefs?.agentPrefs?.chatMode || 'agent',
@@ -1135,7 +1135,7 @@ export default function App() {
             onClearSopForSession={handleClearSopForSession}
             onCompressMemory={handleCompressMemory} onSelectSession={(id) => loadSessionWithPaging(id)}
             onSendMessage={handleSendAgentMessage} onSteerAgent={handleSteerAgent} queuedMessages={queuedMessages}
-            onQueueMessage={handleQueueMessage} onCancelQueuedMessage={handleCancelQueuedMessage} onAbortAgent={handleAbortAgent}
+            onQueueMessage={handleQueueMessage} onCancelQueuedMessage={handleCancelQueuedMessage} onPauseAgent={handlePauseAgent} onAbortAgent={handleAbortAgent}
             onRespondInteraction={handleRespondInteraction}
             onResolvePermission={handleResolvePermission} onAttachmentsChange={(atts) => updateChatAgentState(activeSessionId, { attachments: atts })}
             onOpenSopInExpertCanvas={handleOpenSopFromCardInExpert}

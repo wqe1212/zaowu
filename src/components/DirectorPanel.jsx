@@ -705,6 +705,7 @@ export default function DirectorPanel({
   queuedMessages = [],
   onQueueMessage,
   onCancelQueuedMessage,
+  onPauseAgent,
   onAbortAgent,
   onResolvePermission,
   onRespondInteraction,
@@ -2146,6 +2147,7 @@ export default function DirectorPanel({
               const hasEmbeddedSopEntry = Boolean(
                 (displayTimelineItems || []).some((item) => item && item.kind === 'sop_entry' && item.sopEntry),
               );
+              const isPausedTurn = cleanModeTag === '已暂停' || m.modeTag === '已暂停' || m.paused === true;
               const isAbortedTurn = cleanModeTag === '已手工中止' || m.modeTag === '已手工中止';
               const turnCopyId = `a_${idx}`;
               const copyableTurnText = displayBody || (displayTimelineItems || [])
@@ -2285,25 +2287,32 @@ export default function DirectorPanel({
                     </div>
                   )}
 
-                  {m.isError && (
-                    <DirectorErrorGuideCard
-                      errorText={displayBody}
-                      errorInfo={m.errorInfo}
-                      failedPrompt={m.failedPrompt || ''}
-                      backupModels={backupLlmModels}
-                      onSelectBackupModel={(modelItem, retryPrompt) => handleSwitchToBackupModel(modelItem, retryPrompt ?? m.failedPrompt ?? '')}
-                      onOpenModelMenu={(e) => {
-                        if (availableLlmModels.length > 1) {
-                          openChipMenu('mdl', e);
-                        } else {
-                          onShowToast?.(t('director.noModel'), 'info');
-                          onOpenSettings?.('model');
-                        }
-                      }}
-                      onOpenModelHub={() => onOpenSettings?.('model')}
-                      onRetryPrompt={(prompt) => submitMessage(prompt || m.failedPrompt || t('director.continueNode'), false)}
-                      onFallbackOffline={m.failedPrompt ? (prompt) => submitMessage(prompt, true) : undefined}
-                    />
+                  {m.isError && (() => {
+                    const info = m.errorInfo || {}, code = String(info.errorCode || info.code || '').toUpperCase();
+                    const errHint = `${code} ${info.errorCategory || ''} ${info.errorTitle || ''} ${info.errorDetail || ''} ${m.text || ''}`;
+                    const continueFirst = ['USER_CANCELLED', 'NETWORK_ERROR', 'OFFLINE', 'TIMEOUT', 'IDLE_TIMEOUT', 'ACP_IDLE_TIMEOUT'].includes(code) || (/已暂停|已取消|断网|网络|空闲|超时|stalled|AbortError|fetch failed|ECONN|ENOTFOUND|ETIMEDOUT/i.test(errHint) && !/余额|鉴权|权限|配额|额度|限流|402|401|403|429/i.test(errHint));
+                    if (!continueFirst) return (
+                      <DirectorErrorGuideCard errorText={displayBody} errorInfo={m.errorInfo} failedPrompt={m.failedPrompt || ''} backupModels={backupLlmModels}
+                        onSelectBackupModel={(modelItem, retryPrompt) => handleSwitchToBackupModel(modelItem, retryPrompt ?? m.failedPrompt ?? '')}
+                        onOpenModelMenu={(e) => (availableLlmModels.length > 1 ? openChipMenu('mdl', e) : (onShowToast?.(t('director.noModel'), 'info'), onOpenSettings?.('model')))}
+                        onOpenModelHub={() => onOpenSettings?.('model')}
+                        onRetryPrompt={(prompt) => submitMessage(prompt || m.failedPrompt || t('director.continueNode'), false)}
+                        onFallbackOffline={m.failedPrompt ? (prompt) => submitMessage(prompt, true) : undefined} />
+                    );
+                    return (
+                      <div className="zw-hint-inline" role="status">
+                        <ZwIcon name={code === 'NETWORK_ERROR' ? 'wifi' : 'pause'} size={14} />
+                        <span>{isEn ? 'Paused, offline or idle. Progress and checkpoint are kept; continue unfinished nodes instead of switching models.' : '当前已暂停、断网或空闲，已完成步骤、画布产物与阶段检查点均已保留，请继续未完成节点。'}</span>
+                        <button type="button" onClick={() => submitMessage(m.failedPrompt || t('director.continueNode'))}>{isEn ? 'Continue unfinished nodes' : '继续未完成节点'}</button>
+                      </div>
+                    );
+                  })()}
+                  {!m.isError && isPausedTurn && (
+                    <div className="zw-hint-inline" role="status">
+                      <ZwIcon name="pause" size={14} />
+                      <span>{isEn ? 'Paused. Completed steps, canvas artifacts and stage checkpoint are kept.' : '已暂停，已完成步骤、画布产物与阶段检查点均已保留。'}</span>
+                      <button type="button" onClick={() => submitMessage(t('director.continueNode'))}>{isEn ? 'Continue unfinished nodes' : '继续未完成节点'}</button>
+                    </div>
                   )}
 
                   {!m.isError && m.fallbackNotice && (
@@ -2422,7 +2431,7 @@ export default function DirectorPanel({
                           <span>{copiedKey === turnCopyId ? t('chat.copied') : t('chat.copyReply')}</span>
                         </button>
                       )}
-                      {!isAbortedTurn && cleanModeTag && (
+                      {!isAbortedTurn && !isPausedTurn && cleanModeTag && (
                         <span className="zw-turn-meta">{cleanModeTag}</span>
                       )}
                     </div>
@@ -3212,6 +3221,8 @@ export default function DirectorPanel({
                 </>
               )
             )}
+
+            {assisting && (<button type="button" className="zw-btn sm ghost" onClick={() => onPauseAgent?.()} title={isEn ? 'Pause and keep progress' : '暂停并保留当前进度与检查点'}><ZwIcon name="pause" size={13} /><span>{isEn ? 'Pause' : '暂停'}</span></button>)}
 
             <button
               type="button"

@@ -15,6 +15,7 @@ const { buildProjectBible, formatProjectBiblePrompt } = require('../../shared/pr
 const sessionStore = require('./session-store.cjs');
 const projectExecutionState = require('./project-execution-state.cjs');
 const resumeContext = require('./resume-context.cjs');
+const { createTurnExecutionController, createAbortError } = require('./turn-execution-controller.cjs');
 const workflowRunner = require('./workflow-runner.cjs');
 const architectDirector = require('./architect-director.cjs');
 const contextIngest = require('./context-ingest.cjs');
@@ -743,6 +744,10 @@ function createAgentOrchestrator({
   const pendingInteractions = new Map();
   const steeringQueues = new Map();
   const sessionTimelines = new Map();
+  const turnController = createTurnExecutionController();
+  const rawAgentEvent = onAgentEvent;
+  const keepEventWhenIdle = ['agent:paused', 'agent:steered', 'agent:phase_change', 'agent:interaction_cancelled'];
+  onAgentEvent = (ev) => { const turn = ev?.sessionId ? turnController.session(ev.sessionId) : null; if (!ev || typeof ev !== 'object' || (turn && turn.status !== 'running' && !keepEventWhenIdle.includes(ev.type))) return; rawAgentEvent(ev); };
 
   function resolveChatKey(sessionOrChatId) {
     const key = String(sessionOrChatId || '').trim();
@@ -935,12 +940,10 @@ function createAgentOrchestrator({
           type: 'agent:interaction_cancelled',
           interactionId,
           kind,
-          reason: 'aborted',
+          reason: turnController.session(sessionId)?.status === 'paused' ? 'paused' : 'aborted',
         });
       }
-      const abortErr = new Error('已由用户中止当前执行。');
-      abortErr.aborted = true;
-      rejectPending?.(abortErr);
+      rejectPending?.(createAbortError('已由用户中止当前执行。', turnController.session(sessionId)?.status === 'paused'));
     };
 
     const waitPromise = new Promise((resolve, reject) => {
@@ -1037,6 +1040,8 @@ function createAgentOrchestrator({
       cancelled = true;
     }
 
+    turnController.requestStop(targetSessionId);
+    if (targetChatKey !== targetSessionId) turnController.requestStop(targetChatKey);
     const ctrl = activeControllers.get(targetSessionId);
     if (ctrl) {
       activeControllers.delete(targetSessionId);
@@ -1061,6 +1066,28 @@ function createAgentOrchestrator({
     return cancelled;
   }
 
+  function pauseTurn(sessionOrChatId) {
+    const inputId = String(sessionOrChatId || '').trim();
+    if (!inputId) return { ok: false, error: '缺少会话标识' };
+    const targetSessionId = resolveActiveSessionId(inputId) || inputId;
+    const targetChatKey = resolveChatKey(inputId) || turnToChat.get(targetSessionId) || targetSessionId;
+    const turn = turnController.requestPause(targetSessionId) || (targetChatKey !== targetSessionId ? turnController.requestPause(targetChatKey) : null);
+    if (!turn) return { ok: false, error: '当前会话没有正在执行的任务' };
+    const pendingSteer = Array.from(new Set([...(steeringQueues.get(targetSessionId) || []), ...(steeringQueues.get(targetChatKey) || [])]));
+    steeringQueues.delete(targetSessionId);
+    steeringQueues.delete(targetChatKey);
+    const pending = targetChatKey ? pendingInteractions.get(targetChatKey) : null;
+    if (pending && pending.sessionId === targetSessionId) {
+      pendingInteractions.delete(targetChatKey);
+      sessionTimelines.get(pending.sessionId)?.upsertGuidedCard({ interactionId: pending.interactionId, kind: pending.kind, card: { status: 'aborted' } });
+      onAgentEvent({ sessionId: pending.sessionId, chatId: pending.chatId, type: 'agent:interaction_cancelled', interactionId: pending.interactionId, kind: pending.kind, reason: 'paused' });
+      pending.reject(createAbortError('已暂停当前执行，待确认卡片已释放。', true));
+    }
+    turn.persistCheckpoint?.({ status: 'paused', phase: 'paused', statusText: '已暂停，已完成步骤与阶段检查点已保留', pendingSteering: pendingSteer, turnId: turn.turnId });
+    onAgentEvent({ sessionId: targetSessionId, chatId: targetChatKey, type: 'agent:paused', paused: true, turnId: turn.turnId, statusText: '已暂停，已完成步骤与阶段检查点已保留', pendingSteeringCount: pendingSteer.length });
+    return { ok: true, paused: true, sessionId: targetSessionId, chatId: targetChatKey, turnId: turn.turnId };
+  }
+
   function steerTurn(sessionOrChatId, userMessage) {
     const clean = String(userMessage || '').trim();
     if (!sessionOrChatId || !clean) return { ok: false, error: '缺少引导内容' };
@@ -1079,6 +1106,14 @@ function createAgentOrchestrator({
 
     const targetSessionId = resolveActiveSessionId(sessionOrChatId);
     if (!targetSessionId || !activeControllers.has(targetSessionId)) {
+      const pausedTurn = turnController.resolve(sessionOrChatId);
+      if (pausedTurn && pausedTurn.status === 'paused') {
+        const nextSteers = Array.from(new Set([...(pausedTurn.pendingSteering || []), clean])).slice(-6);
+        pausedTurn.pendingSteering = nextSteers;
+        pausedTurn.persistCheckpoint?.({ status: 'paused', phase: 'paused', statusText: '已暂停，已接收新的接管引导', pendingSteering: nextSteers, turnId: pausedTurn.turnId });
+        onAgentEvent({ sessionId: pausedTurn.sessionId, chatId: pausedTurn.chatKey, type: 'agent:steered', text: clean, paused: true });
+        return { ok: true, active: false, paused: true, accepted: true, queuedCount: nextSteers.length };
+      }
       return { ok: false, active: false };
     }
     const list = steeringQueues.get(targetSessionId) || [];
@@ -1405,7 +1440,8 @@ function createAgentOrchestrator({
       }
     }
 
-    const abortController = new AbortController();
+    const turn = turnController.begin({ sessionId, chatKey });
+    const abortController = turn.controller;
     activeControllers.set(sessionId, abortController);
     if (chatKey) {
       turnToChat.set(sessionId, chatKey);
@@ -1418,18 +1454,14 @@ function createAgentOrchestrator({
     // P0-2A / 1C：跨轮次、跨重启的项目执行记忆（按项目 + 会话隔离原子落盘）
     let executionState = projectExecutionState.createEmptyState({ projectId, chatSessionId: chatKey });
     let executionStateBaseDir = '';
-    const persistExecutionState = () => {
-      if (!executionStateBaseDir) return;
-      try {
-        projectExecutionState.saveExecutionState({
-          baseDir: executionStateBaseDir,
-          projectId,
-          chatSessionId: chatKey,
-          state: executionState,
-        });
-      } catch {}
+    const persistExecutionState = (force = false) => {
+      // 防旧回调回写：只有最新且仍在运行（或显式收尾）的轮次才能写盘
+      if (!executionStateBaseDir || !turnController.isLatest(turn) || (!force && !turnController.isCurrent(turn))) return;
+      try { projectExecutionState.saveExecutionState({ baseDir: executionStateBaseDir, projectId, chatSessionId: chatKey, state: executionState }); } catch {}
     };
-    const isContinuationTurn = resumeContext.isContinuationMessage(msg);
+    const saveCheckpoint = (patch = {}, force = true) => { executionState = projectExecutionState.recordCheckpoint(executionState, patch); if (force) persistExecutionState(true); };
+    turn.persistCheckpoint = (patch = {}) => { try { saveCheckpoint(patch, true); } catch {} };
+    let isContinuationTurn = resumeContext.isContinuationMessage(msg), tl = null, lastCleanVisible = '';
 
     try {
       let providerConfig = getProviderConfig();
@@ -1443,6 +1475,8 @@ function createAgentOrchestrator({
         projectId,
         chatSessionId: chatKey,
       });
+      const cp = executionState.checkpoint || {}, pausedCheckpoint = (['paused', 'failed', 'idle'].includes(cp.status) || (cp.remoteTasks || []).length || (cp.pendingSteering || []).length) ? cp : null, pendingPauseSteers = Array.isArray(pausedCheckpoint?.pendingSteering) ? pausedCheckpoint.pendingSteering : [];
+      if (pausedCheckpoint && !resumeContext.isResetOrRebuildRequest(msg)) isContinuationTurn = true;
       const userWorkflowsDir = getUserWorkflowsDir();
       const extensionsDir = getExtensionsDir();
       let activeChatMode = normalizeChatMode(chatMode || uiPrefs?.agentPrefs?.chatMode || 'agent');
@@ -1634,7 +1668,7 @@ function createAgentOrchestrator({
         permissionMode: runtimePermissionMode,
         at: Date.now(),
       });
-      persistExecutionState();
+      saveCheckpoint({ status: 'running', phase: 'thinking', statusText: '正在思考与执行', pendingSteering: [], turnId: turn.turnId });
 
       const buildSystemPromptForMode = (modeName = 'agent', { useMcpTools = true, protocolMode = 'native' } = {}) => {
         const effMode = normalizeChatMode(modeName);
@@ -1684,11 +1718,18 @@ function createAgentOrchestrator({
         uncompressedOlderCount: historyCtx.uncompressedOlderCount,
         memoryCompressionRecommended: historyCtx.memoryCompressionRecommended,
       };
+      const pausedResumeBlock = pausedCheckpoint ? [
+        `【阶段检查点续接】上次${pausedCheckpoint.status === 'paused' ? '暂停' : '中断'}于「${pausedCheckpoint.phase || '执行'}」阶段${pausedCheckpoint.toolName ? `（最近步骤：${pausedCheckpoint.toolName}）` : ''}，已完成 ${executionState.toolLog.length} 个工具步骤、${executionState.plan.steps.length} 个计划步骤。`,
+        pausedCheckpoint.remoteTasks?.length ? `独立远程任务仍在后台或画布保留（${pausedCheckpoint.remoteTasks.map((t) => t.taskId).join('、')}），请续查而不是重新提交。` : '',
+        pendingPauseSteers.length ? `暂停期间创作者接管引导：${pendingPauseSteers.join('；')}` : '',
+        '请从中断处继续未完成步骤，不要重跑已完成部分。',
+      ].filter(Boolean).join('\n') : '';
       const snapshot = (isContinuationTurn || executionState.plan.steps.length || executionState.toolLog.length || history?.length)
         ? resumeContext.buildResumeContextBlock(executionState, { permissionMode: runtimePermissionMode, projectId, chatSessionId: chatKey })
         : '';
+      const resumePrefix = [snapshot, pausedResumeBlock].filter(Boolean).join('\n\n');
       const combinedUserText = [
-        snapshot ? snapshot + '\n\n' : '',
+        resumePrefix ? resumePrefix + '\n\n' : '',
         msg || '请分析处理随附的项目资料。',
         attachmentContextBlocks.length > 0 ? `\n\n${attachmentContextBlocks.join('\n\n')}` : '',
       ].filter(Boolean).join('');
@@ -1701,7 +1742,7 @@ function createAgentOrchestrator({
 
       toolSteps = [];
       const collectedReasonings = [];
-      const tl = createTimelineCollector();
+      tl = createTimelineCollector();
       sessionTimelines.set(sessionId, tl);
       const toolFailureTracker = new Map();
       let workingSop = sop;
@@ -1724,7 +1765,6 @@ function createAgentOrchestrator({
       let finalModelUsed = providerConfig.llmModel;
       let finalProtocolLabel = '';
       let finalCleanReply = '';
-      let lastCleanVisible = '';
 
       const succeededToolFingerprints = new Map();
       let consecutiveAllDuplicateRounds = 0;
@@ -2213,6 +2253,7 @@ function createAgentOrchestrator({
             requestInteraction,
             fetchImpl,
           });
+          if (!turnController.isCurrent(turn)) throw createAbortError('执行已被暂停或中止。', turn.status === 'paused');
           stepRecord.status = 'done';
           stepRecord.summary = toolOut.summary;
           stepRecord.endedAt = Date.now();
@@ -2502,6 +2543,7 @@ function createAgentOrchestrator({
           timeoutMs: llmRetryOptions?.firstByteTimeoutMs || (Number(process.env.ZAOWU_FIRST_BYTE_TIMEOUT_MS) || defaultTimeoutMs),
           streamIdleTimeoutMs: llmRetryOptions?.streamIdleTimeoutMs || 45000,
           onStreamDelta: (ev) => {
+            if (!turnController.isCurrent(turn)) return;
             const delta = ev?.delta || '';
             if (delta && streamTrack && !streamTrack.streamStarted) {
               streamTrack.streamStarted = true;
@@ -2641,6 +2683,7 @@ function createAgentOrchestrator({
           });
         }
 
+        if (!turnController.isCurrent(turn)) throw createAbortError('执行已被暂停或中止。', turn.status === 'paused');
         const guardTail = activeProtocolGuard ? activeProtocolGuard.flush() : '';
         activeProtocolGuard = null;
         if (guardTail) {
@@ -2978,7 +3021,14 @@ function createAgentOrchestrator({
       };
     } catch (turnErr) {
       const errMsg = String(turnErr?.message || '');
-      const isAborted = Boolean(abortController.signal.aborted || turnErr?.aborted || /已由用户中止|已取消|AbortError/i.test(errMsg));
+      const isPaused = turn.status === 'paused' || turnErr?.paused === true || abortController.signal.reason?.paused === true;
+      const isAborted = Boolean(isPaused || turn.status === 'stopped' || abortController.signal.aborted || turnErr?.aborted || /已由用户中止|已取消|AbortError/i.test(errMsg));
+      if (isPaused) {
+        const pausedReply = lastCleanVisible ? `${lastCleanVisible}\n\n（已暂停，已完成步骤、画布产物与阶段检查点均已保留，可继续未完成节点）` : '已暂停当前执行；已完成步骤、画布产物与阶段检查点均已保留，可继续未完成节点。';
+        const pausedTools = finalizeStaleToolSteps(toolSteps, 'aborted').map((st) => (st && st.status === 'cancelled' ? { ...st, summary: '已暂停，进度已保留' } : st));
+        const pausedPlan = executionState?.plan?.steps?.length ? { title: executionState.plan.title || '', steps: executionState.plan.steps.map((s) => (s.status === 'running' ? { ...s, status: 'pending' } : s)) } : null;
+        return { modeUsed: 'live', aborted: true, paused: true, turnId: turn.turnId, intent: 'agent_task', reply: pausedReply, reasoning: '', planSteps: pausedPlan, toolSteps: pausedTools, timeline: tl ? tl.finalize(pausedReply, workflowRunner.stripProtocolMarkers, 'aborted') : [], interactions: [], quickReplies: [] };
+      }
       if (!isAborted) {
         const structured = classifyAgentError(turnErr, { hasFallbackModel: resolvedFallbackModel });
         if (turnErr && typeof turnErr === 'object') {
@@ -2990,6 +3040,7 @@ function createAgentOrchestrator({
           type: 'agent:error',
           ...structured,
         });
+        turn.status = 'failed';
       } else if (turnErr && typeof turnErr === 'object') {
         const completedSteps = Array.isArray(toolSteps) ? toolSteps.length : 0;
         Object.assign(turnErr, {
@@ -3004,7 +3055,10 @@ function createAgentOrchestrator({
       }
       throw turnErr;
     } finally {
-      persistExecutionState();
+      if (executionStateBaseDir && turnController.isLatest(turn)) {
+        try { const finalStatus = ['paused', 'stopped', 'failed'].includes(turn.status) ? turn.status : 'completed'; executionState = projectExecutionState.recordCheckpoint(executionState, { turnId: turn.turnId, status: finalStatus, phase: finalStatus === 'completed' ? 'done' : finalStatus, statusText: finalStatus === 'paused' ? '已暂停，已完成步骤与阶段检查点已保留' : (finalStatus === 'stopped' ? '已由用户停止当前执行' : (finalStatus === 'failed' ? '本轮执行中断，已完成步骤已保留' : '本轮已完成')) }); persistExecutionState(true); } catch {}
+      }
+      turnController.finish(turn);
       activeControllers.delete(sessionId);
       steeringQueues.delete(sessionId);
       turnToChat.delete(sessionId);
@@ -3034,6 +3088,7 @@ function createAgentOrchestrator({
     getToolsCatalog,
     runAgentTurn,
     abortTurn,
+    pauseTurn,
     steerTurn,
     resolvePermission,
     respondInteraction,

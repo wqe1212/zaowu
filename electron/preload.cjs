@@ -143,6 +143,7 @@ const api = {
   assistAgent: (payload) => ipcRenderer.invoke('director:agentChat', payload),
   runAgentTurn: (payload) => ipcRenderer.invoke('director:agentTurn', payload),
   abortAgentTurn: (payload) => ipcRenderer.invoke('director:abortTurn', payload),
+  pauseAgentTurn: (payload) => ipcRenderer.invoke('director:pauseTurn', payload),
   steerAgentTurn: (payload) => ipcRenderer.invoke('director:steerTurn', payload),
   resolveAgentPermission: (payload) => ipcRenderer.invoke('director:resolvePermission', payload),
   respondAgentInteraction: (payload) => ipcRenderer.invoke('director:respondInteraction', payload || {}),
