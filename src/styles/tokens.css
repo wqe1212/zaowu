@@ -77,6 +77,53 @@
   --shadow-sm: 0 1px 2px rgba(16, 16, 20, .05);
   --shadow-md: 0 1px 2px rgba(16, 16, 20, .04), 0 8px 24px rgba(16, 16, 20, .06);
   --shadow-lg: 0 2px 6px rgba(16, 16, 20, .05), 0 24px 64px rgba(16, 16, 20, .12);
+  --shadow-up: 0 -6px 20px rgba(16, 16, 20, .08);
+
+  /* 统一 z-index 视觉层级栈（杜绝散落魔数与菜单倒挂） */
+  --z-base: 1;
+  --z-canvas-dock: 15;
+  --z-panel-head: 20;
+  --z-canvas-prompt: 22;
+  --z-timeline: 24;
+  --z-drawer: 30;
+  --z-sidebar: 35;
+  --z-studio: 85;
+  --z-modal: 95;
+  --z-submodal: 105;
+  --z-popover: 120;
+  --z-menu: 130;
+  --z-select: 140;
+  --z-toast: 160;
+
+  /* 时间线与长文工作台语义色板（浅色） */
+  --k-video-border: rgba(62, 127, 166, .42);
+  --k-compose-border: rgba(63, 140, 98, .42);
+  --k-tts-border: rgba(147, 100, 159, .42);
+  --k-accent-border: rgba(44, 110, 105, .42);
+  --lf-backdrop: rgba(15, 23, 42, .42);
+  --lf-bg: var(--bg);
+  --lf-surface: var(--surface);
+  --lf-surface-2: var(--surface-2);
+  --lf-surface-hover: rgba(24, 24, 27, .05);
+  --lf-border: var(--line);
+  --lf-border-strong: var(--line-strong);
+  --lf-text: var(--text);
+  --lf-text-2: var(--text-2);
+  --lf-muted: var(--text-3);
+  --lf-accent: var(--accent);
+  --lf-accent-soft: var(--accent-soft);
+  --lf-ok: var(--ok);
+  --lf-ok-soft: var(--ok-soft);
+  --lf-warn: var(--warn);
+  --lf-warn-soft: var(--warn-soft);
+  --lf-err: var(--err);
+  --lf-err-soft: var(--err-soft);
+  --lf-chip-bg: rgba(24, 24, 27, .06);
+  --lf-track-bg: rgba(24, 24, 27, .04);
+  --lf-playhead: #D9774F;
+  --lf-playhead-glow: rgba(217, 119, 79, .24);
+  --lf-selection: rgba(44, 110, 105, .18);
+  --lf-clip-shadow: 0 2px 8px rgba(16, 16, 20, .10);
 
   /* 专家画布与无限画布节点类别色（低饱和） */
   --k-input: #6B7280;
@@ -204,6 +251,21 @@
   --shadow-sm: 0 1px 2px rgba(0, 0, 0, .4);
   --shadow-md: 0 8px 24px rgba(0, 0, 0, .45);
   --shadow-lg: 0 24px 64px rgba(0, 0, 0, .6);
+  --shadow-up: 0 -8px 24px rgba(0, 0, 0, .42);
+
+  /* 时间线与长文工作台语义色板（暗色） */
+  --k-video-border: rgba(111, 168, 204, .48);
+  --k-compose-border: rgba(107, 191, 142, .48);
+  --k-tts-border: rgba(176, 134, 189, .48);
+  --k-accent-border: rgba(95, 179, 170, .48);
+  --lf-backdrop: rgba(0, 0, 0, .68);
+  --lf-surface-hover: rgba(255, 255, 255, .06);
+  --lf-chip-bg: rgba(255, 255, 255, .08);
+  --lf-track-bg: rgba(255, 255, 255, .04);
+  --lf-playhead: #E58C66;
+  --lf-playhead-glow: rgba(229, 140, 102, .28);
+  --lf-selection: rgba(95, 179, 170, .24);
+  --lf-clip-shadow: 0 4px 12px rgba(0, 0, 0, .45);
 
   --p-text: #9A8FE0;
   --p-image: #D19E62;
