@@ -11,8 +11,9 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { spawn } = require('node:child_process');
+const { spawn, execFile } = require('node:child_process');
 const cliBridge = require('./cli-bridge.cjs');
+const mediaCapabilities = require('../../shared/media-capabilities.cjs');
 
 const CODEX_IMAGE_MODEL_ID = 'codex-image-gen';
 const AGY_IMAGE_MODEL_ID = 'antigravity-nano-banana';
@@ -199,7 +200,13 @@ function buildImagePromptText({
     parts.push(`Aspect Ratio: ${aspectRatio}`);
   }
   if (resolution) {
-    parts.push(`Resolution Quality: ${resolution}`);
+    const tier = mediaCapabilities.normalizeResolutionTier(resolution);
+    const dims = mediaCapabilities.resolvePixelDimensions({
+      aspectRatio: aspectRatio || '16:9',
+      resolution: tier,
+      delimiter: 'x',
+    });
+    parts.push(`Resolution Quality: ${tier} (Target Dimensions: ${dims.size})`);
   }
   if (mode) {
     parts.push(`Mode: ${mode}`);
@@ -215,12 +222,25 @@ function buildImagePromptText({
   return parts.join('\n');
 }
 
+function killProcessTree(child) {
+  if (!child) return;
+  const pid = Number(child.pid);
+  if (process.platform === 'win32' && Number.isFinite(pid) && pid > 0) {
+    try {
+      execFile('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true }, () => {});
+    } catch {}
+  }
+  try { child.kill('SIGTERM'); } catch {}
+  setTimeout(() => { try { child.kill('SIGKILL'); } catch {} }, 1200).unref?.();
+}
+
 function runSpawnedProcess({
   cmd,
   args,
   cwd,
   env,
   timeoutMs = 180000,
+  idleTimeoutMs = 0,
   abortSignal = null,
   spawnImpl = spawn,
 }) {
@@ -244,15 +264,29 @@ function runSpawnedProcess({
     let stdout = '';
     let stderr = '';
     let settled = false;
+    let idleTimer = null;
+    const effectiveIdleMs = Math.max(500, Number(idleTimeoutMs) || Number(timeoutMs) || 180000);
 
     const cleanup = () => {
-      clearTimeout(timer);
+      if (idleTimer) {
+        clearTimeout(idleTimer);
+        idleTimer = null;
+      }
       if (abortSignal) abortSignal.removeEventListener('abort', onAbort);
     };
 
-    const killTree = () => {
-      try { child.kill('SIGTERM'); } catch {}
-      setTimeout(() => { try { child.kill('SIGKILL'); } catch {} }, 1200).unref?.();
+    const killTree = () => killProcessTree(child);
+
+    const resetIdleTimer = () => {
+      if (settled) return;
+      if (idleTimer) clearTimeout(idleTimer);
+      idleTimer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        killTree();
+        reject(new Error(`官方 CLI 生图无响应超时（连续 ${Math.max(1, Math.round(effectiveIdleMs / 1000))} 秒无输出）`));
+      }, effectiveIdleMs);
     };
 
     const onAbort = () => {
@@ -267,23 +301,18 @@ function runSpawnedProcess({
     };
 
     if (abortSignal) abortSignal.addEventListener('abort', onAbort, { once: true });
-
-    const timer = setTimeout(() => {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      killTree();
-      reject(new Error(`官方 CLI 生图超时（超过 ${Math.round(timeoutMs / 1000)} 秒）`));
-    }, Math.max(5000, Number(timeoutMs) || 180000));
+    resetIdleTimer();
 
     if (child.stdout) {
       child.stdout.on('data', (chunk) => {
         stdout += chunk.toString('utf8');
+        resetIdleTimer();
       });
     }
     if (child.stderr) {
       child.stderr.on('data', (chunk) => {
         stderr += chunk.toString('utf8');
+        resetIdleTimer();
       });
     }
     child.on('error', (err) => {
@@ -609,6 +638,9 @@ module.exports = {
   isCliImageTarget,
   hasValidImageMagic,
   unwrapExecutable,
+  buildImagePromptText,
+  runSpawnedProcess,
+  killProcessTree,
   extractImagePathsFromText,
   extractCodexJsonlInfo,
   generateImageViaCodexCli,

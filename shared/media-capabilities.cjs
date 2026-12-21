@@ -110,6 +110,53 @@ function normalizeResolutionTier(resolution = '') {
   return '1K';
 }
 
+function sanitizeNodeResolution(resolution = '', caps = null) {
+  const allowed = Array.isArray(caps?.resolutions) && caps.resolutions.length > 0
+    ? caps.resolutions
+    : IMAGE_RESOLUTION_OPTIONS;
+  const raw = String(resolution || '').trim();
+  if (raw) {
+    const exact = allowed.find((item) => String(item).toUpperCase() === raw.toUpperCase());
+    if (exact) return exact;
+    const normalized = normalizeResolutionTier(raw);
+    const matched = allowed.find((item) => String(item).toUpperCase() === normalized);
+    if (matched) return matched;
+  }
+  return caps?.defaultResolution || allowed[0] || '1K';
+}
+
+function resolveLegacyOrStandardSize({
+  aspectRatio = '',
+  isVertical = false,
+  resolution = '',
+  inputDimensions = null,
+  delimiter = 'x',
+} = {}) {
+  const raw = String(aspectRatio || '').trim().toLowerCase();
+  const cleanRes = String(resolution || '').trim();
+  if (/^\d{3,4}[x×*]\d{3,4}$/i.test(raw)) {
+    return raw.replace(/[x×*]/gi, delimiter);
+  }
+  if (!cleanRes && delimiter === 'x') {
+    if (raw === '1:1' || /1\s*[:：]\s*1/.test(raw) || raw === 'square' || raw.includes('方')) {
+      return '1024x1024';
+    }
+    if (raw === '9:16' || /9\s*[:：]\s*16/.test(raw) || raw.includes('竖') || (!raw && isVertical)) {
+      return '1024x1792';
+    }
+    if (!raw || raw === '16:9' || /16\s*[:：]\s*9/.test(raw) || raw.includes('横')) {
+      return '1792x1024';
+    }
+  }
+  return resolvePixelDimensions({
+    aspectRatio: aspectRatio || (isVertical ? '9:16' : '16:9'),
+    resolution: cleanRes || '1K',
+    delimiter,
+    isVertical,
+    inputDimensions,
+  }).size;
+}
+
 function normalizeAspectRatioKey(aspectRatio = '', isVertical = false) {
   const raw = String(aspectRatio || '').trim().toLowerCase();
   if (!raw) return isVertical ? '9:16' : '16:9';
@@ -223,6 +270,10 @@ function resolveImageModelCapabilities(modelId = '', providerInfo = {}) {
   const rawId = String(modelId || '').trim();
   const id = rawId.toLowerCase();
   const baseUrl = String(providerInfo?.baseUrl || '').toLowerCase();
+  const isOfficialGeminiOpenAi = /generativelanguage\.googleapis\.com/i.test(baseUrl);
+  const isCliAgyChannel = baseUrl.startsWith('acp://gemini')
+    || baseUrl.startsWith('cli://gemini')
+    || (!baseUrl && (id === 'antigravity-nano-banana' || id === 'agy-image-gen'));
 
   let profile;
   if (id === 'codex-image-gen' || baseUrl.startsWith('acp://chatgpt') || baseUrl.startsWith('cli://codex')) {
@@ -231,7 +282,7 @@ function resolveImageModelCapabilities(modelId = '', providerInfo = {}) {
       family: 'cli_codex_image',
       modes: ['t2i', 'i2i_ref', 'image_edit'],
       maxRefImages: 4,
-      resolutions: ['1K', '2K'],
+      resolutions: ['1K', '2K', '4K'],
       aspectRatios: [...IMAGE_ASPECT_RATIOS],
       defaultMode: 't2i',
       defaultRefMode: 'i2i_ref',
@@ -240,52 +291,85 @@ function resolveImageModelCapabilities(modelId = '', providerInfo = {}) {
       forbidNegativePrompt: false,
       supportsInpaint: false,
       supportsEdits: true,
-      capabilityTag: '会员生图/参考图',
-      note: '复用本机 Codex CLI 已登录的 ChatGPT Plus / Pro 会员额度直接生图，支持传入参考图',
+      capabilityTag: '4K/会员生图/参考图',
+      badges: ['4K', '参考图×4', '会员CLI'],
+      note: '复用本机 Codex CLI 已登录的 ChatGPT Plus / Pro 会员额度直接生图，支持 1K/2K/4K 与参考图',
     };
-  } else if (id === 'antigravity-nano-banana' || id === 'agy-image-gen' || baseUrl.startsWith('acp://gemini') || baseUrl.startsWith('cli://gemini')) {
+  } else if (
+    id === 'antigravity-nano-banana'
+    || id === 'agy-image-gen'
+    || /nano-?banana/i.test(id)
+    || baseUrl.startsWith('acp://gemini')
+    || baseUrl.startsWith('cli://gemini')
+  ) {
     profile = {
       modelId: rawId || 'antigravity-nano-banana',
-      family: 'cli_agy_image',
+      family: isCliAgyChannel ? 'cli_agy_image' : 'nano_banana',
       modes: ['t2i', 'i2i_ref', 'image_edit'],
       maxRefImages: 4,
-      resolutions: ['1K', '2K'],
+      resolutions: ['1K', '2K', '4K'],
       aspectRatios: [...IMAGE_ASPECT_RATIOS],
       defaultMode: 't2i',
       defaultRefMode: 'i2i_ref',
-      defaultResolution: '1K',
-      protocolFamily: 'cli_agy_image',
+      defaultResolution: '2K',
+      protocolFamily: isCliAgyChannel ? 'cli_agy_image' : 'openai_images',
       forbidNegativePrompt: false,
       supportsInpaint: false,
       supportsEdits: true,
-      capabilityTag: 'Nano Banana/参考图',
-      note: '复用本机 Antigravity CLI（agy）已登录账号额度直接调用 Nano Banana 生图与改图',
+      capabilityTag: isCliAgyChannel ? '4K/Nano Banana/CLI' : '4K/Nano Banana/参考图',
+      badges: isCliAgyChannel ? ['4K', '参考图×4', '会员CLI'] : ['4K', '参考图×4', 'Nano Banana'],
+      note: isCliAgyChannel
+        ? '复用本机 Antigravity CLI（agy）已登录账号额度直接调用 Nano Banana 生图与改图，支持 1K/2K/4K'
+        : '支持 Nano Banana Pro / 预览版 1K/2K/4K 高清出图与多图参考编辑',
     };
   } else if (/gemini.*image|flash-image|imagen/i.test(id)) {
-    profile = {
-      modelId: rawId,
-      family: 'gemini_image',
-      modes: ['t2i'],
-      maxRefImages: 0,
-      resolutions: ['1K', '2K'],
-      aspectRatios: [...IMAGE_ASPECT_RATIOS],
-      defaultMode: 't2i',
-      defaultRefMode: 't2i',
-      defaultResolution: '1K',
-      protocolFamily: 'gemini_openai_images',
-      forbidNegativePrompt: false,
-      supportsInpaint: false,
-      supportsEdits: false,
-      capabilityTag: '文生图',
-      note: 'Gemini 图像模型当前仅支持文生图；参考图编辑需改用原生 generateContent 协议，OpenAI 兼容层不提供 /images/edits',
-    };
+    const legacyOfficialT2iOnly = isOfficialGeminiOpenAi && !/gemini-?3/i.test(id);
+    if (legacyOfficialT2iOnly) {
+      profile = {
+        modelId: rawId,
+        family: 'gemini_image',
+        modes: ['t2i'],
+        maxRefImages: 0,
+        resolutions: ['1K', '2K', '4K'],
+        aspectRatios: [...IMAGE_ASPECT_RATIOS],
+        defaultMode: 't2i',
+        defaultRefMode: 't2i',
+        defaultResolution: '1K',
+        protocolFamily: 'gemini_openai_images',
+        forbidNegativePrompt: false,
+        supportsInpaint: false,
+        supportsEdits: false,
+        capabilityTag: '4K/文生图',
+        badges: ['4K', '文生图'],
+        note: 'Google 官方 OpenAI 兼容层当前仅提供文生图；参考图编辑请改用原生通道或支持编辑的代理通道',
+      };
+    } else {
+      profile = {
+        modelId: rawId,
+        family: 'gemini_image',
+        modes: ['t2i', 'i2i_ref', 'image_edit'],
+        maxRefImages: 4,
+        resolutions: ['1K', '2K', '4K'],
+        aspectRatios: [...IMAGE_ASPECT_RATIOS],
+        defaultMode: 't2i',
+        defaultRefMode: 'i2i_ref',
+        defaultResolution: '2K',
+        protocolFamily: isOfficialGeminiOpenAi ? 'gemini_openai_images' : 'openai_images',
+        forbidNegativePrompt: false,
+        supportsInpaint: false,
+        supportsEdits: true,
+        capabilityTag: '4K/多图参考',
+        badges: ['4K', '参考图×4', 'Gemini 图像'],
+        note: '支持 1K/2K/4K 高清文生图、多参考图垫图与指令编辑',
+      };
+    }
   } else if (/qwen-image/i.test(id)) {
     profile = {
       modelId: rawId,
       family: 'qwen_image',
       modes: ['t2i', 'i2i_ref', 'image_edit'],
       maxRefImages: 10,
-      resolutions: ['1K', '2K'],
+      resolutions: ['1K', '2K', '4K'],
       aspectRatios: [...IMAGE_ASPECT_RATIOS],
       defaultMode: 't2i',
       defaultRefMode: 'image_edit',
@@ -293,8 +377,10 @@ function resolveImageModelCapabilities(modelId = '', providerInfo = {}) {
       protocolFamily: 'dashscope_multimodal',
       forbidNegativePrompt: true,
       supportsInpaint: false,
-      capabilityTag: '编辑/10图',
-      note: '支持多图参考编辑与指令修图，自动采用 1K/2K 清晰度',
+      supportsEdits: true,
+      capabilityTag: '4K/编辑/10图',
+      badges: ['4K', '参考图×10', '指令修图'],
+      note: '支持多图参考编辑与指令修图，开放 1K/2K/4K 清晰度',
     };
   } else if (/gpt-image/i.test(id)) {
     profile = {
@@ -302,7 +388,7 @@ function resolveImageModelCapabilities(modelId = '', providerInfo = {}) {
       family: 'gpt_image',
       modes: ['t2i', 'i2i_ref', 'image_edit'],
       maxRefImages: 4,
-      resolutions: ['1K', '2K'],
+      resolutions: ['1K', '2K', '4K'],
       aspectRatios: [...IMAGE_ASPECT_RATIOS],
       defaultMode: 't2i',
       defaultRefMode: 'image_edit',
@@ -310,8 +396,10 @@ function resolveImageModelCapabilities(modelId = '', providerInfo = {}) {
       protocolFamily: 'openai_images',
       forbidNegativePrompt: false,
       supportsInpaint: false,
-      capabilityTag: '编辑/多图',
-      note: 'OpenAI 图像编辑与参考生成模型',
+      supportsEdits: true,
+      capabilityTag: '4K/编辑/多图',
+      badges: ['4K', '参考图×4', 'OpenAI'],
+      note: 'OpenAI 图像编辑与参考生成模型，支持 1K/2K/4K',
     };
   } else if (/(?:doubao-)?seedream/i.test(id)) {
     profile = {
@@ -327,25 +415,29 @@ function resolveImageModelCapabilities(modelId = '', providerInfo = {}) {
       protocolFamily: 'volc_ark_images',
       forbidNegativePrompt: false,
       supportsInpaint: false,
+      supportsEdits: true,
       capabilityTag: '4K/多图参考',
-      note: '支持高分辨率 2K/4K 与多参考图一致性出图',
+      badges: ['4K', '参考图×6', '方舟'],
+      note: '支持高分辨率 1K/2K/4K 与多参考图一致性出图',
     };
-  } else if (/flux.*kontext|kontext/i.test(id)) {
+  } else if (/flux.*kontext|kontext|flux[-_.]?2/i.test(id)) {
     profile = {
       modelId: rawId,
       family: 'flux_kontext',
       modes: ['t2i', 'i2i_ref', 'image_edit'],
       maxRefImages: 4,
-      resolutions: ['1K', '2K'],
+      resolutions: ['1K', '2K', '4K'],
       aspectRatios: [...IMAGE_ASPECT_RATIOS],
       defaultMode: 't2i',
       defaultRefMode: 'image_edit',
-      defaultResolution: '1K',
+      defaultResolution: '2K',
       protocolFamily: 'openai_images',
       forbidNegativePrompt: false,
       supportsInpaint: false,
-      capabilityTag: '指令修图',
-      note: '支持主体保持与指令级局部编辑',
+      supportsEdits: true,
+      capabilityTag: '4K/指令修图',
+      badges: ['4K', '参考图×4', 'Flux'],
+      note: '支持主体保持、指令级局部编辑与 1K/2K/4K 出图',
     };
   } else if (/dall-e/i.test(id)) {
     profile = {
@@ -361,7 +453,9 @@ function resolveImageModelCapabilities(modelId = '', providerInfo = {}) {
       protocolFamily: 'openai_images',
       forbidNegativePrompt: false,
       supportsInpaint: false,
+      supportsEdits: false,
       capabilityTag: '仅文生图',
+      badges: ['1K', '仅文生图'],
       note: '仅支持文生图（t2i），不支持参考图垫图或图片编辑',
     };
   } else {
@@ -373,7 +467,7 @@ function resolveImageModelCapabilities(modelId = '', providerInfo = {}) {
       family: 'generic',
       modes: ['t2i', 'i2i_ref', 'image_edit'],
       maxRefImages: 4,
-      resolutions: ['1K', '2K'],
+      resolutions: ['1K', '2K', '4K'],
       aspectRatios: [...IMAGE_ASPECT_RATIOS],
       defaultMode: 't2i',
       defaultRefMode: 'i2i_ref',
@@ -381,8 +475,10 @@ function resolveImageModelCapabilities(modelId = '', providerInfo = {}) {
       protocolFamily: inferredProtocol,
       forbidNegativePrompt: false,
       supportsInpaint: false,
-      capabilityTag: '通用生图/编辑',
-      note: '自定义或通用生图模型，若通道不支持参考图将透明提示',
+      supportsEdits: true,
+      capabilityTag: '4K/通用生图',
+      badges: ['4K', '参考图×4', '通用'],
+      note: '自定义或通用生图模型，默认开放 1K/2K/4K 与参考图，通道不支持时将按比例平滑降级或透明提示',
     };
   }
 
@@ -511,6 +607,13 @@ function resolveVideoModelCapabilities(modelId = '', providerInfo = {}) {
 
   return mergeProviderCapabilityOverride({
     ...profile,
+    badges: Array.isArray(profile.badges) && profile.badges.length > 0
+      ? profile.badges
+      : [
+          profile.resolutions?.includes('1080p') ? '1080p' : (profile.defaultResolution || '720p'),
+          ...(profile.modes?.includes('i2v_first_last') ? ['首尾帧'] : []),
+          ...(profile.supportsAudio ? ['伴音'] : []),
+        ],
     modeLabels: { ...VIDEO_MODE_LABELS },
   }, providerInfo, rawId);
 }
@@ -528,9 +631,11 @@ module.exports = {
   VIDEO_RESOLUTION_OPTIONS,
   VIDEO_DURATION_OPTIONS,
   normalizeResolutionTier,
+  sanitizeNodeResolution,
   normalizeAspectRatioKey,
   closestStandardRatio,
   resolvePixelDimensions,
+  resolveLegacyOrStandardSize,
   resolveImageModelCapabilities,
   resolveVideoModelCapabilities,
 };

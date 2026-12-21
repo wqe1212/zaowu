@@ -216,7 +216,7 @@ function execFileAsync(bin, args, opts = {}) {
     const child = execFile(
       bin,
       args,
-      { windowsHide: true, timeout: 60000, maxBuffer: 8 * 1024 * 1024, ...execOpts },
+      { windowsHide: true, timeout: 300000, maxBuffer: 16 * 1024 * 1024, ...execOpts },
       (err, stdout, stderr) => {
         if (effSignal) {
           try { effSignal.removeEventListener('abort', onAbort); } catch {}
@@ -569,10 +569,10 @@ async function runInfiniteImageDraw({
           });
           const previewDims = mediaCapabilities.resolvePixelDimensions({
             aspectRatio: aspectRatio || '16:9',
-            resolution: '1K',
+            resolution: resolution || '1K',
           });
-          const w = aspectRatio === '9:16' ? 720 : (aspectRatio === '1:1' ? 1024 : (aspectRatio === '16:9' ? 1280 : previewDims.width));
-          const h = aspectRatio === '9:16' ? 1280 : (aspectRatio === '1:1' ? 1024 : (aspectRatio === '16:9' ? 720 : previewDims.height));
+          const w = previewDims.width;
+          const h = previewDims.height;
           await renderHtmlToPng(html, resolvedPng, w, h);
         } else {
           await fs.promises.writeFile(resolvedPng, createSolidPngBuffer(64, 36, 36 + i * 24, 52, 84));
