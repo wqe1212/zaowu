@@ -271,6 +271,9 @@ const api = {
   designExtractTokens: (payload) => ipcRenderer.invoke('design:extractTokens', payload || {}),
   designListArtifacts: (payload) => ipcRenderer.invoke('design:listArtifacts', payload || {}),
   designCreateArtifact: (payload) => ipcRenderer.invoke('design:createArtifact', payload || {}),
+  designUpdateArtifact: (payload) => ipcRenderer.invoke('design:updateArtifact', payload || {}),
+  designRefreshArtifact: (payload) => ipcRenderer.invoke('design:refreshArtifact', payload || {}),
+  designApplyTouchEditQueue: (payload) => ipcRenderer.invoke('design:applyTouchEditQueue', payload || {}),
   designGetArtifact: (payload) => ipcRenderer.invoke('design:getArtifact', payload || {}),
   designPatchElement: (payload) => ipcRenderer.invoke('design:patchElement', payload || {}),
   designApplyTweaks: (payload) => ipcRenderer.invoke('design:applyTweaks', payload || {}),
@@ -283,6 +286,20 @@ const api = {
     const h = (_e, p) => cb?.(p);
     ipcRenderer.on('design:stream', h);
     return () => ipcRenderer.removeListener('design:stream', h);
+  },
+
+  // 合规双轨外部网页会员接力与回流（轨道 B）
+  handoffPrepare: (payload) => ipcRenderer.invoke('handoff:prepare', payload || {}),
+  handoffList: () => ipcRenderer.invoke('handoff:list'),
+  handoffGet: (payload) => ipcRenderer.invoke('handoff:get', payload),
+  handoffIngestFile: (payload) => ipcRenderer.invoke('handoff:ingestFile', payload || {}),
+  handoffIngestClipboard: (payload) => ipcRenderer.invoke('handoff:ingestClipboard', payload || {}),
+  handoffCancel: (payload) => ipcRenderer.invoke('handoff:cancel', payload),
+  handoffOpenWatchDir: (payload) => ipcRenderer.invoke('handoff:openWatchDir', payload || {}),
+  onHandoffIngested: (cb) => {
+    const h = (_e, p) => cb?.(p);
+    ipcRenderer.on('handoff:ingested', h);
+    return () => ipcRenderer.removeListener('handoff:ingested', h);
   },
 };
 

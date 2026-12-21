@@ -87,6 +87,7 @@ export default function App() {
   const updaterState = useWorkspaceSelector((s) => s.updater);
   const designStudioSeen = useEverOpened('designStudio', designStudioOpen);
   const [designInitialPrompt, setDesignInitialPrompt] = useState('');
+  const [designInitialArtifactId, setDesignInitialArtifactId] = useState('');
   const [hitlDismissedKey, setHitlDismissedKey] = useState('');
   const [drillContext, setDrillContext] = useState(null);
   const [openInspectorSignal, setOpenInspectorSignal] = useState(0);
@@ -775,14 +776,48 @@ export default function App() {
     setMaxPanel('');
   }, [setOpenLeft, setMaxPanel]);
 
-  const handleOpenDesignTab = useCallback((promptText = '') => {
+  const handleOpenDesignTab = useCallback((promptText = '', artifactId = '') => {
     setProjectDrawer((p) => ({ ...p, open: false }));
     if (typeof promptText === 'string' && promptText.trim()) {
       setDesignInitialPrompt(promptText.trim());
     }
+    if (typeof artifactId === 'string' && artifactId.trim()) {
+      setDesignInitialArtifactId(artifactId.trim());
+    }
     setPrimaryFlow('design');
     setDesignStudioOpen(true);
   }, []);
+
+  useEffect(() => {
+    const onOpenDesignStudio = (ev) => {
+      const detail = ev && ev.detail && typeof ev.detail === 'object' ? ev.detail : {};
+      handleOpenDesignTab(detail.prompt || '', detail.artifactId || '');
+    };
+    window.addEventListener('zaowu:open-design-studio', onOpenDesignStudio);
+    return () => window.removeEventListener('zaowu:open-design-studio', onOpenDesignStudio);
+  }, [handleOpenDesignTab]);
+
+  const handleSyncBrandKitToProject = useCallback(async (tokens, subtitleStyle) => {
+    if (!tokens || typeof tokens !== 'object') return;
+    const summary = {
+      primary: tokens.colors?.primary || '',
+      accent: tokens.colors?.accent || '',
+      bg: tokens.colors?.bg || '',
+      fontSizePx: subtitleStyle?.subtitle?.fontSizePx,
+      updatedAt: new Date().toISOString(),
+    };
+    if (hasElectron && activeProjectId && window.zaowuAPI?.updateProject) {
+      try {
+        await window.zaowuAPI.updateProject({
+          projectId: activeProjectId,
+          patch: { brandKit: summary },
+        });
+      } catch {
+        // 项目持久化失败不阻断界面反馈
+      }
+    }
+    showToast('品牌规范（Brand Kit）已同步到当前项目与分镜字幕规格', 'info');
+  }, [hasElectron, activeProjectId, showToast]);
 
   const handleInspireVideoAd = useCallback(() => {
     setDesignStudioOpen(false);
@@ -1038,7 +1073,9 @@ export default function App() {
               <Suspense fallback={null}>
                 <DesignStudioPanel
                   active={designStudioOpen}
+                  initialArtifactId={designInitialArtifactId}
                   initialPrompt={designInitialPrompt}
+                  onSyncBrandKitToStoryboard={handleSyncBrandKitToProject}
                   onClose={() => {
                     setDesignStudioOpen(false);
                     setPrimaryFlow('studio');
