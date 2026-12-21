@@ -5,6 +5,9 @@ const {
   finalizeStaleTimeline,
   finalizeStalePlan,
 } = require('../../shared/director-ui-helpers.cjs');
+const {
+  normalizeExecutionStateSnapshot,
+} = require('./project-execution-state.cjs');
 
 const SHARD_SIZE = 50;
 const DEFAULT_RECENT_WINDOW = 24;
@@ -553,6 +556,7 @@ function loadSession(sessionsDir, sessionId) {
       sopInputs: normalizeSopInputs(meta.sopInputs),
       sopSnapshot: normalizeSopSnapshot(meta.sopSnapshot),
       directorSkillIds: normalizeDirectorSkillIds(meta.directorSkillIds),
+      projectExecutionState: normalizeExecutionStateSnapshot(meta.projectExecutionState),
       sharded: Boolean(meta.sharded || listShardFiles(getShardsDir(sessionsDir, sessionId)).length > 0),
       shardSize: Number(meta.shardSize) || SHARD_SIZE,
       totalMessages: messages.length,
@@ -586,6 +590,7 @@ function loadSessionPage(sessionsDir, sessionId, options = {}) {
     sopInputs: normalizeSopInputs(meta.sopInputs),
     sopSnapshot: normalizeSopSnapshot(meta.sopSnapshot),
     directorSkillIds: normalizeDirectorSkillIds(meta.directorSkillIds),
+    projectExecutionState: normalizeExecutionStateSnapshot(meta.projectExecutionState),
   };
 
   if (shardFiles.length === 0) {
@@ -684,6 +689,11 @@ function prepareSessionForStorage(session, existingMeta) {
     : String(existingMeta?.summaryUpdatedAt || '');
 
   const flags = buildCompressionFlags(messages.length, summaryUpToCountRaw);
+  const projectExecutionStateSnapshot = normalizeExecutionStateSnapshot(
+    session.projectExecutionState !== undefined
+      ? session.projectExecutionState
+      : existingMeta?.projectExecutionState,
+  );
 
   const meta = {
     id,
@@ -700,6 +710,7 @@ function prepareSessionForStorage(session, existingMeta) {
     directorSkillIds: session.directorSkillIds !== undefined
       ? normalizeDirectorSkillIds(session.directorSkillIds)
       : normalizeDirectorSkillIds(existingMeta?.directorSkillIds),
+    ...(projectExecutionStateSnapshot ? { projectExecutionState: projectExecutionStateSnapshot } : {}),
     createdAt: session.createdAt || existingMeta?.createdAt || now,
     updatedAt: now,
     sharded: true,
@@ -774,6 +785,7 @@ function createNewSession(sessionsDir, initial = {}) {
     sopInputs: initial.sopInputs !== undefined ? initial.sopInputs : {},
     sopSnapshot: initial.sopSnapshot !== undefined ? initial.sopSnapshot : null,
     directorSkillIds: initial.directorSkillIds !== undefined ? initial.directorSkillIds : [],
+    ...(initial.projectExecutionState !== undefined ? { projectExecutionState: initial.projectExecutionState } : {}),
     messages: initial.messages || [],
   });
 }
@@ -946,6 +958,7 @@ async function loadSessionAsync(sessionsDir, sessionId) {
       sopInputs: normalizeSopInputs(meta.sopInputs),
       sopSnapshot: normalizeSopSnapshot(meta.sopSnapshot),
       directorSkillIds: normalizeDirectorSkillIds(meta.directorSkillIds),
+      projectExecutionState: normalizeExecutionStateSnapshot(meta.projectExecutionState),
       sharded: Boolean(meta.sharded || shardFiles.length > 0),
       shardSize: Number(meta.shardSize) || SHARD_SIZE,
       totalMessages: messages.length,
