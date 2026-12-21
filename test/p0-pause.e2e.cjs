@@ -31,6 +31,8 @@ app.whenReady().then(async()=>{
  const payload={sessionId:'t1',chatSessionId:'film',projectId:'p',chatMode:'agent',userMessage:'已确认三分钟武侠穿越短剧《青梅渡》，音频后补'}
  const first=invoke('agentTurn',payload).catch(e=>e.message)
  await ready
+ const steering=await invoke('steerTurn',{sessionId:'t1',message:'第三镜改为雨夜渡口'})
+ assert.ok(steering.ok)
  const paused=await invoke('pauseTurn',{sessionId:'t1'})
  assert.equal(paused.ok,true)
  await first
@@ -38,5 +40,6 @@ app.whenReady().then(async()=>{
  assert.ok(!events.some(e=>e.type==='agent:error'))
  await invoke('agentTurn',{...payload,sessionId:'t2',userMessage:'继续执行后续任务'})
  assert.ok(calls[1].includes('青梅渡')&&calls[1].includes('分镜拍摄'))
- console.log('PAUSE_OK')
+ assert.ok(calls[1].includes('第三镜改为雨夜渡口'))
+ console.log('PAUSE_STEER_OK')
 }).then(()=>app.exit(0)).catch(e=>{console.error(e.stack);app.exit(1)})
