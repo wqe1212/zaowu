@@ -1,0 +1,151 @@
+{
+  "version": "2.0.0",
+  "inspiration": "nexu-io/opentv (Apache-2.0) declarative director skill pattern",
+  "skills": [
+    {
+      "id": "zaowu-producer",
+      "title": "造物确定性白盒视频制片人",
+      "category": "producer-core",
+      "entry": "zaowu-producer/SKILL.md",
+      "keywords": [
+        "zaowu",
+        "造物",
+        "电商带货",
+        "知识口播",
+        "企业培训",
+        "合规筛查",
+        "乐观锁",
+        "离线验收包",
+        "CSV批量",
+        "ComfyUI"
+      ],
+      "steps": [
+        "先列场景与 SOP",
+        "合规违禁词只读筛查",
+        "明确作用域运行（单条或 CSV 批量）",
+        "查镜头状态与指纹",
+        "带理由与乐观锁单镜重做",
+        "ComfyUI 单镜多版本 A/B 选优与回灌",
+        "导出并校验离线交付包"
+      ],
+      "tools": [
+        "zaowu_list_scenes_sops",
+        "zaowu_compliance_check",
+        "zaowu_run_job",
+        "zaowu_status_fingerprints",
+        "zaowu_redo_shot",
+        "zaowu_comfyui_run",
+        "zaowu_ab_generate",
+        "zaowu_ab_select",
+        "zaowu_ab_undo",
+        "zaowu_export_pack"
+      ]
+    },
+    {
+      "id": "vertical-short-drama-director",
+      "title": "短剧 / 漫剧垂直导演",
+      "category": "video-director",
+      "entry": "vertical-short-drama-director/SKILL.md",
+      "keywords": [
+        "短剧",
+        "漫剧",
+        "竖屏",
+        "重生",
+        "逆袭",
+        "锁角",
+        "三视图",
+        "9宫格",
+        "九宫格",
+        "预演",
+        "分镜导演",
+        "drama"
+      ],
+      "steps": [
+        "一句话立项与节奏/画风/画幅确认",
+        "角色三视图锁角 & 场景锚点建立（绑定 ProjectBible）",
+        "9 宫格低成本构图预演与导演确认门禁",
+        "批量建板与逐镜图像/视频/配音生成（CommandBus 事务与防失忆续跑）",
+        "时间线精剪与缺素材预检",
+        "带字幕 1080P 成片导出交付"
+      ],
+      "tools": [
+        "zaowu_list_scenes_sops",
+        "zaowu_compliance_check",
+        "zaowu_run_job",
+        "zaowu_status_fingerprints",
+        "zaowu_redo_shot",
+        "zaowu_ab_generate",
+        "zaowu_ab_select",
+        "zaowu_ab_undo",
+        "zaowu_export_pack"
+      ]
+    },
+    {
+      "id": "brand-campaign-studio",
+      "title": "品牌全案设计工作室",
+      "category": "brand-design",
+      "entry": "brand-campaign-studio/SKILL.md",
+      "keywords": [
+        "品牌全案",
+        "品牌手册",
+        "品牌设计",
+        "Brand Kit",
+        "DESIGN.md",
+        "DTCG",
+        "海报",
+        "主视觉",
+        "落地页",
+        "落地页原型",
+        "发布会Deck",
+        "Deck",
+        "PPTX",
+        "Logo",
+        "brand",
+        "campaign"
+      ],
+      "steps": [
+        "一句话品牌简报与调性目标对齐",
+        "生成项目级 DESIGN.md Brand Kit（DTCG Token + A1/A2/B 评分）",
+        "并行衍生 Logo / 主视觉海报 / 落地页交互原型 / 发布会 Deck",
+        "Pinned Annotations + Touch Edit Queue 局部精修",
+        "一键导出 PNG / SVG / PDF / PPTX / React 代码包"
+      ],
+      "tools": [
+        "zaowu_list_scenes_sops",
+        "zaowu_compliance_check",
+        "zaowu_export_pack"
+      ]
+    },
+    {
+      "id": "product-launch-motion",
+      "title": "产品动态发布片",
+      "category": "motion-video",
+      "entry": "product-launch-motion/SKILL.md",
+      "keywords": [
+        "产品发布",
+        "发布片",
+        "动态发布片",
+        "产品截图",
+        "60fps",
+        "1080P",
+        "MP4",
+        "HyperFrames",
+        "动态分镜",
+        "Tweaks",
+        "motion",
+        "launch"
+      ],
+      "steps": [
+        "产品截图与核心卖点结构化输入",
+        "编写 HyperFrames 声明式动态分镜脚本（data-start / data-duration + window.__timelines）",
+        "浏览器 60fps 实时 Tweaks 调参",
+        "确定性 1080P MP4 导出"
+      ],
+      "tools": [
+        "zaowu_compliance_check",
+        "zaowu_status_fingerprints",
+        "zaowu_export_pack"
+      ]
+    }
+  ]
+}
