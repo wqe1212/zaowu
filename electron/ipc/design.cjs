@@ -17,6 +17,7 @@ function registerDesignIpc({ ipcMain, service, commandBus = null } = {}) {
 
   const channels = [
     ['design:listSystems', (payload) => service.listSystems(payload || {})],
+    ['design:loadShowcaseReplay', (payload) => (service.loadShowcaseReplay ? service.loadShowcaseReplay(payload || {}) : { ok: false, error: '当前版本不支持样例回放' })],
     ['design:listAgents', (payload) => (service.listAgents ? service.listAgents(payload || {}) : { ok: true, agents: [] })],
     ['design:agentTurn', (payload) => (service.agentChatTurn ? service.agentChatTurn(payload || {}) : service.createArtifact(payload || {}))],
     ['design:undo', (payload) => (service.undoArtifactRevision ? service.undoArtifactRevision(payload || {}) : { ok: false, error: '当前版本不支持撤销' })],

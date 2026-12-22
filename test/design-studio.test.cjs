@@ -129,12 +129,13 @@ test('Design Studio：网上常见格式 DESIGN.md（Markdown 表格 + CSS 变�
     const found = list.systems.find((s) => s.id === imp.system.id);
     assert.ok(found, '导入的系统应出现在系统列表');
     assert.equal(list.systems.length, 17);
-    const art = await svc.createArtifact({
+    const mockLlm = createMockDesignLlm();
+    const svcWithLlm = createDesignStudioService({ baseDir: tmpDir, ...mockLlm });
+    const art = await svcWithLlm.createArtifact({
       title: '导入系统活稿',
       brief: '验证导入的设计系统生效',
       templateId: 'landing',
       designSystemId: imp.system.id,
-      offlineOnly: true,
     });
     assert.equal(art.ok, true, art.error);
     assert.equal(art.artifact.tokens.colors.primary.toUpperCase(), '#2563EB');
@@ -165,7 +166,7 @@ function createMockDesignLlm() {
           || allUser.match(/「([^」]{2,40})」/)
           || allUser.match(/品牌焕新发布会汇报/);
         const title = titleMatch ? (titleMatch[1] || titleMatch[0]).trim() : '造物设计演示';
-        const html = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/><style>:root{--zw-ds-bg:#F6F6F4;--zw-ds-surface:#FFFFFF;--zw-ds-text:#18181B;--zw-ds-primary:#2C6E69;--zw-ds-accent:#D9774F;--zw-ds-r-lg:16px;--zw-ds-density:1;}body{margin:0;background:var(--zw-ds-bg);color:var(--zw-ds-text);font-family:sans-serif;line-height:1.6;}main{display:grid;gap:24px;padding:32px;}@media(max-width:768px){main{padding:16px;}}</style></head><body><header><h1 data-zw-id="hero-title">${title}</h1><p data-zw-id="hero-sub">全渠道视觉规范与品牌增长复盘</p></header><main><section data-zw-id="sec-1"><h2>核心指标</h2><p>品牌视觉一致性与数据增长表现</p><button data-zw-id="cta-1" aria-label="立即体验">立即体验</button></section><section data-zw-id="sec-2"><h2>执行方案</h2><p>模块化设计系统驱动多端同步落地</p></section><section data-zw-id="sec-3"><h2>交付路线</h2><p>端到端交付与持续优化闭环</p></section></main><script>document.querySelectorAll('button').forEach(b=>b.addEventListener('click',()=>{}));</script></body></html>`;
+        const html = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/><style>body{margin:0;background:var(--zw-ds-bg);color:var(--zw-ds-text);font-family:sans-serif;line-height:1.6;}main{display:grid;gap:24px;padding:32px;}@media(max-width:768px){main{padding:16px;}}</style></head><body><header><h1 data-zw-id="hero-title">${title}</h1><p data-zw-id="hero-sub">全渠道视觉规范与品牌增长复盘</p></header><main><section data-zw-id="sec-1"><h2>核心指标</h2><p>品牌视觉一致性与数据增长表现</p><button data-zw-id="cta-1" aria-label="立即体验">立即体验</button></section><section data-zw-id="sec-2"><h2>执行方案</h2><p>模块化设计系统驱动多端同步落地</p></section><section data-zw-id="sec-3"><h2>交付路线</h2><p>端到端交付与持续优化闭环</p></section></main><script>document.querySelectorAll('button').forEach(b=>b.addEventListener('click',()=>{}));</script></body></html>`;
         if (typeof onStreamDelta === 'function') {
           const mid = Math.floor(html.length / 2);
           onStreamDelta({ type: 'text', delta: html.slice(0, mid) });

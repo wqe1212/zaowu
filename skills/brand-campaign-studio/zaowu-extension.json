@@ -1,0 +1,43 @@
+{
+  "manifestVersion": "1.0.0",
+  "id": "zaowu.brand-campaign-studio",
+  "kind": "skill",
+  "version": "1.0.0",
+  "name": "品牌全案设计工作室",
+  "description": "零前置门槛直驱实时设计工作室：自动生成 DESIGN.md 品牌令牌、Sandboxed iframe 活交互原型、Tweaks 微调与多格式交付。",
+  "category": "brand-design",
+  "keywords": ["品牌全案", "Brand Kit", "DESIGN.md", "落地页", "Deck", "PPTX", "海报"],
+  "author": { "name": "ZaoWu Official", "url": "https://github.com/wqe1212/zaowu" },
+  "license": "Apache-2.0",
+  "source": {
+    "type": "builtin",
+    "registry": "https://registry.zaowu.dev/v1",
+    "updateChannel": "stable",
+    "integrity": ""
+  },
+  "entry": { "skill": "./SKILL.md" },
+  "inputsSchema": {
+    "type": "object",
+    "required": ["brief"],
+    "properties": {
+      "brief": { "type": "string", "title": "品牌与页面需求" },
+      "referenceUrl": { "type": "string", "title": "可选参考网址" }
+    }
+  },
+  "outputsSchema": {
+    "type": "object",
+    "properties": {
+      "artifactId": { "type": "string", "title": "活交互设计产物 ID" },
+      "designMdPath": { "type": "string", "title": "DESIGN.md 路径" }
+    }
+  },
+  "requiredSlots": [
+    { "slot": "llm", "required": true, "minCapability": "streaming" }
+  ],
+  "permissions": {
+    "tools": ["design.createArtifact", "design.patchElement", "design.exportHandoff"],
+    "network": ["configured-providers", "public-read"],
+    "filesystem": ["workspace:read", "workspace:write", "exports:write"]
+  },
+  "compat": { "minZaowuVersion": "0.0.8" }
+}

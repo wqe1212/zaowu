@@ -1,0 +1,52 @@
+{
+  "manifestVersion": "1.0.0",
+  "id": "zaowu.vertical-short-drama-director",
+  "kind": "skill",
+  "version": "1.0.0",
+  "name": "短剧 / 漫剧垂直导演",
+  "description": "一句话立项到角色三视图锁角、9 宫格构图预演、25 卡原子批量建板、1K/2K/4K 生图与时间线成片交付。",
+  "category": "video-director",
+  "keywords": ["短剧", "漫剧", "竖屏", "锁角", "三视图", "9宫格", "分镜导演", "drama"],
+  "author": { "name": "ZaoWu Official", "url": "https://github.com/wqe1212/zaowu" },
+  "license": "Apache-2.0",
+  "source": {
+    "type": "builtin",
+    "registry": "https://registry.zaowu.dev/v1",
+    "updateChannel": "stable",
+    "integrity": ""
+  },
+  "entry": { "skill": "./SKILL.md" },
+  "inputsSchema": {
+    "type": "object",
+    "required": ["premise"],
+    "properties": {
+      "premise": { "type": "string", "title": "故事核心设定" },
+      "aspectRatio": { "type": "string", "enum": ["9:16", "16:9", "1:1"], "default": "9:16" }
+    }
+  },
+  "outputsSchema": {
+    "type": "object",
+    "properties": {
+      "boardId": { "type": "string", "title": "分镜画板 ID" },
+      "mp4Path": { "type": "string", "title": "1080P 成片路径" }
+    }
+  },
+  "requiredSlots": [
+    { "slot": "llm", "required": true, "minCapability": "tool_use" },
+    { "slot": "image", "required": false, "preferredCapabilities": ["4K", "multi_ref"] },
+    { "slot": "video", "required": false },
+    { "slot": "tts", "required": false }
+  ],
+  "permissions": {
+    "tools": [
+      "infinite.buildStoryboard",
+      "director.generateNineGrid",
+      "timeline.export",
+      "zaowu_redo_shot",
+      "zaowu_export_pack"
+    ],
+    "network": ["configured-providers"],
+    "filesystem": ["workspace:read", "workspace:write", "exports:write"]
+  },
+  "compat": { "minZaowuVersion": "0.0.8" }
+}

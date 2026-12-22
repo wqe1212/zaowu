@@ -1,0 +1,42 @@
+{
+  "manifestVersion": "1.0.0",
+  "id": "zaowu.product-launch-motion",
+  "kind": "skill",
+  "version": "1.0.0",
+  "name": "产品动态发布片",
+  "description": "基于 HyperFrames 声明式时间轴生成 60fps 产品发布动效短片，支持实时 Tweaks 调参与 1080P MP4 确定性导出。",
+  "category": "motion-video",
+  "keywords": ["产品发布", "HyperFrames", "60fps", "1080P", "MP4", "动效短片"],
+  "author": { "name": "ZaoWu Official", "url": "https://github.com/wqe1212/zaowu" },
+  "license": "Apache-2.0",
+  "source": {
+    "type": "builtin",
+    "registry": "https://registry.zaowu.dev/v1",
+    "updateChannel": "stable",
+    "integrity": ""
+  },
+  "entry": { "skill": "./SKILL.md" },
+  "inputsSchema": {
+    "type": "object",
+    "required": ["productSummary"],
+    "properties": {
+      "productSummary": { "type": "string", "title": "产品卖点与节奏说明" },
+      "durationSec": { "type": "number", "default": 15 }
+    }
+  },
+  "outputsSchema": {
+    "type": "object",
+    "properties": {
+      "mp4Path": { "type": "string", "title": "60fps 发布片路径" }
+    }
+  },
+  "requiredSlots": [
+    { "slot": "llm", "required": true }
+  ],
+  "permissions": {
+    "tools": ["design.createArtifact", "design.exportHandoff"],
+    "network": ["configured-providers"],
+    "filesystem": ["workspace:read", "workspace:write", "exports:write"]
+  },
+  "compat": { "minZaowuVersion": "0.0.8" }
+}

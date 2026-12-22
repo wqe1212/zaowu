@@ -1,0 +1,51 @@
+{
+  "manifestVersion": "1.0.0",
+  "id": "zaowu.zaowu-producer",
+  "kind": "skill",
+  "version": "1.0.0",
+  "name": "造物确定性白盒视频制片人",
+  "description": "通过标准 MCP 工具链执行合规词筛查、乐观锁单镜重做、A/B 回灌与离线校验包交付。",
+  "category": "producer-core",
+  "keywords": ["zaowu", "造物", "合规筛查", "单镜重做", "乐观锁", "离线验收包"],
+  "author": { "name": "ZaoWu Official", "url": "https://github.com/wqe1212/zaowu" },
+  "license": "Apache-2.0",
+  "source": {
+    "type": "builtin",
+    "registry": "https://registry.zaowu.dev/v1",
+    "updateChannel": "stable",
+    "integrity": ""
+  },
+  "entry": { "skill": "./SKILL.md" },
+  "inputsSchema": {
+    "type": "object",
+    "properties": {
+      "scene": { "type": "string", "title": "制作场景" },
+      "brief": { "type": "string", "title": "需求简报" }
+    }
+  },
+  "outputsSchema": {
+    "type": "object",
+    "properties": {
+      "deliveryPackPath": { "type": "string", "title": "离线验收包路径" }
+    }
+  },
+  "requiredSlots": [
+    { "slot": "llm", "required": true, "minCapability": "tool_use" }
+  ],
+  "permissions": {
+    "tools": [
+      "zaowu_list_scenes_sops",
+      "zaowu_compliance_check",
+      "zaowu_run_job",
+      "zaowu_status_fingerprints",
+      "zaowu_redo_shot",
+      "zaowu_ab_generate",
+      "zaowu_ab_select",
+      "zaowu_ab_undo",
+      "zaowu_export_pack"
+    ],
+    "network": ["configured-providers"],
+    "filesystem": ["workspace:read", "workspace:write", "exports:write"]
+  },
+  "compat": { "minZaowuVersion": "0.0.8" }
+}

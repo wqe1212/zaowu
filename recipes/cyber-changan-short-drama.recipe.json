@@ -1,0 +1,66 @@
+{
+  "schema": "zaowu.recipe.v1",
+  "manifest": {
+    "manifestVersion": "1.0.0",
+    "id": "zaowu.recipe.cyber-changan-short-drama",
+    "kind": "recipe",
+    "version": "1.0.0",
+    "name": "赛博长安 · 9:16 竖屏短剧锁角与分镜配方",
+    "description": "开箱即用的 9:16 竖屏短剧可复现配方：包含角色三视图锁角、9 宫格构图预演与 6 镜主线连接图。",
+    "category": "short-drama",
+    "keywords": ["短剧", "9:16", "赛博长安", "锁角", "配方"],
+    "author": { "name": "ZaoWu Official", "url": "https://github.com/wqe1212/zaowu" },
+    "license": "Apache-2.0",
+    "source": {
+      "type": "builtin",
+      "registry": "https://registry.zaowu.dev/v1",
+      "updateChannel": "stable",
+      "integrity": ""
+    },
+    "entry": { "recipe": "./cyber-changan-short-drama.recipe.json" },
+    "inputsSchema": {
+      "type": "object",
+      "properties": {
+        "protagonist": { "type": "string", "title": "主角设定", "default": "林清越 · 霓裳暗卫" },
+        "aspectRatio": { "type": "string", "enum": ["9:16", "16:9"], "default": "9:16" }
+      }
+    },
+    "outputsSchema": {
+      "type": "object",
+      "properties": {
+        "boardId": { "type": "string" },
+        "mp4Path": { "type": "string" }
+      }
+    },
+    "requiredSlots": [
+      { "slot": "llm", "required": true },
+      { "slot": "image", "required": false, "preferredCapabilities": ["4K", "multi_ref"] }
+    ],
+    "permissions": {
+      "tools": ["infinite.buildStoryboard", "director.generateNineGrid"],
+      "network": ["configured-providers"],
+      "filesystem": ["workspace:read", "workspace:write"]
+    },
+    "compat": { "minZaowuVersion": "0.0.8" }
+  },
+  "payload": {
+    "board": {
+      "title": "赛博长安 · 第 01 集雨夜追逐（社区配方）",
+      "cards": [
+        { "id": "script_1", "type": "text", "title": "总剧本与情绪曲线", "content": "雨夜朱雀大街，霓虹灯笼与飞檐倒影交错，林清越携密函突围。" },
+        { "id": "char_lin", "type": "character", "title": "女主林清越 · 三视图锁角", "ratio": "9:16", "resolution": "4K" },
+        { "id": "shot_1", "type": "image", "title": "镜 01 · 雨幕全景建置", "ratio": "9:16", "resolution": "4K" },
+        { "id": "shot_2", "type": "image", "title": "镜 02 · 屋檐急停特写", "ratio": "9:16", "resolution": "4K" },
+        { "id": "vid_1", "type": "video", "title": "动态镜头 01 · 航拍推镜", "ratio": "9:16", "duration": 5 },
+        { "id": "compose_1", "type": "compose", "title": "1080P 竖屏成片" }
+      ],
+      "connections": [
+        { "source": "script_1", "target": "char_lin" },
+        { "source": "char_lin", "target": "shot_1" },
+        { "source": "char_lin", "target": "shot_2" },
+        { "source": "shot_1", "target": "vid_1" },
+        { "source": "vid_1", "target": "compose_1" }
+      ]
+    }
+  }
+}

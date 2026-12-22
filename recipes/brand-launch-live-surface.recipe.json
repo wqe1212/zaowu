@@ -1,0 +1,58 @@
+{
+  "schema": "zaowu.recipe.v1",
+  "manifest": {
+    "manifestVersion": "1.0.0",
+    "id": "zaowu.recipe.brand-launch-live-surface",
+    "kind": "recipe",
+    "version": "1.0.0",
+    "name": "新消费品牌发布页 + 60fps 片头动效配方",
+    "description": "一套可复现的品牌发布配方：包含宣纸青瓷 DESIGN.md 令牌、落地页原型提示词与 HyperFrames 60fps 动效参数。",
+    "category": "brand-design",
+    "keywords": ["品牌官网", "DESIGN.md", "HyperFrames", "60fps", "配方"],
+    "author": { "name": "ZaoWu Official", "url": "https://github.com/wqe1212/zaowu" },
+    "license": "Apache-2.0",
+    "source": {
+      "type": "builtin",
+      "registry": "https://registry.zaowu.dev/v1",
+      "updateChannel": "stable",
+      "integrity": ""
+    },
+    "entry": { "recipe": "./brand-launch-live-surface.recipe.json" },
+    "inputsSchema": {
+      "type": "object",
+      "properties": {
+        "brandName": { "type": "string", "title": "品牌名称", "default": "青瓷冷萃" },
+        "tagline": { "type": "string", "title": "核心主张", "default": "把山间晨露装进 350ml" }
+      }
+    },
+    "outputsSchema": {
+      "type": "object",
+      "properties": {
+        "artifactId": { "type": "string" },
+        "mp4Path": { "type": "string" }
+      }
+    },
+    "requiredSlots": [
+      { "slot": "llm", "required": true }
+    ],
+    "permissions": {
+      "tools": ["design.createArtifact", "design.exportHandoff"],
+      "network": ["configured-providers", "public-read"],
+      "filesystem": ["workspace:read", "workspace:write", "exports:write"]
+    },
+    "compat": { "minZaowuVersion": "0.0.8" }
+  },
+  "payload": {
+    "designTokens": {
+      "colors": {
+        "bg": "#F6F6F4",
+        "surface": "#FFFFFF",
+        "text": "#18181B",
+        "textMuted": "#52525B",
+        "primary": "#25615C",
+        "accent": "#D9774F"
+      }
+    },
+    "defaultPrompt": "为新消费茶饮品牌制作极简东方编辑风新品发布落地页，含首屏视觉、工艺三栏、互动规格切换与预约转化区。"
+  }
+}

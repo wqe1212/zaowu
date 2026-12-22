@@ -14,6 +14,7 @@
     "test": "node --test test/*.test.cjs",
     "lint:ui-drc": "eslint \"src/**/*.{js,jsx}\"",
     "verify:ui-gate": "node scripts/verify-ui-gate.cjs",
+    "verify:blackbox": "node scripts/verify-blackbox-dual-role.cjs",
     "cli": "node bin/zaowu-cli.cjs",
     "mcp": "node bin/zaowu-mcp.cjs",
     "mcp:check": "node scripts/mcp-verify.cjs",
@@ -102,6 +103,10 @@
       {
         "from": "skills",
         "to": "skills"
+      },
+      {
+        "from": "recipes",
+        "to": "recipes"
       },
       {
         "from": "shared/design-systems",
