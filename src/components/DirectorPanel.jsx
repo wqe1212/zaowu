@@ -68,9 +68,9 @@ const HERO_PRESETS = [
 ];
 
 const PERMISSION_LABELS = {
-  auto: '智能安全放行',
-  allow_all: '全程自动执行',
-  ask: '关键操作先问我',
+  auto: '自动确认',
+  allow_all: '全程自动',
+  ask: '每步先问我',
 };
 
 function formatShortModelName(modelId) {

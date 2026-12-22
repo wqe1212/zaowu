@@ -4,6 +4,7 @@ import { ZwSelect, ZwModelPicker } from './ui/index.js';
 import DirectManipulationCanvas from './design/DirectManipulationCanvas.jsx';
 import BrandKitDrawer from './design/BrandKitDrawer.jsx';
 import TouchEditQueueBar from './design/TouchEditQueueBar.jsx';
+import { buildSanitizedDiagnosticsReport } from '../utils/diagnostics.js';
 import visualCodeSync from '../../shared/visual-code-sync.cjs';
 import dtcgTokensMod from '../../shared/dtcg-tokens.cjs';
 import commandTransaction from '../../shared/command-transaction.cjs';
@@ -656,7 +657,7 @@ function formatTimeSec(sec) {
 }
 
 /**
- * ZaoWu Design Studio（无缝内嵌主舞台 · 4 类一等公民活产物 · 增量 DOM Patch · Brand Kit · HyperFrames 60fps）。
+ * ZaoWu Design Studio（无缝内嵌主舞台 · 4 类核心设计产物 · 增量 DOM Patch · Brand Kit · HyperFrames 60fps）。
  * 严守零硬编码色值、零 Emoji 与 React Hooks 顶层顺序约束。
  */
 export default function DesignStudioPanel({
@@ -696,7 +697,6 @@ export default function DesignStudioPanel({
   const [selectedSystemId, setSelectedSystemId] = useState(initialDesignSystemId || '');
   const [selectedArtifactId, setSelectedArtifactId] = useState(initialArtifactId || '');
   const [selectedTemplateId, setSelectedTemplateId] = useState('landing');
-  const [showTplGrid, setShowTplGrid] = useState(false);
   const [artifact, setArtifact] = useState(null);
 
   const [loading, setLoading] = useState(false);
@@ -2517,10 +2517,28 @@ export default function DesignStudioPanel({
                 </div>
               )}
               {m.kind === 'error' && m.errorCode === 'LLM_NOT_CONFIGURED' && (
-                <button type="button" className="zw-btn sm pri" onClick={openModelSettings}>
-                  <ZwIcon name="settings" size={12} />
-                  <span>前往设置 → 模型中心</span>
-                </button>
+                <div className="zw-ds-err-actions" style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 8 }}>
+                  <button type="button" className="zw-btn sm pri" onClick={openModelSettings}>
+                    <ZwIcon name="settings" size={12} />
+                    <span>前往模型中心</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="zw-btn sm ghost"
+                    onClick={() => {
+                      const diag = buildSanitizedDiagnosticsReport({
+                        appState,
+                        area: 'design-studio',
+                        errorText: m.text,
+                      });
+                      navigator.clipboard?.writeText?.(diag).catch(() => {});
+                      notify('已复制脱敏诊断摘要，可直接粘贴到 GitHub Issue');
+                    }}
+                  >
+                    <ZwIcon name="copy" size={12} />
+                    <span>复制脱敏诊断</span>
+                  </button>
+                </div>
               )}
               {m.kind === 'review' && reviewIssues.length > 0 && (
                 <button type="button" className="zw-btn sm pri" onClick={handleAutoFixReview}>
@@ -2559,87 +2577,6 @@ export default function DesignStudioPanel({
                 <span>{streamState.charCount > 0 ? `已生成 ${streamState.charCount} 字符` : '准备画布中'}</span>
                 <span>{streamState.progress || 15}%</span>
               </div>
-            </div>
-          )}
-
-          {/* 4 类一等公民活产物 + 扩展商业模板快捷入口 */}
-          <div className="zw-ds-tpl-strip">
-            <div className="zw-ds-section-label">
-              <span>一等公民活产物（4）</span>
-              <button
-                type="button"
-                className="zw-ds-mini-btn"
-                onClick={() => setShowTplGrid((v) => !v)}
-              >
-                {showTplGrid ? '收起扩展' : `更多 (${TEMPLATE_ITEMS.length - 4})`}
-              </button>
-            </div>
-            <div className="zw-ds-tpl-grid">
-              {TEMPLATE_ITEMS.filter((tpl) => tpl.firstClass).map((tpl) => (
-                <button
-                  key={tpl.id}
-                  type="button"
-                  className={`zw-ds-tpl-btn is-first-class${selectedTemplateId === tpl.id ? ' is-on' : ''}`}
-                  onClick={() => {
-                    setSelectedTemplateId(tpl.id);
-                    appendMsg({ role: 'user', text: `帮我制作一份「${tpl.label}」` });
-                    createDesignFromPrompt({
-                      prompt: `按照当前品牌设计系统「${currentSystem?.name || ''}」生成高质量「${tpl.label}」`,
-                      templateId: tpl.id,
-                      title: tpl.label,
-                    });
-                  }}
-                >
-                  <ZwIcon name={tpl.icon} size={12} />
-                  <span>{tpl.label}</span>
-                  <em className="zw-ds-tpl-tag">{tpl.kind === 'hyperframes' ? '60fps' : '核心'}</em>
-                </button>
-              ))}
-            </div>
-            {showTplGrid && (
-              <div className="zw-ds-tpl-grid">
-                {TEMPLATE_ITEMS.filter((tpl) => !tpl.firstClass).map((tpl) => (
-                  <button
-                    key={tpl.id}
-                    type="button"
-                    className={`zw-ds-tpl-btn${selectedTemplateId === tpl.id ? ' is-on' : ''}`}
-                    onClick={() => {
-                      setSelectedTemplateId(tpl.id);
-                      appendMsg({ role: 'user', text: `帮我制作一份「${tpl.label}」` });
-                      createDesignFromPrompt({
-                        prompt: `按照当前品牌设计系统「${currentSystem?.name || ''}」生成高质量「${tpl.label}」`,
-                        templateId: tpl.id,
-                        title: tpl.label,
-                      });
-                    }}
-                  >
-                    <ZwIcon name={tpl.icon} size={12} />
-                    <span>{tpl.label}</span>
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
-
-          {!artifact && !loading && !streamState?.active && (
-            <div className="zw-ds-quick-list">
-              {QUICK_PROMPTS.slice(0, 4).map((qp) => (
-                <button
-                  key={qp.id}
-                  type="button"
-                  className="zw-ds-quick-item"
-                  onClick={() => {
-                    appendMsg({ role: 'user', text: qp.prompt });
-                    createDesignFromPrompt(qp);
-                  }}
-                >
-                  <div>
-                    <b>{qp.label}</b>
-                    <small>{qp.tag}</small>
-                  </div>
-                  <ZwIcon name="arrow-right" size={13} />
-                </button>
-              ))}
             </div>
           )}
 
@@ -2970,7 +2907,48 @@ export default function DesignStudioPanel({
               )}
               <div className="zw-ds-empty-head">
                 <h2>像聊天一样，实时创作世界级设计稿</h2>
-                <p>内置 16 套顶级设计系统与 10 类商业模板，也支持随时导入任意 DESIGN.md。</p>
+                <p>内置 16 套设计系统与 10 类商业场景，无需前置勾选，直接说需求或贴网址即可开干。</p>
+                <div style={{ marginTop: 12, display: 'inline-flex', gap: 8, flexWrap: 'wrap', justifyContent: 'center' }}>
+                  <button
+                    type="button"
+                    className="zw-btn sm ghost"
+                    data-testid="ds-open-showcase-replay"
+                    onClick={async () => {
+                      const loaded = await window.zaowuAPI?.designLoadShowcaseReplay?.({ id: 'showcase-tea-launch' });
+                      if (!loaded?.ok || !loaded?.replay?.html) {
+                        notify(loaded?.error || '未能加载样例回放', true);
+                        return;
+                      }
+                      const rp = loaded.replay;
+                      const res = await window.zaowuAPI?.designCreateArtifact?.({
+                        title: rp.title,
+                        brief: rp.disclosure,
+                        templateId: rp.templateId || 'landing',
+                        designSystemId: currentSystem?.id || rp.designSystemId || 'minimal-editorial',
+                        templateHtml: rp.html,
+                      });
+                      const created = res?.artifact || res?.data?.artifact || null;
+                      if (res?.ok !== false && created) {
+                        setSelectedArtifactId(created.id);
+                        setArtifact(created);
+                        setStageError(null);
+                        lockIframeForArtifact(created);
+                        setPins(Array.isArray(created.pins) ? created.pins : []);
+                        setQueueItems([]);
+                        setArtifacts((prev) => [created, ...prev.filter((a) => a.id !== created.id)]);
+                        appendMsg({
+                          role: 'assistant',
+                          text: `已载入「${rp.title}」（非实时 AI 生成）。你可以直接点上方「点选改稿」或右侧「微调 / 导出」体验完整闭环；配置好模型后，在下方直接说一句话即可实时生成你的专属页面。`,
+                        });
+                      } else {
+                        notify(res?.error || '载入样例回放失败', true);
+                      }
+                    }}
+                  >
+                    <ZwIcon name="play" size={12} />
+                    <span>零密钥先体验：打开真实样例回放</span>
+                  </button>
+                </div>
               </div>
               <div className="zw-ds-starter-grid">
                 {QUICK_PROMPTS.map((qp) => (

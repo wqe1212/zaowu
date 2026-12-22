@@ -23,7 +23,7 @@ export default function AgentPrefsPage({ agentPrefs, toolsCatalog, onSaveUiPrefs
           ['allow_all', 'Full Auto Mode', 'Execute autonomously end-to-end except explicit review checkpoints'],
         ] : [
           ['ask', '关键操作先问我', '写文件、终端命令与生图生视频 API 每次都弹出确认'],
-          ['auto', '智能安全放行（推荐）', '读网页/飞书、排版、本地免费动效自动放行；高危/消费步拦截确认'],
+          ['auto', '自动确认（推荐）', '读网页、排版、本地免费动效自动执行；删除或付费生图生视频先问你'],
           ['allow_all', '全自动直通模式', '除工作流明确人工卡点外全自主完成并交付（仍拦截毁灭系统命令）'],
         ]).map(([mode, title, desc]) => (
           <button

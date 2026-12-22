@@ -655,20 +655,7 @@ export default function ModelHubPage({
       <h3>{t('modelHub.providers')}</h3>
       <div className="sub">{t('modelHub.subtitle')}</div>
 
-      {appState?.ffmpeg?.ok === false && (
-        <div className="u-mb12" data-testid="modelhub-ffmpeg-alert">
-          <h4><ZwIcon name="clapperboard" size={15} />{t('ffmpegSetup.title')}</h4>
-          <div className="u-fs12 u-c3 u-mb6">{t('ffmpegSetup.modelHubDesc')}</div>
-          <FfmpegSetupCard
-            appState={appState}
-            language={language}
-            onStateChange={onStateChange}
-            onShowToast={onShowToast}
-          />
-        </div>
-      )}
-
-      {/* 顶部{t('modelHub.defaultSlots')} */}
+      {/* 顶部{t('modelHub.defaultSlots')}（始终居首，不被底层引擎提示抢占首屏） */}
       <h4><ZwIcon name="layers" size={15} />{t('modelHub.defaultSlots')}</h4>
       <div className="zw-pv-slots">
         {SLOT_META.map((slot) => renderSlotCard(slot))}
@@ -828,9 +815,18 @@ export default function ModelHubPage({
         </div>
       )}
 
-      {appState?.ffmpeg?.ok !== false && (
-        <div className="u-mt12" data-testid="modelhub-ffmpeg-section">
-          <h4><ZwIcon name="clapperboard" size={15} />{t('ffmpegSetup.title')}</h4>
+      {/* 底层本地合成引擎按需收在底部折叠，绝不抢占 AI 模型配置首屏 */}
+      <details className="zw-pv-fold u-mt12" open={false} data-testid="modelhub-ffmpeg-section">
+        <summary>
+          <ZwIcon name="chevron-right" size={13} className="zw-chev" />
+          <ZwIcon name="clapperboard" size={14} />
+          <span>{t('ffmpegSetup.title')}</span>
+          <span className="u-f1" />
+          <span className={`zw-note${appState?.ffmpeg?.ok === false ? ' u-cwarn' : ''}`}>
+            {appState?.ffmpeg?.ok === false ? '未安装（导出 MP4 时按需一键安装）' : '已就绪'}
+          </span>
+        </summary>
+        <div className="zw-pv-fold-body">
           <div className="u-fs12 u-c3 u-mb6">{t('ffmpegSetup.modelHubDesc')}</div>
           <FfmpegSetupCard
             appState={appState}
@@ -839,7 +835,7 @@ export default function ModelHubPage({
             onShowToast={onShowToast}
           />
         </div>
-      )}
+      </details>
 
       {/* 底部 {t('modelHub.registry')} */}
       <h4><ZwIcon name="terminal" size={15} />{t('modelHub.registry')}</h4>

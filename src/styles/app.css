@@ -328,29 +328,36 @@ html, body, #root {
 }
 
 .zw-inspire-row {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 10px;
-  max-width: 780px;
+  max-width: 560px;
   width: 100%;
+}
+@media (max-width: 960px) {
+  .zw-inspire-row {
+    grid-template-columns: minmax(0, 1fr);
+    max-width: 340px;
+  }
 }
 
 .zw-inspire-pill {
   display: inline-flex;
   align-items: center;
-  gap: 7px;
-  height: 36px;
-  padding: 0 14px;
-  border-radius: var(--r-pill);
+  justify-content: center;
+  gap: 6px;
+  height: 38px;
+  padding: 0 12px;
+  border-radius: var(--r-md);
   border: 1px solid var(--line);
   background: var(--surface);
   color: var(--text-2);
-  font-size: var(--fs-13);
+  font-size: var(--fs-12);
   font-weight: 500;
   cursor: pointer;
   white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
   box-shadow: var(--shadow-xs, 0 1px 2px transparent);
   transition: transform var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out), background var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out), box-shadow var(--dur-fast) var(--ease-out);
 }

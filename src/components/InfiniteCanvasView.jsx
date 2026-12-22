@@ -326,6 +326,25 @@ export default function InfiniteCanvasView({
   const playheadStore = useMemo(() => createPlayheadStore(0), []);
   useEffect(() => () => playheadStore.dispose?.(), [playheadStore]);
   const [timelineOpen, setTimelineOpen] = useState(false);
+
+  // 时间线抽屉展开时自动重新适配画布视口并向上留出浮动工具坞安全距离，杜绝底部工具坞压盖卡片
+  useEffect(() => {
+    if (!timelineOpen || !rfInstance) return undefined;
+    const timer = setTimeout(() => {
+      try {
+        rfInstance.fitView?.({ padding: 0.55, duration: 140 });
+        setTimeout(() => {
+          try {
+            const vp = rfInstance.getViewport?.();
+            if (vp && Number.isFinite(vp.y)) {
+              rfInstance.setViewport?.({ x: vp.x, y: vp.y - 42, zoom: Math.min(vp.zoom, 0.36) }, { duration: 100 });
+            }
+          } catch {}
+        }, 160);
+      } catch {}
+    }, 60);
+    return () => clearTimeout(timer);
+  }, [timelineOpen, rfInstance]);
   const [timelineHeight, setTimelineHeight] = useState(244);
   const [tlResizing, setTlResizing] = useState(false);
   const [timelineSelection, setTimelineSelection] = useState(null);
@@ -2906,7 +2925,7 @@ export default function InfiniteCanvasView({
               <ZwIcon name="film" size={13} />
               <span>{uiPrefs?.language === 'en-US' ? 'Multi-track Timeline' : '多轨时间线'}</span>
             </span>
-            <span className="zw-mono zw-num u-fs11 u-c3">
+            <span className="zw-inf-tl-count zw-mono zw-num u-fs11 u-c3">
               {activeTimeline.clips.length} {uiPrefs?.language === 'en-US' ? 'clips' : '片段'} · {activeTimeline.subtitles.length} {uiPrefs?.language === 'en-US' ? 'subs' : '字幕'}
             </span>
             {timelineStatus && (
@@ -2915,13 +2934,13 @@ export default function InfiniteCanvasView({
               </span>
             )}
             <span className="u-f1" />
-            <button type="button" className="zw-btn sm ghost" onClick={() => setTimelineOverride(null)}>
+            <button type="button" className="zw-btn sm ghost" title={uiPrefs?.language === 'en-US' ? 'Sync Canvas' : '同步画布'} onClick={() => setTimelineOverride(null)}>
               <ZwIcon name="refresh-cw" size={12} />
-              <span>{uiPrefs?.language === 'en-US' ? 'Sync Canvas' : '同步画布'}</span>
+              <span>{uiPrefs?.language === 'en-US' ? 'Sync' : '同步'}</span>
             </button>
-            <button type="button" className="zw-btn sm ghost" onClick={handleTimelinePreflight}>
+            <button type="button" className="zw-btn sm ghost" title={uiPrefs?.language === 'en-US' ? 'Media Preflight' : '缺素材预检'} onClick={handleTimelinePreflight}>
               <ZwIcon name="shield-check" size={12} />
-              <span>{uiPrefs?.language === 'en-US' ? 'Preflight' : '缺素材预检'}</span>
+              <span>{uiPrefs?.language === 'en-US' ? 'Check' : '预检'}</span>
             </button>
             <button type="button" className="zw-btn sm pri" onClick={handleTimelineExport}>
               <ZwIcon name="clapperboard" size={12} />

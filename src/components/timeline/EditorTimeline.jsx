@@ -931,7 +931,7 @@ export function EditorTimeline({
             onClick={handleRippleCompact}
           >
             <ZwIcon name="layers" size={13} />
-            <span>{isZh ? '波纹紧缩' : 'Compact'}</span>
+            <span>{isZh ? '紧缩' : 'Compact'}</span>
           </button>
           {onAddSubtitle && (
             <button

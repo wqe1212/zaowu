@@ -290,49 +290,56 @@ export default function BrandKitDrawer({
       </div>
 
       <div className="zw-ds-drawer-body zw-ds-bk-body">
-        {/* 契约评分卡 */}
-        <section className="zw-ds-bk-score-card" data-grade={contract.grade}>
-          <div className="zw-ds-bk-score-top">
-            <div className="zw-ds-bk-score-num">
-              <strong>{contract.score}</strong>
-              <span>/ 100 契约分</span>
+        {/* 有实际设计稿时展示完整契约评分卡；尚未生成作品前仅展示轻量令牌对比度健康条，避免未出图就显示 100/100 造成误解 */}
+        {artifact ? (
+          <section className="zw-ds-bk-score-card" data-grade={contract.grade}>
+            <div className="zw-ds-bk-score-top">
+              <div className="zw-ds-bk-score-num">
+                <strong>{contract.score}</strong>
+                <span>/ 100 规范一致度</span>
+              </div>
+              <span className={`zw-ds-bk-grade-badge is-${contract.grade}`}>
+                {GRADE_LABELS[contract.grade] || contract.grade}
+              </span>
             </div>
-            <span className={`zw-ds-bk-grade-badge is-${contract.grade}`}>
-              {GRADE_LABELS[contract.grade] || contract.grade}
-            </span>
-          </div>
 
-          <div className="zw-ds-bk-layers">
-            {layerList.map((layer) => {
-              const pct = Math.round((layer.data?.coverage ?? 0) * 100);
-              return (
-                <div key={layer.id} className="zw-ds-bk-layer-row">
-                  <span>{layer.label}</span>
-                  <div className="zw-ds-dim-bar">
-                    <span style={{ width: `${Math.max(0, Math.min(100, pct))}%` }} />
+            <div className="zw-ds-bk-layers">
+              {layerList.map((layer) => {
+                const pct = Math.round((layer.data?.coverage ?? 0) * 100);
+                return (
+                  <div key={layer.id} className="zw-ds-bk-layer-row">
+                    <span>{layer.label}</span>
+                    <div className="zw-ds-dim-bar">
+                      <span style={{ width: `${Math.max(0, Math.min(100, pct))}%` }} />
+                    </div>
+                    <b>{pct}%</b>
                   </div>
-                  <b>{pct}%</b>
-                </div>
-              );
-            })}
-          </div>
-
-          <div className="zw-ds-bk-contrast-line">
-            <span>WCAG 对比度：{contract.contrast?.score ?? 0}%</span>
-            <span>{contract.contrast?.passedCount ?? 0}/{contract.contrast?.totalCount ?? 0} 通过</span>
-          </div>
-
-          {(contract.errors?.length > 0 || contract.warnings?.length > 0) && (
-            <div className="zw-ds-bk-notices">
-              {contract.errors.slice(0, 2).map((err, idx) => (
-                <small key={`err-${idx}`} className="is-err">{err}</small>
-              ))}
-              {contract.warnings.slice(0, 2).map((warn, idx) => (
-                <small key={`warn-${idx}`} className="is-warn">{warn}</small>
-              ))}
+                );
+              })}
             </div>
-          )}
-        </section>
+
+            <div className="zw-ds-bk-contrast-line">
+              <span>WCAG 对比度：{contract.contrast?.score ?? 0}%</span>
+              <span>{contract.contrast?.passedCount ?? 0}/{contract.contrast?.totalCount ?? 0} 通过</span>
+            </div>
+
+            {(contract.errors?.length > 0 || contract.warnings?.length > 0) && (
+              <div className="zw-ds-bk-notices">
+                {contract.errors.slice(0, 2).map((err, idx) => (
+                  <small key={`err-${idx}`} className="is-err">{err}</small>
+                ))}
+                {contract.warnings.slice(0, 2).map((warn, idx) => (
+                  <small key={`warn-${idx}`} className="is-warn">{warn}</small>
+                ))}
+              </div>
+            )}
+          </section>
+        ) : (
+          <div className="zw-ds-bk-contrast-line" style={{ padding: '8px 10px', borderRadius: 8, background: 'var(--surface-2)' }}>
+            <span>预设色板 WCAG 对比度：{contract.contrast?.passedCount ?? 0}/{contract.contrast?.totalCount ?? 0} 达标</span>
+            <span>生成设计稿后开启规范审计</span>
+          </div>
+        )}
 
         {/* 视图切换：可视化编辑 / DESIGN.md 源码 */}
         <div className="zw-ds-vp-group zw-ds-bk-mode-switch" role="group" aria-label="Brand Kit 编辑模式">

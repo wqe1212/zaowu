@@ -57,7 +57,7 @@
   --line-strong: rgba(24, 24, 27, .14);
   --text: #18181B;
   --text-2: #52525B;
-  --text-3: #8A8A93;
+  --text-3: #64646E;
   --text-on-ink: #FFFFFF;
   --ink: #18181B;
   --ink-hover: #2A2A2F;
@@ -233,7 +233,7 @@
   --line-strong: rgba(255, 255, 255, .13);
   --text: #EDEDEF;
   --text-2: #A6A6AE;
-  --text-3: #6E6E78;
+  --text-3: #9494A0;
   --text-on-ink: #0E0F11;
   --ink: #EDEDEF;
   --ink-hover: #FFFFFF;

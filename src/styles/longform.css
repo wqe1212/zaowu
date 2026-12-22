@@ -374,14 +374,24 @@
   flex: none;
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
-  gap: 6px 8px;
+  flex-wrap: nowrap;
+  gap: 6px;
+  height: 34px;
   min-height: 34px;
-  padding: 4px 10px;
+  padding: 0 10px;
   background: var(--surface);
   border-bottom: 1px solid var(--line);
   font-size: var(--fs-12);
   color: var(--text);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.zw-inf-tl-head::-webkit-scrollbar { display: none; }
+.zw-inf-tl-head > * { flex-shrink: 0; white-space: nowrap; }
+.zw-inf-tl-head > .u-f1 { flex: 1 1 4px; min-width: 4px; }
+.zw-inf-tl-head button { flex: none; white-space: nowrap; padding: 0 7px; }
+@media (max-width: 1180px) {
+  .zw-inf-tl-count { display: none; }
 }
 
 .zw-inf-tl-title {

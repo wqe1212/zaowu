@@ -35,10 +35,10 @@ function seedTestUserData(userDataDir) {
       lang: 'zh-CN',
     },
     slotBindings: {
-      llm: { providerId: 'gemini', model: 'gemini-3-pro' },
-      image: { providerId: 'gemini', model: LONG_MODEL_ID },
-      video: { providerId: 'ark', model: 'doubao-seedance-1-5-pro' },
-      tts: { providerId: 'custom_tts_1', model: 'tts-1-hd' },
+      llm: { providerId: 'gemini', modelId: 'gemini-3-pro' },
+      image: { providerId: 'gemini', modelId: LONG_MODEL_ID },
+      video: { providerId: 'ark', modelId: 'doubao-seedance-1-5-pro' },
+      tts: { providerId: 'custom_tts_1', modelId: 'tts-1-hd' },
     },
     providers: {
       gemini: {
@@ -124,6 +124,7 @@ function seedTestUserData(userDataDir) {
     edges: [{ id: 'e1', source: 'card_portrait_1', target: 'card_video_1' }],
   };
   fs.writeFileSync(path.join(boardsDir, `${boardId}.json`), JSON.stringify(board, null, 2), 'utf8');
+  fs.writeFileSync(path.join(boardsDir, 'default-board.json'), JSON.stringify({ ...board, id: 'default-board' }, null, 2), 'utf8');
   return { boardId };
 }
 
@@ -251,6 +252,99 @@ async function auditDomGeometry(page, sceneName, options = {}) {
       });
     }
 
+    // 4c. 杜绝研发黑话外露到用户界面
+    const jargonHits = ['一等公民活产物', '智能安全放行'].filter((w) => (document.body.innerText || '').includes(w));
+    if (jargonHits.length > 0) {
+      violations.push({
+        type: 'INTERNAL_JARGON_EXPOSED',
+        scene: name,
+        words: jargonHits,
+      });
+    }
+
+    // 4d. WCAG 2.1 真实文本对比度检查（普通文本 >= 4.5，大字 >= 3.0）
+    const parseRgba = (raw) => {
+      const m = String(raw || '').match(/rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)(?:\s*,\s*([\d.]+))?\s*\)/i);
+      if (!m) return null;
+      return { r: Number(m[1]), g: Number(m[2]), b: Number(m[3]), a: m[4] === undefined ? 1 : Number(m[4]) };
+    };
+    const compositeOver = (fg, bg) => {
+      const a = fg.a;
+      return {
+        r: fg.r * a + bg.r * (1 - a),
+        g: fg.g * a + bg.g * (1 - a),
+        b: fg.b * a + bg.b * (1 - a),
+        a: 1,
+      };
+    };
+    const resolveEffectiveBg = (el) => {
+      const layers = [];
+      let cur = el;
+      while (cur && cur.nodeType === 1) {
+        const c = parseRgba(window.getComputedStyle(cur).backgroundColor);
+        if (c && c.a > 0.01) layers.push(c);
+        cur = cur.parentElement;
+      }
+      const isDark = document.documentElement.getAttribute('data-theme') === 'dark';
+      let base = isDark ? { r: 14, g: 15, b: 17, a: 1 } : { r: 246, g: 246, b: 244, a: 1 };
+      for (let i = layers.length - 1; i >= 0; i -= 1) {
+        base = compositeOver(layers[i], base);
+      }
+      return base;
+    };
+    const relLuminance = ({ r, g, b }) => {
+      const toLin = (c) => {
+        const s = c / 255;
+        return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+      };
+      return 0.2126 * toLin(r) + 0.7152 * toLin(g) + 0.0722 * toLin(b);
+    };
+    const contrastRatio = (c1, c2) => {
+      const l1 = relLuminance(c1);
+      const l2 = relLuminance(c2);
+      return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+    };
+    const wcagSamples = [];
+    const wcagSeen = new Set();
+    const wcagEls = document.querySelectorAll('.zw-sub, .zw-desc, .zw-ds-sub, .zw-set-tab, .zw-pv-slot-meta, .zw-flow-tab, .zw-ds-section-label, .zw-tl-btn, small, p');
+    for (const el of wcagEls) {
+      if (!isVisible(el)) continue;
+      if (el.closest('button:disabled, [aria-disabled="true"], .is-disabled')) continue;
+      const txt = (el.innerText || '').trim();
+      if (!txt || txt.length < 2) continue;
+      const st = window.getComputedStyle(el);
+      if (parseFloat(st.opacity) < 0.85) continue;
+      const fgRaw = parseRgba(st.color);
+      if (!fgRaw || fgRaw.a < 0.5) continue;
+      const bg = resolveEffectiveBg(el);
+      const fg = fgRaw.a < 0.99 ? compositeOver(fgRaw, bg) : fgRaw;
+      const ratio = contrastRatio(fg, bg);
+      const fsPx = parseFloat(st.fontSize) || 13;
+      const fw = parseInt(st.fontWeight, 10) || 400;
+      const isLarge = fsPx >= 18 || (fsPx >= 14 && fw >= 700);
+      const minRatio = isLarge ? 3.0 : 4.5;
+      if (ratio < minRatio) {
+        const key = `${st.color}|${Math.round(bg.r)},${Math.round(bg.g)},${Math.round(bg.b)}`;
+        if (!wcagSeen.has(key)) {
+          wcagSeen.add(key);
+          wcagSamples.push({
+            text: txt.slice(0, 32),
+            ratio: Number(ratio.toFixed(2)),
+            minRatio,
+            color: st.color,
+          });
+        }
+      }
+    }
+    if (wcagSamples.length > 0) {
+      violations.push({
+        type: 'WCAG_LOW_CONTRAST',
+        scene: name,
+        count: wcagSamples.length,
+        samples: wcagSamples.slice(0, 6),
+      });
+    }
+
     // 5. 展开态浮层/菜单/Listbox 必须在视口边界内，严禁被父容器切掉或冲出屏幕
     const popperSelectors = [
       '[role="listbox"]',
@@ -313,7 +407,7 @@ async function auditDomGeometry(page, sceneName, options = {}) {
       }
     }
 
-    // 7. 无限画布 PromptToolbar 与时间线抽屉冲突检查
+    // 7. 无限画布 PromptToolbar 与时间线抽屉冲突检查 + 浮动控件与卡片碰撞 + 时间线轨道可视高度
     if (opts.checkCanvasPromptTimeline) {
       const pbody = document.querySelector('.zw-pbody');
       const promptBar = document.querySelector('.zw-inf-prompt');
@@ -337,6 +431,56 @@ async function auditDomGeometry(page, sceneName, options = {}) {
               scene: name,
               promptBottom: Math.round(pr.bottom),
               timelineTop: Math.round(tlr.top),
+            });
+          }
+        }
+      }
+      // 时间线展开时轨道可视区不得被多行工具栏挤扁（最小可视高度 >= 84px）
+      if (tlDrawer && isVisible(tlDrawer)) {
+        const tlScroll = tlDrawer.querySelector('.zw-tl-scroll');
+        const tlTracks = tlDrawer.querySelector('.zw-tl-tracks');
+        const drawerRect = tlDrawer.getBoundingClientRect();
+        if (tlScroll && isVisible(tlScroll)) {
+          const sr = tlScroll.getBoundingClientRect();
+          const visibleBottom = Math.min(sr.bottom, drawerRect.bottom, vh);
+          const visibleScrollH = visibleBottom - sr.top;
+          if (visibleScrollH < 84) {
+            violations.push({
+              type: 'TIMELINE_TRACKS_CRUSHED',
+              scene: name,
+              visibleHeightPx: Math.round(visibleScrollH),
+              minRequiredPx: 84,
+            });
+          }
+        } else if (tlTracks && isVisible(tlTracks)) {
+          const tr = tlTracks.getBoundingClientRect();
+          const visibleH = Math.min(tr.bottom, drawerRect.bottom, vh) - tr.top;
+          if (visibleH < 84) {
+            violations.push({
+              type: 'TIMELINE_TRACKS_CRUSHED',
+              scene: name,
+              visibleHeightPx: Math.round(visibleH),
+              minRequiredPx: 84,
+            });
+          }
+        }
+      }
+      // 浮动工具坞不得压盖可见卡片标题或节点主体超过 8px
+      const dock = document.querySelector('.zw-inf-tools-dock');
+      if (dock && isVisible(dock)) {
+        const dr = dock.getBoundingClientRect();
+        for (const nodeEl of document.querySelectorAll('.react-flow__node')) {
+          if (!isVisible(nodeEl)) continue;
+          const nr = nodeEl.getBoundingClientRect();
+          const ox = Math.min(dr.right, nr.right) - Math.max(dr.left, nr.left);
+          const oy = Math.min(dr.bottom, nr.bottom) - Math.max(dr.top, nr.top);
+          if (ox > 8 && oy > 8) {
+            violations.push({
+              type: 'ELEMENT_OVERLAP_COLLISION',
+              scene: name,
+              overlay: '.zw-inf-tools-dock',
+              target: (nodeEl.innerText || '').trim().slice(0, 36),
+              overlapPx: { x: Math.round(ox), y: Math.round(oy) },
             });
           }
         }
@@ -371,7 +515,8 @@ async function main() {
   const electronBin = require('electron');
   const env = { ...process.env };
   delete env.ELECTRON_RUN_AS_NODE;
-  env.ZAOWU_HIDE_WINDOW = '0';
+  // 严格后台静默隔离模式：不弹窗、不抢前台焦点、不打断用户当前使用的应用
+  env.ZAOWU_HIDE_WINDOW = '1';
   env.ZAOWU_DISABLE_AUTO_UPDATER = '1';
 
   const report = {
@@ -433,8 +578,13 @@ async function main() {
         const wins = BrowserWindow.getAllWindows().filter((x) => !x.isDestroyed());
         const main = wins.find((x) => !x.webContents.getURL().startsWith('data:')) || wins[0];
         if (main) {
+          // 屏幕外无焦点真渲染：不弹窗、不抢焦点、不占任务栏，同时保持合成器出帧以便高清截图
+          main.setSkipTaskbar(true);
+          main.setFocusable(false);
           main.setMinimumSize(960, 640);
+          main.setPosition(-32000, -32000);
           main.setContentSize(width, height);
+          if (!main.isVisible()) main.showInactive();
         }
       }, { width: w, height: h });
       await page.waitForTimeout(350);
@@ -626,6 +776,15 @@ async function main() {
       checkDesignStudio: true,
     });
 
+    const setZoomFactor = async (factor) => {
+      await appInst.evaluate(({ BrowserWindow }, { zoom }) => {
+        const wins = BrowserWindow.getAllWindows().filter((x) => !x.isDestroyed());
+        const main = wins.find((x) => !x.webContents.getURL().startsWith('data:')) || wins[0];
+        if (main) main.webContents.setZoomFactor(zoom);
+      }, { zoom: factor });
+      await page.waitForTimeout(300);
+    };
+
     // 场景 10：Ctrl+K 全局命令面板空态 + 搜索态
     await page.keyboard.press('Escape').catch(() => {});
     await page.waitForTimeout(150);
@@ -633,6 +792,26 @@ async function main() {
     await page.waitForTimeout(300);
     await runScene('10-command-palette-1440', '10-command-palette-1440.png');
     await page.keyboard.press('Escape').catch(() => {});
+
+    // 场景 11 & 12：Windows 高分屏 125% / 150% DPI 缩放实机门禁（1080×720）
+    await setWinSize(1080, 720);
+    const dsTabForZoom = page.locator('.zw-top button').filter({ hasText: /设计工作室|Design/i }).first();
+    if (await dsTabForZoom.count()) {
+      await dsTabForZoom.click().catch(() => {});
+      await page.waitForTimeout(300);
+    }
+    await setZoomFactor(1.25);
+    await runScene('11-design-studio-zoom-125', '11-design-studio-zoom-125.png', {
+      checkDesignStudio: true,
+    });
+    await setZoomFactor(1.5);
+    const studioTabBtn = page.locator('.zw-top button').filter({ hasText: /创作台|Studio/i }).first();
+    if (await studioTabBtn.count()) {
+      await studioTabBtn.click().catch(() => {});
+      await page.waitForTimeout(300);
+    }
+    await runScene('12-shell-zoom-150', '12-shell-zoom-150.png');
+    await setZoomFactor(1.0);
 
     report.ok = report.fatalErrors.length === 0 && report.totalViolations === 0;
   } finally {

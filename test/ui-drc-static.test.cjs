@@ -161,3 +161,20 @@ test('UI-DRC-04：设计工作室导出反造假 — 未接通真编码器时严
     'html-motion-renderer.cjs: encodeFramesViaPipe 应传 buffers 而非文件路径数组 frames',
   );
 });
+
+test('UI-DRC-05：全仓 JSX 严禁原生 <select> 与研发黑话外露（一等公民活产物 / 智能安全放行）', () => {
+  const jsxFiles = walkFiles(path.join(ROOT, 'src'), ['.js', '.jsx']);
+  const selectHits = [];
+  const jargonHits = [];
+  for (const file of jsxFiles) {
+    const rel = path.relative(ROOT, file).replace(/\\/g, '/');
+    const content = fs.readFileSync(file, 'utf8');
+    if (/<select\b/.test(content)) selectHits.push(rel);
+    if (/一等公民活产物|智能安全放行/.test(content)) {
+      jargonHits.push(rel);
+    }
+  }
+  assert.equal(selectHits.length, 0, `检测到残余原生 <select>: ${selectHits.join(', ')}`);
+  assert.equal(jargonHits.length, 0, `检测到研发黑话外露到界面: ${jargonHits.join(', ')}`);
+});
+
