@@ -66,16 +66,14 @@ test('英文 30 秒演示素材：GIF 1280x720 且 ≤4MB，MP4 存在', () => {
   assert.deepEqual({ width, height }, { width: 1280, height: 720 }, 'GIF 必须为 1280x720');
 });
 
-test('中英 README 首屏引用新版 6 张核验实拍资产，旧 v0.0.06 GIF 已退役', () => {
+test('中英 README 首屏引用新版 Super MVP 核验实拍资产，旧 v0.0.06 GIF 已退役', () => {
   const zh = fs.readFileSync(path.join(ROOT, 'README.md'), 'utf8');
   const en = fs.readFileSync(path.join(ROOT, 'README.en.md'), 'utf8');
   const assets = [
-    'docs/assets/readme-v2/01-scene-gallery.png',
-    'docs/assets/readme-v2/02-ecommerce-custom-edited.png',
-    'docs/assets/readme-v2/03-redo-shot3-before-after.png',
-    'docs/assets/readme-v2/04-dynamic-default-3scenes.png',
-    'docs/assets/readme-v2/05-knowledge-workbench-crop.png',
-    'docs/assets/readme-v2/06-drama-workbench-crop.png',
+    'docs/audit/ui-gate/01-shell-1080-dark.png',
+    'docs/audit/ui-gate/06-canvas-prompt-timeline-1080.png',
+    'docs/audit/ui-gate/08-design-studio-1080.png',
+    'docs/audit/ui-gate/03-settings-modelhub-1080.png',
   ];
   assert.doesNotMatch(zh, /zaowu-v0\.0\.06-readme-demo\.gif/);
   assert.doesNotMatch(en, /zaowu-v0\.0\.06-readme-demo\.gif/);

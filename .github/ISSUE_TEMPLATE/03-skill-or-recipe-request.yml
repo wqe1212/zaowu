@@ -1,0 +1,29 @@
+name: 贡献或点单 Skill / SOP / 社区配方 / Extension Request
+description: 想新增一个垂直导演 Skill、白盒工作流 SOP、社区配方 Recipe 或新模型能力画像？点这里！
+title: "[Extension]: "
+labels: ["enhancement", "good first issue"]
+body:
+  - type: dropdown
+    id: ext_kind
+    attributes:
+      label: 扩展类型 / Extension Kind
+      options:
+        - 垂直导演 Skill (skills/*/zaowu-extension.json)
+        - 白盒工作流 SOP (workflows/*.sop.json)
+        - 可分享创作配方 Recipe (recipes/*.recipe.json)
+        - 新模型能力自动探测画像 (shared/media-capabilities.cjs)
+    validations:
+      required: true
+  - type: textarea
+    id: scenario
+    attributes:
+      label: 适用创作场景与期望产出
+      description: 描述这个 Skill / 配方 / 模型要解决什么具体创作流程，期望输入和最终交付物是什么
+      placeholder: 例如：希望能一键把播客音频转成 9:16 竖屏动态文字切片...
+    validations:
+      required: true
+  - type: textarea
+    id: model_params
+    attributes:
+      label: （如为新模型）支持的分辨率 / 时长 / 帧率 / 特殊参数
+      placeholder: 例如：支持 1080p/4K、5/10/15s、24/30fps、首尾帧与原生音频...

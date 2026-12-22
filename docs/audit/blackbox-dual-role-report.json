@@ -1,0 +1,66 @@
+{
+  "startedAt": "2026-12-22T15:29:59.466Z",
+  "finishedAt": "2026-12-22T15:30:11.785Z",
+  "ok": true,
+  "summary": {
+    "total": 7,
+    "passed": 7,
+    "failed": 0
+  },
+  "roles": {
+    "novice": {
+      "role": "novice",
+      "checks": [
+        {
+          "id": "NOVICE-01",
+          "title": "零密钥冷启动进入主对话台：引导清晰、无研发黑话、无前置阻断",
+          "ok": true,
+          "detail": "主舞台直接就绪，4 枚 2x2 对称灵感按钮可见"
+        },
+        {
+          "id": "NOVICE-02",
+          "title": "设计工作室零门槛体验：无需勾选 DESIGN.md，点击样例回放 5 秒渲染可交互 Sandboxed iframe",
+          "ok": true,
+          "detail": "iframeVisible=true, tweaksEnabled=true"
+        },
+        {
+          "id": "NOVICE-03",
+          "title": "零 Token 微调抽屉立即可展开交互，且未出现 [object Object] 或页面报错",
+          "ok": true,
+          "detail": "drawerVisible=true, runtimeErrors=0"
+        }
+      ],
+      "errors": []
+    },
+    "adversarialPowerUser": {
+      "role": "adversarial_power_user",
+      "checks": [
+        {
+          "id": "ADV-01",
+          "title": "空模型 + 不勾 design.md 直接发带 URL 设计需求：诚实拦截不吐假网页，给出模型中心与一键脱敏诊断",
+          "ok": true,
+          "detail": "noFakeIframe=true, honestErr=true, hasDiagBtn=true"
+        },
+        {
+          "id": "ADV-02",
+          "title": "连续快速狂点顶栏模式切换 8 次：0 未捕获崩溃、页面稳定响应",
+          "ok": true,
+          "detail": "runtimeErrors=0"
+        },
+        {
+          "id": "ADV-03",
+          "title": "1080×720 最小宽分屏 + 22 画布/100 字超长名 + 展开时间线：0 水平溢出、0 原生下拉、轨道高度充足",
+          "ok": true,
+          "detail": "{\"docOverflow\":0,\"nativeSelects\":0,\"trackVisH\":169,\"hasRawObj\":false}"
+        },
+        {
+          "id": "ADV-04",
+          "title": "长任务中断/停止后说「继续执行」：完整恢复目标、已完成步骤与远端任务 ID，绝不失忆重来",
+          "ok": true,
+          "detail": "isContinuation=true, blockChars=632"
+        }
+      ],
+      "errors": []
+    }
+  }
+}

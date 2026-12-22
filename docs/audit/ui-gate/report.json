@@ -1,0 +1,194 @@
+{
+  "startedAt": "2026-12-22T15:29:35.729Z",
+  "root": "D:\\造物\\v3-worktrees\\main",
+  "fatalErrors": [],
+  "scenes": [
+    {
+      "name": "01-shell-1080-dark",
+      "viewport": {
+        "vw": 1098,
+        "vh": 730
+      },
+      "nativeSelectCount": 0,
+      "violations": []
+    },
+    {
+      "name": "02-shell-1080-light",
+      "viewport": {
+        "vw": 1098,
+        "vh": 730
+      },
+      "nativeSelectCount": 0,
+      "violations": []
+    },
+    {
+      "name": "03-settings-modelhub-1080",
+      "viewport": {
+        "vw": 1098,
+        "vh": 730
+      },
+      "nativeSelectCount": 0,
+      "violations": []
+    },
+    {
+      "name": "04-settings-provider-detail-1080",
+      "viewport": {
+        "vw": 1098,
+        "vh": 730
+      },
+      "nativeSelectCount": 0,
+      "violations": []
+    },
+    {
+      "name": "05-canvas-card-selected-1440",
+      "viewport": {
+        "vw": 1458,
+        "vh": 910
+      },
+      "nativeSelectCount": 0,
+      "violations": []
+    },
+    {
+      "name": "06-canvas-prompt-timeline-1080",
+      "viewport": {
+        "vw": 1098,
+        "vh": 730
+      },
+      "nativeSelectCount": 0,
+      "violations": []
+    },
+    {
+      "name": "07-canvas-context-menu-corner",
+      "viewport": {
+        "vw": 1098,
+        "vh": 730
+      },
+      "nativeSelectCount": 0,
+      "violations": []
+    },
+    {
+      "name": "08-design-studio-1080",
+      "viewport": {
+        "vw": 1098,
+        "vh": 730
+      },
+      "nativeSelectCount": 0,
+      "violations": []
+    },
+    {
+      "name": "08b-design-studio-model-picker-open",
+      "viewport": {
+        "vw": 1098,
+        "vh": 730
+      },
+      "nativeSelectCount": 0,
+      "violations": []
+    },
+    {
+      "name": "09-design-studio-drawer-1440",
+      "viewport": {
+        "vw": 1458,
+        "vh": 910
+      },
+      "nativeSelectCount": 0,
+      "violations": []
+    },
+    {
+      "name": "10-command-palette-1440",
+      "viewport": {
+        "vw": 1458,
+        "vh": 910
+      },
+      "nativeSelectCount": 0,
+      "violations": []
+    },
+    {
+      "name": "11-design-studio-zoom-125",
+      "viewport": {
+        "vw": 878,
+        "vh": 584
+      },
+      "nativeSelectCount": 0,
+      "violations": []
+    },
+    {
+      "name": "12-shell-zoom-150",
+      "viewport": {
+        "vw": 732,
+        "vh": 486
+      },
+      "nativeSelectCount": 0,
+      "violations": []
+    }
+  ],
+  "screenshots": [
+    {
+      "scene": "01-shell-1080-dark",
+      "file": "docs/audit/ui-gate/01-shell-1080-dark.png",
+      "bytes": 64833
+    },
+    {
+      "scene": "02-shell-1080-light",
+      "file": "docs/audit/ui-gate/02-shell-1080-light.png",
+      "bytes": 63513
+    },
+    {
+      "scene": "03-settings-modelhub-1080",
+      "file": "docs/audit/ui-gate/03-settings-modelhub-1080.png",
+      "bytes": 156546
+    },
+    {
+      "scene": "04-settings-provider-detail-1080",
+      "file": "docs/audit/ui-gate/04-settings-provider-detail-1080.png",
+      "bytes": 125819
+    },
+    {
+      "scene": "05-canvas-card-selected-1440",
+      "file": "docs/audit/ui-gate/05-canvas-card-selected-1440.png",
+      "bytes": 163041
+    },
+    {
+      "scene": "06-canvas-prompt-timeline-1080",
+      "file": "docs/audit/ui-gate/06-canvas-prompt-timeline-1080.png",
+      "bytes": 139628
+    },
+    {
+      "scene": "07-canvas-context-menu-corner",
+      "file": "docs/audit/ui-gate/07-canvas-context-menu-corner.png",
+      "bytes": 150023
+    },
+    {
+      "scene": "08-design-studio-1080",
+      "file": "docs/audit/ui-gate/08-design-studio-1080.png",
+      "bytes": 167897
+    },
+    {
+      "scene": "08b-design-studio-model-picker-open",
+      "file": "docs/audit/ui-gate/08b-design-studio-model-picker-open.png",
+      "bytes": 207122
+    },
+    {
+      "scene": "09-design-studio-drawer-1440",
+      "file": "docs/audit/ui-gate/09-design-studio-drawer-1440.png",
+      "bytes": 241724
+    },
+    {
+      "scene": "10-command-palette-1440",
+      "file": "docs/audit/ui-gate/10-command-palette-1440.png",
+      "bytes": 192712
+    },
+    {
+      "scene": "11-design-studio-zoom-125",
+      "file": "docs/audit/ui-gate/11-design-studio-zoom-125.png",
+      "bytes": 116874
+    },
+    {
+      "scene": "12-shell-zoom-150",
+      "file": "docs/audit/ui-gate/12-shell-zoom-150.png",
+      "bytes": 82303
+    }
+  ],
+  "totalViolations": 0,
+  "ok": true,
+  "finishedAt": "2026-12-22T15:29:58.561Z"
+}
