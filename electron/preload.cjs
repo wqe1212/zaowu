@@ -268,6 +268,11 @@ const api = {
 
   // ZaoWu Design Studio（品牌设计系统、活交互产物、定点批注、自评审与无损交付）
   designListSystems: (payload) => ipcRenderer.invoke('design:listSystems', payload || {}),
+  designListAgents: (payload) => ipcRenderer.invoke('design:listAgents', payload || {}),
+  designAgentTurn: (payload) => ipcRenderer.invoke('design:agentTurn', payload || {}),
+  designUndo: (payload) => ipcRenderer.invoke('design:undo', payload || {}),
+  designRedo: (payload) => ipcRenderer.invoke('design:redo', payload || {}),
+  designPickReferenceImages: () => ipcRenderer.invoke('design:pickReferenceImages'),
   designExtractTokens: (payload) => ipcRenderer.invoke('design:extractTokens', payload || {}),
   designListArtifacts: (payload) => ipcRenderer.invoke('design:listArtifacts', payload || {}),
   designCreateArtifact: (payload) => ipcRenderer.invoke('design:createArtifact', payload || {}),

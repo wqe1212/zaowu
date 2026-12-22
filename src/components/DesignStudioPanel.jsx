@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { ZwIcon } from './Icons.jsx';
-import { ZwSelect } from './ui/index.js';
+import { ZwSelect, ZwModelPicker } from './ui/index.js';
 import DirectManipulationCanvas from './design/DirectManipulationCanvas.jsx';
 import BrandKitDrawer from './design/BrandKitDrawer.jsx';
 import TouchEditQueueBar from './design/TouchEditQueueBar.jsx';
@@ -179,11 +179,31 @@ function formatBytes(bytes) {
   return `${(n / 1024 / 1024).toFixed(2)} MB`;
 }
 
+const DEFAULT_DESIGN_AGENTS = [
+  { id: 'design-director', name: '全案设计总监', shortName: '设计总监', role: '综合策划 · 原型 / 海报 / Deck 统筹', badge: '综合', defaultTemplateId: 'landing' },
+  { id: 'ui-prototyper', name: '交互原型师', shortName: '原型师', role: '高保真 Web / App 交互原型与组件状态', badge: '原型', defaultTemplateId: 'prototype' },
+  { id: 'brand-visual', name: '品牌视觉官', shortName: '视觉官', role: '主视觉海报 · 社媒套图 · DESIGN.md 令牌严控', badge: '品牌', defaultTemplateId: 'poster' },
+  { id: 'motion-director', name: 'HyperFrames 动效导演', shortName: '动效师', role: '60fps 声明式时间轴发布片头与动态图形', badge: '60fps', defaultTemplateId: 'hyperframes' },
+  { id: 'design-critic', name: '视觉评审官', shortName: '评审官', role: '真实 WCAG / 布局 / 需求覆盖审计与精准修复', badge: '评审', defaultTemplateId: 'landing' },
+];
+
+function extractSafeModelText(raw) {
+  if (!raw) return '';
+  if (typeof raw === 'string') return raw.trim();
+  if (typeof raw === 'object') return String(raw.modelId || raw.model || raw.id || raw.name || '').trim();
+  return String(raw).trim();
+}
+
 function resolveDesignApi() {
   const api = typeof window !== 'undefined' ? window.zaowuAPI : null;
   if (!api) return null;
   return {
     listSystems: api.designListSystems,
+    listAgents: api.designListAgents,
+    agentTurn: api.designAgentTurn,
+    undoRevision: api.designUndo,
+    redoRevision: api.designRedo,
+    pickReferenceImages: api.designPickReferenceImages,
     extractTokens: api.designExtractTokens,
     importMarkdown: api.designImportMarkdown,
     exportMarkdown: api.designExportMarkdown,
@@ -641,6 +661,8 @@ function formatTimeSec(sec) {
  */
 export default function DesignStudioPanel({
   active = true,
+  appState = null,
+  slots = null,
   initialArtifactId = '',
   initialDesignSystemId = '',
   initialPrompt = '',
@@ -648,6 +670,8 @@ export default function DesignStudioPanel({
   onSyncBrandKitToStoryboard,
   onArtifactChange,
   onOpenSettings,
+  onStateChange,
+  onSaveSlots,
   onToast,
   onClose,
   className = '',
@@ -683,12 +707,18 @@ export default function DesignStudioPanel({
   const [streamState, setStreamState] = useState(null);
   const [stageViewMode, setStageViewMode] = useState('canvas'); // 'canvas' | 'code'
 
-  // 对话流与输入框
+  // 对话流与输入框（Agentic Design Surface：智能体 + 模型路由 + 多模态参考图 + 三源撤销）
+  const [designAgents, setDesignAgents] = useState(DEFAULT_DESIGN_AGENTS);
+  const [selectedAgentId, setSelectedAgentId] = useState('design-director');
+  const [designChatMode, setDesignChatMode] = useState('agent'); // 'agent' | 'plan'
+  const [selectedModelKey, setSelectedModelKey] = useState(''); // '' = 跟随全局创作大脑；否则 'providerId::modelId'
+  const [attachments, setAttachments] = useState([]);
+  const [revisionState, setRevisionState] = useState({ canUndo: false, canRedo: false });
   const [messages, setMessages] = useState([
     {
       id: 'welcome',
       role: 'assistant',
-      text: '直接说你想做的落地页、路演 PPT、数据看板、小红书套装或活动海报。点击顶部「导入 DESIGN.md」可随时接入任意外部品牌规范。',
+      text: '选择下方模型与设计智能体，直接说出你想做的官网、交互原型、路演 PPT、海报或 60fps 动效（支持贴参考图与网址）。',
       kind: 'welcome',
     },
   ]);
@@ -785,6 +815,149 @@ export default function DesignStudioPanel({
     });
   }, []);
 
+  // 构建与主站同源的多服务商 LLM 模型分组（API + ACP 订阅）
+  const providersMap = useMemo(() => {
+    const raw = appState?.providers;
+    if (!raw || typeof raw !== 'object') return {};
+    if (Array.isArray(raw)) {
+      const m = {};
+      raw.forEach((p) => { if (p?.id) m[p.id] = p; });
+      return m;
+    }
+    return raw;
+  }, [appState?.providers]);
+
+  const globalLlmBinding = useMemo(() => {
+    const sb = appState?.slotBindings?.llm;
+    const rawSlot = slots?.llm ?? appState?.slots?.llm;
+    const pid = String(sb?.providerId || (typeof rawSlot === 'object' ? rawSlot?.providerId : '') || appState?.provider?.id || '').trim();
+    const mid = extractSafeModelText(sb?.modelId || sb?.model || rawSlot);
+    const thoughtLevel = String(sb?.thoughtLevel || '').trim();
+    const pvObj = pid ? providersMap[pid] : null;
+    return {
+      providerId: pid,
+      providerName: pvObj?.name || pid || '',
+      modelId: mid,
+      thoughtLevel,
+    };
+  }, [appState?.slotBindings?.llm, appState?.slots?.llm, appState?.provider?.id, slots?.llm, providersMap]);
+
+  const activeModelOverride = useMemo(() => {
+    if (!selectedModelKey) return null;
+    const sep = selectedModelKey.indexOf('::');
+    if (sep > 0) {
+      return {
+        providerId: selectedModelKey.slice(0, sep),
+        model: selectedModelKey.slice(sep + 2),
+      };
+    }
+    return { providerId: '', model: selectedModelKey };
+  }, [selectedModelKey]);
+
+  const modelPickerGroups = useMemo(() => {
+    const groups = [];
+    const defaultDesc = globalLlmBinding.modelId
+      ? `${globalLlmBinding.providerName ? `${globalLlmBinding.providerName} · ` : ''}${globalLlmBinding.modelId}`
+      : '未绑定默认大脑（点击下方选择任意模型）';
+    groups.push({
+      id: '__default__',
+      label: '默认创作大脑',
+      items: [
+        {
+          value: '',
+          label: globalLlmBinding.modelId ? `跟随默认（${globalLlmBinding.modelId}）` : '跟随默认创作大脑',
+          modelId: globalLlmBinding.modelId || 'default',
+          desc: defaultDesc,
+          badges: globalLlmBinding.modelId ? ['默认'] : ['待配置'],
+        },
+      ],
+    });
+
+    const seen = new Set();
+    const byProvider = new Map();
+    const providerList = Object.values(providersMap);
+    for (const p of providerList) {
+      if (!p?.id) continue;
+      const models = Array.isArray(p.cachedModels) ? p.cachedModels : [];
+      const llmModels = models.filter((m) => m?.id && (m.kind === 'llm' || !m.kind));
+      const isAcp = p.type === 'acp' || String(p.baseUrl || '').startsWith('acp://') || String(p.baseUrl || '').startsWith('cli://');
+      // 即使 ACP 暂未刷新模型列表，也保留渠道级入口方便直接直连
+      if (llmModels.length === 0 && isAcp && p.enabled) {
+        const val = `${p.id}::${p.defaultModel || p.id}`;
+        if (!seen.has(val)) {
+          seen.add(val);
+          byProvider.set(p.id, {
+            id: `pv_${p.id}`,
+            label: p.name || p.id,
+            badge: 'ACP',
+            items: [{
+              value: val,
+              label: `${p.name || p.id}（默认订阅模型）`,
+              modelId: p.defaultModel || p.id,
+              providerName: p.name || p.id,
+              badges: ['ACP', '订阅'],
+            }],
+          });
+        }
+        continue;
+      }
+      for (const m of llmModels) {
+        const val = `${p.id}::${m.id}`;
+        if (seen.has(val)) continue;
+        seen.add(val);
+        if (!byProvider.has(p.id)) {
+          byProvider.set(p.id, {
+            id: `pv_${p.id}`,
+            label: p.name || p.id,
+            badge: isAcp ? 'ACP' : 'API',
+            items: [],
+          });
+        }
+        const badges = [];
+        if (isAcp) badges.push('ACP');
+        if (m.isFree || /free/i.test(m.id)) badges.push('免费');
+        if (/claude|gpt-4o|gpt-5|gemini|vision|vl/i.test(m.id)) badges.push('视觉');
+        byProvider.get(p.id).items.push({
+          value: val,
+          label: m.label && m.label !== m.id ? `${m.label} (${m.id})` : m.id,
+          modelId: m.id,
+          providerName: p.name || p.id,
+          badges: badges.slice(0, 2),
+        });
+      }
+    }
+
+    groups.push(...byProvider.values());
+    groups.push({
+      id: '__manage__',
+      label: '模型管理',
+      items: [
+        {
+          value: '__open_settings__',
+          label: '前往设置 → 添加或配置更多模型…',
+          modelId: 'settings',
+          badges: ['设置'],
+        },
+      ],
+    });
+    return groups;
+  }, [providersMap, globalLlmBinding]);
+
+  const currentAgent = useMemo(
+    () => designAgents.find((a) => a.id === selectedAgentId) || designAgents[0] || DEFAULT_DESIGN_AGENTS[0],
+    [designAgents, selectedAgentId],
+  );
+
+  const agentSelectOptions = useMemo(
+    () => designAgents.map((a) => ({
+      value: a.id,
+      label: a.shortName || a.name,
+      desc: a.role,
+      badge: a.badge,
+    })),
+    [designAgents],
+  );
+
   const openModelSettings = useCallback(() => {
     if (typeof onOpenSettings === 'function') {
       onOpenSettings('models');
@@ -797,6 +970,121 @@ export default function DesignStudioPanel({
       window.dispatchEvent(new CustomEvent('zaowu:open-settings', { detail: { tab: 'models' } }));
     } catch {}
   }, [onOpenSettings]);
+
+  const handleSelectDesignModel = useCallback(async (nextKey) => {
+    if (nextKey === '__open_settings__') {
+      openModelSettings();
+      return;
+    }
+    setSelectedModelKey(nextKey || '');
+    // 如果全局默认创作大脑尚未配置，帮用户顺手同步保存一份，减少来回切设置的阻力
+    if (nextKey && !globalLlmBinding.modelId) {
+      const sep = nextKey.indexOf('::');
+      const pid = sep > 0 ? nextKey.slice(0, sep) : '';
+      const mid = sep > 0 ? nextKey.slice(sep + 2) : nextKey;
+      try {
+        if (window.zaowuAPI?.saveSlotBindings && pid && mid) {
+          const res = await window.zaowuAPI.saveSlotBindings({
+            ...(appState?.slotBindings || {}),
+            llm: { providerId: pid, modelId: mid, thoughtLevel: '' },
+          });
+          if (res?.state) onStateChange?.(res.state);
+        } else if (onSaveSlots && mid) {
+          await onSaveSlots({ ...(slots || {}), llm: mid });
+        }
+      } catch {}
+    }
+  }, [openModelSettings, globalLlmBinding.modelId, appState?.slotBindings, onStateChange, onSaveSlots, slots]);
+
+  // 拉取后端注册的设计智能体清单
+  useEffect(() => {
+    const api = resolveDesignApi();
+    if (!api?.listAgents) return;
+    let alive = true;
+    api.listAgents().then((res) => {
+      if (!alive) return;
+      if (res?.ok && Array.isArray(res.agents) && res.agents.length > 0) {
+        setDesignAgents(res.agents);
+      }
+    }).catch(() => {});
+    return () => { alive = false; };
+  }, []);
+
+  const handlePickAttachments = useCallback(async () => {
+    const api = resolveDesignApi();
+    if (api?.pickReferenceImages) {
+      const res = await api.pickReferenceImages();
+      if (res?.ok && Array.isArray(res.items) && res.items.length > 0) {
+        setAttachments((prev) => [...prev, ...res.items].slice(0, 4));
+      }
+      return;
+    }
+    notify('当前环境不支持选择本地参考图', true);
+  }, [notify]);
+
+  const handleComposerPaste = useCallback((e) => {
+    const items = e?.clipboardData?.items;
+    if (!items) return;
+    for (const item of items) {
+      if (item.type && item.type.startsWith('image/')) {
+        const file = item.getAsFile();
+        if (!file) continue;
+        const reader = new FileReader();
+        reader.onload = () => {
+          setAttachments((prev) => [
+            ...prev,
+            {
+              id: `paste-${Date.now().toString(36)}`,
+              name: file.name || `粘贴截图-${prev.length + 1}.png`,
+              mime: file.type || 'image/png',
+              dataUrl: String(reader.result || ''),
+            },
+          ].slice(0, 4));
+        };
+        reader.readAsDataURL(file);
+        break;
+      }
+    }
+  }, []);
+
+  const handleUndoArtifact = useCallback(async () => {
+    const api = resolveDesignApi();
+    if (!artifact?.id || !api?.undoRevision) return;
+    const res = await api.undoRevision({ artifactId: artifact.id });
+    if (res?.ok && res.artifact) {
+      setArtifact(res.artifact);
+      setRevisionState(res.revisionState || res.artifact.revisionState || { canUndo: false, canRedo: true });
+      lockIframeForArtifact(res.artifact, { forceReload: true });
+      setTweakValues(res.artifact.tweaks?.currentVars || {});
+      setTweakCopyDrafts(res.artifact.tweaks?.copy || {});
+      notify(`已撤销至：${res.restoredLabel || '上一版本'}`);
+    } else if (res?.error) {
+      notify(res.error, true);
+    }
+  }, [artifact?.id, lockIframeForArtifact, notify]);
+
+  const handleRedoArtifact = useCallback(async () => {
+    const api = resolveDesignApi();
+    if (!artifact?.id || !api?.redoRevision) return;
+    const res = await api.redoRevision({ artifactId: artifact.id });
+    if (res?.ok && res.artifact) {
+      setArtifact(res.artifact);
+      setRevisionState(res.revisionState || res.artifact.revisionState || { canUndo: true, canRedo: false });
+      lockIframeForArtifact(res.artifact, { forceReload: true });
+      setTweakValues(res.artifact.tweaks?.currentVars || {});
+      setTweakCopyDrafts(res.artifact.tweaks?.copy || {});
+      notify(`已重做至：${res.restoredLabel || '下一版本'}`);
+    } else if (res?.error) {
+      notify(res.error, true);
+    }
+  }, [artifact?.id, lockIframeForArtifact, notify]);
+
+  // 同步当前产物的三源版本撤销状态
+  useEffect(() => {
+    if (artifact?.revisionState) {
+      setRevisionState(artifact.revisionState);
+    }
+  }, [artifact?.id, artifact?.version, artifact?.revisionState]);
 
   const dispatchDomPatch = useCallback((patchInput) => {
     const win = iframeRef.current?.contentWindow;
@@ -1074,6 +1362,7 @@ export default function DesignStudioPanel({
           textPreview: d.textPreview || '',
           xPct: d.xPct ?? (d.rect?.xPct ?? 50),
           yPct: d.yPct ?? (d.rect?.yPct ?? 50),
+          artifactVersion: artifact?.version || 1,
         });
         setPinMode(false);
         composerRef.current?.focus?.();
@@ -1381,6 +1670,9 @@ export default function DesignStudioPanel({
         designSystemId: sysId,
         brief: prompt,
         prompt,
+        modelOverride: activeModelOverride || undefined,
+        agentId: selectedAgentId,
+        attachments: attachments.map((a) => ({ name: a.name, mime: a.mime, filePath: a.filePath || '' })),
       });
       if (res && res.ok === false) {
         const errCode = res.errorCode || res.code || 'LLM_GENERATION_FAILED';
@@ -1756,60 +2048,111 @@ export default function DesignStudioPanel({
   const handleSendChat = useCallback(async (rawText = null) => {
     const text = String(rawText !== null ? rawText : chatInput).trim();
     if (!text || busyText) return;
+    const turnAttachments = attachments.slice();
     setChatInput('');
+    setAttachments([]);
     appendMsg({
       role: 'user',
       text,
       pinLabel: pickedElement ? (pickedElement.textPreview || pickedElement.selector) : '',
+      attachmentNames: turnAttachments.map((a) => a.name),
     });
 
+    const api = resolveDesignApi();
+    // 优先走真正的后端多轮 Agentic Loop（Tool-Mediated Host + Shared State + Custom Agent + Model Override）
+    if (api?.agentTurn) {
+      setStageError(null);
+      setBusyText(`${currentAgent.shortName}正在思考并调度设计工具…`);
+      const historyPayload = messages
+        .filter((m) => m && m.kind !== 'welcome' && m.text)
+        .slice(-10)
+        .map((m) => ({ role: m.role, text: m.text }));
+      try {
+        const res = await api.agentTurn({
+          message: text,
+          history: historyPayload,
+          artifactId: artifact?.id || '',
+          designSystemId: selectedSystemId || systems[0]?.id || '',
+          templateId: selectedTemplateId,
+          pickedElement: pickedElement || null,
+          attachments: turnAttachments.map((a) => ({ name: a.name, mime: a.mime, filePath: a.filePath || '' })),
+          agentId: selectedAgentId,
+          chatMode: designChatMode,
+          modelOverride: activeModelOverride || undefined,
+        });
+
+        if (!res || res.ok === false) {
+          const errCode = res?.errorCode || res?.code || 'LLM_GENERATION_FAILED';
+          const errMsg = res?.error || '设计智能体执行失败，请检查模型配置后重试。';
+          setStageError({ errorCode: errCode, error: errMsg });
+          appendMsg({
+            role: 'assistant',
+            kind: 'error',
+            errorCode: errCode,
+            toolSteps: Array.isArray(res?.toolSteps) ? res.toolSteps : [],
+            text: errMsg,
+          });
+          notify(errMsg, true);
+          return;
+        }
+
+        const nextArtifact = res.artifact || null;
+        if (nextArtifact) {
+          const isNewOrSwitched = !artifact?.id || nextArtifact.id !== artifact.id;
+          setArtifact(nextArtifact);
+          setSelectedArtifactId(nextArtifact.id);
+          setArtifacts((prev) => [nextArtifact, ...prev.filter((a) => a.id !== nextArtifact.id)]);
+          setReviewData(res.review || nextArtifact.latestReview || null);
+          if (nextArtifact.revisionState) setRevisionState(nextArtifact.revisionState);
+          if (nextArtifact.tweaks?.currentVars) setTweakValues(nextArtifact.tweaks.currentVars);
+          if (nextArtifact.tweaks?.copy) setTweakCopyDrafts(nextArtifact.tweaks.copy);
+          if (res.domPatch && !isNewOrSwitched) {
+            dispatchDomPatch({
+              id: `patch_${Date.now()}`,
+              dataZwId: pickedElement?.dataZwId || '',
+              selector: res.domPatch.targetSelector || pickedElement?.selector || '',
+              textContent: res.domPatch.appliedText || undefined,
+              stylePatch: res.domPatch.stylePatch || null,
+              appliedCss: res.domPatch.appliedCss || [],
+            });
+          } else {
+            lockIframeForArtifact(nextArtifact, { forceReload: true });
+          }
+          onArtifactChange?.(nextArtifact);
+        }
+        if (res.domPatch) setPickedElement(null);
+        if (res.review) {
+          setReviewData(res.review);
+          setDrawerTab('review');
+        }
+        if (res.exportResult) {
+          setLastExport(res.exportResult);
+        }
+
+        appendMsg({
+          role: 'assistant',
+          kind: res.clarification ? 'clarification' : (res.review ? 'review' : 'agent-reply'),
+          engineTag: `${res.agentName || currentAgent.shortName}${res.modelUsed ? ` · ${res.modelUsed}` : ''}`,
+          toolSteps: Array.isArray(res.toolSteps) ? res.toolSteps : [],
+          clarification: res.clarification || null,
+          text: res.reply || '已完成处理。',
+        });
+      } catch (err) {
+        const msg = String(err?.message || err);
+        appendMsg({ role: 'assistant', kind: 'error', text: msg });
+        notify(msg, true);
+      } finally {
+        setBusyText('');
+        setStreamState((prev) => (prev ? { ...prev, active: false } : null));
+      }
+      return;
+    }
+
+    // 兼容无 agentTurn 桥接时的最小回退
     if (!artifact?.id) {
       await createDesignFromPrompt({ prompt: text, templateId: selectedTemplateId });
       return;
     }
-    if (/评审|打分|自检|审查|质量检查/.test(text) && !pickedElement) {
-      await handleRunReview();
-      return;
-    }
-    const expFmt = buildExportFormatFromPrompt(text);
-    if (expFmt && /导出|下载|保存|生成.*(pptx|ppt|html|react|vue|pdf|代码)/.test(text.toLowerCase()) && !pickedElement) {
-      await handleExport(expFmt);
-      return;
-    }
-    if (/^新建|^重新做一份|^再做一(份|套|个)/.test(text) && !pickedElement) {
-      await createDesignFromPrompt({ prompt: text });
-      return;
-    }
-
-    const matchedSys = matchSystemByHint(systems, '', text);
-    if (matchedSys && matchedSys.id !== artifact.designSystemId && /换(成|为)?|改(成|为)?|风格|色板|主题|配色/.test(text) && !pickedElement) {
-      await createDesignFromPrompt({
-        prompt: `${artifact.brief || ''} ${text}`.trim(),
-        templateId: artifact.templateId,
-        systemHint: matchedSys.id,
-        title: artifact.title,
-      });
-      onSelectDesignSystem?.(matchedSys);
-      return;
-    }
-
-    const tweakPatch = buildTweakPatchFromPrompt(text, tweakValues);
-    if (Object.keys(tweakPatch.vars).length > 0 && !pickedElement) {
-      const merged = { ...tweakValues, ...tweakPatch.vars };
-      setTweakValues(merged);
-      try {
-        iframeRef.current?.contentWindow?.postMessage({ type: 'zw-apply-tweaks', vars: merged }, '*');
-      } catch {}
-      await handlePersistTweaks(merged);
-      appendMsg({
-        role: 'assistant',
-        kind: 'patched',
-        text: `已即时生效并保存：${tweakPatch.notes.join('、')}。你也可以点「微调」面板精细控制。`,
-      });
-      return;
-    }
-
-    const api = resolveDesignApi();
     if (!api?.patchElement) return;
     setBusyText('正在按你的指令精准改稿…');
     try {
@@ -1821,6 +2164,7 @@ export default function DesignStudioPanel({
         instruction: text,
         textPatch: quoted || '',
         pin: pickedElement || undefined,
+        modelOverride: activeModelOverride || undefined,
       });
       if (res && res.ok === false) {
         const errMsg = res.error || '局部修改未成功';
@@ -1832,7 +2176,6 @@ export default function DesignStudioPanel({
       if (updated) {
         setArtifact(updated);
         setReviewData(updated.latestReview || null);
-        // 无刷新原地 DOM Patch 热更，不修改 iframeHtmlKey，杜绝闪白重载
         dispatchDomPatch({
           id: `patch_${Date.now()}`,
           dataZwId: pickedElement?.dataZwId || '',
@@ -1861,18 +2204,22 @@ export default function DesignStudioPanel({
   }, [
     chatInput,
     busyText,
+    attachments,
+    messages,
     artifact,
     pickedElement,
+    selectedSystemId,
     selectedTemplateId,
+    selectedAgentId,
+    designChatMode,
+    activeModelOverride,
+    currentAgent.shortName,
     systems,
-    tweakValues,
     appendMsg,
     createDesignFromPrompt,
-    handleRunReview,
-    handleExport,
-    handlePersistTweaks,
     dispatchDomPatch,
-    onSelectDesignSystem,
+    lockIframeForArtifact,
+    onArtifactChange,
     notify,
   ]);
 
@@ -2127,7 +2474,48 @@ export default function DesignStudioPanel({
                   {m.engineTag}
                 </span>
               )}
+              {Array.isArray(m.attachmentNames) && m.attachmentNames.length > 0 && (
+                <div className="zw-ds-msg-atts">
+                  {m.attachmentNames.map((name, idx) => (
+                    <span key={`${m.id}-att-${idx}`} className="zw-ds-att-chip">
+                      <ZwIcon name="image" size={11} />
+                      <span>{name}</span>
+                    </span>
+                  ))}
+                </div>
+              )}
+              {Array.isArray(m.toolSteps) && m.toolSteps.length > 0 && (
+                <div className="zw-ds-tool-steps">
+                  {m.toolSteps.map((st, idx) => (
+                    <span key={`${m.id}-st-${idx}`} className={`zw-ds-tool-pill is-${st.status || 'done'}`}>
+                      <ZwIcon name={st.status === 'error' ? 'alert-circle' : 'check'} size={11} />
+                      <span>{st.label}</span>
+                    </span>
+                  ))}
+                </div>
+              )}
               <div className="zw-ds-msg-body">{m.text}</div>
+              {m.clarification && Array.isArray(m.clarification.options) && m.clarification.options.length > 0 && (
+                <div className="zw-ds-clarify-card">
+                  <div className="zw-ds-clarify-title">{m.clarification.title || '请选择设计方向'}</div>
+                  <div className="zw-ds-clarify-opts">
+                    {m.clarification.options.map((opt, idx) => (
+                      <button
+                        key={`${m.id}-cl-${idx}`}
+                        type="button"
+                        className="zw-ds-clarify-opt"
+                        onClick={() => {
+                          setDesignChatMode('agent');
+                          handleSendChat(`我选择「${opt.label}」${opt.desc ? `（${opt.desc}）` : ''}，请直接按此方向生成设计稿。`);
+                        }}
+                      >
+                        <b>{opt.label}</b>
+                        {opt.desc && <small>{opt.desc}</small>}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
               {m.kind === 'error' && m.errorCode === 'LLM_NOT_CONFIGURED' && (
                 <button type="button" className="zw-btn sm pri" onClick={openModelSettings}>
                   <ZwIcon name="settings" size={12} />
@@ -2291,6 +2679,23 @@ export default function DesignStudioPanel({
               </button>
             </div>
           )}
+          {attachments.length > 0 && (
+            <div className="zw-ds-att-row">
+              {attachments.map((att) => (
+                <span key={att.id} className="zw-ds-att-thumb-pill" title={att.name}>
+                  {att.dataUrl ? <img src={att.dataUrl} alt={att.name} className="zw-ds-att-thumb" /> : <ZwIcon name="image" size={12} />}
+                  <span className="zw-ds-att-name">{att.name}</span>
+                  <button
+                    type="button"
+                    aria-label="移除参考图"
+                    onClick={() => setAttachments((prev) => prev.filter((x) => x.id !== att.id))}
+                  >
+                    <ZwIcon name="x" size={11} />
+                  </button>
+                </span>
+              ))}
+            </div>
+          )}
           <div className="zw-ds-input-box">
             <textarea
               ref={composerRef}
@@ -2298,12 +2703,13 @@ export default function DesignStudioPanel({
               value={chatInput}
               onChange={(e) => setChatInput(e.target.value)}
               onKeyDown={handleKeyDown}
+              onPaste={handleComposerPaste}
               placeholder={
                 pickedElement
                   ? '描述要怎么修改这个选中区域…'
                   : (artifact
-                    ? '继续描述调整需求、切换风格或说「导出 PPTX」…'
-                    : '描述你想做的官网、路演 PPT、海报或定价页…')
+                    ? `让${currentAgent.shortName}继续迭代、局部改稿或导出交付（支持粘贴截图）…`
+                    : `让${currentAgent.shortName}创作官网、原型、PPT、海报或 60fps 动效（支持贴网址/截图）…`)
               }
             />
             <button
@@ -2316,9 +2722,56 @@ export default function DesignStudioPanel({
               <ZwIcon name="arrow-up" size={15} />
             </button>
           </div>
-          <div className="zw-ds-composer-hint">
-            <span>Enter 发送 · Shift+Enter 换行</span>
-            <span>{systems.length} 套设计系统 · 10 类模板</span>
+          <div className="zw-ds-composer-bar">
+            <button
+              type="button"
+              className="zw-ds-ctrl-icon-btn"
+              data-testid="ds-attach-btn"
+              onClick={handlePickAttachments}
+              title="上传参考图或界面截图（也可在输入框直接 Ctrl+V 粘贴）"
+              aria-label="添加参考图"
+            >
+              <ZwIcon name="plus" size={13} />
+            </button>
+
+            <ZwSelect
+              size="xs"
+              triggerClassName="zw-ds-agent-select"
+              value={selectedAgentId}
+              ariaLabel="选择设计智能体"
+              placeholder="设计智能体"
+              options={agentSelectOptions}
+              onValueChange={(nextAgentId) => {
+                setSelectedAgentId(nextAgentId);
+                const hit = designAgents.find((a) => a.id === nextAgentId);
+                if (hit?.defaultTemplateId && !artifact) {
+                  setSelectedTemplateId(hit.defaultTemplateId);
+                }
+              }}
+            />
+
+            <button
+              type="button"
+              className={`zw-ds-mode-btn${designChatMode === 'plan' ? ' is-plan' : ''}`}
+              data-testid="ds-mode-toggle"
+              onClick={() => setDesignChatMode((m) => (m === 'agent' ? 'plan' : 'agent'))}
+              title={designChatMode === 'agent' ? 'Agent 自动执行模式（点击切换为 Plan 先方案确认）' : 'Plan 方案确认模式（点击切换为 Agent 自动执行）'}
+            >
+              <ZwIcon name={designChatMode === 'plan' ? 'list-checks' : 'sparkles'} size={12} />
+              <span>{designChatMode === 'plan' ? 'Plan' : 'Agent'}</span>
+            </button>
+
+            <ZwModelPicker
+              size="xs"
+              triggerClassName="zw-ds-model-picker"
+              value={selectedModelKey}
+              ariaLabel="选择设计模型"
+              placeholder={globalLlmBinding.modelId || '选择模型'}
+              searchPlaceholder="搜索设计模型、ACP 订阅或服务商…"
+              emptyText="暂无可用模型，请先在设置中配置"
+              groups={modelPickerGroups}
+              onValueChange={handleSelectDesignModel}
+            />
           </div>
         </div>
       </aside>
@@ -2359,6 +2812,31 @@ export default function DesignStudioPanel({
             options={ZOOM_OPTIONS}
             onValueChange={(nextZoom) => setZoomMode(nextZoom)}
           />
+
+          {artifact && (
+            <div className="zw-ds-rev-group" role="group" aria-label="版本撤销重做">
+              <button
+                type="button"
+                className="zw-btn sm ghost"
+                disabled={!revisionState.canUndo || Boolean(busyText)}
+                onClick={handleUndoArtifact}
+                title="撤销上一步修改（对话 / 微调 / 精修统一撤销）"
+                aria-label="撤销"
+              >
+                <ZwIcon name="undo-2" size={13} />
+              </button>
+              <button
+                type="button"
+                className="zw-btn sm ghost"
+                disabled={!revisionState.canRedo || Boolean(busyText)}
+                onClick={handleRedoArtifact}
+                title="重做下一步修改"
+                aria-label="重做"
+              >
+                <ZwIcon name="redo-2" size={13} />
+              </button>
+            </div>
+          )}
 
           <button
             type="button"

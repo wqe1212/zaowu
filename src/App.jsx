@@ -1118,8 +1118,16 @@ export default function App() {
               <Suspense fallback={null}>
                 <DesignStudioPanel
                   active={designStudioOpen}
+                  appState={appState}
+                  slots={slots}
                   initialArtifactId={designInitialArtifactId}
                   initialPrompt={designInitialPrompt}
+                  onOpenSettings={(page = 'models') => setSettingsModal({ open: true, page })}
+                  onStateChange={(nextState) => { if (nextState) setAppState(nextState); }}
+                  onSaveSlots={async (nextSlots) => {
+                    const nextState = await window.zaowuAPI?.saveSlots?.(nextSlots);
+                    if (nextState) setAppState(nextState);
+                  }}
                   onSyncBrandKitToStoryboard={handleSyncBrandKitToProject}
                   onClose={() => {
                     setDesignStudioOpen(false);

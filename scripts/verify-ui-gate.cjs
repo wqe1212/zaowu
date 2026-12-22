@@ -544,7 +544,7 @@ async function main() {
     await runScene('07-canvas-context-menu-corner', '07-canvas-context-menu-corner.png');
     await page.keyboard.press('Escape').catch(() => {});
 
-    // 场景 8：设计工作室 1080×720（检查预览底边裁切、工具栏溢出、原生 select）
+    // 场景 8：设计工作室 1080×720（检查预览底边裁切、工具栏溢出、原生 select + 必须具备模型与智能体选择器）
     const dsBtn = page.locator('.zw-top button').filter({ hasText: /设计工作室|Design/i }).first();
     await dsBtn.click();
     await page.waitForSelector('.zw-ds-toolbar, .zw-ds-stage', { timeout: 8000 });
@@ -552,6 +552,68 @@ async function main() {
     await runScene('08-design-studio-1080', '08-design-studio-1080.png', {
       checkDesignStudio: true,
     });
+
+    // 场景 8b：设计工作室黄金路径实测 — 切换智能体、切换 Plan/Agent、展开模型选择器并实选模型
+    const agentSel = page.locator('.zw-ds-agent-select').first();
+    const modeBtn = page.locator('[data-testid="ds-mode-toggle"]').first();
+    const modelPicker = page.locator('.zw-ds-model-picker').first();
+    const attachBtn = page.locator('[data-testid="ds-attach-btn"]').first();
+
+    const missingControls = [];
+    if (!(await agentSel.isVisible().catch(() => false))) missingControls.push('ds-agent-select');
+    if (!(await modeBtn.isVisible().catch(() => false))) missingControls.push('ds-mode-toggle');
+    if (!(await modelPicker.isVisible().catch(() => false))) missingControls.push('ds-model-picker');
+    if (!(await attachBtn.isVisible().catch(() => false))) missingControls.push('ds-attach-btn');
+    if (missingControls.length > 0) {
+      report.fatalErrors.push({
+        type: 'DESIGN_STUDIO_MISSING_AGENT_CONTROLS',
+        message: `设计工作室缺少核心创作控制件: ${missingControls.join(', ')}`,
+      });
+    } else {
+      // 1) 展开智能体选择器并切换到「原型师」
+      await agentSel.click();
+      await page.waitForTimeout(220);
+      const protoOpt = page.locator('[role="option"]').filter({ hasText: /原型师/ }).first();
+      if (await protoOpt.count()) {
+        await protoOpt.click();
+        await page.waitForTimeout(180);
+      } else {
+        await page.keyboard.press('Escape').catch(() => {});
+      }
+
+      // 2) 切换 Agent -> Plan -> Agent 验证模式切换
+      await modeBtn.click();
+      await page.waitForTimeout(120);
+      await modeBtn.click();
+      await page.waitForTimeout(120);
+
+      // 3) 展开模型选择器，验证可见已配置模型（Gemini 3 Pro），并截全展开态实机图
+      await modelPicker.click();
+      await page.waitForTimeout(260);
+      const geminiOpt = page.locator('.zw-ui-picker-item, [role="option"]').filter({ hasText: /gemini-3-pro|Gemini 3 Pro/i }).first();
+      if (!(await geminiOpt.isVisible().catch(() => false))) {
+        report.fatalErrors.push({
+          type: 'DESIGN_STUDIO_MODEL_PICKER_EMPTY',
+          message: '设计工作室模型选择器展开后未展示已配置的 Gemini 3 Pro 模型',
+        });
+      }
+      await runScene('08b-design-studio-model-picker-open', '08b-design-studio-model-picker-open.png', {
+        checkDesignStudio: true,
+      });
+      if (await geminiOpt.isVisible().catch(() => false)) {
+        await geminiOpt.click();
+        await page.waitForTimeout(200);
+        const pickedText = (await modelPicker.innerText().catch(() => '')).trim();
+        if (!/gemini-3-pro|Gemini 3 Pro/i.test(pickedText)) {
+          report.fatalErrors.push({
+            type: 'DESIGN_STUDIO_MODEL_PICKER_NOT_UPDATED',
+            message: `点选模型后触发器未更新，当前显示: ${pickedText}`,
+          });
+        }
+      } else {
+        await page.keyboard.press('Escape').catch(() => {});
+      }
+    }
 
     // 场景 9：设计工作室 1440×900 展开右侧 Brand Kit / Tweaks 抽屉
     await setWinSize(1440, 900);

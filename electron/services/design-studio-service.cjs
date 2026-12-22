@@ -34,6 +34,15 @@ const {
   applyDirectManipulation,
   applyDesignCommand,
 } = require('../../shared/visual-code-sync.cjs');
+const {
+  DESIGN_AGENTS,
+  getDesignAgentById,
+  buildLlmCallParams,
+  pushArtifactRevision,
+  getRevisionState,
+  stepArtifactRevision,
+  runDesignAgentTurn,
+} = require('./design-agent-loop.cjs');
 const { extractTokens } = require('../../shared/design-token-evidence.cjs');
 const {
   FIRST_CLASS_ARTIFACT_KINDS,
@@ -2856,10 +2865,10 @@ function createDesignStudioService(options = {}) {
     } catch {}
   };
 
-  const resolveLlmConfigSafe = async () => {
+  const resolveLlmConfigSafe = async (modelOverride = null) => {
     if (!getLlmConfig) return null;
     try {
-      const cfg = await getLlmConfig();
+      const cfg = await getLlmConfig(modelOverride || undefined);
       return isUsableLlmConfig(cfg) ? cfg : null;
     } catch {
       return null;
@@ -3098,6 +3107,7 @@ function createDesignStudioService(options = {}) {
           surfaceMode: tweaksState?.surfaceMode || 'system',
           copy: tweaksState?.copy && typeof tweaksState.copy === 'object' ? tweaksState.copy : {},
         },
+        revisionState: getRevisionState(dir),
         subtitleStyle: tokensToSubtitleStyle(tokensObj),
       },
     };
@@ -3174,7 +3184,7 @@ function createDesignStudioService(options = {}) {
         mode,
       });
     } else {
-      const llmCfg = await resolveLlmConfigSafe();
+      const llmCfg = await resolveLlmConfigSafe(payload.modelOverride || null);
       const llmClient = llmCfg ? (options.llmClient || loadLlmClientSafe()) : null;
       if (!llmCfg || !llmClient || typeof llmClient.callChatCompletion !== 'function') {
         const errMsg = '尚未配置可用的大模型或官方 CLI 订阅，请前往「设置 → 模型中心」配置后再生成设计稿。';
@@ -3227,7 +3237,7 @@ function createDesignStudioService(options = {}) {
         urlContextWarnings,
       });
 
-      const { systemPrompt, userPrompt } = buildDesignSystemPrompt({
+      const builtPrompt = buildDesignSystemPrompt({
         templateId,
         title,
         brief,
@@ -3235,22 +3245,20 @@ function createDesignStudioService(options = {}) {
         tokens,
         urlContexts,
       });
+      const activeAgent = payload.agentId ? getDesignAgentById(payload.agentId) : null;
+      const refAttachments = Array.isArray(payload.attachments) ? payload.attachments.slice(0, 4) : [];
+      const systemPrompt = activeAgent
+        ? `${activeAgent.systemDirective}\n\n${builtPrompt.systemPrompt}`
+        : builtPrompt.systemPrompt;
+      const userPrompt = refAttachments.length > 0
+        ? `${builtPrompt.userPrompt}\n\n用户附带参考图（${refAttachments.length} 张）：${refAttachments.map((a, idx) => `图${idx + 1}(${a.name || 'ref'})`).join('、')}，请呼应其构图比例与视觉调性。`
+        : builtPrompt.userPrompt;
 
       let rawBuffer = '';
       let lastEmitAt = 0;
       let lastEmitChars = 0;
       try {
-        const llmRes = await llmClient.callChatCompletion({
-          cfg: llmCfg,
-          baseUrl: llmCfg.baseUrl,
-          apiKey: llmCfg.apiKey,
-          model: llmCfg.model,
-          apiProtocol: llmCfg.apiProtocol || llmCfg.protocol || 'auto',
-          providerType: llmCfg.providerType || '',
-          providerId: llmCfg.providerId || '',
-          binaryPath: llmCfg.binaryPath || '',
-          args: llmCfg.args || [],
-          customHeaders: llmCfg.customHeaders || '',
+        const llmRes = await llmClient.callChatCompletion(buildLlmCallParams(llmCfg, {
           systemPrompt,
           userPrompt,
           expectJson: false,
@@ -3280,7 +3288,7 @@ function createDesignStudioService(options = {}) {
               });
             }
           },
-        });
+        }));
         const finalRaw = llmRes?.content || llmRes?.cleanText || llmRes?.text || rawBuffer;
         const finalized = finalizeLlmHtml(finalRaw, { title, tokens, designSystem: system });
         if (!finalized) {
@@ -3371,6 +3379,14 @@ function createDesignStudioService(options = {}) {
     writeJsonAtomic(path.join(dir, 'pins.json'), []);
     writeJsonAtomic(path.join(dir, 'reviews.json'), [review]);
     writeJsonAtomic(path.join(dir, 'meta.json'), meta);
+    pushArtifactRevision(dir, {
+      label: `初始版本 · ${title}`,
+      source: usedLlm ? 'agent-create' : mode,
+      version: 1,
+      html,
+      tokens,
+      tweaks: { currentVars: {}, surfaceMode: 'system', copy: {} },
+    });
 
     const result = await getArtifact({ artifactId: id });
     emitStream({
@@ -3408,27 +3424,19 @@ function createDesignStudioService(options = {}) {
       && !payload.textPatch
       && String(payload.instruction || '').trim()
     ) {
-      const llmCfg = await resolveLlmConfigSafe();
+      const llmCfg = await resolveLlmConfigSafe(payload.modelOverride || null);
       const llmClient = llmCfg ? (options.llmClient || loadLlmClientSafe()) : null;
       if (llmCfg && llmClient && typeof llmClient.callChatCompletion === 'function') {
         try {
           const targetDesc = payload.dataZwId || payload.selector || '页面主区域';
-          const llmRes = await llmClient.callChatCompletion({
-            cfg: llmCfg,
-            baseUrl: llmCfg.baseUrl,
-            apiKey: llmCfg.apiKey,
-            model: llmCfg.model,
-            apiProtocol: llmCfg.apiProtocol || llmCfg.protocol || 'auto',
-            providerType: llmCfg.providerType || '',
-            providerId: llmCfg.providerId || '',
-            customHeaders: llmCfg.customHeaders || '',
+          const llmRes = await llmClient.callChatCompletion(buildLlmCallParams(llmCfg, {
             systemPrompt: '你是精准 DOM 局部补丁引擎。只输出合法 JSON：{"textPatch":"新的纯文本(不改则留空)","stylePatch":{"css属性名":"属性值"}}。严禁输出 script、外链 URL 或多余文字。',
             userPrompt: `目标元素：${targetDesc}\n当前元素文本预览：${payload.pin?.textPreview || ''}\n用户修改要求：${payload.instruction}`,
             expectJson: true,
             preferStream: false,
             maxTokens: 512,
             timeoutMs: 25000,
-          });
+          }));
           const rawJson = String(llmRes?.cleanText || llmRes?.content || llmRes?.text || '').trim();
           const mJson = rawJson.match(/\{[\s\S]*\}/);
           if (mJson) {
@@ -3517,6 +3525,12 @@ function createDesignStudioService(options = {}) {
     fs.writeFileSync(htmlPath, patchResult.html, 'utf8');
     writeJsonAtomic(path.join(dir, 'pins.json'), nextPins);
     writeJsonAtomic(path.join(dir, 'meta.json'), meta);
+    pushArtifactRevision(dir, {
+      label: `局部精修 · ${patchResult.targetSelector}`,
+      source: 'surgical-patch',
+      version: meta.version,
+      html: patchResult.html,
+    });
 
     const loaded = await getArtifact({ artifactId: meta.id });
     return {
@@ -3608,6 +3622,14 @@ function createDesignStudioService(options = {}) {
     writeJsonAtomic(tweaksStatePath, { currentVars: nextCurrentVars, surfaceMode: nextSurfaceMode, copy: nextCopy });
     fs.writeFileSync(path.join(dir, 'DESIGN.md'), designMd, 'utf8');
     writeJsonAtomic(path.join(dir, 'meta.json'), meta);
+    pushArtifactRevision(dir, {
+      label: '实时微调保存',
+      source: 'tweaks',
+      version: meta.version,
+      html,
+      tokens,
+      tweaks: { currentVars: nextCurrentVars, surfaceMode: nextSurfaceMode, copy: nextCopy },
+    });
 
     return getArtifact({ artifactId: meta.id });
   };
@@ -3755,6 +3777,13 @@ function createDesignStudioService(options = {}) {
     fs.writeFileSync(mdPath, designMd, 'utf8');
     writeJsonAtomic(manifestPath, nextManifest);
     writeJsonAtomic(path.join(dir, 'meta.json'), meta);
+    pushArtifactRevision(dir, {
+      label: '精修画布同步',
+      source: 'direct-manipulation',
+      version: meta.version,
+      html,
+      tokens,
+    });
     return getArtifact({ artifactId: meta.id });
   };
 
@@ -3892,7 +3921,7 @@ function createDesignStudioService(options = {}) {
     const appliedItems = [];
     let currentHtml = origHtml;
 
-    const llmCfg = payload.offlineOnly !== true ? await resolveLlmConfigSafe() : null;
+    const llmCfg = payload.offlineOnly !== true ? await resolveLlmConfigSafe(payload.modelOverride || null) : null;
     const llmClient = llmCfg ? (options.llmClient || loadLlmClientSafe()) : null;
 
     for (let i = 0; i < rawItems.length; i++) {
@@ -3904,21 +3933,14 @@ function createDesignStudioService(options = {}) {
       let effStyle = item.stylePatch;
       if (!effText && !effStyle && item.instruction && llmCfg && llmClient && typeof llmClient.callChatCompletion === 'function') {
         try {
-          const llmRes = await llmClient.callChatCompletion({
-            cfg: llmCfg,
-            baseUrl: llmCfg.baseUrl,
-            apiKey: llmCfg.apiKey,
-            model: llmCfg.model,
-            apiProtocol: llmCfg.apiProtocol || llmCfg.protocol || 'auto',
-            providerType: llmCfg.providerType || '',
-            providerId: llmCfg.providerId || '',
+          const llmRes = await llmClient.callChatCompletion(buildLlmCallParams(llmCfg, {
             systemPrompt: '你是精准 DOM 局部补丁引擎。只输出合法 JSON：{"textPatch":"新的纯文本(不改则留空)","stylePatch":{"css属性名":"属性值"}}。',
             userPrompt: `目标元素：${item.dataZwId || item.selector}\n用户指令：${item.instruction}`,
             expectJson: true,
             preferStream: false,
             maxTokens: 384,
             timeoutMs: 25000,
-          });
+          }));
           const rawJson = String(llmRes?.cleanText || llmRes?.content || llmRes?.text || '').trim();
           const mJson = rawJson.match(/\{[\s\S]*\}/);
           if (mJson) {
@@ -4257,9 +4279,61 @@ function createDesignStudioService(options = {}) {
     return { ok: false, error: `不支持的导出格式：${format}` };
   };
 
+  const listAgents = async () => ({
+    ok: true,
+    agents: DESIGN_AGENTS.map((a) => ({
+      id: a.id,
+      name: a.name,
+      shortName: a.shortName,
+      role: a.role,
+      badge: a.badge,
+      defaultTemplateId: a.defaultTemplateId,
+      recommendedMode: a.recommendedMode,
+    })),
+  });
+
+  const agentChatTurn = async (payload = {}) => runDesignAgentTurn(payload, {
+    resolveLlmConfigSafe,
+    loadLlmClientSafe,
+    findSystemById,
+    listSystems,
+    getArtifact,
+    createArtifact,
+    patchElement,
+    applyTweaks,
+    selfReview,
+    exportHandoff,
+    fetchUrlContexts,
+    emitStream,
+    llmClientOverride: options.llmClient || null,
+    fetchImpl: options.fetchImpl || null,
+  });
+
+  const undoArtifactRevision = async (payload = {}) => {
+    const dir = getArtifactDir(payload.artifactId);
+    if (!fs.existsSync(path.join(dir, 'meta.json'))) return { ok: false, error: '未找到目标产物' };
+    const step = stepArtifactRevision(dir, -1, { getArtifact, writeJsonAtomic });
+    if (!step.ok) return step;
+    const loaded = await getArtifact({ artifactId: payload.artifactId });
+    return { ...loaded, restoredLabel: step.restoredLabel, revisionState: step.revisionState };
+  };
+
+  const redoArtifactRevision = async (payload = {}) => {
+    const dir = getArtifactDir(payload.artifactId);
+    if (!fs.existsSync(path.join(dir, 'meta.json'))) return { ok: false, error: '未找到目标产物' };
+    const step = stepArtifactRevision(dir, 1, { getArtifact, writeJsonAtomic });
+    if (!step.ok) return step;
+    const loaded = await getArtifact({ artifactId: payload.artifactId });
+    return { ...loaded, restoredLabel: step.restoredLabel, revisionState: step.revisionState };
+  };
+
   return {
     baseDir,
     listSystems,
+    listAgents,
+    agentChatTurn,
+    undoArtifactRevision,
+    redoArtifactRevision,
     extractTokens: handleExtractTokens,
     importDesignMarkdown,
     exportDesignMarkdown,
@@ -4292,6 +4366,7 @@ function createDesignStudioService(options = {}) {
 
 module.exports = {
   createDesignStudioService,
+  DESIGN_AGENTS,
   TEMPLATE_CATALOG,
   evaluateDesignArtifact,
   applyAutoFixes,

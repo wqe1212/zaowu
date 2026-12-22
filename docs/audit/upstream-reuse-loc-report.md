@@ -1,7 +1,7 @@
 # 造物（ZaoWu）上游 Apache-2.0 复用与新增 LOC 审计报告
 
-- **审计时间**：2026-12-21T16:29:54.292Z
-- **目标分支 / 提交**：`feat/category1-ui-drc-v3` (`2caccb2`)
+- **审计时间**：2026-12-22T06:57:50.641Z
+- **目标分支 / 提交**：`feat/category1-ui-drc-v3` (`1a8b9cf`)
 - **对比基线**：`refactor/continuous-creation-v1`
 - **合规裁决**：**PASS（全部红线通过）**
 - **新增运行时 npm 依赖**：**0**（保持 `electron-updater, jszip, ws` 极简依赖栈，零 Puppeteer/Playwright/yt-dlp）
@@ -30,7 +30,7 @@
 
 ## 二、GPL-3.0 与合规会员红线静态扫描
 
-- 扫描代码文件总数：**259**
+- 扫描代码文件总数：**260**
 - GPL-3.0 / `yt-dlp` 主进程链接命中数：**0**
 - 网页 Cookie 抓取 / 伪装登录 / 反代残留命中数：**0**
 - 禁用重型依赖（Puppeteer / Playwright / yt-dlp）命中数：**0**
@@ -39,11 +39,11 @@
 
 | 代码分层 | 文件数 | 新增行 (+) | 删除行 (-) | 净增 LOC |
 |---|---:|---:|---:|---:|
-| 核心后端与共享契约 (electron/ + shared/ + bin/) | 37 | +7695 | -443 | +7252 |
-| 设计工作室与导演画布前端 (src/) | 45 | +10939 | -1437 | +9502 |
+| 核心后端与共享契约 (electron/ + shared/ + bin/) | 38 | +7703 | -443 | +7260 |
+| 设计工作室与导演画布前端 (src/) | 46 | +10948 | -1439 | +9509 |
 | 声明式垂直导演 Skills (skills/) | 4 | +410 | -0 | +410 |
 | Apache-2.0 许可与归属资产 (NOTICE + third_party/) | 4 | +653 | -0 | +653 |
-| 真实链路测试与审计脚本 (test/ + scripts/ + docs/) | 30 | +5331 | -83 | +5248 |
+| 真实链路测试与审计脚本 (test/ + scripts/ + docs/) | 35 | +5562 | -85 | +5477 |
 
 ### 核心后端与共享契约明细（`electron/` + `shared/` + `bin/`）
 
@@ -81,6 +81,7 @@
 | `shared/command-registry.cjs` | +221 | -0 | +221 |
 | `shared/design-token-contract.cjs` | +122 | -0 | +122 |
 | `shared/external-handoff-contract.cjs` | +74 | -0 | +74 |
+| `shared/i18n.cjs` | +8 | -0 | +8 |
 | `shared/live-artifact-contract.cjs` | +184 | -0 | +184 |
 | `shared/media-capabilities.cjs` | +167 | -26 | +141 |
 | `shared/timeline-contract.cjs` | +104 | -0 | +104 |
@@ -102,7 +103,7 @@
 | `src/components/InfiniteCanvasView.jsx` | +705 | -30 | +675 |
 | `src/components/InspectorDrawer.jsx` | +55 | -39 | +16 |
 | `src/components/ReviewCard.jsx` | +13 | -12 | +1 |
-| `src/components/SettingsModal.jsx` | +0 | -1 | -1 |
+| `src/components/SettingsModal.jsx` | +2 | -1 | +1 |
 | `src/components/SopFormBuilderPanel.jsx` | +14 | -16 | -2 |
 | `src/components/Stage3DViewport.jsx` | +86 | -65 | +21 |
 | `src/components/VoiceCastPanel.jsx` | +19 | -14 | +5 |
@@ -110,7 +111,8 @@
 | `src/components/design/DirectManipulationCanvas.jsx` | +13 | -22 | -9 |
 | `src/components/design/TouchEditQueueBar.jsx` | +324 | -0 | +324 |
 | `src/components/director/ExecutionFeed.jsx` | +227 | -23 | +204 |
-| `src/components/infinite/AssetsAndBoardsDrawer.jsx` | +538 | -268 | +270 |
+| `src/components/infinite/AssetsAndBoardsDrawer.jsx` | +541 | -268 | +273 |
+| `src/components/infinite/BoardSwitcher.jsx` | +0 | -1 | -1 |
 | `src/components/infinite/CardNode.agent-tag.css` | +42 | -2 | +40 |
 | `src/components/infinite/CardNode.jsx` | +82 | -37 | +45 |
 | `src/components/infinite/PromptToolbar.jsx` | +166 | -131 | +35 |
@@ -120,7 +122,7 @@
 | `src/components/settings/TeamCollabPage.jsx` | +22 | -11 | +11 |
 | `src/components/timeline/EditorTimeline.jsx` | +1109 | -0 | +1109 |
 | `src/components/timeline/editor-timeline.css` | +461 | -0 | +461 |
-| `src/components/ui/ZwMenu.jsx` | +146 | -0 | +146 |
+| `src/components/ui/ZwMenu.jsx` | +148 | -0 | +148 |
 | `src/components/ui/ZwModelPicker.jsx` | +258 | -0 | +258 |
 | `src/components/ui/ZwPopover.jsx` | +63 | -0 | +63 |
 | `src/components/ui/ZwSelect.jsx` | +174 | -0 | +174 |
@@ -130,12 +132,12 @@
 | `src/main.jsx` | +1 | -0 | +1 |
 | `src/state/playheadStore.js` | +186 | -0 | +186 |
 | `src/styles/app.css` | +23 | -5 | +18 |
-| `src/styles/design-studio.css` | +610 | -46 | +564 |
+| `src/styles/design-studio.css` | +612 | -46 | +566 |
 | `src/styles/director-composer.css` | +35 | -0 | +35 |
-| `src/styles/longform.css` | +554 | -71 | +483 |
+| `src/styles/longform.css` | +553 | -71 | +482 |
 | `src/styles/stage3d.css` | +3 | -3 | +0 |
 | `src/styles/tokens.css` | +62 | -0 | +62 |
-| `src/styles/v3.css` | +74 | -45 | +29 |
+| `src/styles/v3.css` | +75 | -46 | +29 |
 
 ### 声明式垂直导演 Skills 明细（`skills/`）
 

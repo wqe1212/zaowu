@@ -825,25 +825,55 @@ function registerIpc() {
   __zwStartupTrace('ipc-orchestrator-created', { sinceIpcStartMs: Date.now() - __zwIpcT0 });
   const designStudioService = createDesignStudioService({
     baseDir: path.join(app.getPath('userData'), 'design-studio'),
-    getLlmConfig: () => {
+    getLlmConfig: (override = null) => {
       try {
-        const rt = getRuntimeProvider();
+        const userDataDir = app.getPath('userData');
+        const ov = override && typeof override === 'object' ? override : {};
+        const reqProviderId = String(ov.providerId || '').trim();
+        const reqModel = String(ov.model || ov.modelId || '').trim();
+        const reqThought = String(ov.thoughtLevel || '').trim();
+
+        let rt = null;
+        if (reqProviderId) {
+          rt = configStore.resolveProviderRuntimeConfig(getConfigPath(), {
+            slot: 'llm',
+            providerId: reqProviderId,
+            codec: cryptoCodec,
+            userDataDir,
+          });
+        }
+        if (!rt) {
+          rt = getRuntimeProvider();
+        }
         if (!rt) return null;
+
         const providerType = String(rt.providerType || '').trim().toLowerCase();
+        const providerId = String(reqProviderId || rt.providerId || rt.id || '').trim();
         const baseUrl = String(rt.baseUrl || '').trim();
         const apiKey = String(rt.apiKey || '').trim();
-        const model = String(rt.llmModel || rt.model || '').trim();
+        const model = reqModel || String(rt.llmModel || rt.model || '').trim();
+        const thoughtLevel = reqThought || String(rt.thoughtLevel || '').trim();
+        const thoughtConfigId = String(rt.thoughtConfigId || '').trim();
+        const acpArgs = Array.isArray(rt.acpArgs) ? rt.acpArgs : (Array.isArray(rt.args) ? rt.args : []);
         const isAcpOrCli = providerType === 'acp' || baseUrl.startsWith('acp://') || baseUrl.startsWith('cli://');
+
         if (isAcpOrCli) {
           return {
             providerType: providerType || 'acp',
-            providerId: String(rt.providerId || rt.id || '').trim(),
-            baseUrl: baseUrl || (rt.providerId ? `acp://${rt.providerId}` : ''),
+            providerId,
+            acpAgentId: String(rt.acpAgentId || providerId).trim(),
+            baseUrl: baseUrl || (providerId ? `acp://${providerId}` : ''),
             apiKey: '',
             model,
+            thoughtLevel,
+            thoughtConfigId,
             binaryPath: String(rt.binaryPath || '').trim(),
-            args: Array.isArray(rt.args) ? rt.args : [],
+            args: acpArgs,
+            acpArgs,
             protocol: rt.apiProtocol || 'acp',
+            apiProtocol: rt.apiProtocol || 'acp',
+            userDataDir,
+            cwd: path.join(userDataDir, 'design-studio'),
           };
         }
         if (!baseUrl || !model) return null;
@@ -851,12 +881,18 @@ function registerIpc() {
         if (!apiKey && !isLocal) return null;
         return {
           providerType: providerType || 'api',
-          providerId: String(rt.providerId || rt.id || '').trim(),
+          providerId,
           baseUrl,
           apiKey,
           model,
+          thoughtLevel,
+          thoughtConfigId,
           protocol: rt.apiProtocol || 'auto',
+          apiProtocol: rt.apiProtocol || 'auto',
+          customChatPath: String(rt.customChatPath || '').trim(),
           customHeaders: rt.customHeaders || '',
+          userDataDir,
+          cwd: path.join(userDataDir, 'design-studio'),
         };
       } catch {
         return null;
@@ -1097,6 +1133,42 @@ function registerIpc() {
       };
     } catch (err) {
       return { ok: false, error: String(err?.message || err || '读取文件失败') };
+    }
+  });
+  ipcMain.removeHandler('design:pickReferenceImages');
+  ipcMain.handle('design:pickReferenceImages', async () => {
+    try {
+      const parentWin = (mainWindow && !mainWindow.isDestroyed()) ? mainWindow : undefined;
+      const result = await dialog.showOpenDialog(parentWin, {
+        title: '选择设计参考图或界面截图（最多 4 张）',
+        properties: ['openFile', 'multiSelections'],
+        filters: [
+          { name: '图片文件', extensions: ['png', 'jpg', 'jpeg', 'webp'] },
+        ],
+      });
+      if (!result || result.canceled || !Array.isArray(result.filePaths) || result.filePaths.length === 0) {
+        return { ok: false, canceled: true, items: [] };
+      }
+      const maxBytes = 6 * 1024 * 1024;
+      const items = [];
+      for (const fp of result.filePaths.slice(0, 4)) {
+        const stat = fs.statSync(fp);
+        if (!stat.isFile() || stat.size > maxBytes) continue;
+        const ext = path.extname(fp).toLowerCase().replace('.', '');
+        const mime = ext === 'png' ? 'image/png' : (ext === 'webp' ? 'image/webp' : 'image/jpeg');
+        const buf = fs.readFileSync(fp);
+        items.push({
+          id: `ref-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+          name: path.basename(fp),
+          filePath: fp,
+          mime,
+          size: stat.size,
+          dataUrl: `data:${mime};base64,${buf.toString('base64')}`,
+        });
+      }
+      return { ok: true, items };
+    } catch (err) {
+      return { ok: false, error: String(err?.message || err || '选择参考图失败'), items: [] };
     }
   });
   protocol.handle('zaowu-design', async (request) => {

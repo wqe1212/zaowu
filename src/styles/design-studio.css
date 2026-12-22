@@ -1612,6 +1612,221 @@
   gap: 8px;
 }
 
+/* ==================== Agentic Design Surface 控制条 / 附件 / 工具轨 / 澄清卡 ==================== */
+.zw-ds-composer-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.zw-ds-ctrl-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--line-strong);
+  background: var(--surface-2);
+  color: var(--text-2);
+  cursor: pointer;
+  flex: 0 0 auto;
+  transition: background var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
+}
+
+.zw-ds-ctrl-icon-btn:hover {
+  background: var(--surface-3);
+  color: var(--text);
+}
+
+.zw-ds-agent-select {
+  max-width: 112px;
+  min-width: 78px;
+  flex: 0 1 auto;
+}
+
+.zw-ds-model-picker {
+  flex: 1 1 130px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.zw-ds-mode-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 26px;
+  padding: 0 8px;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--line-strong);
+  background: var(--surface-2);
+  color: var(--text-2);
+  font-family: inherit;
+  font-size: var(--fs-11);
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  flex: 0 0 auto;
+  transition: background var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
+}
+
+.zw-ds-mode-btn:hover {
+  background: var(--surface-3);
+  color: var(--text);
+}
+
+.zw-ds-mode-btn.is-plan {
+  border-color: var(--accent-ring);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.zw-ds-att-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.zw-ds-att-thumb-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  padding: 3px 6px;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--line-strong);
+  background: var(--surface-2);
+  color: var(--text-2);
+  font-size: var(--fs-11);
+}
+
+.zw-ds-att-thumb {
+  width: 18px;
+  height: 18px;
+  border-radius: var(--r-xs, 4px);
+  object-fit: cover;
+  flex: 0 0 auto;
+}
+
+.zw-ds-att-name {
+  max-width: 140px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.zw-ds-att-thumb-pill button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: none;
+  background: transparent;
+  color: var(--text-3);
+  cursor: pointer;
+  padding: 0;
+}
+
+.zw-ds-att-thumb-pill button:hover {
+  color: var(--err);
+}
+
+.zw-ds-msg-atts,
+.zw-ds-tool-steps {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.zw-ds-att-chip,
+.zw-ds-tool-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: var(--r-pill);
+  font-size: var(--fs-11);
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--text-2);
+}
+
+.zw-ds-tool-pill.is-done {
+  border-color: var(--accent-ring);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.zw-ds-tool-pill.is-error {
+  border-color: var(--err);
+  background: var(--err-soft);
+  color: var(--err);
+}
+
+.zw-ds-clarify-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 4px;
+  padding: 10px;
+  border-radius: var(--r-md);
+  border: 1px solid var(--accent-ring);
+  background: var(--surface);
+}
+
+.zw-ds-clarify-title {
+  font-size: var(--fs-12);
+  font-weight: 600;
+  color: var(--text);
+}
+
+.zw-ds-clarify-opts {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.zw-ds-clarify-opt {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  width: 100%;
+  padding: 8px 10px;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--line-strong);
+  background: var(--surface-2);
+  color: var(--text);
+  text-align: left;
+  font-family: inherit;
+  cursor: pointer;
+  transition: border-color var(--dur-fast) var(--ease-out), background var(--dur-fast) var(--ease-out);
+}
+
+.zw-ds-clarify-opt:hover {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.zw-ds-clarify-opt b {
+  font-size: var(--fs-12);
+  color: var(--text);
+}
+
+.zw-ds-clarify-opt small {
+  font-size: var(--fs-11);
+  color: var(--text-3);
+}
+
+.zw-ds-rev-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+
 .zw-ds-bk-score-num {
   display: flex;
   align-items: baseline;
