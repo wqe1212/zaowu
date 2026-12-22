@@ -40,6 +40,8 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
+        env:
+          PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1"
       - run: npm run ${{ matrix.script }}
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: "false"
@@ -58,6 +60,8 @@ jobs:
   publish:
     name: publish-release
     needs: build
+    # 即使某一平台（如 macOS 共享队列排队被取消）未能完成，只要已有其他平台编译产物，仍照常发布热更新，避免连坐阻断
+    if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -65,6 +69,17 @@ jobs:
         with:
           path: assets
           merge-multiple: true
+      - name: Check downloaded assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          ls -la assets || true
+          count=$(find assets -maxdepth 1 -type f | wc -l)
+          echo "Downloaded asset count: $count (build job result: ${{ needs.build.result }})"
+          if [ "$count" -eq 0 ]; then
+            echo "No release assets were produced by any platform build." >&2
+            exit 1
+          fi
       - name: Generate SHA256SUMS.txt
         shell: bash
         run: |
