@@ -1,4 +1,4 @@
-import React, { useRef } from 'react';
+import React, { useRef, useState } from 'react';
 import { usePresence } from '../../hooks/usePresence.js';
 import { useI18n } from '../../hooks/useI18n.js';
 import { toMediaUrl } from '../../utils/output-format.js';
@@ -19,11 +19,13 @@ import {
   IMAGE_ASPECT_RATIO_OPTIONS,
   VIDEO_MODE_LABELS,
   VIDEO_ASPECT_RATIO_OPTIONS,
+  VIDEO_CAMERA_MOVE_OPTIONS,
   resolveImageModelCapabilities,
   resolveVideoModelCapabilities,
   resolvePixelDimensions,
   sanitizeNodeResolution,
 } from '../../../shared/media-capabilities.cjs';
+import { composeCinematicVideoPrompt } from '../../../shared/director-video-prompt.cjs';
 
 function resolveEffectiveProvider(appState, nodeProviderId = '', kind = 'image') {
   const providersMap = appState?.providers && typeof appState.providers === 'object' ? appState.providers : {};
@@ -60,6 +62,8 @@ export default function PromptToolbar({
   language = 'zh-CN',
 }) {
   const { t } = useI18n(language);
+  const [proDrawerOpen, setProDrawerOpen] = useState(false);
+  const [customJsonError, setCustomJsonError] = useState('');
   const open = Boolean(selectedNode && selectedKind !== 'note');
   const presence = usePresence(open, 160);
   const snapshotRef = useRef(null);
@@ -720,6 +724,33 @@ export default function PromptToolbar({
                     onValueChange={(val) => onPatchNodeData(activeNode.id, { ratio: val })}
                   />
 
+                  {Array.isArray(vidCaps.fpsOptions) && vidCaps.fpsOptions.length > 0 && (
+                    <ZwSelect
+                      size="xs"
+                      ariaLabel={t('toolbar.fpsLabel')}
+                      title={t('toolbar.fpsTitle')}
+                      value={String(activeNode.data?.fps || vidCaps.defaultFps || vidCaps.fpsOptions[0])}
+                      options={vidCaps.fpsOptions.map((f) => ({ value: String(f), label: `${f}fps` }))}
+                      onValueChange={(val) => onPatchNodeData(activeNode.id, { fps: Number(val) })}
+                    />
+                  )}
+
+                  {vidCaps.supportsCameraControl && (
+                    <ZwSelect
+                      size="xs"
+                      ariaLabel={t('toolbar.cameraMoveLabel')}
+                      title={t('toolbar.cameraMoveTitle')}
+                      value={activeNode.data?.cameraMove && VIDEO_CAMERA_MOVE_OPTIONS.some((o) => o.value === activeNode.data.cameraMove) ? activeNode.data.cameraMove : 'auto'}
+                      options={VIDEO_CAMERA_MOVE_OPTIONS}
+                      onValueChange={(val) => {
+                        const nextPatch = { cameraMove: val };
+                        const mergedPrompt = composeCinematicVideoPrompt({ ...activeNode.data, ...nextPatch });
+                        if (mergedPrompt) nextPatch.prompt = mergedPrompt;
+                        onPatchNodeData(activeNode.id, nextPatch);
+                      }}
+                    />
+                  )}
+
                   {vidCaps.supportsAudio && (
                     <button
                       type="button"
@@ -733,6 +764,18 @@ export default function PromptToolbar({
                       <span>{activeNode.data?.generateAudio ? t('toolbar.nativeAudioOn') : t('toolbar.nativeAudioOff')}</span>
                     </button>
                   )}
+
+                  <button
+                    type="button"
+                    className={`zw-btn sm ${proDrawerOpen ? 'acc' : 'ghost'}`}
+                    data-testid="toolbar-director-pro-toggle"
+                    style={{ height: 26, padding: '0 8px', fontSize: 'var(--fs-11)' }}
+                    title={t('toolbar.directorProTitle')}
+                    onClick={() => setProDrawerOpen((v) => !v)}
+                  >
+                    <ZwIcon name="sliders-horizontal" size={11} />
+                    <span>{proDrawerOpen ? t('toolbar.directorProClose') : t('toolbar.directorProOpen')}</span>
+                  </button>
                 </>
               ) : (
                 <ZwSelect
@@ -830,10 +873,12 @@ export default function PromptToolbar({
                       : isVideoKind
                         ? (() => {
                             const vc = resolveVideoModelCapabilities(opt.id, pvObj);
-                            return [
-                              vc?.resolutions?.includes('1080p') ? '1080p' : '',
-                              vc?.supportsAudio ? t('toolbar.audioBadge') : '',
-                            ].filter(Boolean);
+                            return (Array.isArray(vc?.badges) && vc.badges.length > 0)
+                              ? vc.badges.slice(0, 4)
+                              : [
+                                  vc?.resolutions?.includes('4K') ? '4K' : (vc?.resolutions?.includes('1080p') ? '1080p' : ''),
+                                  vc?.supportsAudio ? t('toolbar.audioBadge') : '',
+                                ].filter(Boolean);
                           })()
                         : [];
                     byGroup.get(pvName).items.push({
@@ -887,6 +932,129 @@ export default function PromptToolbar({
             </button>
           )}
         </div>
+
+        {isVideoKind && isModelVideoMode && proDrawerOpen && (
+          <div
+            className="zw-inf-pro-drawer u-mt8 u-p8"
+            data-testid="toolbar-director-pro-drawer"
+            style={{
+              borderTop: '1px solid var(--line)',
+              display: 'grid',
+              gridTemplateColumns: 'repeat(2, minmax(0, 1fr))',
+              gap: 6,
+            }}
+          >
+            {vidCaps && (
+              <div style={{ gridColumn: '1 / -1', display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 4 }}>
+                <span className="u-fs11 u-c2" style={{ fontWeight: 600 }}>
+                  {`${t('toolbar.probedCapsPrefix')} (${activeEffectiveModel || vidCaps.modelId || t('toolbar.probedGenericVideo')}):`}
+                </span>
+                {(vidCaps.badges || []).map((b) => (
+                  <span key={b} className="zw-badge acc">{b}</span>
+                ))}
+                {vidCaps.autoProbed && <span className="zw-badge">{t('toolbar.probedRemoteMeta')}</span>}
+              </div>
+            )}
+            <input
+              className="zw-inp"
+              style={{ height: 26, fontSize: 'var(--fs-11)', padding: '0 8px' }}
+              placeholder={t('toolbar.shotSizePh')}
+              value={activeNode.data?.shotSize || ''}
+              onChange={(e) => {
+                const next = { shotSize: e.target.value };
+                next.prompt = composeCinematicVideoPrompt({ ...activeNode.data, ...next });
+                onPatchNodeData(activeNode.id, next);
+              }}
+            />
+            <input
+              className="zw-inp"
+              style={{ height: 26, fontSize: 'var(--fs-11)', padding: '0 8px' }}
+              placeholder={t('toolbar.moodPromptPh')}
+              value={activeNode.data?.moodPrompt || ''}
+              onChange={(e) => {
+                const next = { moodPrompt: e.target.value };
+                next.prompt = composeCinematicVideoPrompt({ ...activeNode.data, ...next });
+                onPatchNodeData(activeNode.id, next);
+              }}
+            />
+            <input
+              className="zw-inp"
+              style={{ height: 26, fontSize: 'var(--fs-11)', padding: '0 8px', gridColumn: '1 / -1' }}
+              placeholder={t('toolbar.scenePromptPh')}
+              value={activeNode.data?.scenePrompt || ''}
+              onChange={(e) => {
+                const next = { scenePrompt: e.target.value };
+                next.prompt = composeCinematicVideoPrompt({ ...activeNode.data, ...next });
+                onPatchNodeData(activeNode.id, next);
+              }}
+            />
+            <input
+              className="zw-inp"
+              style={{ height: 26, fontSize: 'var(--fs-11)', padding: '0 8px', gridColumn: '1 / -1' }}
+              placeholder={t('toolbar.actionBeatsPh')}
+              value={activeNode.data?.actionBeats || ''}
+              onChange={(e) => {
+                const next = { actionBeats: e.target.value };
+                next.prompt = composeCinematicVideoPrompt({ ...activeNode.data, ...next });
+                onPatchNodeData(activeNode.id, next);
+              }}
+            />
+            <input
+              className="zw-inp"
+              style={{ height: 26, fontSize: 'var(--fs-11)', padding: '0 8px', gridColumn: '1 / -1' }}
+              placeholder={t('toolbar.audioPromptPh')}
+              value={activeNode.data?.audioPrompt || ''}
+              onChange={(e) => {
+                const next = { audioPrompt: e.target.value, generateAudio: Boolean(e.target.value.trim()) || activeNode.data?.generateAudio };
+                next.prompt = composeCinematicVideoPrompt({ ...activeNode.data, ...next });
+                onPatchNodeData(activeNode.id, next);
+              }}
+            />
+            <input
+              className="zw-inp"
+              style={{ height: 26, fontSize: 'var(--fs-11)', padding: '0 8px' }}
+              type="number"
+              placeholder={t('toolbar.seedPh')}
+              value={activeNode.data?.seed ?? ''}
+              onChange={(e) => onPatchNodeData(activeNode.id, { seed: e.target.value === '' ? undefined : Number(e.target.value) })}
+            />
+            <input
+              className="zw-inp"
+              style={{ height: 26, fontSize: 'var(--fs-11)', padding: '0 8px' }}
+              placeholder={t('toolbar.negativePromptPh')}
+              value={activeNode.data?.negativePrompt || ''}
+              onChange={(e) => onPatchNodeData(activeNode.id, { negativePrompt: e.target.value })}
+            />
+            <input
+              className="zw-inp zw-mono"
+              style={{ height: 26, fontSize: 'var(--fs-11)', padding: '0 8px', gridColumn: '1 / -1' }}
+              placeholder={t('toolbar.customParamsPh')}
+              defaultValue={activeNode.data?.customParams ? JSON.stringify(activeNode.data.customParams) : ''}
+              onBlur={(e) => {
+                const raw = e.target.value.trim();
+                if (!raw) {
+                  setCustomJsonError('');
+                  onPatchNodeData(activeNode.id, { customParams: null });
+                  return;
+                }
+                try {
+                  const parsed = JSON.parse(raw);
+                  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+                    setCustomJsonError(t('toolbar.customJsonMustObj'));
+                    return;
+                  }
+                  setCustomJsonError('');
+                  onPatchNodeData(activeNode.id, { customParams: parsed });
+                } catch {
+                  setCustomJsonError(t('toolbar.customJsonInvalid'));
+                }
+              }}
+            />
+            {customJsonError && (
+              <span className="u-fs11 u-cerr" style={{ gridColumn: '1 / -1' }}>{customJsonError}</span>
+            )}
+          </div>
+        )}
       </div>
     </div>
   );

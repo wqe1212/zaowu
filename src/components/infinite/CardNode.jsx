@@ -1008,8 +1008,31 @@ function CanvasCardNode({ id, data, selected }) {
           <div className="u-h100 u-flex u-col u-ac u-jc u-p14 u-tc u-g6 u-bg">
             <div className="u-flex u-ac u-g6 u-wrap u-jc">
               <span className="zw-badge acc">{isEn ? 'Ready' : '已就绪'}</span>
+              {kind === 'video' && (Number(data.durationSec || data.duration) > 0) && (
+                <span className="zw-badge" data-testid="card-video-duration-badge">
+                  {`${Math.round(Number(data.durationSec || data.duration))}s`}
+                </span>
+              )}
+              {kind === 'video' && Number(data.fps) > 0 && (
+                <span className="zw-badge">{`${Math.round(Number(data.fps))}fps`}</span>
+              )}
+              {kind === 'video' && data.shotSize && (
+                <span className="zw-badge">{String(data.shotSize).slice(0, 14)}</span>
+              )}
+              {kind === 'video' && data.moodPrompt && (
+                <span className="zw-badge">{String(data.moodPrompt).slice(0, 12)}</span>
+              )}
               {videoRouteInfo && <span className="zw-badge">{videoRouteInfo.label}</span>}
             </div>
+            {(kind === 'video' && (data.scenePrompt || data.cameraMove || data.audioPrompt)) && (
+              <div className="u-fs11 u-c3 u-lh14" style={{ maxWidth: '100%', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                {[
+                  data.cameraMove && data.cameraMove !== 'auto' ? `运镜:${data.cameraMove}` : '',
+                  data.scenePrompt ? `场景:${String(data.scenePrompt).slice(0, 22)}` : '',
+                  data.audioPrompt ? `声景:${String(data.audioPrompt).slice(0, 18)}` : '',
+                ].filter(Boolean).join(' · ')}
+              </div>
+            )}
             <span
               className="zw-inf-prompt-preview nodrag"
               title={data.prompt}

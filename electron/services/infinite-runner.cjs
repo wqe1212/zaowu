@@ -10,6 +10,7 @@ const zlib = require('zlib');
 const { pathToFileURL } = require('url');
 const { execFile, execFileSync } = require('child_process');
 const mediaCapabilities = require('../../shared/media-capabilities.cjs');
+const { composeCinematicVideoPrompt } = require('../../shared/director-video-prompt.cjs');
 const mediaGen = require('./media-gen.cjs');
 const ttsEngine = require('./tts-engine.cjs');
 const { resolveVoiceForShot, normalizeAudioMode } = require('../../shared/voice-cast.cjs');
@@ -925,6 +926,15 @@ async function runInfiniteVideoNode({
   forceLocal = false,
   forceNewSubmit = false,
   cameraMove = '缓慢前推（Dolly In）',
+  shotSize = '',
+  scenePrompt = '',
+  moodPrompt = '',
+  actionBeats = '',
+  audioPrompt = '',
+  fps = undefined,
+  seed = undefined,
+  negativePrompt = '',
+  customParams = null,
   durationSec = 4,
   duration = undefined,
   aspectRatio = '16:9',
@@ -970,12 +980,22 @@ async function runInfiniteVideoNode({
         forceNewSubmit: Boolean(forceNewSubmit),
         params: { route: 'model' },
       };
+      const enrichedPrompt = composeCinematicVideoPrompt({
+        prompt,
+        durationSec: effectiveDuration,
+        shotSize,
+        cameraMove,
+        scenePrompt,
+        moodPrompt,
+        actionBeats,
+        audioPrompt,
+      }) || prompt || '电影质感写实画面镜头';
       const res = await mediaGen.callVideoGeneration({
         baseUrl: vidBaseUrl,
         apiKey: vidApiKey,
         customHeaders: vidCustomHeaders,
         model: targetVideoModel,
-        prompt: prompt || '电影质感写实画面镜头',
+        prompt: enrichedPrompt,
         imagePath: effFirstFrame,
         firstFramePath: effFirstFrame,
         lastFramePath: lastFramePath || '',
@@ -985,6 +1005,11 @@ async function runInfiniteVideoNode({
         aspectRatio,
         resolution,
         generateAudio,
+        fps,
+        seed,
+        negativePrompt,
+        cameraMove,
+        customParams,
         outMp4Path: outMp4,
         ffmpegPath: ffmpegInfo?.ffmpegPath || '',
         ffprobePath: ffmpegInfo?.ffprobePath || '',

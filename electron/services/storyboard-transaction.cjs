@@ -14,6 +14,7 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const { deepClone } = require('../../shared/command-transaction.cjs');
+const { normalizeVideoCardDirectorFields } = require('../../shared/director-video-prompt.cjs');
 
 const STORYBOARD_LEDGER_FIELD = '_storyboardLedger';
 const STORYBOARD_TX_SCHEMA_VERSION = 1;
@@ -37,6 +38,8 @@ const INFINITE_DEFAULT_TITLES = {
 
 const INFINITE_CARD_DIRECT_FIELDS = [
   'title', 'prompt', 'ratio', 'durationSec', 'duration', 'cameraMove',
+  'shotSize', 'scenePrompt', 'moodPrompt', 'actionBeats', 'audioPrompt',
+  'fps', 'seed', 'negativePrompt', 'customParams',
   'roleName', 'content', 'voice', 'imagePath', 'videoPath', 'audioPath',
   'mode', 'resolution', 'route', 'model', 'modelProviderId',
   'generateAudio', 'audioMode', 'badgeText', 'status',
@@ -487,12 +490,15 @@ function normalizeBuildCard(rawCard, idx) {
   if (!mergedFields.title) {
     mergedFields.title = `${INFINITE_DEFAULT_TITLES[normType] || '创作节点'} ${idx + 1}`;
   }
+  const finalFields = normType === 'video'
+    ? normalizeVideoCardDirectorFields(mergedFields)
+    : mergedFields;
   const rawIdStr = String(rawCard.id || '').trim();
   return {
     rawIdStr,
     fallbackId: `${normType}_${idx + 1}`,
     type: normType,
-    data: mergedFields,
+    data: finalFields,
   };
 }
 

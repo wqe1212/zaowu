@@ -90,6 +90,13 @@ function normalizeModelList(payload) {
     if (obj && obj.thoughtLevels) {
       item.thoughtLevels = obj.thoughtLevels;
     }
+    if (obj) {
+      try {
+        const { inferProbedCapabilitiesFromModelRecord } = require('./media-capabilities.cjs');
+        const probed = inferProbedCapabilitiesFromModelRecord(obj);
+        if (probed) item.probedCapabilities = probed;
+      } catch {}
+    }
     out.push(item);
   }
   out.sort((a, b) => a.id.localeCompare(b.id));

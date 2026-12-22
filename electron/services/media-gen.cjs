@@ -3261,6 +3261,11 @@ async function generateSingleVideoSegment({
   aspectRatio = '16:9',
   resolution = '',
   generateAudio = undefined,
+  fps = undefined,
+  seed = undefined,
+  negativePrompt = '',
+  cameraMove = '',
+  customParams = null,
   outMp4Path,
   pollIntervalMs = 0,
   maxPollAttempts = 0,
@@ -3505,7 +3510,15 @@ async function generateSingleVideoSegment({
     ])];
     usedEndpoint = candidates[0];
 
+    const safeCustom = {};
+    if (customParams && typeof customParams === 'object' && !Array.isArray(customParams)) {
+      for (const [ck, cv] of Object.entries(customParams)) {
+        if (!ck || ck === '__proto__' || ck === 'constructor' || ck === 'prototype' || ck === 'model' || ck === 'apiKey') continue;
+        if (cv !== undefined && cv !== '') safeCustom[ck] = cv;
+      }
+    }
     const basePayload = {
+      ...safeCustom,
       model,
       prompt: String(prompt || 'Natural cinematic video shot'),
       duration: normalizedDur,
@@ -3513,6 +3526,10 @@ async function generateSingleVideoSegment({
       canvas: aspectRatio || '16:9',
       ...(initialResolution ? { resolution: initialResolution } : {}),
       ...(typeof generateAudio === 'boolean' ? { generate_audio: generateAudio } : {}),
+      ...(Number.isFinite(Number(fps)) && Number(fps) > 0 ? { fps: Math.round(Number(fps)) } : {}),
+      ...(Number.isFinite(Number(seed)) ? { seed: Math.round(Number(seed)) } : {}),
+      ...(negativePrompt && String(negativePrompt).trim() ? { negative_prompt: String(negativePrompt).trim() } : {}),
+      ...(cameraMove && String(cameraMove).trim() && String(cameraMove).trim() !== 'auto' ? { camera_control: String(cameraMove).trim() } : {}),
     };
 
     for (const endpoint of candidates) {
@@ -4310,6 +4327,11 @@ async function callVideoGenerationCore({
   aspectRatio = '16:9',
   resolution = '',
   generateAudio = undefined,
+  fps = undefined,
+  seed = undefined,
+  negativePrompt = '',
+  cameraMove = '',
+  customParams = null,
   outMp4Path,
   pollIntervalMs = 0,
   maxPollAttempts = 0,
@@ -4392,6 +4414,11 @@ async function callVideoGenerationCore({
     aspectRatio,
     resolution,
     generateAudio,
+    fps,
+    seed,
+    negativePrompt,
+    cameraMove,
+    customParams,
     outMp4Path,
     pollIntervalMs,
     maxPollAttempts,

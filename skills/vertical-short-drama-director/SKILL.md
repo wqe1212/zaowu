@@ -64,9 +64,16 @@ tools:
 - **硬门禁规则**：预演初始状态为 `approved: false`。在发起批量视频生成前必须调用 `directorPrevisService.assertVideoGenerationAllowed(previsId)`；未确认时会返回 `GRID9_APPROVAL_REQUIRED` 并阻断高成本视频算力。
 - 仅当导演明确审阅并调用 `approveGrid9ForVideoGeneration({ previsId, approvedBy, selectedShots })` 锁定构图后，才允许放行第 4 步。
 
-### 4) 批量建板与逐镜图像 / 视频 / 配音生成
+### 4) 批量建板与逐镜图像 / 视频 / 配音生成（OpenTV / LibTV 电影级六要素标准）
 
-- 通过真实 `CommandBus` 事务批量建板，逐镜绑定角色 `lockToken` 与场景锚点，支持断点与防失忆续跑。
+- 通过真实 `CommandBus` 事务（`infinite_build_storyboard`）一次性原子建板，逐镜绑定角色 `lockToken` 与场景锚点，支持断点与防失忆续跑。
+- **视频分镜卡六要素强制规范**：每张 `video` 卡片严禁只写干瘪一句概述，必须完整填写：
+  1. `durationSec`：精确秒数（贴合所配视频模型能力档位，如 LTX-2.5 支持 5/6/8/10/15/20s、Seedance 5/10s、Veo 4/6/8s）；
+  2. `shotSize`：景别与焦段（如 `特写 · 85mm 浅景深`、`全景 · 24mm 广角`）；
+  3. `cameraMove`：具体运镜轨迹（如 `缓慢推进 Dolly In`、`环绕运镜 Orbit`、`平滑跟拍`）；
+  4. `scenePrompt`：场景时空、天气、材质细节与物理光影（主光/逆光/反射光）；
+  5. `moodPrompt`：情绪张力、节奏与色彩光比基调；
+  6. `actionBeats` & `audioPrompt`：按秒切分的动作节拍（如 `0-2s ... → 2-6s ...`）及声景/音效/对白提示词，充分激发 LTX-2.5 / Seedance / Veo 3 等音画同步模型上限。
 - 批量或单条合成调用 `zaowu_run_job`（严格遵循作用域铁律：`row` 与 `csvPath` 二选一），配合 `zaowu_status_fingerprints` 读取最新 `videoSha256` 乐观锁。
 - 单镜抽卡比稿使用 `zaowu_ab_generate` → `zaowu_ab_select` / `zaowu_ab_undo`；台词或画面返工使用带理由与乐观锁的 `zaowu_redo_shot`，仅重算变动镜头，其余镜头与配音原样复用。
 
