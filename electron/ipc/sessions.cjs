@@ -50,7 +50,7 @@ function registerSessionsIpc(ctx) {
       nextPayload.chatSessionId = storeSessionId;
     }
     const needLoadSaved = storeSessionId && (
-      !nextPayload.summaryMemo
+      nextPayload.summaryMemo === undefined
       || !Array.isArray(nextPayload.history)
       || nextPayload.history.length === 0
       || !nextPayload.projectId
@@ -58,12 +58,12 @@ function registerSessionsIpc(ctx) {
       || !nextPayload.chatMode
     );
     if (needLoadSaved) {
-      const savedSess = sessionStore.loadSession(getSessionsDir(), storeSessionId);
+      const savedSess = await sessionStore.loadSessionAsync(getSessionsDir(), storeSessionId);
       if (savedSess) {
         if (!Array.isArray(nextPayload.history) || nextPayload.history.length === 0) {
           nextPayload.history = savedSess.messages || [];
         }
-        if (!nextPayload.summaryMemo) {
+        if (nextPayload.summaryMemo === undefined) {
           nextPayload.summaryMemo = savedSess.summaryMemo || '';
           nextPayload.summaryUpToCount = savedSess.summaryUpToCount || 0;
         }

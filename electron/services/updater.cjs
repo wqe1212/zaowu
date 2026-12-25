@@ -155,6 +155,8 @@ function createUpdateService(options = {}) {
   let updater = null;
   let autoCheckTimer = null;
   let downloadedInstallerPath = '';
+  let checkInFlight = null;
+  let downloadInFlight = null;
   let state = {
     status: 'idle',
     currentVersion: app.getVersion(),
@@ -165,6 +167,8 @@ function createUpdateService(options = {}) {
     sameVersionRefresh: false,
     remoteSha512: '',
     remotePath: '',
+    remoteCommit: '',
+    remoteBuiltAt: '',
     releaseDate: '',
     checkedAt: null,
     updatedAt: new Date().toISOString(),
@@ -249,7 +253,7 @@ function createUpdateService(options = {}) {
 
   async function fetchRemoteFingerprint(doFetch) {
     try {
-      const fpUrl = `${feedUrl}/build-fingerprint.json`;
+      const fpUrl = `${feedUrl}/build-fingerprint.json?t=${Date.now()}`;
       const fpRes = await doFetch(fpUrl, {
         headers: { 'Cache-Control': 'no-cache' },
         signal: AbortSignal.timeout ? AbortSignal.timeout(5000) : undefined,
@@ -265,7 +269,7 @@ function createUpdateService(options = {}) {
   async function checkSameVersionFeed() {
     const doFetch = fetchImpl || globalThis.fetch;
     if (typeof doFetch !== 'function') return null;
-    const latestUrl = `${feedUrl}/latest.yml`;
+    const latestUrl = `${feedUrl}/latest.yml?t=${Date.now()}`;
     const res = await doFetch(latestUrl, {
       headers: { 'Cache-Control': 'no-cache' },
       signal: AbortSignal.timeout ? AbortSignal.timeout(15000) : undefined,
@@ -289,45 +293,58 @@ function createUpdateService(options = {}) {
   async function check() {
     const dev = devGuard();
     if (dev) return { ok: false, reason: 'dev', state: dev };
-    try {
-      emit({ status: 'checking', message: '', percent: 0, sameVersionRefresh: false });
-      // 优先探测远端 latest.yml 是否为同版本 0.0.8 的更新构建
-      const probe = await checkSameVersionFeed().catch(() => null);
-      if (probe && probe.kind === 'same-version-available') {
-        const next = emit({
-          status: 'available',
-          version: probe.remote.version,
-          sameVersionRefresh: true,
-          remoteSha512: probe.remote.sha512,
-          remotePath: probe.remote.path,
-          releaseDate: probe.remote.releaseDate,
-          message: `检测到 ${probe.remote.version} 新构建（同版本热更新），点击即可下载并覆盖更新。`,
-          percent: 0,
-          checkedAt: new Date().toISOString(),
-        });
-        return { ok: true, state: next };
-      }
-      if (probe && probe.kind === 'up-to-date') {
-        const next = emit({
-          status: 'up-to-date',
-          version: probe.remote.version,
-          sameVersionRefresh: false,
-          remoteSha512: probe.remote.sha512,
-          remotePath: probe.remote.path,
-          releaseDate: probe.remote.releaseDate,
-          message: '',
-          percent: 0,
-          checkedAt: new Date().toISOString(),
-        });
-        return { ok: true, state: next };
-      }
+    if (checkInFlight) return checkInFlight;
+    const run = (async () => {
+      try {
+        emit({ status: 'checking', message: '', percent: 0, sameVersionRefresh: false });
+        // 优先探测远端 latest.yml 是否为同版本 0.0.8 的更新构建
+        const probe = await checkSameVersionFeed().catch(() => null);
+        if (probe && probe.kind === 'same-version-available') {
+          const next = emit({
+            status: 'available',
+            version: probe.remote.version,
+            sameVersionRefresh: true,
+            remoteSha512: probe.remote.sha512,
+            remotePath: probe.remote.path,
+            remoteCommit: String(probe.remoteFp?.commit || '').trim(),
+            remoteBuiltAt: String(probe.remoteFp?.builtAt || '').trim(),
+            releaseDate: probe.remote.releaseDate,
+            message: `检测到 ${probe.remote.version} 新构建（同版本热更新），点击即可下载并覆盖更新。`,
+            percent: 0,
+            checkedAt: new Date().toISOString(),
+          });
+          return { ok: true, state: next };
+        }
+        if (probe && probe.kind === 'up-to-date') {
+          const next = emit({
+            status: 'up-to-date',
+            version: probe.remote.version,
+            sameVersionRefresh: false,
+            remoteSha512: probe.remote.sha512,
+            remotePath: probe.remote.path,
+            remoteCommit: String(probe.remoteFp?.commit || '').trim(),
+            remoteBuiltAt: String(probe.remoteFp?.builtAt || '').trim(),
+            releaseDate: probe.remote.releaseDate,
+            message: '',
+            percent: 0,
+            checkedAt: new Date().toISOString(),
+          });
+          return { ok: true, state: next };
+        }
 
-      const instance = ensureUpdater();
-      await instance.checkForUpdates();
-      return { ok: true, state: { ...state } };
-    } catch (err) {
-      const next = emit({ status: 'error', message: sanitizeMessage(err && err.message) });
-      return { ok: false, reason: 'error', state: next };
+        const instance = ensureUpdater();
+        await instance.checkForUpdates();
+        return { ok: true, state: { ...state } };
+      } catch (err) {
+        const next = emit({ status: 'error', message: sanitizeMessage(err && err.message) });
+        return { ok: false, reason: 'error', state: next };
+      }
+    })();
+    checkInFlight = run;
+    try {
+      return await run;
+    } finally {
+      if (checkInFlight === run) checkInFlight = null;
     }
   }
 
@@ -418,20 +435,29 @@ function createUpdateService(options = {}) {
   async function download() {
     const dev = devGuard();
     if (dev) return { ok: false, reason: 'dev', state: dev };
+    if (downloadInFlight) return { ok: true, inFlight: true, state: { ...state } };
     if (state.status !== 'available' && state.status !== 'error') {
       return { ok: false, reason: 'not-available', state: { ...state } };
     }
-    try {
-      if (state.sameVersionRefresh && state.remotePath) {
-        return await downloadSameVersionRefresh();
+    const run = (async () => {
+      try {
+        if (state.sameVersionRefresh && state.remotePath) {
+          return await downloadSameVersionRefresh();
+        }
+        const instance = ensureUpdater();
+        emit({ status: 'downloading', percent: 0, message: '' });
+        await instance.downloadUpdate();
+        return { ok: true, state: { ...state } };
+      } catch (err) {
+        const next = emit({ status: 'error', message: sanitizeMessage(err && err.message) });
+        return { ok: false, reason: 'error', state: next };
       }
-      const instance = ensureUpdater();
-      emit({ status: 'downloading', percent: 0, message: '' });
-      await instance.downloadUpdate();
-      return { ok: true, state: { ...state } };
-    } catch (err) {
-      const next = emit({ status: 'error', message: sanitizeMessage(err && err.message) });
-      return { ok: false, reason: 'error', state: next };
+    })();
+    downloadInFlight = run;
+    try {
+      return await run;
+    } finally {
+      if (downloadInFlight === run) downloadInFlight = null;
     }
   }
 
@@ -442,6 +468,13 @@ function createUpdateService(options = {}) {
       return { ok: false, reason: 'not-downloaded', state: { ...state } };
     }
     if (state.sameVersionRefresh && downloadedInstallerPath) {
+      if (typeof launchInstallerImpl !== 'function' && process.platform !== 'win32') {
+        const next = emit({
+          status: 'error',
+          message: '当前平台暂不支持同版本静默覆盖安装，请前往 Release 页面下载最新安装包手动覆盖。',
+        });
+        return { ok: false, reason: 'unsupported-platform', state: next };
+      }
       const paths = fingerprintPaths || getLocalFingerprintPaths(app);
       if (paths.userDataFpPath) {
         fs.mkdirSync(path.dirname(paths.userDataFpPath), { recursive: true });
@@ -450,6 +483,8 @@ function createUpdateService(options = {}) {
           sha512: state.remoteSha512,
           remotePath: state.remotePath,
           releaseDate: state.releaseDate,
+          commit: state.remoteCommit || '',
+          builtAt: state.remoteBuiltAt || state.releaseDate || '',
           installedAt: new Date().toISOString(),
         }, null, 2)}\n`, 'utf8');
       }
@@ -457,10 +492,14 @@ function createUpdateService(options = {}) {
       setImmediate(() => {
         try {
           if (typeof launchInstallerImpl === 'function') {
-            launchInstallerImpl(targetInstaller, { version: state.version, sha512: state.remoteSha512 });
+            launchInstallerImpl(targetInstaller, {
+              version: state.version,
+              sha512: state.remoteSha512,
+              commit: state.remoteCommit || '',
+              builtAt: state.remoteBuiltAt || state.releaseDate || '',
+            });
           } else {
-            const args = process.platform === 'win32' ? ['/S'] : [];
-            const child = spawn(targetInstaller, args, { detached: true, stdio: 'ignore' });
+            const child = spawn(targetInstaller, ['/S'], { detached: true, stdio: 'ignore' });
             child.unref();
           }
           if (typeof app.quit === 'function') app.quit();

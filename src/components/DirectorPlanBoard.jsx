@@ -1,27 +1,43 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { ZwIcon } from './Icons.jsx';
 
-export function DirectorPlanBoard({
+/**
+ * 极简无框内联步骤清单（对标 Codex / Claude）：
+ * - React.memo 隔离，避免流式吐字陪跑重渲染；
+ * - 去掉行尾重复状态文字与左竖线，已完成项柔和灰字、进行中项加粗高亮；
+ * - 支持 grid-template-rows: 0fr -> 1fr 平滑折叠及跨流式 -> 完成态保持展开态。
+ */
+function DirectorPlanBoardBase({
   plan,
   activeStreaming = false,
   isAborted = false,
   t,
-  defaultCollapsed = true,
+  defaultCollapsed = false,
+  initialExpanded,
+  onExpandedChange,
 }) {
-  const [expanded, setExpanded] = useState(!defaultCollapsed);
-
   const steps = Array.isArray(plan?.steps) ? plan.steps : [];
+  const computedDefault = typeof initialExpanded === 'boolean'
+    ? initialExpanded
+    : (defaultCollapsed ? false : steps.length <= 8);
+
+  const [expanded, setExpanded] = useState(computedDefault);
+  const prevInitRef = useRef(initialExpanded);
+
+  useEffect(() => {
+    if (typeof initialExpanded === 'boolean' && initialExpanded !== prevInitRef.current) {
+      prevInitRef.current = initialExpanded;
+      setExpanded(initialExpanded);
+    }
+  }, [initialExpanded]);
+
   if (steps.length === 0) return null;
 
   const translateFn = typeof t === 'function'
     ? t
     : (key, vars) => {
-        if (key === 'planBoard.defaultTitle') return '任务执行计划';
+        if (key === 'planBoard.defaultTitle') return '执行计划';
         if (key === 'planBoard.progress') return `已完成 ${vars?.done ?? 0} / ${vars?.total ?? 0}`;
-        if (key === 'planBoard.statusDone') return '已完成';
-        if (key === 'planBoard.statusRunning') return '进行中';
-        if (key === 'planBoard.statusAborted') return '已中止';
-        if (key === 'planBoard.statusPending') return '待执行';
         if (key === 'planBoard.collapse') return '收起';
         if (key === 'planBoard.expand') return '展开';
         return key;
@@ -53,7 +69,6 @@ export function DirectorPlanBoard({
   const doneCount = normalizedSteps.filter((s) => s.visualStatus === 'done').length;
   const hasRunning = normalizedSteps.some((s) => s.visualStatus === 'running');
   const hasAborted = normalizedSteps.some((s) => s.visualStatus === 'aborted') || Boolean(plan?.aborted || isAborted);
-  const currentStep = normalizedSteps.find((s) => s.visualStatus === 'running') || null;
 
   const renderMark = (status) => {
     if (status === 'done') return <ZwIcon name="check" size={12} />;
@@ -62,11 +77,12 @@ export function DirectorPlanBoard({
     return <ZwIcon name="circle-dashed" size={11} />;
   };
 
-  const statusText = (status) => {
-    if (status === 'done') return translateFn('planBoard.statusDone');
-    if (status === 'running') return translateFn('planBoard.statusRunning');
-    if (status === 'aborted') return translateFn('planBoard.statusAborted');
-    return translateFn('planBoard.statusPending');
+  const handleToggle = () => {
+    setExpanded((prev) => {
+      const next = !prev;
+      onExpandedChange?.(next);
+      return next;
+    });
   };
 
   return (
@@ -77,42 +93,38 @@ export function DirectorPlanBoard({
       <button
         type="button"
         className="zw-plan-board-head zw-fold-line"
-        onClick={() => setExpanded((prev) => !prev)}
+        onClick={handleToggle}
         aria-expanded={expanded}
         title={expanded ? translateFn('planBoard.collapse') : translateFn('planBoard.expand')}
       >
-        <span className={`zw-chev${expanded ? ' is-open' : ''}`}>
-          <ZwIcon name="chevron-right" size={12} />
-        </span>
+        <ZwIcon name="list-checks" size={13} className="zw-xf-wrench-ic" />
         <span className="zw-plan-board-title">
-          <span>{plan?.title || translateFn('planBoard.defaultTitle')}</span>
+          {plan?.title || translateFn('planBoard.defaultTitle')}
         </span>
-        <span className="zw-plan-board-count">
+        <span className="zw-plan-board-count zw-tabular">
           {`${doneCount}/${normalizedSteps.length}`}
         </span>
-        {currentStep && !expanded && (
-          <span className="zw-plan-board-current">{currentStep.text}</span>
-        )}
       </button>
 
-      {expanded && (
-        <div className="zw-plan-board-list zw-fold-branch">
-          {normalizedSteps.map((step, idx) => (
-            <div key={step.id} className={`zw-plan-board-row is-${step.visualStatus}`}>
-              <span className={`zw-plan-mark is-${step.visualStatus}`}>
-                {renderMark(step.visualStatus)}
-              </span>
-              <span className="zw-plan-board-index">{idx + 1}.</span>
-              <span className="zw-plan-board-text" title={step.detail || step.text}>
-                {step.text}
-              </span>
-              <span className={`zw-plan-board-status is-${step.visualStatus}`}>
-                {statusText(step.visualStatus)}
-              </span>
-            </div>
-          ))}
+      <div className={`zw-fold-grid${expanded ? ' is-open' : ''}`} aria-hidden={!expanded}>
+        <div className="zw-fold-grid-inner">
+          <div className="zw-plan-board-list zw-plan-flat-list">
+            {normalizedSteps.map((step) => (
+              <div key={step.id} className={`zw-plan-board-row is-${step.visualStatus}`}>
+                <span className={`zw-plan-mark is-${step.visualStatus}`}>
+                  {renderMark(step.visualStatus)}
+                </span>
+                <span className="zw-plan-board-text" title={step.detail || step.text}>
+                  {step.text}
+                </span>
+              </div>
+            ))}
+          </div>
         </div>
-      )}
+      </div>
     </div>
   );
 }
+
+export const DirectorPlanBoard = React.memo(DirectorPlanBoardBase);
+export default DirectorPlanBoard;

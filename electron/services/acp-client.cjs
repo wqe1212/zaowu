@@ -13,6 +13,7 @@ const { spawn, execFile } = require('child_process');
 const { StringDecoder } = require('string_decoder');
 const { resolveExecutableSpec, getCandidateBinDirs } = require('./acp-registry.cjs');
 const { createAcpMcpBridge } = require('./acp-mcp-bridge.cjs');
+const { createStreamTagSplitter } = require('../../shared/stream-tag-splitter.cjs');
 
 function killProcessTree(child) {
   if (!child) return;
@@ -726,8 +727,44 @@ async function runAcpPrompt({
   let accText = '';
   let accThinking = '';
   let afterToolBoundary = false;
+  let pendingNewSegment = false;
   const acpToolEvents = [];
   const executedMcpTools = [];
+  const msgSplitter = createStreamTagSplitter({ suppressLegacyProtocolTags: false });
+
+  const emitAcpSplitEvent = (ev) => {
+    if (!ev || !ev.delta) return;
+    if (ev.type === 'thinking') {
+      accThinking += ev.delta;
+      onStreamDelta?.({ type: 'thinking', delta: ev.delta });
+    } else if (ev.type === 'text') {
+      let delta = ev.delta;
+      let isNewSegment = false;
+      if (pendingNewSegment) {
+        if (accText) {
+          isNewSegment = true;
+          if (!/\n$/.test(accText)) {
+            if (/^\n\n/.test(delta)) {
+              // 增量自身已带分段空行，无需重复拼接
+            } else if (/^\n/.test(delta)) {
+              delta = `\n${delta}`;
+            } else {
+              delta = `\n\n${delta}`;
+            }
+          } else if (!/\n\n$/.test(accText) && !/^\n/.test(delta)) {
+            delta = `\n${delta}`;
+          }
+        }
+        pendingNewSegment = false;
+      }
+      accText += delta;
+      onStreamDelta?.({
+        type: 'text',
+        delta,
+        ...(isNewSegment ? { newSegment: true } : {}),
+      });
+    }
+  };
 
   const notifHandler = (msg) => {
     if (msg.method !== 'session/update') return;
@@ -745,33 +782,14 @@ async function runAcpPrompt({
     } else if (kind === 'agent_message_chunk') {
       const rawDelta = extractTextFromContentBlock(upd.content);
       if (rawDelta) {
-        let delta = rawDelta;
-        let isNewSegment = false;
         if (afterToolBoundary) {
-          if (accText) {
-            isNewSegment = true;
-            if (!/\n$/.test(accText)) {
-              if (/^\n\n/.test(delta)) {
-                // 增量自身已带分段空行，无需重复拼接
-              } else if (/^\n/.test(delta)) {
-                delta = `\n${delta}`;
-              } else {
-                delta = `\n\n${delta}`;
-              }
-            } else if (!/\n\n$/.test(accText) && !/^\n/.test(delta)) {
-              delta = `\n${delta}`;
-            }
-          }
+          pendingNewSegment = true;
           afterToolBoundary = false;
         }
-        accText += delta;
-        onStreamDelta?.({
-          type: 'text',
-          delta,
-          ...(isNewSegment ? { newSegment: true } : {}),
-        });
+        msgSplitter.push(rawDelta, emitAcpSplitEvent);
       }
     } else if (kind === 'tool_call' || kind === 'tool_call_update') {
+      msgSplitter.flush(emitAcpSplitEvent);
       afterToolBoundary = true;
       acpToolEvents.push(upd);
       onToolEvent?.(upd);
@@ -845,6 +863,7 @@ async function runAcpPrompt({
           }, keepaliveMs);
           keepaliveTimer.unref?.();
           try {
+            msgSplitter.flush(emitAcpSplitEvent);
             afterToolBoundary = true;
             const res = await executeTool(tName, tArgs);
             executedMcpTools.push({
@@ -951,6 +970,7 @@ async function runAcpPrompt({
       activitySessionId: sessionId,
     });
 
+    msgSplitter.flush(emitAcpSplitEvent);
     if (aborted) {
       const abortErr = new Error('已由用户中止当前 ACP 执行。');
       abortErr.name = 'AbortError';
@@ -976,6 +996,7 @@ async function runAcpPrompt({
   } catch (err) {
     shouldEvictFromPool = true;
     let finalErr = err;
+    msgSplitter.flush(emitAcpSplitEvent);
     if (aborted) {
       finalErr = new Error('已由用户中止当前 ACP 执行。');
       finalErr.name = 'AbortError';

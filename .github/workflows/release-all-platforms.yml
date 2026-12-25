@@ -45,6 +45,13 @@ jobs:
       - run: npm run ${{ matrix.script }}
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: "false"
+      - name: Stage platform-scoped fingerprint
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -f release/build-fingerprint.json ]; then
+            cp release/build-fingerprint.json "release/build-fingerprint-${{ matrix.os }}.json"
+          fi
       - uses: actions/upload-artifact@v4
         with:
           name: zaowu-${{ matrix.os }}
@@ -54,7 +61,7 @@ jobs:
             release/*.AppImage
             release/*.blockmap
             release/latest*.yml
-            release/build-fingerprint.json
+            release/build-fingerprint-${{ matrix.os }}.json
           if-no-files-found: warn
 
   publish:
@@ -69,11 +76,16 @@ jobs:
         with:
           path: assets
           merge-multiple: true
-      - name: Check downloaded assets
+      - name: Check downloaded assets and align Windows fingerprint
         shell: bash
         run: |
           set -euo pipefail
           ls -la assets || true
+          rm -f assets/build-fingerprint.json
+          # 仅当本次 Windows 构建确实产出 latest.yml 时，才同步刷新共享 build-fingerprint.json，防止其他平台错覆
+          if [ -f assets/latest.yml ] && [ -f assets/build-fingerprint-windows-latest.json ]; then
+            cp assets/build-fingerprint-windows-latest.json assets/build-fingerprint.json
+          fi
           count=$(find assets -maxdepth 1 -type f | wc -l)
           echo "Downloaded asset count: $count (build job result: ${{ needs.build.result }})"
           if [ "$count" -eq 0 ]; then

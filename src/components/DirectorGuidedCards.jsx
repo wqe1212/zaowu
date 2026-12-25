@@ -66,6 +66,10 @@ function normalizeQuestion(rawQ, index) {
   };
 }
 
+function isImeComposingEvent(e) {
+  return Boolean(e?.nativeEvent?.isComposing || e?.keyCode === 229);
+}
+
 function buildInitialSelections(questions) {
   const map = {};
   for (const q of questions) {
@@ -98,6 +102,7 @@ export function DirectorAskChoicesCard({
   const [customText, setCustomText] = useState(() => cachedDraft?.customText || '');
   const [submitting, setSubmitting] = useState(false);
   const [detailExpanded, setDetailExpanded] = useState(false);
+  const [focusedRow, setFocusedRow] = useState({ qIdx: 0, oIdx: -1 });
 
   useEffect(() => {
     const draft = interactionId ? askDraftCache.get(interactionId) : null;
@@ -105,6 +110,7 @@ export function DirectorAskChoicesCard({
     setCustomText(draft?.customText || '');
     setSubmitting(false);
     setDetailExpanded(false);
+    setFocusedRow({ qIdx: 0, oIdx: -1 });
   }, [interactionId]);
 
   useEffect(() => {
@@ -147,16 +153,14 @@ export function DirectorAskChoicesCard({
     });
   };
 
-  const canSubmit = isPending && !disabled && !submitting && (hasAnySelection || customText.trim().length > 0);
-
-  const handleConfirm = async () => {
-    if (!canSubmit || !onSubmit) return;
+  const submitWithSelections = async (overrideSelections = selections, overrideNote = customText) => {
+    if (!isPending || disabled || submitting || !onSubmit) return;
     setSubmitting(true);
     try {
       const answers = {};
       const answerLines = [];
       for (const q of questions) {
-        const chosenIds = Array.isArray(selections[q.id]) ? selections[q.id] : [];
+        const chosenIds = Array.isArray(overrideSelections[q.id]) ? overrideSelections[q.id] : [];
         const chosenLabels = chosenIds.map((oid) => {
           const hit = q.options.find((o) => o.id === oid);
           return hit ? hit.label : oid;
@@ -170,7 +174,7 @@ export function DirectorAskChoicesCard({
           answerLines.push(`${q.question}：${chosenLabels.join('、')}`);
         }
       }
-      const trimmedNote = customText.trim();
+      const trimmedNote = String(overrideNote || '').trim();
       if (trimmedNote) {
         answerLines.push(`补充说明：${trimmedNote}`);
       }
@@ -186,23 +190,36 @@ export function DirectorAskChoicesCard({
     }
   };
 
-  const statusBadge = status === 'pending'
-    ? { cls: 'acc', label: '待你选择' }
-    : status === 'aborted'
-      ? { cls: '', label: '已中止' }
-      : status === 'free_text'
-        ? { cls: 'ok', label: '已通过文字回答' }
-        : { cls: 'ok', label: '已提交选择' };
+  const canSubmit = isPending && !disabled && !submitting && (hasAnySelection || customText.trim().length > 0);
+
+  const handleConfirm = async () => {
+    if (!canSubmit) return;
+    await submitWithSelections(selections, customText);
+  };
+
+  const handleSingleClickOrKey = async (q, opt) => {
+    if (!isPending || disabled || submitting) return;
+    if (q.multiSelect) {
+      toggleOption(q, opt.id);
+      return;
+    }
+    const nextSel = { ...selections, [q.id]: [opt.id] };
+    setSelections(nextSel);
+    // 单题单选无额外补充文字时点击/回车直接秒选提交（对标 Claude Code）
+    if (questions.length === 1 && !customText.trim() && onSubmit) {
+      await submitWithSelections(nextSel, '');
+    }
+  };
 
   const resolvedSummary = card.submittedSummary
     || formatAskResolvedSummary(card, card.response)
     || card.submittedText
-    || (status === 'aborted' ? '本轮澄清问答已中止' : '已收到你的选择，继续推进创作');
+    || (status === 'aborted' ? '已中止' : '已提交');
 
   if (!isPending) {
     return (
       <div
-        className="zw-guide-card zw-ask-card is-resolved is-compact"
+        className="zw-ask-inline is-resolved is-compact"
         role="region"
         aria-label="导演澄清问答卡"
         data-interaction-id={interactionId}
@@ -211,14 +228,10 @@ export function DirectorAskChoicesCard({
       >
         <div className="zw-guide-compact">
           <span className={`zw-guide-compact-ic${status === 'aborted' ? ' is-aborted' : ' is-ok'}`}>
-            <ZwIcon name={status === 'aborted' ? 'circle-x' : 'circle-check'} size={14} />
+            <ZwIcon name={status === 'aborted' ? 'circle-x' : 'check'} size={12} />
           </span>
-          <div className="zw-guide-compact-main">
-            <span className="zw-guide-compact-title">{card.title || '澄清问答'}</span>
-            <span className="zw-guide-compact-summary">{resolvedSummary}</span>
-          </div>
-          <span className={`zw-badge${statusBadge.cls ? ` ${statusBadge.cls}` : ''}`}>
-            {statusBadge.label}
+          <span className="zw-guide-compact-summary">
+            {status === 'aborted' ? resolvedSummary : `已选：${resolvedSummary}`}
           </span>
           <button
             type="button"
@@ -227,7 +240,6 @@ export function DirectorAskChoicesCard({
             onClick={() => setDetailExpanded((v) => !v)}
           >
             <span>{detailExpanded ? '收起' : '展开详情'}</span>
-            <ZwIcon name={detailExpanded ? 'chevron-up' : 'chevron-down'} size={13} />
           </button>
         </div>
 
@@ -257,60 +269,74 @@ export function DirectorAskChoicesCard({
 
   return (
     <div
-      className={`zw-guide-card zw-ask-card zw-msg-enter${isPending ? ' is-pending' : ' is-resolved'}`}
+      className="zw-ask-inline zw-msg-enter is-pending"
       role="region"
       aria-label="导演澄清问答卡"
       data-interaction-id={interactionId}
       data-interaction-kind="ask_user_choices"
       data-interaction-status={status}
     >
-      <div className="zw-guide-h">
-        <span className="zw-guide-ic is-acc">
-          <ZwIcon name="list-checks" size={15} />
-        </span>
-        <div className="u-minw0 u-f1">
-          <b>{card.title || '确认几个关键创作决策'}</b>
-          {card.summary && <div className="zw-guide-sub">{card.summary}</div>}
+      {card.title && (
+        <div className="zw-ask-inline-title">
+          <b>{card.title}</b>
+          {card.summary && <span className="zw-ask-inline-sub">{card.summary}</span>}
         </div>
-        <span className={`zw-badge${statusBadge.cls ? ` ${statusBadge.cls}` : ''}`}>
-          {statusBadge.label}
-        </span>
-      </div>
+      )}
 
-      <div className="zw-guide-b">
+      <div className="zw-ask-inline-body">
         {questions.map((q, qIdx) => {
           const selectedIds = Array.isArray(selections[q.id]) ? selections[q.id] : [];
           return (
-            <div key={q.id} className="zw-ask-q">
-              <div className="zw-ask-qt">
+            <div key={q.id} className="zw-ask-q-flat">
+              <div className="zw-ask-qt-flat">
                 <span>{questions.length > 1 ? `${qIdx + 1}. ` : ''}{q.question}</span>
-                <span className="zw-badge">{q.multiSelect ? '可多选' : '单选'}</span>
               </div>
-              <div className="zw-ask-opts">
-                {q.options.map((opt) => {
+              <div className="zw-ask-opts-flat" role={q.multiSelect ? 'group' : 'radiogroup'}>
+                {q.options.map((opt, oIdx) => {
                   const active = selectedIds.includes(opt.id);
+                  const isFocused = focusedRow.qIdx === qIdx && focusedRow.oIdx === oIdx;
                   return (
                     <button
                       key={opt.id}
                       type="button"
-                      className={`zw-ask-opt${active ? ' is-on' : ''}`}
+                      className={`zw-ask-row${active ? ' is-on' : ''}${isFocused ? ' is-focused' : ''}`}
+                      role={q.multiSelect ? 'checkbox' : 'radio'}
+                      aria-checked={active}
                       aria-pressed={active}
                       disabled={disabled || submitting}
-                      onClick={() => toggleOption(q, opt.id)}
+                      onFocus={() => setFocusedRow({ qIdx, oIdx })}
+                      onClick={() => handleSingleClickOrKey(q, opt)}
+                      onKeyDown={(e) => {
+                        if (isImeComposingEvent(e)) return;
+                        if (e.key === 'ArrowDown') {
+                          e.preventDefault();
+                          const nextO = (oIdx + 1) % q.options.length;
+                          setFocusedRow({ qIdx, oIdx: nextO });
+                          e.currentTarget.parentElement?.querySelectorAll('button')[nextO]?.focus();
+                        } else if (e.key === 'ArrowUp') {
+                          e.preventDefault();
+                          const prevO = (oIdx - 1 + q.options.length) % q.options.length;
+                          setFocusedRow({ qIdx, oIdx: prevO });
+                          e.currentTarget.parentElement?.querySelectorAll('button')[prevO]?.focus();
+                        } else if (e.key === 'Enter') {
+                          e.preventDefault();
+                          handleSingleClickOrKey(q, opt);
+                        }
+                      }}
                     >
-                      <span className="zw-ask-opt-mark" aria-hidden="true">
+                      <span className="zw-ask-row-mark" aria-hidden="true">
                         <ZwIcon
                           name={active ? 'circle-check' : 'circle-dashed'}
-                          size={14}
+                          size={13}
                         />
                       </span>
-                      <span className="zw-ask-opt-body">
-                        <span className="zw-ask-opt-top">
-                          <b>{opt.label}</b>
-                          {opt.recommended && <span className="zw-badge ok">推荐</span>}
-                        </span>
-                        {opt.description && <small>{opt.description}</small>}
+                      <span className="zw-ask-row-label">
+                        {opt.label}
+                        {opt.recommended && <span className="zw-ask-row-rec">（推荐）</span>}
                       </span>
+                      {opt.description && (
+                        <span className="zw-ask-row-desc">{`— ${opt.description}`}</span>
+                      )}
                     </button>
                   );
                 })}
@@ -320,15 +346,16 @@ export function DirectorAskChoicesCard({
         })}
 
         {allowCustom && (
-          <div className="zw-ask-custom">
+          <div className="zw-ask-custom-flat">
             <input
               type="text"
-              className="zw-inp"
+              className="zw-ask-inp-flat"
               value={customText}
               disabled={disabled || submitting}
-              placeholder="补充说明（可选），或直接在下方主输入框打字回答…"
+              placeholder="其他想法…"
               onChange={(e) => setCustomText(e.target.value)}
               onKeyDown={(e) => {
+                if (isImeComposingEvent(e)) return;
                 if (e.key === 'Enter' && !e.shiftKey && canSubmit) {
                   e.preventDefault();
                   handleConfirm();
@@ -339,21 +366,18 @@ export function DirectorAskChoicesCard({
         )}
       </div>
 
-      <div className="zw-guide-f">
-        <span className="zw-guide-tip">
-          <ZwIcon name="message-square" size={12} />
-          <span>也可直接在下方主输入框打字补充或手动指定目标时长，将自动作为本卡答复提交</span>
-        </span>
-        <button
-          type="button"
-          className="zw-btn sm pri"
-          disabled={!canSubmit}
-          onClick={handleConfirm}
-        >
-          <ZwIcon name="check" size={13} />
-          <span>{submitting ? '提交中…' : '提交选择'}</span>
-        </button>
-      </div>
+      {(questions.length > 1 || questions.some((q) => q.multiSelect) || customText.trim().length > 0) && (
+        <div className="zw-ask-inline-foot">
+          <button
+            type="button"
+            className="zw-btn sm pri"
+            disabled={!canSubmit}
+            onClick={handleConfirm}
+          >
+            <span>{submitting ? '提交中…' : '提交选择'}</span>
+          </button>
+        </div>
+      )}
     </div>
   );
 }
@@ -544,112 +568,81 @@ export function DirectorProductionPlanCard({
   const compactSummary = formatProductionPlanCompactSummary(card);
 
   const renderPlanBody = () => (
-    <div className="zw-guide-b">
-      <div className="zw-plan-meta-grid">
-        {card.positioning && (
-          <div className="zw-plan-meta-item">
-            <span>{tr('片子定位', 'Positioning')}</span>
-            <b>{card.positioning}</b>
-          </div>
-        )}
-        {card.style && (
-          <div className="zw-plan-meta-item">
-            <span>{tr('视觉风格', 'Visual Style')}</span>
-            <b>{card.style}</b>
-          </div>
-        )}
-        {(durationLabel || card.aspectRatio) && (
-          <div className="zw-plan-meta-item">
-            <span>{tr('规格与时长', 'Specs & Duration')}</span>
-            <b className="zw-num">
-              {[durationLabel, card.aspectRatio].filter(Boolean).join(' · ')}
-            </b>
-            {durationSourceLabel && (
-              <span className="u-fs12 u-c3">{durationSourceLabel}</span>
-            )}
-          </div>
-        )}
-        {enginesText && (
-          <div className="zw-plan-meta-item">
-            <span>{tr('将动用引擎', 'Engines')}</span>
-            <b>{enginesText}</b>
-          </div>
-        )}
+    <div className="zw-plan-flat-body">
+      <div className="zw-plan-flat-meta">
+        {[
+          card.positioning ? `${tr('定位', 'Focus')}: ${card.positioning}` : '',
+          card.style ? `${tr('风格', 'Style')}: ${card.style}` : '',
+          [durationLabel, card.aspectRatio].filter(Boolean).join(' · '),
+          durationSourceLabel || '',
+          enginesText ? `${tr('引擎', 'Engines')}: ${enginesText}` : '',
+        ].filter(Boolean).map((item, mi) => (
+          <span key={mi} className="zw-plan-flat-meta-item">{item}</span>
+        ))}
       </div>
 
-      <div className={`zw-plan-cost-note${zeroCost ? ' is-zero' : ''}`}>
-        <ZwIcon name={zeroCost ? 'shield-check' : 'cpu'} size={14} />
-        <span>
-          {card.costNotice
-            || (zeroCost
-              ? tr('零成本本机渲染：无需外接生图或视频模型，直接通过本机高清动效与语音合成 1080P 有声 MP4 成片。', 'Zero-cost local render: builds 1080p MP4 locally without external media API charges.')
-              : tr('本次制作将调用已配置的外接媒体模型算力，关键调用会按当前授权模式把控。', 'Uses configured media generation models under your current approval policy.'))}
-        </span>
-      </div>
+      {card.costNotice && (
+        <div className="zw-plan-flat-note">{card.costNotice}</div>
+      )}
 
       {shots.length > 0 && (
-        <div className="zw-plan-shots">
-          <div className="zw-plan-shots-h">
-            <span>{tr(`分镜梗概（共 ${shots.length} 镜）`, `Shot Breakdown (${shots.length} shots)`)}</span>
-          </div>
-          <div className="zw-plan-shots-list">
-            {shots.map((shot, idx) => {
-              const edit = shotEdits[idx] || {};
-              const displaySec = typeof edit.durationSec === 'number' ? edit.durationSec : shot.durationSec;
-              const isOmitted = Boolean(edit.omitted);
-              return (
-                <div key={`${shot.no}_${idx}`} className={`zw-plan-shot-row${isOmitted ? ' is-omitted' : ''}`}>
-                  <span className="zw-plan-shot-no zw-mono">
-                    {String(shot.no).padStart(2, '0')}
-                  </span>
-                  <div className="u-minw0 u-f1">
-                    <div className="zw-plan-shot-t">
-                      <b>{shot.title}</b>
-                      {shot.camera && <span className="zw-badge">{shot.camera}</span>}
-                      {displaySec > 0 && (
-                        <span className="zw-mono u-fs11 u-c3">{displaySec}s</span>
-                      )}
-                      {isPending && !disabled && (
-                        <span className="zw-plan-shot-ctrls">
-                          <button
-                            type="button"
-                            className="zw-btn sm ghost"
-                            title={tr('缩短 1 秒', '-1s')}
-                            disabled={isOmitted || submitting}
-                            onClick={() => adjustShotDuration(idx, shot.durationSec, -1)}
-                          >
-                            -1s
-                          </button>
-                          <button
-                            type="button"
-                            className="zw-btn sm ghost"
-                            title={tr('延长 1 秒', '+1s')}
-                            disabled={isOmitted || submitting}
-                            onClick={() => adjustShotDuration(idx, shot.durationSec, 1)}
-                          >
-                            +1s
-                          </button>
-                          <button
-                            type="button"
-                            className="zw-btn sm ghost"
-                            title={isOmitted ? tr('恢复此镜', 'Restore shot') : tr('标记删减此镜', 'Omit shot')}
-                            disabled={submitting}
-                            onClick={() => toggleShotOmit(idx)}
-                          >
-                            {isOmitted ? tr('恢复', 'Restore') : tr('删减', 'Omit')}
-                          </button>
-                        </span>
-                      )}
-                    </div>
-                    {shot.detail && <div className="zw-plan-shot-d">{shot.detail}</div>}
-                    {shot.narration && (
-                      <div className="zw-plan-shot-vo">{tr('旁白：', 'VO: ')}{shot.narration}</div>
+        <div className="zw-plan-flat-shots">
+          {shots.map((shot, idx) => {
+            const edit = shotEdits[idx] || {};
+            const displaySec = typeof edit.durationSec === 'number' ? edit.durationSec : shot.durationSec;
+            const isOmitted = Boolean(edit.omitted);
+            return (
+              <div key={`${shot.no}_${idx}`} className={`zw-plan-shot-row${isOmitted ? ' is-omitted' : ''}`}>
+                <span className="zw-plan-shot-no zw-mono zw-tabular">
+                  {String(shot.no).padStart(2, '0')}
+                </span>
+                <div className="u-minw0 u-f1">
+                  <div className="zw-plan-shot-t">
+                    <b>{shot.title}</b>
+                    {shot.camera && <span className="zw-plan-shot-cam">{shot.camera}</span>}
+                    {displaySec > 0 && (
+                      <span className="zw-mono zw-tabular u-fs11 u-c3">{displaySec}s</span>
+                    )}
+                    {isPending && !disabled && (
+                      <span className="zw-plan-shot-ctrls">
+                        <button
+                          type="button"
+                          className="zw-inline-link-btn"
+                          title={tr('缩短 1 秒', '-1s')}
+                          disabled={isOmitted || submitting}
+                          onClick={() => adjustShotDuration(idx, shot.durationSec, -1)}
+                        >
+                          -1s
+                        </button>
+                        <button
+                          type="button"
+                          className="zw-inline-link-btn"
+                          title={tr('延长 1 秒', '+1s')}
+                          disabled={isOmitted || submitting}
+                          onClick={() => adjustShotDuration(idx, shot.durationSec, 1)}
+                        >
+                          +1s
+                        </button>
+                        <button
+                          type="button"
+                          className="zw-inline-link-btn"
+                          title={isOmitted ? tr('恢复此镜', 'Restore shot') : tr('标记删减此镜', 'Omit shot')}
+                          disabled={submitting}
+                          onClick={() => toggleShotOmit(idx)}
+                        >
+                          {isOmitted ? tr('恢复', 'Restore') : tr('删减', 'Omit')}
+                        </button>
+                      </span>
                     )}
                   </div>
+                  {shot.detail && <div className="zw-plan-shot-d">{shot.detail}</div>}
+                  {shot.narration && (
+                    <div className="zw-plan-shot-vo">{tr('旁白：', 'VO: ')}{shot.narration}</div>
+                  )}
                 </div>
-              );
-            })}
-          </div>
+              </div>
+            );
+          })}
         </div>
       )}
 
@@ -659,7 +652,7 @@ export function DirectorProductionPlanCard({
 
       {isPending && editingFeedback && (
         <div className="zw-plan-fb-box">
-          <div className="u-flex u-ac u-g6 u-wrap">
+          <div className="u-flex u-ac u-g8 u-wrap">
             <span className="u-fs12 u-c3">{tr('快捷指定时长：', 'Quick duration: ')}</span>
             {[
               { label: tr('15 秒', '15s'), hint: tr('请将总时长手动指定为 15 秒并精简分镜', 'Set total duration to 15s and tighten shots') },
@@ -670,7 +663,7 @@ export function DirectorProductionPlanCard({
               <button
                 key={preset.label}
                 type="button"
-                className="zw-btn sm ghost"
+                className="zw-inline-link-btn"
                 disabled={disabled || submitting}
                 onClick={() => setFeedbackText(preset.hint)}
               >
@@ -683,9 +676,10 @@ export function DirectorProductionPlanCard({
             rows={2}
             value={feedbackText}
             disabled={disabled || submitting}
-            placeholder={tr('输入你的修改意见，例如：把节奏加快到 30 秒，第 2 镜突出产品特写…', 'Enter revisions, e.g. tighten to 30s and highlight product close-up in shot 2…')}
+            placeholder={tr('输入修改意见…', 'Enter revisions…')}
             onChange={(e) => setFeedbackText(e.target.value)}
             onKeyDown={(e) => {
+              if (isImeComposingEvent(e)) return;
               if (e.key === 'Enter' && !e.shiftKey && (feedbackText.trim() || shotAdjustmentLines.length > 0)) {
                 e.preventDefault();
                 handleFeedbackSubmit();
@@ -707,7 +701,6 @@ export function DirectorProductionPlanCard({
               disabled={disabled || submitting || (!feedbackText.trim() && shotAdjustmentLines.length === 0)}
               onClick={handleFeedbackSubmit}
             >
-              <ZwIcon name="send" size={13} />
               <span>{submitting ? tr('提交中…', 'Submitting…') : tr('提交修改意见', 'Submit revisions')}</span>
             </button>
           </div>
@@ -719,7 +712,7 @@ export function DirectorProductionPlanCard({
   if (!isPending) {
     return (
       <div
-        className="zw-guide-card zw-plan-card is-resolved is-compact"
+        className="zw-plan-inline is-resolved is-compact"
         role="region"
         aria-label="拍摄制作计划卡"
         data-interaction-id={interactionId}
@@ -729,16 +722,11 @@ export function DirectorProductionPlanCard({
         <div className="zw-guide-compact">
           <span className={`zw-guide-compact-ic${status === 'approved' ? ' is-ok' : status === 'aborted' ? ' is-aborted' : ' is-warn'}`}>
             <ZwIcon
-              name={status === 'approved' ? 'circle-check' : status === 'aborted' ? 'circle-x' : 'square-pen'}
-              size={14}
+              name={status === 'approved' ? 'check' : status === 'aborted' ? 'circle-x' : 'square-pen'}
+              size={12}
             />
           </span>
-          <div className="zw-guide-compact-main">
-            <span className="zw-guide-compact-summary">{compactSummary}</span>
-          </div>
-          <span className={`zw-badge${statusBadge.cls ? ` ${statusBadge.cls}` : ''}`}>
-            {statusBadge.label}
-          </span>
+          <span className="zw-guide-compact-summary">{compactSummary}</span>
           <button
             type="button"
             className="zw-guide-toggle"
@@ -746,7 +734,6 @@ export function DirectorProductionPlanCard({
             onClick={() => setDetailExpanded((v) => !v)}
           >
             <span>{detailExpanded ? '收起' : '展开详情'}</span>
-            <ZwIcon name={detailExpanded ? 'chevron-up' : 'chevron-down'} size={13} />
           </button>
         </div>
         {detailExpanded && (
@@ -760,56 +747,46 @@ export function DirectorProductionPlanCard({
 
   return (
     <div
-      className="zw-guide-card zw-plan-card zw-msg-enter is-pending"
+      className="zw-plan-inline zw-msg-enter is-pending"
       role="region"
       aria-label="拍摄制作计划卡"
       data-interaction-id={interactionId}
       data-interaction-kind="present_production_plan"
       data-interaction-status={status}
     >
-      <div className="zw-guide-h">
-        <div className="u-minw0 u-f1">
-          <b>{card.title || card.filmTitle || tr('拍摄制作计划', 'Production Plan')}</b>
-          <div className="zw-guide-sub">
-            {card.summary || card.notes || tr('请核对片名、定位、风格、分镜与引擎方案，确认后立即开拍', 'Review title, style, shots, and engines before starting production')}
-          </div>
-        </div>
-        <span className="zw-guide-status-txt">{statusBadge.label}</span>
+      <div className="zw-plan-inline-head">
+        <b>{card.title || card.filmTitle || tr('制作计划', 'Production Plan')}</b>
+        {card.summary && <span className="zw-plan-inline-sub">{card.summary}</span>}
       </div>
 
       {renderPlanBody()}
 
-      <div className="zw-guide-f">
-        <span className="zw-guide-tip">
-          <ZwIcon name="message-square" size={12} />
-          <span>{tr('在下方主输入框直接打字也将自动视为本计划的修改意见', 'Typing below also sends revision notes for this plan')}</span>
+      <div className="zw-plan-inline-foot">
+        <span className="zw-plan-inline-hint">
+          {tr('计划已就绪 · 按此执行？', 'Ready to execute?')}
         </span>
-        <div className="u-flex u-ac u-g8 u-wrap">
-          <button
-            type="button"
-            className="zw-btn sm"
-            disabled={disabled || submitting}
-            onClick={() => setEditingFeedback((v) => !v)}
-          >
-            <ZwIcon name="square-pen" size={13} />
-            <span>{tr('输入修改意见', 'Request changes')}</span>
-          </button>
-          <button
-            type="button"
-            className="zw-btn sm pri"
-            disabled={disabled || submitting}
-            onClick={handleApproveClick}
-          >
-            <ZwIcon name="play" size={13} />
-            <span>
-              {submitting
-                ? tr('启动中…', 'Starting…')
-                : (shotAdjustmentLines.length > 0
-                  ? tr(`应用 ${shotAdjustmentLines.length} 处分镜微调并开拍`, `Apply ${shotAdjustmentLines.length} shot edits & start`)
-                  : tr('批准开拍并执行', 'Approve & start'))}
-            </span>
-          </button>
-        </div>
+        <button
+          type="button"
+          className="zw-btn sm pri"
+          disabled={disabled || submitting}
+          onClick={handleApproveClick}
+        >
+          <span>
+            {submitting
+              ? tr('启动中…', 'Starting…')
+              : (shotAdjustmentLines.length > 0
+                ? tr(`应用 ${shotAdjustmentLines.length} 处微调并开拍`, `Apply ${shotAdjustmentLines.length} edits & start`)
+                : tr('批准开拍并执行', 'Approve & start'))}
+          </span>
+        </button>
+        <button
+          type="button"
+          className="zw-inline-link-btn"
+          disabled={disabled || submitting}
+          onClick={() => setEditingFeedback((v) => !v)}
+        >
+          {tr('提修改意见', 'Request changes')}
+        </button>
       </div>
     </div>
   );
@@ -824,7 +801,6 @@ export function DirectorSopEntryCard({
   if (!sopEntry) return null;
   const sopObj = sopEntry.sop || null;
   const sopName = sopEntry.sopName || sopEntry.name || sopObj?.meta?.name || '团队 SOP 工作流';
-  const description = sopEntry.description || sopObj?.meta?.description || '';
   const inputs = Array.isArray(sopEntry.inputs)
     ? sopEntry.inputs
     : (Array.isArray(sopObj?.inputs) ? sopObj.inputs : []);
@@ -834,65 +810,33 @@ export function DirectorSopEntryCard({
     : (Array.isArray(sopObj?.nodes) ? sopObj.nodes.length : 0);
 
   const metaParts = [
-    sopEntry.category || '',
-    nodeCount > 0 ? `${nodeCount} 个节点` : '',
-    `${inputCount} 个表单项`,
-  ].filter(Boolean);
-  const fieldNames = inputs
-    .slice(0, 4)
-    .map((f) => `${f.label || f.key}${f.required ? '*' : ''}`)
-    .join('、');
+    nodeCount > 0 ? `${nodeCount} 节点` : '',
+    `${inputCount} 表单项`,
+  ].filter(Boolean).join(' · ');
 
   return (
-    <div className="zw-guide-card zw-sop-entry" role="region" aria-label="SOP 直达入口卡">
-      <div className="zw-guide-h">
-        <div className="u-minw0 u-f1">
-          <b>{sopName}</b>
-          <div className="zw-guide-sub">
-            {metaParts.join(' · ')}
-            {description ? ` — ${description}` : ''}
-          </div>
-        </div>
-      </div>
-
-      {fieldNames && (
-        <div className="zw-sop-entry-fields">
-          <span className="zw-sop-fields-line">
-            {`表单项：${fieldNames}${inputs.length > 4 ? ` 等 ${inputs.length} 项` : ''}`}
-          </span>
-        </div>
-      )}
-
-      <div className="zw-guide-f">
-        <span className="zw-guide-tip">
-          <span>已同步到 SOP 工作流库</span>
-        </span>
-        <div className="u-flex u-ac u-g8 u-wrap">
-          {sopObj && onPreviewBlueprint && (
-            <button
-              type="button"
-              className="zw-btn sm ghost"
-              onClick={() => onPreviewBlueprint(sopEntry)}
-            >
-              <span>预览节点</span>
+    <div className="zw-sop-inline" role="region" aria-label="SOP 直达入口卡">
+      <ZwIcon name="workflow" size={12} />
+      <span className="zw-sop-inline-title">
+        {`已同步 SOP「${sopName}」${metaParts ? `（${metaParts}）` : ''}`}
+      </span>
+      <span className="zw-sop-inline-acts">
+        <button type="button" className="zw-inline-link-btn" onClick={() => onOpenSopForm?.(sopEntry)}>
+          打开表单
+        </button>
+        <span className="zw-sop-inline-sep">·</span>
+        <button type="button" className="zw-inline-link-btn" onClick={() => onOpenExpertCanvas?.(sopEntry)}>
+          去专家画布
+        </button>
+        {sopObj && onPreviewBlueprint && (
+          <>
+            <span className="zw-sop-inline-sep">·</span>
+            <button type="button" className="zw-inline-link-btn" onClick={() => onPreviewBlueprint(sopEntry)}>
+              预览
             </button>
-          )}
-          <button
-            type="button"
-            className="zw-btn sm"
-            onClick={() => onOpenExpertCanvas?.(sopEntry)}
-          >
-            <span>去专家画布</span>
-          </button>
-          <button
-            type="button"
-            className="zw-btn sm pri"
-            onClick={() => onOpenSopForm?.(sopEntry)}
-          >
-            <span>打开 SOP 表单</span>
-          </button>
-        </div>
-      </div>
+          </>
+        )}
+      </span>
     </div>
   );
 }
@@ -1485,6 +1429,7 @@ export function Grid9PrevisApprovalCard({
             placeholder={isEn ? 'Describe framing or pacing adjustments...' : '输入构图微调意见，例如：第 4 镜改为特写推镜头，第 8 镜增加反打留白…'}
             onChange={(e) => setFeedback(e.target.value)}
             onKeyDown={(e) => {
+              if (isImeComposingEvent(e)) return;
               if (e.key === 'Enter' && !e.shiftKey && feedback.trim()) {
                 e.preventDefault();
                 handleAdjustSubmit();

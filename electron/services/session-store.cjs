@@ -12,17 +12,19 @@ const {
 const SHARD_SIZE = 50;
 const DEFAULT_RECENT_WINDOW = 24;
 
-// 单条消息落盘硬上限（规范：≤15KB / 条）
+// 单条消息落盘硬上限（规范：≤15KB / 条；超长思考独立受保护不在此限）
 const MESSAGE_TARGET_BYTES = 15 * 1024;
 // 文本与思考预算（按 UTF-8 字节计算，中文约 3 字节/字）
 const TEXT_BUDGET_BYTES = 6000;
-const THINKING_BUDGET_BYTES = 2000;
+const THINKING_BUDGET_BYTES = 32000;
+const REASONING_BUDGET_BYTES = 32000;
 const COMPACT_TEXT_BUDGET_BYTES = 1200;
-const COMPACT_THINKING_BUDGET_BYTES = 400;
+const COMPACT_THINKING_BUDGET_BYTES = 12000;
+const COMPACT_REASONING_BUDGET_BYTES = 12000;
 const TOOL_SUMMARY_CHARS = 300;
 const COMPACT_TOOL_SUMMARY_CHARS = 160;
 const TOOL_STEPS_TOTAL_BYTES = 6000;
-const TIMELINE_TOTAL_BYTES = 4500;
+const TIMELINE_TOTAL_BYTES = 36000;
 // 防抖写盘窗口（规范：300ms~500ms 合并）
 const DEFAULT_WRITE_DEBOUNCE_MS = 350;
 
@@ -110,6 +112,24 @@ function resolveStepDurationMs(step) {
   return 0;
 }
 
+function copyCompactStepMeta(step, target) {
+  if (!step || typeof step !== 'object' || !target) return target;
+  if (step.displayAction) target.displayAction = String(step.displayAction).slice(0, 32);
+  if (step.displayTarget) target.displayTarget = String(step.displayTarget).slice(0, 240);
+  if (step.command) target.command = String(step.command).slice(0, 240);
+  if (step.isDirectory !== undefined) target.isDirectory = Boolean(step.isDirectory);
+  if (step.internalGuard) target.internalGuard = true;
+  if (step.exitCode !== undefined && step.exitCode !== null && Number.isFinite(Number(step.exitCode))) {
+    target.exitCode = Number(step.exitCode);
+  }
+  if (step.diffStats && typeof step.diffStats === 'object') {
+    const added = Number(step.diffStats.added) || 0;
+    const removed = Number(step.diffStats.removed) || 0;
+    target.diffStats = { added, removed };
+  }
+  return target;
+}
+
 function slimToolStepForStorage(step, maxSummaryChars = TOOL_SUMMARY_CHARS) {
   if (!step || typeof step !== 'object') return null;
   const out = {
@@ -120,7 +140,7 @@ function slimToolStepForStorage(step, maxSummaryChars = TOOL_SUMMARY_CHARS) {
   };
   if (step.id) out.id = String(step.id).slice(0, 120);
   if (step.toolLabel) out.toolLabel = String(step.toolLabel).slice(0, 80);
-  return out;
+  return copyCompactStepMeta(step, out);
 }
 
 function slimPlanStepsForStorage(planSteps, compact = false) {
@@ -146,13 +166,14 @@ function slimTimelineItemForStorage(item, options = {}) {
   if (kind === 'tool_group') {
     const steps = (Array.isArray(item.steps) ? item.steps : []).slice(-40).map((st) => {
       if (!st || typeof st !== 'object') return null;
-      return {
+      const slimSt = {
         ...(st.id ? { id: String(st.id).slice(0, 120) } : {}),
         toolName: String(st.tool || st.toolName || 'tool').slice(0, 80),
         ...(st.toolLabel ? { toolLabel: String(st.toolLabel).slice(0, 80) } : {}),
         status: String(st.status || 'done').slice(0, 32),
         durationMs: resolveStepDurationMs(st),
       };
+      return copyCompactStepMeta(st, slimSt);
     }).filter(Boolean);
     // 工具完整摘要已保存在 toolSteps，timeline 不再双份存 argsPreview/outputTail
     return { ...withId, kind, collapsed: true, steps };
@@ -161,7 +182,7 @@ function slimTimelineItemForStorage(item, options = {}) {
   if (kind === 'text' || kind === 'thinking' || kind === 'user_steer') {
     const label = kind === 'thinking' ? '思考' : (kind === 'user_steer' ? '插话' : '过程文本');
     const budget = kind === 'thinking'
-      ? (compact ? 240 : 500)
+      ? (compact ? COMPACT_THINKING_BUDGET_BYTES : THINKING_BUDGET_BYTES)
       : (compact ? 360 : 800);
     return {
       ...withId,
@@ -213,14 +234,26 @@ function slimTimelineItemForStorage(item, options = {}) {
   return clone;
 }
 
+function collectTimelineThinking(timeline = []) {
+  if (!Array.isArray(timeline)) return '';
+  return timeline
+    .filter((it) => it && it.kind === 'thinking' && String(it.text || '').trim())
+    .map((it) => String(it.text || '').trim())
+    .join('\n\n')
+    .trim();
+}
+
 function slimTimelineForStorage(timeline, options = {}) {
   if (!Array.isArray(timeline)) return [];
-  const compact = Boolean(options.compact);
   let items = timeline.slice(-120).map((item) => slimTimelineItemForStorage(item, options)).filter(Boolean);
   if (jsonBytes(items) <= TIMELINE_TOTAL_BYTES) return items;
 
-  // 超预算：优先丢弃过程文本/思考（正文已保存在 msg.text / msg.thinking）
-  items = items.filter((it) => it.kind !== 'text' && it.kind !== 'thinking');
+  // 超预算：先丢弃重复的过程文本（正文已保存在 msg.text），尽量保住 thinking
+  items = items.filter((it) => it.kind !== 'text');
+  if (jsonBytes(items) <= TIMELINE_TOTAL_BYTES) return items;
+
+  // 仍超预算时才丢弃 timeline 内的 thinking（调用方确保 msg.reasoning 已完整保留）
+  items = items.filter((it) => it.kind !== 'thinking');
   if (jsonBytes(items) <= TIMELINE_TOTAL_BYTES) return items;
 
   // 再压缩工具组：只保留最近 12 个步骤
@@ -230,12 +263,12 @@ function slimTimelineForStorage(timeline, options = {}) {
   });
   if (jsonBytes(items) <= TIMELINE_TOTAL_BYTES) return items;
 
-  // 最后兜底：只保留最近 40 个条目，且工具步骤只留工具名与状态
+  // 最后兜底：只保留最近 40 个条目，且工具步骤只留工具名、状态与精简元信息
   return items.slice(-40).map((it) => {
     if (it.kind !== 'tool_group') return it;
     return {
       ...it,
-      steps: (it.steps || []).map((st) => ({
+      steps: (it.steps || []).map((st) => copyCompactStepMeta(st, {
         ...(st.id ? { id: st.id } : {}),
         toolName: st.toolName,
         status: st.status,
@@ -245,11 +278,30 @@ function slimTimelineForStorage(timeline, options = {}) {
   });
 }
 
-function enforceMessageBudget(msg, maxBytes = MESSAGE_TARGET_BYTES) {
+function enforceMessageBudget(msg, maxBytes = MESSAGE_TARGET_BYTES, options = {}) {
+  const compact = Boolean(options.compact);
+  const reasoningBudget = compact ? COMPACT_REASONING_BUDGET_BYTES : REASONING_BUDGET_BYTES;
+  const thinkingBudget = compact ? COMPACT_THINKING_BUDGET_BYTES : THINKING_BUDGET_BYTES;
+
+  // 先确保 timeline 中若存在思考但顶层缺 reasoning，则先兜底回填，避免瘦身 timeline 丢失思考
+  if ((!msg.reasoning || !String(msg.reasoning).trim()) && Array.isArray(msg.timeline)) {
+    const tlThinking = collectTimelineThinking(msg.timeline);
+    if (tlThinking) {
+      msg.reasoning = truncateTextToBytes(tlThinking, reasoningBudget, '思考');
+    }
+  }
+
   if (jsonBytes(msg) <= maxBytes) return msg;
 
+  // 先剔除 timeline 重复的过程文本
   if (Array.isArray(msg.timeline)) {
-    msg.timeline = msg.timeline.filter((it) => it.kind !== 'text' && it.kind !== 'thinking');
+    msg.timeline = msg.timeline.filter((it) => it.kind !== 'text');
+  }
+  if (jsonBytes(msg) <= maxBytes) return msg;
+
+  // 仍超预算时才剔除 timeline 内 thinking（msg.reasoning 已独立保留）
+  if (Array.isArray(msg.timeline)) {
+    msg.timeline = msg.timeline.filter((it) => it.kind !== 'thinking');
   }
   if (jsonBytes(msg) <= maxBytes) return msg;
 
@@ -261,7 +313,9 @@ function enforceMessageBudget(msg, maxBytes = MESSAGE_TARGET_BYTES) {
   }
   if (jsonBytes(msg) <= maxBytes) return msg;
 
-  if (msg.thinking) msg.thinking = truncateTextToBytes(msg.thinking, 600, '思考');
+  // 思考字段放宽预算，绝不再硬砍至 600 字节
+  if (msg.thinking) msg.thinking = truncateTextToBytes(msg.thinking, thinkingBudget, '思考');
+  if (msg.reasoning) msg.reasoning = truncateTextToBytes(msg.reasoning, reasoningBudget, '思考');
   if (msg.text) msg.text = truncateTextToBytes(msg.text, 3000, '文本');
   if (jsonBytes(msg) <= maxBytes) return msg;
 
@@ -271,9 +325,9 @@ function enforceMessageBudget(msg, maxBytes = MESSAGE_TARGET_BYTES) {
   if (msg.planSteps) msg.planSteps = slimPlanStepsForStorage(msg.planSteps, true);
   if (jsonBytes(msg) <= maxBytes) return msg;
 
-  // 非白名单的大字段（未来新增的调试 payload）最后丢弃
+  // 非白名单的大字段（未来新增的调试 payload）最后丢弃；reasoning 已入白名单受完整保护
   const allowKeys = new Set([
-    'id', 'role', 'text', 'thinking', 'createdAt', 'updatedAt', 'attachments',
+    'id', 'role', 'text', 'thinking', 'reasoning', 'createdAt', 'updatedAt', 'attachments',
     'isError', 'error', 'planSteps', 'toolSteps', 'timeline', 'model', 'provider',
     'usage', 'tokens', 'meta', 'source',
   ]);
@@ -283,11 +337,11 @@ function enforceMessageBudget(msg, maxBytes = MESSAGE_TARGET_BYTES) {
   }
   if (jsonBytes(msg) <= maxBytes) return msg;
 
-  // 按剩余预算裁切正文
-  const withoutText = { ...msg, text: '' };
-  const remaining = maxBytes - jsonBytes(withoutText) - 64;
+  // 按剩余预算裁切正文时扣除受保护的 reasoning 体积，避免长思考反过来把正文砍光
+  const withoutProtected = { ...msg, text: '', reasoning: '', thinking: '' };
+  const remaining = maxBytes - jsonBytes(withoutProtected) - 64;
   msg.text = truncateTextToBytes(msg.text || '', Math.max(200, remaining), '文本');
-  if (jsonBytes(msg) > maxBytes) {
+  if (jsonBytes(withoutProtected) + jsonBytes(msg.text) > maxBytes) {
     msg.timeline = [];
     msg.toolSteps = (msg.toolSteps || []).slice(-6).map((st) => ({
       ...st,
@@ -298,8 +352,8 @@ function enforceMessageBudget(msg, maxBytes = MESSAGE_TARGET_BYTES) {
 }
 
 /**
- * 消息落盘瘦身：toolSteps 仅保留工具名/状态/耗时/≤300 字摘要；
- * timeline 不再重复保存工具巨量 payload；正文超长截断并留下明确标记。
+ * 消息落盘瘦身：toolSteps 仅保留工具名/状态/耗时/≤300 字摘要及精简展示元信息；
+ * timeline 不再重复保存工具巨量 payload；thinking/reasoning 按宽松预算保留（活跃 32KB / 旧消息 12KB）。
  * 超过 10 条时，较早的消息进一步压缩正文与过程信息。
  */
 function slimMessageForStorage(msg, options = {}) {
@@ -307,7 +361,7 @@ function slimMessageForStorage(msg, options = {}) {
   const compact = Boolean(options.compact);
   const out = {};
   for (const [key, value] of Object.entries(msg)) {
-    if (key === 'text' || key === 'thinking' || key === 'toolSteps' || key === 'timeline') continue;
+    if (key === 'text' || key === 'thinking' || key === 'reasoning' || key === 'toolSteps' || key === 'timeline') continue;
     out[key] = value;
   }
 
@@ -326,6 +380,13 @@ function slimMessageForStorage(msg, options = {}) {
       '思考',
     );
   }
+  if (msg.reasoning !== undefined) {
+    out.reasoning = truncateTextToBytes(
+      msg.reasoning,
+      compact ? COMPACT_REASONING_BUDGET_BYTES : REASONING_BUDGET_BYTES,
+      '思考',
+    );
+  }
   if (msg.planSteps) out.planSteps = slimPlanStepsForStorage(msg.planSteps, compact);
   if (Array.isArray(msg.toolSteps)) {
     out.toolSteps = msg.toolSteps
@@ -340,6 +401,17 @@ function slimMessageForStorage(msg, options = {}) {
     }
   }
   if (Array.isArray(msg.timeline)) {
+    // 瘦身 timeline 前，若消息没有顶层 reasoning，先兜底从原始 timeline 合并提取思考，确保极端瘦身也绝不丢失
+    if ((!out.reasoning || !String(out.reasoning).trim())) {
+      const tlThinking = collectTimelineThinking(msg.timeline);
+      if (tlThinking) {
+        out.reasoning = truncateTextToBytes(
+          tlThinking,
+          compact ? COMPACT_REASONING_BUDGET_BYTES : REASONING_BUDGET_BYTES,
+          '思考',
+        );
+      }
+    }
     out.timeline = slimTimelineForStorage(msg.timeline, { compact });
   }
   if (Array.isArray(msg.attachments)) {
@@ -354,7 +426,7 @@ function slimMessageForStorage(msg, options = {}) {
     });
   }
 
-  return enforceMessageBudget(out, options.maxBytes || MESSAGE_TARGET_BYTES);
+  return enforceMessageBudget(out, options.maxBytes || MESSAGE_TARGET_BYTES, { compact });
 }
 
 function slimMessagesForStorage(messages) {

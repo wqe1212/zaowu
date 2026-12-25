@@ -11,6 +11,7 @@ const os = require('os');
 const { spawn, execFile, execFileSync } = require('child_process');
 const { StringDecoder } = require('string_decoder');
 const acpRegistry = require('./acp-registry.cjs');
+const { createStreamTagSplitter } = require('../../shared/stream-tag-splitter.cjs');
 
 const CLI_TOOL_SPECS = [
   {
@@ -353,7 +354,7 @@ function parseLightweightDsml(text) {
 
 function stripCliMarkers(text) {
   let s = String(text || '');
-  s = s.replace(/<think>[\s\S]*?<\/think>/gi, '');
+  s = s.replace(/<think>[\s\S]*?(?:<\/think>|$)/gi, '');
   s = s.replace(/<[|｜]\s*DSML\s*[|｜]\s*calls>[\s\S]*?(?:<\/[|｜]\s*DSML\s*[|｜]\s*calls>|$)/gi, '');
   s = s.replace(/<[|｜]\s*DSML\s*[|｜]\s*invoke[^>]*>[\s\S]*?(?:<\/[|｜]\s*DSML\s*[|｜]\s*invoke>|$)/gi, '');
   s = s.replace(/<\/?[|｜]\s*DSML\s*[|｜][^>\n]*>?/gi, '');
@@ -450,9 +451,21 @@ async function runCliChatCompletion({
 
     const stdoutDecoder = new StringDecoder('utf8');
     const stderrDecoder = new StringDecoder('utf8');
+    const stdoutSplitter = createStreamTagSplitter({ suppressLegacyProtocolTags: false });
     let stdoutAcc = '';
+    let reasoningAcc = '';
     let stderrAcc = '';
     let settled = false;
+
+    const emitCliSplitEvent = (ev) => {
+      if (!ev || !ev.delta) return;
+      if (ev.type === 'thinking') {
+        reasoningAcc += ev.delta;
+        onStreamDelta?.({ type: 'thinking', delta: ev.delta });
+      } else if (ev.type === 'text') {
+        onStreamDelta?.({ type: 'text', delta: ev.delta });
+      }
+    };
 
     const idleLimitMs = Math.max(5000, Number(timeoutMs) || 120000);
     let timer = null;
@@ -506,7 +519,7 @@ async function runCliChatCompletion({
       const str = Buffer.isBuffer(chunk) ? stdoutDecoder.write(chunk) : String(chunk || '');
       if (!str) return;
       stdoutAcc += str;
-      onStreamDelta?.({ type: 'text', delta: str });
+      stdoutSplitter.push(str, emitCliSplitEvent);
     });
 
     child.stderr?.on('data', (chunk) => {
@@ -535,8 +548,9 @@ async function runCliChatCompletion({
       const stdoutTail = stdoutDecoder.end();
       if (stdoutTail) {
         stdoutAcc += stdoutTail;
-        onStreamDelta?.({ type: 'text', delta: stdoutTail });
+        stdoutSplitter.push(stdoutTail, emitCliSplitEvent);
       }
+      stdoutSplitter.flush(emitCliSplitEvent);
       const stderrTail = stderrDecoder.end();
       if (stderrTail) stderrAcc += stderrTail;
 
@@ -551,7 +565,7 @@ async function runCliChatCompletion({
       resolve({
         content: cleanContent,
         cleanText: stripCliMarkers(cleanContent),
-        reasoning: '',
+        reasoning: reasoningAcc.trim(),
         toolCalls,
         modelUsed: model || spec.defaultModels[0].id,
         endpointUsed: spec.baseUrl,

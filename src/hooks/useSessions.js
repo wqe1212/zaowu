@@ -8,6 +8,16 @@ import {
 } from '../app/flow-helpers.js';
 import { markSessionRunRead } from '../app/run-reducer.js';
 
+function cloneSopObject(rawSop) {
+  if (!rawSop || typeof rawSop !== 'object') return rawSop;
+  if (typeof structuredClone === 'function') {
+    try {
+      return structuredClone(rawSop);
+    } catch {}
+  }
+  return JSON.parse(JSON.stringify(rawSop));
+}
+
 export function useSessions({
   hasElectron,
   appState,
@@ -52,6 +62,7 @@ export function useSessions({
   const saveSessionTimersRef = useRef(new Map());
   const internalSessionCacheRef = useRef(new Map());
   const sessionDataCacheRef = externalSessionCacheRef || internalSessionCacheRef;
+  const activeSwitchReqRef = useRef(0);
 
   activeSessionRef.current = activeSession;
   if (activeSession?.id) sessionDataCacheRef.current.set(activeSession.id, activeSession);
@@ -80,13 +91,14 @@ export function useSessions({
   }, [hasElectron]);
   if (persistSessionNowRef) persistSessionNowRef.current = persistSessionNow;
 
-  const appendMessagesToTargetSession = useCallback(async (targetChatId, newMsgs = [], fallbackSessObj = null, sessionPatch = null) => {
+  const appendMessagesToTargetSession = useCallback(async (targetChatId, newMsgs = [], fallbackSessObj = null, sessionPatch = null, options = {}) => {
     if (!targetChatId || !Array.isArray(newMsgs) || newMsgs.length === 0) return null;
     let baseSess = activeSessionRef.current?.id === targetChatId
       ? activeSessionRef.current
       : sessionDataCacheRef.current.get(targetChatId);
-    if (!baseSess && hasElectron && window.zaowuAPI?.loadSession) {
-      baseSess = await window.zaowuAPI.loadSession({ sessionId: targetChatId }).catch(() => null);
+    if (!baseSess && hasElectron && (window.zaowuAPI?.loadSessionAsync || window.zaowuAPI?.loadSession)) {
+      const loader = window.zaowuAPI.loadSessionAsync || window.zaowuAPI.loadSession;
+      baseSess = await loader({ sessionId: targetChatId }).catch(() => null);
     }
     if (!baseSess) {
       baseSess = fallbackSessObj || {
@@ -110,35 +122,23 @@ export function useSessions({
       updatedAt: new Date().toISOString(),
     };
     sessionDataCacheRef.current.set(targetChatId, savedSess);
-    if (activeSessionRef.current?.id === targetChatId) {
+    if (!options.deferForegroundSet && activeSessionRef.current?.id === targetChatId) {
       setActiveSession(savedSess);
     }
     persistSessionNow(savedSess, true);
     return savedSess;
-  }, [hasElectron, activeProjectId, activeSessionRef, persistSessionNow]);
+  }, [hasElectron, activeProjectId, activeSessionRef, persistSessionNow, defaultSessionTitle, setActiveSession]);
   if (appendMessagesToTargetSessionRef) appendMessagesToTargetSessionRef.current = appendMessagesToTargetSession;
 
-  const loadSessionWithPaging = useCallback(async (sessionId, opts = {}) => {
-    if (!hasElectron || !sessionId) return null;
-    // 必须整份加载：保存接口是拿内存里的 messages 整份覆盖磁盘的，只读最近一页会让更早的历史在下一次保存时被永久删掉
-    let sessObj = await window.zaowuAPI.loadSession({ sessionId });
+  const applySessionUiState = useCallback((sessObj, opts = {}) => {
     if (!sessObj) return null;
-    setActiveSession(sessObj);
-
-    if (sessObj) {
-      const memCached = sessionDataCacheRef.current.get(sessObj.id);
-      if (memCached && (memCached.messages?.length || 0) >= (sessObj.messages?.length || 0) && agentStatesRef.current[sessObj.id]?.assisting) {
-        sessObj = memCached;
-        setActiveSession(memCached);
-      }
-      sessionDataCacheRef.current.set(sessObj.id, sessObj);
-      const savedFocus = agentStatesRef.current[sessObj.id]?.lastCanvasFocus;
-      if (savedFocus) {
-        setAgentCanvasFocus(savedFocus);
-        if (savedFocus.targetCanvas) setActiveCanvasTarget(savedFocus.targetCanvas);
-      } else {
-        setAgentCanvasFocus({ targetCanvas: '', boardId: '', boardTitle: '', nodeId: '', nodeTitle: '', actionLabel: '', seq: 0 });
-      }
+    const sessionId = sessObj.id;
+    const savedFocus = agentStatesRef.current[sessionId]?.lastCanvasFocus;
+    if (savedFocus) {
+      setAgentCanvasFocus(savedFocus);
+      if (savedFocus.targetCanvas) setActiveCanvasTarget(savedFocus.targetCanvas);
+    } else {
+      setAgentCanvasFocus({ targetCanvas: '', boardId: '', boardTitle: '', nodeId: '', nodeTitle: '', actionLabel: '', seq: 0 });
     }
 
     if (sessObj.projectId) setActiveProjectId(sessObj.projectId);
@@ -170,7 +170,7 @@ export function useSessions({
 
     const restoredSop = embeddedSop || (matchedItem?.sop && Array.isArray(matchedItem.sop.nodes) ? matchedItem.sop : null);
     if (restoredSop) {
-      const cloned = JSON.parse(JSON.stringify(restoredSop));
+      const cloned = cloneSopObject(restoredSop);
       const savedInputs = sessObj.sopInputs && typeof sessObj.sopInputs === 'object' ? sessObj.sopInputs : {};
       setActivePath?.(sessObj.sopPath || matchedItem?.filePath || '');
       setActiveSop(cloned);
@@ -190,10 +190,10 @@ export function useSessions({
     }
 
     if (!opts?.skipAutoRunRestore && window.zaowuAPI.listRuns && window.zaowuAPI.getRunOutputs) {
-      try {
-        const runs = await window.zaowuAPI.listRuns({ limit: 50 });
+      Promise.resolve(window.zaowuAPI.listRuns({ limit: 50 })).then(async (runs) => {
         const safeRuns = Array.isArray(runs) ? runs : [];
         if (safeRuns.length > 0) setRunRecords(safeRuns);
+        if (activeSessionRef.current?.id !== sessionId) return;
         if (!hasActiveMemRun) {
           // SH09: 严格按 r.sessionId === sessionId 匹配，绝不借用同 sopId 的别会话已完成运行
           const matched = safeRuns.find((r) => r.sessionId === sessionId) || null;
@@ -211,12 +211,11 @@ export function useSessions({
             setRunState(emptyRunState());
           }
         }
-      } catch {}
+      }).catch(() => {});
     }
 
-    return sessObj;
+    return restoredSop;
   }, [
-    hasElectron,
     agentStatesRef,
     runStatesBySessionRef,
     setRunStatesBySession,
@@ -224,7 +223,6 @@ export function useSessions({
     setAgentCanvasFocus,
     setActiveCanvasTarget,
     setActiveProjectId,
-    setActiveSession,
     setActivePath,
     setActiveSop,
     setSopInputs,
@@ -238,7 +236,53 @@ export function useSessions({
     setRunRecords,
     restoreRunRef,
     setRunState,
+    activeSessionRef,
   ]);
+
+  const loadSessionWithPaging = useCallback(async (sessionId, opts = {}) => {
+    if (!hasElectron || !sessionId) return null;
+    const reqSeq = ++activeSwitchReqRef.current;
+    const loader = window.zaowuAPI.loadSessionAsync || window.zaowuAPI.loadSession;
+
+    // 1. 优先命中内存缓存，0ms 乐观切入会话（零空顿）
+    const cached = sessionDataCacheRef.current.get(sessionId);
+    if (cached && cached.id === sessionId) {
+      setActiveSession(cached);
+      applySessionUiState(cached, opts);
+      if (typeof loader === 'function') {
+        Promise.resolve(loader({ sessionId })).then((diskObj) => {
+          if (!diskObj || activeSwitchReqRef.current !== reqSeq) return;
+          const memLatest = sessionDataCacheRef.current.get(sessionId);
+          const diskCount = diskObj.messages?.length || 0;
+          const memCount = memLatest?.messages?.length || 0;
+          const isAssisting = Boolean(agentStatesRef.current[sessionId]?.assisting);
+          // 仅当磁盘数据更完整且当前并非运行中才静默更新
+          if (!isAssisting && diskCount > memCount) {
+            sessionDataCacheRef.current.set(sessionId, diskObj);
+            if (activeSessionRef.current?.id === sessionId) {
+              setActiveSession(diskObj);
+              applySessionUiState(diskObj, { ...opts, skipAutoRunRestore: true });
+            }
+          }
+        }).catch(() => {});
+      }
+      return cached;
+    }
+
+    // 2. 缓存未命中才阻塞读盘（优先异步 loadSessionAsync）
+    let sessObj = typeof loader === 'function' ? await loader({ sessionId }) : null;
+    if (!sessObj || activeSwitchReqRef.current !== reqSeq) return sessObj || null;
+
+    const memCached = sessionDataCacheRef.current.get(sessObj.id);
+    if (memCached && (memCached.messages?.length || 0) >= (sessObj.messages?.length || 0) && agentStatesRef.current[sessObj.id]?.assisting) {
+      sessObj = memCached;
+    }
+    sessionDataCacheRef.current.set(sessObj.id, sessObj);
+    setActiveSession(sessObj);
+    applySessionUiState(sessObj, opts);
+
+    return sessObj;
+  }, [hasElectron, agentStatesRef, activeSessionRef, setActiveSession, applySessionUiState]);
   if (loadSessionWithPagingRef) loadSessionWithPagingRef.current = loadSessionWithPaging;
 
   const handleCompressMemory = useCallback(async () => {
@@ -259,6 +303,7 @@ export function useSessions({
   }, [hasElectron, activeSession?.id, setActiveSession, showToast]);
 
   const handleCreateSession = useCallback(async (overrideProjectId) => {
+    activeSwitchReqRef.current += 1;
     const pid = overrideProjectId || activeProjectId || projects[0]?.id || 'proj_ungrouped';
     const defaultChatMode = ['agent', 'plan', 'ask'].includes(appState?.uiPrefs?.agentPrefs?.chatMode)
       ? appState.uiPrefs.agentPrefs.chatMode
@@ -312,7 +357,7 @@ export function useSessions({
       setActiveCanvasTarget('director');
       directorFocusRef.current?.();
     }
-  }, [hasElectron, activeProjectId, projects, clearActiveSop, setActiveSession, updateChatAgentStateRef, setRunStateForSession, setAgentCanvasFocus, setActiveCanvasTarget, setRunState, directorFocusRef]);
+  }, [hasElectron, activeProjectId, projects, appState?.uiPrefs?.agentPrefs?.chatMode, defaultSessionTitle, clearActiveSop, setActiveSession, updateChatAgentStateRef, setRunStateForSession, setAgentCanvasFocus, setActiveCanvasTarget, setRunState, directorFocusRef]);
 
   // 初次装载历史对话（根据 startupView 决定打开上次会话还是新会话）
   useEffect(() => {
@@ -337,6 +382,7 @@ export function useSessions({
 
   const handleDeleteSession = useCallback(async (sessionId) => {
     if (!hasElectron || !window.zaowuAPI.deleteSession || !sessionId) return;
+    sessionDataCacheRef.current.delete(sessionId);
     await window.zaowuAPI.deleteSession({ sessionId });
     const list = await window.zaowuAPI.listSessions();
     const safeList = Array.isArray(list) ? list : [];

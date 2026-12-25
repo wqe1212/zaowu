@@ -203,7 +203,7 @@ function buildApiThinkingParams({ protocol = 'openai_chat', providerId = '', mod
     if (level === 'off') return null;
     const mapped = level === 'max' || level === 'extra' ? 'high' : (['low', 'medium', 'high'].includes(level) ? level : 'medium');
     if (protocol === 'openai_responses') {
-      return { reasoning: { effort: mapped } };
+      return { reasoning: { effort: mapped, summary: 'auto' } };
     }
     return { reasoning_effort: mapped };
   }

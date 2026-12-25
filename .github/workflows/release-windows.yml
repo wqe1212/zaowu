@@ -19,8 +19,8 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
         with:
           node-version: 22
           cache: npm
@@ -61,7 +61,8 @@ jobs:
             "release/ZaoWu-$ver-x64-Setup.exe",
             "release/ZaoWu-$ver-x64-Portable.exe",
             "release/ZaoWu-$ver-x64-Setup.exe.blockmap",
-            "release/latest.yml"
+            "release/latest.yml",
+            "release/build-fingerprint.json"
           )
           foreach ($f in $files) {
             if (-not (Test-Path $f)) {

@@ -275,7 +275,7 @@ const CHAT_MODE_META = {
     title: 'Agent 执行',
     icon: 'sparkles',
     desc: '完整创作、画布编辑、调用媒体模型与成片合成',
-    placeholder: '描述你想做的视频，输入 / 呼出指令、@ 引用素材与角色，或直接拖入文件…',
+    placeholder: '描述你的想法…（/ 指令，@ 引用）',
   },
   plan: {
     id: 'plan',
@@ -283,7 +283,7 @@ const CHAT_MODE_META = {
     title: 'Plan 计划',
     icon: 'list-checks',
     desc: '只读探查并输出可执行计划卡，批准后再切入执行',
-    placeholder: 'Plan 计划模式：先分析并输出可执行拍摄/制作计划，批准后再切入执行（Shift+Tab 切换）…',
+    placeholder: '先梳理计划，确认后再执行…',
   },
   ask: {
     id: 'ask',
@@ -291,7 +291,7 @@ const CHAT_MODE_META = {
     title: 'Ask 问答',
     icon: 'message-square',
     desc: '纯讨论、写脚本与答疑，不改动画布或外部生成',
-    placeholder: 'Ask 问答模式：只聊创意、写脚本、答疑，不修改画布或执行外部生成（Shift+Tab 切换）…',
+    placeholder: '只讨论与写脚本，不改画布…',
   },
 };
 
@@ -835,6 +835,235 @@ function shouldTranslateThinkingText(text = '') {
   return zhRatio < 0.15 && latinRatio > 0.40 && latinMatches.length >= 12;
 }
 
+const TOOL_ACTION_SKIP = new Set([
+  'ask_user_choices',
+  'present_production_plan',
+  'publish_plan_steps',
+  'fallback_llm_switch',
+]);
+
+const TOOL_ACTION_COMMAND = new Set([
+  'run_shell_command',
+  'execute_workflow_run',
+]);
+
+const TOOL_ACTION_READ = new Set([
+  'read_file',
+  'list_directory',
+  'read_external_context',
+  'inspect_workspace',
+  'infinite_list_boards_and_nodes',
+  'infinite_read_node_result',
+  'get_workflow_run_status',
+  'read_workflow_run_outputs',
+  'tts_list_cast',
+  'zaowu_live_artifact_list',
+  'zaowu_brand_kit_get',
+  'zaowu_timeline_get',
+  'zaowu_timeline_preflight',
+  'zaowu_skills_list',
+]);
+
+const TOOL_ACTION_SEARCH = new Set([
+  'glob_files',
+  'grep_files',
+  'search_files',
+  'zaowu_skills_invoke',
+]);
+
+const TOOL_ACTION_EDIT = new Set([
+  'edit_file',
+  'workspace_file_write',
+  'save_sop',
+  'create_blank_sop',
+  'design_or_patch_sop',
+  'patch_workflow_nodes',
+  'install_or_create_extension',
+  'zaowu_live_artifact_create',
+  'zaowu_live_artifact_update',
+  'zaowu_live_artifact_refresh',
+  'zaowu_design_touch_edit_queue',
+  'zaowu_brand_kit_update',
+  'zaowu_timeline_mutate',
+  'zaowu_timeline_export',
+  'tts_upsert_cast_voice',
+]);
+
+const TOOL_ACTION_GENERATE = new Set([
+  'generate_media',
+  'generate_media_with_member',
+  'render_text_creative_video',
+  'record_web_video',
+  'render_poster_png',
+  'synthesize_procedural_bgm',
+  'capture_app_screen_recording',
+  'compose_final_video_from_assets',
+  'tts_preview_voice',
+  'tts_synthesize_shot',
+  'zaowu_director_grid9_previs',
+  'zaowu_character_turnaround_lock',
+  'zaowu_external_handoff_prepare',
+  'zaowu_external_handoff_ingest',
+]);
+
+const TOOL_ACTION_CANVAS = new Set([
+  'infinite_create_board',
+  'infinite_organize_board',
+  'infinite_switch_board',
+  'infinite_rename_board',
+  'infinite_build_storyboard',
+  'infinite_auto_layout',
+  'infinite_add_node',
+  'infinite_update_node',
+  'infinite_delete_node',
+  'infinite_connect_nodes',
+  'infinite_generate_node',
+]);
+
+function getStepToolName(step) {
+  if (typeof step === 'string') return step.trim();
+  if (!step || typeof step !== 'object') return '';
+  return String(step.tool || step.toolName || step.name || '').trim();
+}
+
+function isStepAbortedStatus(status) {
+  const s = String(status || '').trim().toLowerCase();
+  return s === 'cancelled' || s === 'canceled' || s === 'aborted';
+}
+
+function classifyToolAction(step) {
+  if (step && typeof step === 'object' && step.internalGuard === true) {
+    return 'skip';
+  }
+  const toolName = getStepToolName(step);
+  if (!toolName || TOOL_ACTION_SKIP.has(toolName)) return 'skip';
+  if (step && typeof step === 'object' && step.displayAction) {
+    const da = String(step.displayAction).trim().toLowerCase();
+    if (da === 'list') return 'read';
+    if (da === 'skip' || da === 'other') {
+      if (da === 'skip') return 'skip';
+    } else if (['command', 'read', 'search', 'edit', 'generate', 'canvas'].includes(da)) {
+      return da;
+    }
+  }
+  if (TOOL_ACTION_COMMAND.has(toolName)) return 'command';
+  if (TOOL_ACTION_READ.has(toolName)) return 'read';
+  if (TOOL_ACTION_SEARCH.has(toolName)) return 'search';
+  if (TOOL_ACTION_EDIT.has(toolName)) return 'edit';
+  if (TOOL_ACTION_GENERATE.has(toolName)) return 'generate';
+  if (TOOL_ACTION_CANVAS.has(toolName)) return 'canvas';
+  return 'other';
+}
+
+function formatToolActionVerb(step, opts = {}) {
+  const isEn = Boolean(opts.isEn);
+  const status = String(step?.effectiveStatus || step?.status || '').trim().toLowerCase();
+  if (status === 'error' || status === 'denied') return isEn ? 'Failed' : '失败';
+  if (isStepAbortedStatus(status)) return isEn ? 'Aborted' : '已中止';
+  const toolName = getStepToolName(step);
+  const action = classifyToolAction(step);
+  if (toolName === 'list_directory' || (action === 'read' && (step?.isDirectory || step?.displayAction === 'list'))) {
+    return isEn ? 'Listed' : '列出目录';
+  }
+  if (toolName === 'workspace_file_write') {
+    return isEn ? 'Wrote' : '写入';
+  }
+  if (action === 'command') return isEn ? 'Ran' : '运行';
+  if (action === 'read') return isEn ? 'Read' : '读取';
+  if (action === 'search') return isEn ? 'Searched' : '搜索';
+  if (action === 'edit') return isEn ? 'Edited' : '编辑';
+  if (action === 'generate') return isEn ? 'Generated' : '生成';
+  if (action === 'canvas') return isEn ? 'Canvas' : '画布';
+  return isEn ? 'Action' : '执行';
+}
+
+function resolveStepDisplayTarget(step) {
+  if (!step || typeof step !== 'object') return '';
+  const toolName = getStepToolName(step);
+  const candidates = [
+    step.displayTarget,
+    step.relPath,
+    toolName === 'run_shell_command' ? step.command : '',
+    step.argsPreview,
+    step.targetPath,
+    step.summary,
+  ];
+  for (const raw of candidates) {
+    const val = String(raw || '').trim();
+    if (!val) continue;
+    if (toolName === 'run_shell_command') {
+      return val.replace(/^\$\s+/, '');
+    }
+    return val;
+  }
+  return '';
+}
+
+function formatToolGroupSummary(steps = [], opts = {}) {
+  const isEn = Boolean(opts.isEn);
+  const list = Array.isArray(steps) ? steps : [];
+  const counts = {
+    command: 0,
+    read: 0,
+    search: 0,
+    edit: 0,
+    generate: 0,
+    canvas: 0,
+  };
+  let failedCount = 0;
+  let abortedCount = 0;
+  let countedTotal = 0;
+
+  for (const st of list) {
+    if (!st || typeof st !== 'object') continue;
+    const action = classifyToolAction(st);
+    if (action === 'skip') continue;
+    countedTotal += 1;
+    if (Object.prototype.hasOwnProperty.call(counts, action)) {
+      counts[action] += 1;
+    }
+    const status = String(st.effectiveStatus || st.status || '').trim().toLowerCase();
+    if (status === 'error' || status === 'denied') failedCount += 1;
+    else if (isStepAbortedStatus(status)) abortedCount += 1;
+  }
+
+  if (countedTotal === 0) return '';
+
+  const parts = [];
+  if (isEn) {
+    if (counts.command > 0) parts.push(`Ran ${counts.command} ${counts.command === 1 ? 'command' : 'commands'}`);
+    if (counts.read > 0) parts.push(`Read ${counts.read} ${counts.read === 1 ? 'file' : 'files'}`);
+    if (counts.search > 0) parts.push(`Searched ${counts.search} ${counts.search === 1 ? 'time' : 'times'}`);
+    if (counts.edit > 0) parts.push(`Edited ${counts.edit} ${counts.edit === 1 ? 'file' : 'files'}`);
+    if (counts.generate > 0) parts.push(`Generated ${counts.generate} ${counts.generate === 1 ? 'asset' : 'assets'}`);
+    if (counts.canvas > 0) parts.push(`Updated ${counts.canvas} canvas ${counts.canvas === 1 ? 'item' : 'items'}`);
+  } else {
+    if (counts.command > 0) parts.push(`已运行 ${counts.command} 条命令`);
+    if (counts.read > 0) parts.push(`已读取 ${counts.read} 个文件`);
+    if (counts.search > 0) parts.push(`已搜索 ${counts.search} 处`);
+    if (counts.edit > 0) parts.push(`已编辑 ${counts.edit} 个文件`);
+    if (counts.generate > 0) parts.push(`已生成 ${counts.generate} 项素材`);
+    if (counts.canvas > 0) parts.push(`已更新 ${counts.canvas} 项画布`);
+  }
+
+  if (parts.length === 0) {
+    parts.push(isEn ? `${countedTotal} ${countedTotal === 1 ? 'action' : 'actions'}` : `已执行 ${countedTotal} 步`);
+  }
+
+  let head = parts.join(isEn ? ', ' : '、');
+  const tails = [];
+  if (failedCount > 0) {
+    tails.push(isEn ? `${failedCount} failed` : `${failedCount} 个失败`);
+  }
+  if (abortedCount > 0) {
+    tails.push(isEn ? `${abortedCount} aborted` : `${abortedCount} 个已中止`);
+  }
+  if (tails.length > 0) {
+    head = `${head} · ${tails.join(' · ')}`;
+  }
+  return head;
+}
+
 module.exports = {
   INFINITE_WRITE_TOOLS,
   cleanErrorStackText,
@@ -851,6 +1080,10 @@ module.exports = {
   parseSlashCommand,
   formatAskResolvedSummary,
   formatProductionPlanCompactSummary,
+  classifyToolAction,
+  formatToolActionVerb,
+  resolveStepDisplayTarget,
+  formatToolGroupSummary,
   appendTimelineThinking,
   appendTimelineText,
   appendTimelineUserSteer,

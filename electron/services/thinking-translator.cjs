@@ -10,7 +10,8 @@ const crypto = require('node:crypto');
 const { shouldTranslateThinkingText } = require('../../shared/director-ui-helpers.cjs');
 
 const MAX_CACHE_SIZE = 200;
-const DEFAULT_TIMEOUT_MS = 12000;
+const DEFAULT_TIMEOUT_MS = 45000;
+const TRANSLATE_BATCH_SIZE = 3;
 const thinkingTranslationCache = new Map();
 
 function makeCacheKey(text, targetLang = 'zh-CN') {
@@ -258,16 +259,50 @@ async function translateThinkingText({
 
     try {
       const inputs = jobs.map((j) => j.masked);
-      const outputs = inputs.length > 0
-        ? await localEngine.translateBatch(inputs, { html: false, abortSignal, timeoutMs })
-        : [];
-      const translatedText = assembleOutput(outputs);
-      if (translatedText) {
-        setCachedTranslation(cacheKey, translatedText);
-        return { ok: true, translatedText, cached: false, source: 'local_bergamot', fallbackOriginal: false };
+      const outputs = [];
+      let succeededCount = 0;
+      const batchTimeoutMs = Math.max(Number(timeoutMs) || DEFAULT_TIMEOUT_MS, DEFAULT_TIMEOUT_MS);
+      for (let i = 0; i < inputs.length; i += TRANSLATE_BATCH_SIZE) {
+        if (abortSignal?.aborted) break;
+        const chunk = inputs.slice(i, i + TRANSLATE_BATCH_SIZE);
+        try {
+          const batchOut = await localEngine.translateBatch(chunk, {
+            html: false,
+            abortSignal,
+            timeoutMs: batchTimeoutMs,
+          });
+          if (Array.isArray(batchOut) && batchOut.length === chunk.length) {
+            outputs.push(...batchOut);
+            succeededCount += chunk.length;
+          } else {
+            outputs.push(...chunk);
+          }
+        } catch {
+          if (abortSignal?.aborted) break;
+          outputs.push(...chunk);
+        }
+      }
+      if (inputs.length === 0) {
+        return { ok: true, translatedText: raw, cached: false, source: 'local_bergamot', fallbackOriginal: false };
+      }
+      if (succeededCount > 0 && outputs.length === inputs.length) {
+        const translatedText = assembleOutput(outputs);
+        if (translatedText) {
+          if (succeededCount === inputs.length) {
+            setCachedTranslation(cacheKey, translatedText);
+          }
+          return {
+            ok: true,
+            translatedText,
+            cached: false,
+            source: 'local_bergamot',
+            fallbackOriginal: false,
+            ...(succeededCount < inputs.length ? { partial: true } : {}),
+          };
+        }
       }
     } catch {
-      // 本地推理报错或取消时静默降级返回原文，不阻断主流程
+      // 本地推理报错或取消时降级返回原文，不阻断主流程
     }
   } else if (allowLegacyHttpFallback) {
     const httpCfg = resolveTranslatorHttpConfig(providerConfig);

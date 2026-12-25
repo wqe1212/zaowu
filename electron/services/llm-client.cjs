@@ -301,6 +301,61 @@ function extractTextFromApiResponse(protocol, json) {
   return String(msgContent ?? json?.choices?.[0]?.text ?? '');
 }
 
+function extractOpenAiCompatReasoning(obj) {
+  if (!obj || typeof obj !== 'object') return '';
+  const parts = [];
+  for (const key of ['reasoning_content', 'reasoning', 'thinking', 'thought']) {
+    if (typeof obj[key] === 'string' && obj[key]) {
+      parts.push(obj[key]);
+      break;
+    }
+  }
+  if (parts.length === 0 && Array.isArray(obj.reasoning_details)) {
+    const detailTexts = obj.reasoning_details
+      .map((item) => {
+        if (typeof item === 'string') return item;
+        if (item && typeof item === 'object') {
+          if (typeof item.text === 'string' && item.text) return item.text;
+          if (typeof item.summary === 'string' && item.summary) return item.summary;
+        }
+        return '';
+      })
+      .filter(Boolean);
+    if (detailTexts.length > 0) parts.push(detailTexts.join('\n'));
+  }
+  return parts.join('\n');
+}
+
+function extractResponsesReasoning(json) {
+  if (!json || typeof json !== 'object') return '';
+  const parts = [];
+  if (Array.isArray(json.output)) {
+    for (const item of json.output) {
+      if (!item || item.type !== 'reasoning') continue;
+      if (Array.isArray(item.summary)) {
+        for (const s of item.summary) {
+          if (typeof s === 'string' && s) parts.push(s);
+          else if (typeof s?.text === 'string' && s.text) parts.push(s.text);
+        }
+      } else if (typeof item.summary === 'string' && item.summary) {
+        parts.push(item.summary);
+      }
+      if (Array.isArray(item.content)) {
+        for (const c of item.content) {
+          if (typeof c === 'string' && c) parts.push(c);
+          else if (typeof c?.text === 'string' && c.text) parts.push(c.text);
+        }
+      } else if (typeof item.content === 'string' && item.content) {
+        parts.push(item.content);
+      }
+    }
+  }
+  if (parts.length > 0) return parts.join('\n');
+  if (typeof json.reasoning_content === 'string' && json.reasoning_content) return json.reasoning_content;
+  if (typeof json.reasoning === 'string' && json.reasoning) return json.reasoning;
+  return '';
+}
+
 function extractReasoningFromApiResponse(protocol, json) {
   if (!json || typeof json !== 'object') return '';
   if (protocol === 'anthropic_messages' && Array.isArray(json.content)) {
@@ -314,10 +369,11 @@ function extractReasoningFromApiResponse(protocol, json) {
       if (th.length > 0) return th.join('\n');
     }
   }
+  if (protocol === 'openai_responses') {
+    return extractResponsesReasoning(json);
+  }
   const msg = json?.choices?.[0]?.message;
-  if (msg?.reasoning_content) return String(msg.reasoning_content);
-  if (msg?.reasoning) return String(msg.reasoning);
-  return '';
+  return extractOpenAiCompatReasoning(msg);
 }
 
 function extractUsageFromApiResponse(protocol, json) {
@@ -352,7 +408,7 @@ function extractUsageFromApiResponse(protocol, json) {
 function extractInlineThinkTag(text) {
   const raw = String(text || '');
   const parts = [];
-  const re = /<think>([\s\S]*?)<\/think>/gi;
+  const re = /<think>([\s\S]*?)(?:<\/think>|$)/gi;
   let m;
   while ((m = re.exec(raw)) !== null) {
     if (m[1]) parts.push(m[1].trim());
@@ -510,8 +566,8 @@ function parseSingleSseEvent(protocol, evt, state = null) {
 
   if (protocol === 'openai_chat') {
     const dObj = evt?.choices?.[0]?.delta;
-    if (typeof dObj?.reasoning_content === 'string') reasoning += dObj.reasoning_content;
-    else if (typeof dObj?.reasoning === 'string') reasoning += dObj.reasoning;
+    const deltaReasoning = extractOpenAiCompatReasoning(dObj);
+    if (deltaReasoning) reasoning += deltaReasoning;
     const delta = dObj?.content;
     if (typeof delta === 'string') content += delta;
     else if (Array.isArray(delta)) delta.forEach((p) => { if (typeof p?.text === 'string') content += p.text; });
@@ -527,7 +583,10 @@ function parseSingleSseEvent(protocol, evt, state = null) {
     }
     const msgFallback = evt?.choices?.[0]?.message;
     if (!delta && typeof msgFallback?.content === 'string') content += msgFallback.content;
-    if (!reasoning && typeof msgFallback?.reasoning_content === 'string') reasoning += msgFallback.reasoning_content;
+    if (!reasoning) {
+      const fbReasoning = extractOpenAiCompatReasoning(msgFallback);
+      if (fbReasoning) reasoning += fbReasoning;
+    }
     if (Array.isArray(msgFallback?.tool_calls)) {
       msgFallback.tool_calls.forEach((tc, idx) => {
         toolDeltas.push({
@@ -542,6 +601,8 @@ function parseSingleSseEvent(protocol, evt, state = null) {
   } else if (protocol === 'openai_responses') {
     const alreadyHasDelta = Boolean(state && (state.hasReceivedDelta || state.hasTextDelta));
     const alreadyHasFallback = Boolean(state && state.hasFallbackText);
+    const alreadyHasReasoningDelta = Boolean(state && state.hasReasoningDelta);
+    const alreadyHasFallbackReasoning = Boolean(state && state.hasFallbackReasoning);
     if (evt?.type === 'response.output_text.delta' && typeof evt.delta === 'string') {
       content += evt.delta;
       if (evt.delta.length > 0) {
@@ -557,8 +618,22 @@ function parseSingleSseEvent(protocol, evt, state = null) {
         isFallbackContent = true;
         if (state) state.hasFallbackText = true;
       }
-    } else if (evt?.type === 'response.reasoning_summary_text.delta' && typeof evt.delta === 'string') {
+    } else if (
+      (evt?.type === 'response.reasoning_summary_text.delta' || evt?.type === 'response.reasoning_text.delta')
+      && typeof evt.delta === 'string'
+    ) {
       reasoning += evt.delta;
+      if (evt.delta.length > 0 && state) {
+        state.hasReasoningDelta = true;
+      }
+    } else if (
+      (evt?.type === 'response.reasoning_summary_text.done' || evt?.type === 'response.reasoning_text.done')
+      && typeof evt.text === 'string'
+    ) {
+      if (!alreadyHasReasoningDelta && !alreadyHasFallbackReasoning && evt.text) {
+        reasoning += evt.text;
+        if (state) state.hasFallbackReasoning = true;
+      }
     } else if (evt?.type === 'response.output_item.added' && evt.item?.type === 'function_call') {
       toolDeltas.push({
         index: typeof evt.output_index === 'number' ? evt.output_index : 0,
@@ -580,6 +655,13 @@ function parseSingleSseEvent(protocol, evt, state = null) {
           content += fallbackTxt;
           isFallbackContent = true;
           if (state) state.hasFallbackText = true;
+        }
+      }
+      if (!alreadyHasReasoningDelta && !alreadyHasFallbackReasoning) {
+        const fallbackReason = extractResponsesReasoning(evt.response);
+        if (fallbackReason) {
+          reasoning += fallbackReason;
+          if (state) state.hasFallbackReasoning = true;
         }
       }
       extractToolCallsFromApiResponse('openai_responses', evt.response).forEach((tc, idx) => {
@@ -912,7 +994,7 @@ async function consumeStreamingBody(protocol, res, onStreamDelta, {
 }
 
 function stripReasoningTags(text) {
-  return String(text || '').replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+  return String(text || '').replace(/<think>[\s\S]*?(?:<\/think>|$)/gi, '').trim();
 }
 
 function stripProtocolMarkers(text, { trim = true } = {}) {
@@ -1682,6 +1764,7 @@ async function callChatCompletion({
             },
           });
           const hasToolCalls = Array.isArray(sse.toolCalls) && sse.toolCalls.length > 0;
+          const hasReasoning = Boolean(sse.reasoning && sse.reasoning.trim());
           if ((sse.content && sse.content.trim()) || hasToolCalls) {
             const cleanContent = stripReasoningTags(sse.content);
             recordLlmUsageSafe({
@@ -1716,7 +1799,7 @@ async function callChatCompletion({
               extractInlineThinkTag(fallbackText),
             ].filter(Boolean).join('\n');
             const fbUsage = extractUsageFromApiResponse(protocol, fallbackJson);
-            if (fallbackText || allTools.length > 0) {
+            if (fallbackText || allTools.length > 0 || fallbackReason) {
               if (fallbackReason) onStreamDelta?.({ type: 'thinking', delta: fallbackReason });
               const cleanFb = stripReasoningTags(fallbackText);
               if (cleanFb) onStreamDelta?.({ type: 'text', delta: cleanFb });
@@ -1739,9 +1822,33 @@ async function callChatCompletion({
                 streamUsed: false,
                 usage: fbUsage,
                 thoughtUnsupported: thoughtStripped,
+                ...(!cleanFb && allTools.length === 0 && fallbackReason ? { reasoningOnly: true } : {}),
               };
             }
           } catch {}
+          if (hasReasoning) {
+            recordLlmUsageSafe({
+              userDataDir,
+              providerId,
+              model: sse.modelUsed || model,
+              usage: sse.usage,
+              promptBytes: payloadBytes,
+              responseText: '',
+            });
+            return {
+              content: '',
+              cleanText: '',
+              reasoning: sse.reasoning.trim(),
+              toolCalls: [],
+              modelUsed: sse.modelUsed || model,
+              endpointUsed: url,
+              protocolUsed: protocol,
+              streamUsed: true,
+              usage: sse.usage || null,
+              thoughtUnsupported: thoughtStripped,
+              reasoningOnly: true,
+            };
+          }
           attemptErrors.push({
             protocol,
             url,
@@ -1757,7 +1864,8 @@ async function callChatCompletion({
         if (/^data:\s*/m.test(rawText)) {
           const sse = parseSseResponseText(protocol, rawText);
           const hasToolCalls = Array.isArray(sse.toolCalls) && sse.toolCalls.length > 0;
-          if ((sse.content && sse.content.trim()) || hasToolCalls) {
+          const hasReasoning = Boolean(sse.reasoning && sse.reasoning.trim());
+          if ((sse.content && sse.content.trim()) || hasToolCalls || hasReasoning) {
             if (sse.reasoning) onStreamDelta?.({ type: 'thinking', delta: sse.reasoning });
             const cleanSse = stripReasoningTags(sse.content);
             if (cleanSse) onStreamDelta?.({ type: 'text', delta: cleanSse });
@@ -1780,6 +1888,7 @@ async function callChatCompletion({
               streamUsed: true,
               usage: sse.usage || null,
               thoughtUnsupported: thoughtStripped,
+              ...(!cleanSse && !hasToolCalls && hasReasoning ? { reasoningOnly: true } : {}),
             };
           }
         }
@@ -1977,6 +2086,8 @@ module.exports = {
   buildChatCandidateUrls,
   extractTextFromApiResponse,
   extractReasoningFromApiResponse,
+  extractOpenAiCompatReasoning,
+  extractResponsesReasoning,
   extractUsageFromApiResponse,
   extractInlineThinkTag,
   parseDsmlToolCalls,

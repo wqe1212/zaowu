@@ -1,6 +1,13 @@
 import React, { useMemo, useState, useRef, useEffect, useCallback } from 'react';
-import { parseMarkdownBlocks, tokenizeInlineMarkdown } from '../utils/markdown-sanitize.js';
-import { splitStableAndTail, stabilizeStreamingTail } from '../utils/incremental-markdown.js';
+import {
+  parseMarkdownBlocks,
+  tokenizeInlineMarkdown,
+  tokenizeCode,
+} from '../utils/markdown-sanitize.js';
+import {
+  createIncrementalMarkdownSplitter,
+  stabilizeStreamingTail,
+} from '../utils/incremental-markdown.js';
 import { ZwIcon } from './Icons.jsx';
 
 const EMPTY_ARTIFACTS = Object.freeze({});
@@ -46,6 +53,7 @@ const CodeBlock = React.memo(function CodeBlock({ lang, content }) {
   }, [content]);
 
   const langLabel = String(lang || '').trim() || 'text';
+  const tokens = useMemo(() => tokenizeCode(content, lang), [content, lang]);
 
   return (
     <div className="zw-md-codeblock">
@@ -63,7 +71,13 @@ const CodeBlock = React.memo(function CodeBlock({ lang, content }) {
         </button>
       </div>
       <pre className="zw-md-pre">
-        <code>{content}</code>
+        <code>
+          {tokens.map((tk, idx) => (
+            tk.type === 'plain'
+              ? tk.value
+              : <span key={idx} className={`zw-tok-${tk.type}`}>{tk.value}</span>
+          ))}
+        </code>
       </pre>
     </div>
   );
@@ -77,8 +91,28 @@ function renderInlineContent(lineStr, keyPrefix, artifactsByName, onOpenArtifact
       <React.Fragment key={`${keyPrefix}-l${lineIdx}`}>
         {lineIdx > 0 && <br />}
         {tokens.map((tk, ti) => {
+          const tkKey = `${keyPrefix}-${lineIdx}-${ti}`;
           if (tk.type === 'bold') {
-            return <strong key={`${keyPrefix}-${lineIdx}-${ti}`}>{tk.value}</strong>;
+            return <strong key={tkKey}>{tk.value}</strong>;
+          }
+          if (tk.type === 'italic') {
+            return <em key={tkKey}>{tk.value}</em>;
+          }
+          if (tk.type === 'strike') {
+            return <del key={tkKey}>{tk.value}</del>;
+          }
+          if (tk.type === 'link') {
+            return (
+              <a
+                key={tkKey}
+                href={tk.href}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="zw-md-link"
+              >
+                {tk.label}
+              </a>
+            );
           }
           if (tk.type === 'code') {
             const cleanName = tk.value.split(/[\\/]/).pop();
@@ -86,7 +120,7 @@ function renderInlineContent(lineStr, keyPrefix, artifactsByName, onOpenArtifact
             if (matched && onOpenArtifact) {
               return (
                 <button
-                  key={`${keyPrefix}-${lineIdx}-${ti}`}
+                  key={tkKey}
                   type="button"
                   className="zw-md-chip"
                   onClick={() => onOpenArtifact(matched)}
@@ -97,11 +131,25 @@ function renderInlineContent(lineStr, keyPrefix, artifactsByName, onOpenArtifact
                 </button>
               );
             }
-            return <code key={`${keyPrefix}-${lineIdx}-${ti}`} className="zw-md-code">{tk.value}</code>;
+            return <code key={tkKey} className="zw-md-code">{tk.value}</code>;
           }
-          return <React.Fragment key={`${keyPrefix}-${lineIdx}-${ti}`}>{tk.value}</React.Fragment>;
+          return <React.Fragment key={tkKey}>{tk.value}</React.Fragment>;
         })}
       </React.Fragment>
+    );
+  });
+}
+
+function renderListItems(items, listKey, artifactsByName, onOpenArtifact) {
+  return items.map((it, ii) => {
+    const isObj = it && typeof it === 'object';
+    const itemText = isObj ? it.text : it;
+    const children = isObj && Array.isArray(it.children) ? it.children : null;
+    return (
+      <li key={ii}>
+        {renderInlineContent(itemText, `${listKey}-${ii}`, artifactsByName, onOpenArtifact)}
+        {children && children.length > 0 && renderParsedBlocks(children, `${listKey}-${ii}-sub`, artifactsByName, onOpenArtifact)}
+      </li>
     );
   });
 }
@@ -110,9 +158,10 @@ function renderParsedBlocks(blocks, keyBase, artifactsByName, onOpenArtifact) {
   return blocks.map((blk, bi) => {
     const k = `${keyBase}-${bi}`;
     if (blk.type === 'heading') {
-      const Tag = blk.level <= 2 ? 'h4' : 'h5';
+      // 印刷级标题阶梯：H1->h2(18px) / H2->h3(16px) / H3+->h4(14.5px)
+      const Tag = blk.level === 1 ? 'h2' : (blk.level === 2 ? 'h3' : 'h4');
       return (
-        <Tag key={k} className="zw-md-h">
+        <Tag key={k} className={`zw-md-h zw-md-h${Math.min(4, Math.max(1, blk.level))}`}>
           {renderInlineContent(blk.text, `h-${k}`, artifactsByName, onOpenArtifact)}
         </Tag>
       );
@@ -157,18 +206,14 @@ function renderParsedBlocks(blocks, keyBase, artifactsByName, onOpenArtifact) {
     if (blk.type === 'ul') {
       return (
         <ul key={k} className="zw-md-list">
-          {blk.items.map((it, ii) => (
-            <li key={ii}>{renderInlineContent(it, `ul-${k}-${ii}`, artifactsByName, onOpenArtifact)}</li>
-          ))}
+          {renderListItems(blk.items, `ul-${k}`, artifactsByName, onOpenArtifact)}
         </ul>
       );
     }
     if (blk.type === 'ol') {
       return (
         <ol key={k} className="zw-md-list">
-          {blk.items.map((it, ii) => (
-            <li key={ii}>{renderInlineContent(it, `ol-${k}-${ii}`, artifactsByName, onOpenArtifact)}</li>
-          ))}
+          {renderListItems(blk.items, `ol-${k}`, artifactsByName, onOpenArtifact)}
         </ol>
       );
     }
@@ -195,12 +240,22 @@ function MarkdownMessageView({
   artifactsByName = EMPTY_ARTIFACTS,
   onOpenArtifact,
   streaming = false,
+  showCaret = false,
 }) {
   const safeArtifacts = artifactsByName || EMPTY_ARTIFACTS;
-  const sliced = useMemo(
-    () => (streaming ? splitStableAndTail(text) : null),
-    [streaming, text],
-  );
+  const splitterRef = useRef(null);
+  if (!splitterRef.current) {
+    splitterRef.current = createIncrementalMarkdownSplitter();
+  }
+
+  const sliced = useMemo(() => {
+    if (!streaming) {
+      splitterRef.current?.reset();
+      return null;
+    }
+    return splitterRef.current.split(text);
+  }, [streaming, text]);
+
   const fullBlocks = useMemo(
     () => (streaming ? null : parseMarkdownBlocks(text)),
     [streaming, text],
@@ -223,6 +278,7 @@ function MarkdownMessageView({
           />
         ))}
         {tailBlocks.length > 0 && renderParsedBlocks(tailBlocks, 'tail', safeArtifacts, onOpenArtifact)}
+        {showCaret && <span className="zw-stream-caret" aria-hidden="true" />}
       </div>
     );
   }

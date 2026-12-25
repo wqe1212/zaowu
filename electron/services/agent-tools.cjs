@@ -322,6 +322,120 @@ function isSafeReadOnlyCommand(rawCommand, context = {}) {
     return true;
   }
 
+  if (exe === 'rg') {
+    const valueFlags = new Set(['-g', '--glob', '-t', '--type', '-T', '--type-not', '-m', '--max-count', '-A', '-B', '-C', '--context', '--after-context', '--before-context', '--max-depth', '--max-filesize', '--sort', '--sortr']);
+    let patternSeen = false;
+    let afterDoubleDash = false;
+    for (let i = 0; i < args.length; i += 1) {
+      const a = args[i];
+      if (!afterDoubleDash && a === '--') {
+        afterDoubleDash = true;
+        continue;
+      }
+      if (!afterDoubleDash && a.startsWith('-')) {
+        if (/^--(?:pre|pre-glob|hostname-bin|dfa-size-limit|replace|passthru)\b|^-[fr]$/i.test(a)) return false;
+        if (/^--(?:pre|pre-glob|replace)=/i.test(a)) return false;
+        if (valueFlags.has(a)) {
+          const val = args[i + 1];
+          if (!val || containsUnsafePathSyntax(val)) return false;
+          i += 1;
+          continue;
+        }
+        if (/^--(?:glob|type|type-not|max-count|context|after-context|before-context|max-depth|max-filesize|sort|sortr)=/.test(a)) {
+          const eqVal = a.slice(a.indexOf('=') + 1);
+          if (!eqVal || containsUnsafePathSyntax(eqVal)) return false;
+          continue;
+        }
+        if (/^(?:-[inlwFSLHchqv0oU]+|--(?:ignore-case|line-number|files-with-matches|files-without-match|fixed-strings|smart-case|word-regexp|with-filename|no-filename|count|quiet|invert-match|null|only-matching|multiline|hidden|no-heading|heading|json|files|stats))$/.test(a)) {
+          continue;
+        }
+        return false;
+      }
+      if (!patternSeen) {
+        patternSeen = true;
+        continue;
+      }
+      if (!isSafeSandboxPathArg(a, context)) return false;
+    }
+    return patternSeen || args.includes('--files');
+  }
+  if (exe === 'findstr') {
+    let patternSeen = false;
+    for (let i = 0; i < args.length; i += 1) {
+      const a = args[i];
+      if (/^\/[fga]:/i.test(a)) return false;
+      if (/^\/c:/i.test(a)) {
+        patternSeen = true;
+        continue;
+      }
+      if (/^\/(?:s|i|n|m|o|p|x|v|b|e|l|r|off|offline)$/i.test(a)) continue;
+      if (a.startsWith('/')) return false;
+      if (!patternSeen) {
+        patternSeen = true;
+        continue;
+      }
+      const dirPart = /[*?]/.test(a) ? path.dirname(a) : a;
+      if (dirPart && dirPart !== '.' && !isSafeSandboxPathArg(dirPart, context)) return false;
+    }
+    return patternSeen;
+  }
+  if (exe === 'get-childitem') {
+    const valueFlags = new Set(['-filter', '-include', '-exclude', '-depth']);
+    const pathFlags = new Set(['-path', '-literalpath']);
+    const switchFlags = new Set(['-recurse', '-file', '-directory', '-name', '-force']);
+    for (let i = 0; i < args.length; i += 1) {
+      const a = args[i];
+      const lowerA = a.toLowerCase();
+      if (switchFlags.has(lowerA)) continue;
+      if (pathFlags.has(lowerA)) {
+        const val = args[i + 1];
+        if (!val || !isSafeSandboxPathArg(val, context)) return false;
+        i += 1;
+        continue;
+      }
+      if (valueFlags.has(lowerA)) {
+        const val = args[i + 1];
+        if (!val || containsUnsafePathSyntax(val)) return false;
+        if (lowerA === '-depth' && !/^\d+$/.test(val)) return false;
+        i += 1;
+        continue;
+      }
+      if (a.startsWith('-')) return false;
+      if (!isSafeSandboxPathArg(a, context)) return false;
+    }
+    return true;
+  }
+  if (exe === 'get-content') {
+    const valueFlags = new Set(['-totalcount', '-head', '-tail', '-encoding']);
+    const pathFlags = new Set(['-path', '-literalpath']);
+    const switchFlags = new Set(['-raw', '-force']);
+    let hasPath = false;
+    for (let i = 0; i < args.length; i += 1) {
+      const a = args[i];
+      const lowerA = a.toLowerCase();
+      if (lowerA === '-wait' || lowerA === '-stream') return false;
+      if (switchFlags.has(lowerA)) continue;
+      if (pathFlags.has(lowerA)) {
+        const val = args[i + 1];
+        if (!val || !isSafeSandboxPathArg(val, context)) return false;
+        hasPath = true;
+        i += 1;
+        continue;
+      }
+      if (valueFlags.has(lowerA)) {
+        const val = args[i + 1];
+        if (!val || containsUnsafePathSyntax(val)) return false;
+        if ((lowerA === '-totalcount' || lowerA === '-head' || lowerA === '-tail') && !/^\d+$/.test(val)) return false;
+        i += 1;
+        continue;
+      }
+      if (a.startsWith('-')) return false;
+      if (!isSafeSandboxPathArg(a, context)) return false;
+      hasPath = true;
+    }
+    return hasPath;
+  }
+
   return false;
 }
 
@@ -373,6 +487,24 @@ function classifyToolRisk(toolName, args = {}, context = {}) {
     'tts_upsert_cast_voice',
   ].includes(toolName)) {
     return { level: 'safe', reason: '纯只读读取、运行状态监控、规划拆解、交互确认或受管 SOP 表单保存，无高危磁盘风险' };
+  }
+  if (['read_file', 'list_directory', 'search_files'].includes(toolName)) {
+    const rawTarget = String(args.path || args.filePath || '').trim();
+    const allowedDirs = [
+      context.workspaceDir,
+      context.outputBaseDir,
+      ...(Array.isArray(context.safeReadDirs) ? context.safeReadDirs : []),
+    ].filter(Boolean);
+    if (!rawTarget) {
+      return { level: 'safe', reason: '受管工作区内只读文件探索与搜索，无副作用' };
+    }
+    const baseDir = context.workspaceDir || context.outputBaseDir || process.cwd();
+    const resolved = path.isAbsolute(rawTarget) ? path.resolve(rawTarget) : path.resolve(baseDir, rawTarget);
+    const inSandbox = allowedDirs.some((dir) => isPathInside(dir, resolved));
+    if (inSandbox && !isForbiddenSystemOrRootPath(resolved)) {
+      return { level: 'safe', reason: '受管工作区/项目目录内只读文件探索与搜索' };
+    }
+    return { level: 'elevated', reason: `将只读访问受管目录之外路径：${rawTarget.slice(0, 120)}` };
   }
   if (toolName === 'read_external_context') {
     const t = String(args.target || '').trim();
@@ -485,14 +617,15 @@ function classifyToolRisk(toolName, args = {}, context = {}) {
       reason: usesPaidSlots ? '启动工作流将调用外接生图/视频收费模型接口' : '启动仅使用本机渲染与已有文本模型的流程',
     };
   }
-  if (toolName === 'workspace_file_write') {
-    const rawPath = String(args.filePath || '');
+  if (toolName === 'workspace_file_write' || toolName === 'edit_file') {
+    const rawPath = String(args.filePath || args.path || '');
+    const baseDir = context.workspaceDir || context.outputBaseDir || process.cwd();
     const targetPath = path.isAbsolute(rawPath)
       ? path.resolve(rawPath)
-      : path.resolve(context.outputBaseDir || process.cwd(), rawPath);
-    const inSandbox = isPathInside(context.outputBaseDir, targetPath);
-    if (inSandbox) return { level: 'safe', reason: '写入造物本次项目输出沙盒目录，不影响系统核心文件' };
-    return { level: 'dangerous', reason: `将在本地磁盘写入/覆写文件：${targetPath}` };
+      : path.resolve(baseDir, rawPath);
+    const inSandbox = [context.outputBaseDir, context.workspaceDir].filter(Boolean).some((dir) => isPathInside(dir, targetPath));
+    if (inSandbox) return { level: 'safe', reason: '写入/编辑造物受管工作区目录内文件，不影响系统核心文件' };
+    return { level: 'dangerous', reason: `将在本地磁盘写入/编辑文件：${targetPath}` };
   }
   if (toolName === 'run_shell_command') {
     const cmd = String(args.command || '');
@@ -547,11 +680,44 @@ function extractTailLines(rawText = '', maxLines = 4) {
   return lines.slice(-maxLines);
 }
 
-function buildToolArgsPreview(toolName, args = {}) {
+function formatPreviewRelPath(rawPath = '', baseDir = '') {
+  const clean = String(rawPath || '').trim();
+  if (!clean) return '';
+  if (!path.isAbsolute(clean)) {
+    return clean.replace(/\\/g, '/').replace(/^\.\//, '');
+  }
+  if (baseDir && isPathInside(baseDir, clean)) {
+    const rel = path.relative(path.resolve(baseDir), path.resolve(clean)).replace(/\\/g, '/');
+    return rel || '.';
+  }
+  return clean.replace(/\\/g, '/');
+}
+
+function buildToolArgsPreview(toolName, args = {}, context = {}) {
   const safe = args && typeof args === 'object' ? args : {};
+  const baseDir = context?.workspaceDir || context?.outputBaseDir || '';
   if (toolName === 'run_shell_command') {
     const cmd = String(safe.command || '').replace(/\s+/g, ' ').trim();
     return cmd ? `$ ${cmd.slice(0, 140)}` : '$ (empty)';
+  }
+  if (toolName === 'read_file') {
+    const rel = formatPreviewRelPath(safe.path || safe.filePath || '', baseDir);
+    const range = (safe.startLine || safe.endLine)
+      ? ` · L${safe.startLine || 1}-${safe.endLine || 'end'}`
+      : '';
+    return `${rel}${range}`.slice(0, 180);
+  }
+  if (toolName === 'list_directory') {
+    const rel = formatPreviewRelPath(safe.path || '.', baseDir);
+    return rel.slice(0, 180);
+  }
+  if (toolName === 'search_files') {
+    const needle = safe.query ? `"${String(safe.query).slice(0, 60)}"` : (safe.pattern ? `pattern=${String(safe.pattern).slice(0, 48)}` : '');
+    const where = safe.path ? ` in ${formatPreviewRelPath(safe.path, baseDir)}` : '';
+    return `${needle}${where}`.trim().slice(0, 180);
+  }
+  if (toolName === 'edit_file') {
+    return formatPreviewRelPath(safe.path || safe.filePath || '', baseDir).slice(0, 180);
   }
   if (toolName === 'render_text_creative_video') {
     const fn = path.basename(String(safe.fileName || 'motion.mp4'));
@@ -616,11 +782,13 @@ function buildToolArgsPreview(toolName, args = {}) {
   }
   if (toolName === 'read_external_context') {
     const target = String(safe.target || '').trim();
-    const displayTarget = /^https?:\/\//i.test(target) ? target.slice(0, 80) : path.basename(target || '');
-    return `${displayTarget}${safe.offset !== undefined ? ` · offset=${safe.offset}` : ''}`.slice(0, 140);
+    const displayTarget = /^https?:\/\//i.test(target)
+      ? target.slice(0, 100)
+      : formatPreviewRelPath(target, baseDir);
+    return `${displayTarget}${safe.offset !== undefined ? ` · offset=${safe.offset}` : ''}`.slice(0, 180);
   }
   if (toolName === 'workspace_file_write') {
-    return path.basename(String(safe.filePath || 'output.txt'));
+    return formatPreviewRelPath(safe.filePath || safe.path || 'output.txt', baseDir).slice(0, 180);
   }
   if (toolName === 'publish_plan_steps') {
     const steps = Array.isArray(safe.steps) ? safe.steps : [];
@@ -1066,6 +1234,56 @@ const AGENT_TOOLS_SCHEMA = [
         promptAddon: { type: 'string' },
       },
       required: ['name', 'type'],
+    },
+  },
+  {
+    name: 'read_file',
+    description: '按行号读取受管工作区/项目目录内的文本文件，返回相对路径、带行号文本与总行数',
+    parameters: {
+      type: 'object',
+      properties: {
+        path: { type: 'string', description: '相对工作区路径或受管目录内绝对路径' },
+        startLine: { type: 'number', description: '起始行号（1-indexed，可选）' },
+        endLine: { type: 'number', description: '结束行号（1-indexed，含，可选）' },
+      },
+      required: ['path'],
+    },
+  },
+  {
+    name: 'list_directory',
+    description: '列出受管工作区/项目目录下的直接子文件与子目录（返回相对路径与类型）',
+    parameters: {
+      type: 'object',
+      properties: {
+        path: { type: 'string', description: '目录相对路径或受管绝对路径，缺省为当前工作区根目录' },
+      },
+    },
+  },
+  {
+    name: 'search_files',
+    description: '在受管工作区/项目目录内按文件名通配符（pattern）或文本内容（query）搜索，返回相对路径与匹配行号',
+    parameters: {
+      type: 'object',
+      properties: {
+        pattern: { type: 'string', description: '文件名匹配模式（支持 * 与 ? 通配符或子串）' },
+        query: { type: 'string', description: '文件内容搜索关键字（大小写不敏感字面量匹配）' },
+        path: { type: 'string', description: '限定搜索的子目录或文件（可选）' },
+        maxResults: { type: 'number', description: '最大返回条数，默认 80，上限 200' },
+      },
+    },
+  },
+  {
+    name: 'edit_file',
+    description: '精确替换受管工作区/项目目录内文件中的指定文本片段并返回相对路径与增删行统计 diffStats',
+    parameters: {
+      type: 'object',
+      properties: {
+        path: { type: 'string', description: '目标文件相对路径或受管目录内绝对路径' },
+        oldText: { type: 'string', description: '待替换的原始精确文本片段' },
+        newText: { type: 'string', description: '替换后的新文本片段' },
+        replaceAll: { type: 'boolean', description: '是否替换全部匹配项，默认 false（要求唯一匹配）' },
+      },
+      required: ['path', 'oldText', 'newText'],
     },
   },
   {
@@ -1651,6 +1869,9 @@ const VALID_CHAT_MODES = new Set(['agent', 'plan', 'ask']);
 
 const ASK_ALLOWED_TOOLS = new Set([
   'inspect_workspace',
+  'read_file',
+  'list_directory',
+  'search_files',
   'read_external_context',
   'infinite_list_boards_and_nodes',
   'infinite_read_node_result',
@@ -1970,6 +2191,10 @@ function summarizeToolIntent(toolName, args = {}) {
     save_sop: `保存团队 SOP 表单工作流「${args?.name || args?.sopObject?.meta?.name || '自定义 SOP'}」`,
     publish_plan_steps: `规划长任务阶段清单（${args?.steps?.length || 0} 步）`,
     inspect_workspace: '盘点当前画布 SOP 结构、可用模型与扩展状态',
+    read_file: `读取文件：${String(args.path || args.filePath || '').replace(/\\/g, '/')}`,
+    list_directory: `列出目录：${String(args.path || '.').replace(/\\/g, '/')}`,
+    search_files: `搜索文件：${String(args.query || args.pattern || '').slice(0, 48)}`,
+    edit_file: `编辑文件：${String(args.path || args.filePath || '').replace(/\\/g, '/')}`,
     read_external_context: `读取外部资料：${String(args.target || '').slice(0, 60)}`,
     design_or_patch_sop: `编排或升级工作流：${String(args.description || '').slice(0, 48)}`,
     patch_workflow_nodes: `增量局域修改 SOP（${Array.isArray(args.operations) ? args.operations.length : 1} 项操作）`,
@@ -2057,6 +2282,138 @@ function getAgentToolsCatalog(permissionMode = 'auto', context = {}) {
   });
 }
 
+const SEARCH_IGNORED_DIRS = new Set(['node_modules', '.git', 'dist', 'release', 'build', '.cache']);
+const BINARY_FILE_EXT_RE = /\.(png|jpe?g|gif|webp|bmp|ico|mp4|mov|avi|mkv|webm|mp3|wav|ogg|flac|m4a|zip|tar|gz|7z|rar|pdf|docx?|xlsx?|pptx?|wasm|exe|dll|so|dylib|ttf|otf|woff2?)$/i;
+
+function computeLineDiffStats(oldText = '', newText = '') {
+  const oldStr = String(oldText || '').replace(/\r\n/g, '\n');
+  const newStr = String(newText || '').replace(/\r\n/g, '\n');
+  if (oldStr === newStr) return { added: 0, removed: 0 };
+  const oldLines = oldStr === '' ? [] : oldStr.split('\n');
+  const newLines = newStr === '' ? [] : newStr.split('\n');
+  let start = 0;
+  while (start < oldLines.length && start < newLines.length && oldLines[start] === newLines[start]) {
+    start += 1;
+  }
+  let oldEnd = oldLines.length - 1;
+  let newEnd = newLines.length - 1;
+  while (oldEnd >= start && newEnd >= start && oldLines[oldEnd] === newLines[newEnd]) {
+    oldEnd -= 1;
+    newEnd -= 1;
+  }
+  const a = oldLines.slice(start, oldEnd + 1);
+  const b = newLines.slice(start, newEnd + 1);
+  if (a.length === 0) return { added: b.length, removed: 0 };
+  if (b.length === 0) return { added: 0, removed: a.length };
+
+  if (a.length * b.length <= 200000) {
+    const dp = new Uint32Array(b.length + 1);
+    for (let i = 1; i <= a.length; i += 1) {
+      let prevDiag = 0;
+      for (let j = 1; j <= b.length; j += 1) {
+        const temp = dp[j];
+        if (a[i - 1] === b[j - 1]) {
+          dp[j] = prevDiag + 1;
+        } else if (dp[j - 1] > dp[j]) {
+          dp[j] = dp[j - 1];
+        }
+        prevDiag = temp;
+      }
+    }
+    const common = dp[b.length];
+    return { added: b.length - common, removed: a.length - common };
+  }
+
+  const freq = new Map();
+  for (const line of a) freq.set(line, (freq.get(line) || 0) + 1);
+  let matched = 0;
+  for (const line of b) {
+    const c = freq.get(line) || 0;
+    if (c > 0) {
+      matched += 1;
+      freq.set(line, c - 1);
+    }
+  }
+  return { added: b.length - matched, removed: a.length - matched };
+}
+
+function globToRegExp(globPattern = '') {
+  const clean = String(globPattern || '').trim().replace(/\\/g, '/');
+  let reStr = '';
+  for (let i = 0; i < clean.length; i += 1) {
+    const ch = clean[i];
+    if (ch === '*') {
+      if (clean[i + 1] === '*') {
+        reStr += '.*';
+        i += 1;
+      } else {
+        reStr += '[^/]*';
+      }
+    } else if (ch === '?') {
+      reStr += '[^/]';
+    } else if (/[.+^${}()|[\]\\]/.test(ch)) {
+      reStr += `\\${ch}`;
+    } else {
+      reStr += ch;
+    }
+  }
+  return new RegExp(reStr, 'i');
+}
+
+function resolveManagedRoots({ outDir = '', workspaceDir = '', outputBaseDir = '', extensionsDir = '', userWorkflowsDir = '', safeReadDirs = [], uiPrefs = null, forWrite = false } = {}) {
+  const devRepoAllowed = Boolean(uiPrefs?.agentPrefs?.devSourceMode && uiPrefs?.agentPrefs?.sourceRepoDir);
+  const candidates = forWrite
+    ? [outDir, extensionsDir, workspaceDir, devRepoAllowed ? uiPrefs.agentPrefs.sourceRepoDir : '']
+    : [workspaceDir, outDir, outputBaseDir, extensionsDir, userWorkflowsDir, ...(Array.isArray(safeReadDirs) ? safeReadDirs : []), devRepoAllowed ? uiPrefs.agentPrefs.sourceRepoDir : ''];
+  const unique = [];
+  for (const raw of candidates) {
+    const clean = String(raw || '').trim();
+    if (!clean) continue;
+    const resolved = path.resolve(clean);
+    if (isForbiddenSystemOrRootPath(resolved)) continue;
+    if (!unique.includes(resolved)) unique.push(resolved);
+  }
+  return unique;
+}
+
+function resolveDisplayRelPathForTool(absTarget, roots = []) {
+  const resolved = path.resolve(String(absTarget || ''));
+  for (const root of roots) {
+    if (root && isPathInside(root, resolved)) {
+      const rel = path.relative(root, resolved).replace(/\\/g, '/');
+      return rel || '.';
+    }
+  }
+  return path.basename(resolved);
+}
+
+function resolveManagedFileTarget(rawInput, opts = {}) {
+  const raw = String(rawInput || '').trim();
+  const forWrite = Boolean(opts.forWrite);
+  const roots = resolveManagedRoots(opts);
+  if (roots.length === 0) {
+    throw new Error('当前无可用受管工作区目录。');
+  }
+  const primaryBase = roots[0];
+  if (!raw || raw === '.') {
+    return { absPath: primaryBase, relPath: '.', roots };
+  }
+  if (raw.includes('\0') || /^\\\\|^\/\//.test(raw)) {
+    throw new Error('不允许访问非法或网络路径。');
+  }
+  const absPath = path.isAbsolute(raw) ? path.resolve(raw) : path.resolve(primaryBase, raw);
+  if (isForbiddenSystemOrRootPath(absPath)) {
+    throw new Error('安全拦截：禁止访问系统关键目录或根目录。');
+  }
+  if (!roots.some((dir) => isPathInside(dir, absPath))) {
+    throw new Error(forWrite
+      ? '写路径不在允许的沙盒输出/扩展目录内；如需修改源码请在设置开启「开发者源码直改模式」。'
+      : '读取路径不在受管工作区/项目目录内。');
+  }
+  const relPath = resolveDisplayRelPathForTool(absPath, roots);
+  return { absPath, relPath, roots };
+}
+
 function createAgentToolExecutor({
   getProviderConfig = () => ({}),
   commandBus = null,
@@ -2127,6 +2484,9 @@ function createAgentToolExecutor({
     sop,
     inputs = {},
     outDir,
+    outputBaseDir = '',
+    workspaceDir = '',
+    safeReadDirs = [],
     providerConfig,
     feishuConfig,
     ffmpegInfo,
@@ -2383,6 +2743,12 @@ function createAgentToolExecutor({
       const pagingHint = hasPagingArgs
         ? `，分页 ${res.offset}-${res.nextOffset}/${res.totalChars} 字${res.hasMore ? '（还有后续）' : '（已到底）'}`
         : '';
+      const targetRaw = String(args.target || '');
+      const isUrlTarget = /^https?:\/\//i.test(targetRaw.trim());
+      const readRoots = resolveManagedRoots({ outDir, workspaceDir, outputBaseDir, extensionsDir, userWorkflowsDir, safeReadDirs, uiPrefs });
+      const resolvedFilePath = !isUrlTarget && (res.filePath || (!/^https?:\/\//i.test(String(res.url || '')) ? res.url : ''));
+      const relPath = resolvedFilePath ? resolveDisplayRelPathForTool(resolvedFilePath, readRoots) : '';
+      const isDirectory = res.kind === 'directory' || res.kind === 'folder';
       return {
         summary: `已读取 ${res.title || args.target}（${res.kind}${pagingHint}，截图 ${(res.screenshots || []).length} 张${digested.digestedBy ? ` · 工兵 ${digested.digestedBy} 已提纯` : ''}）`,
         attachedImages: res.imageDataUrl ? [res.imageDataUrl] : [],
@@ -2390,6 +2756,8 @@ function createAgentToolExecutor({
           kind: res.kind,
           title: res.title,
           url: res.url || res.filePath,
+          ...(relPath ? { relPath } : {}),
+          isDirectory,
           // 修 B9：去除 text + content 重复双字段，统一返回 content 以对齐序列化预算、消除跳页漏读
           content: res.content !== undefined ? res.content : digested.text,
           offset: res.offset ?? 0,
@@ -3144,25 +3512,246 @@ function createAgentToolExecutor({
       };
     }
 
+    if (toolName === 'read_file') {
+      const rawPath = String(args.path || args.filePath || '').trim();
+      if (!rawPath) throw new Error('read_file 需要提供 path 参数。');
+      const { absPath, relPath } = resolveManagedFileTarget(rawPath, {
+        outDir, workspaceDir, outputBaseDir, extensionsDir, userWorkflowsDir, safeReadDirs, uiPrefs, forWrite: false,
+      });
+      if (!fs.existsSync(absPath)) throw new Error(`文件不存在：${relPath}`);
+      const st = fs.statSync(absPath);
+      if (st.isDirectory()) throw new Error(`目标为目录而非文件，请改用 list_directory：${relPath}`);
+      if (BINARY_FILE_EXT_RE.test(absPath)) throw new Error(`不支持以文本方式直接读取二进制文件：${relPath}`);
+      const MAX_BYTES = 2 * 1024 * 1024;
+      if (st.size > MAX_BYTES) throw new Error(`文件体积超过 2MB（${(st.size / 1024 / 1024).toFixed(2)}MB），请先使用 search_files 定位行号。`);
+      const rawText = fs.readFileSync(absPath, 'utf8').replace(/\r\n/g, '\n');
+      const lines = rawText.split('\n');
+      const totalLines = lines.length;
+      const startLine = Math.max(1, Number(args.startLine) || 1);
+      const defaultEnd = Math.min(totalLines, startLine + 399);
+      const endLine = args.endLine ? Math.min(totalLines, Math.max(startLine, Number(args.endLine))) : defaultEnd;
+      const slice = lines.slice(startLine - 1, endLine);
+      const numbered = slice.map((ln, idx) => `${startLine + idx}: ${ln}`).join('\n');
+      const truncated = endLine < totalLines;
+      return {
+        summary: `已读取 ${relPath}（L${startLine}-${endLine}/${totalLines} 行）`,
+        data: {
+          ok: true,
+          relPath,
+          filePath: absPath,
+          isDirectory: false,
+          startLine,
+          endLine,
+          totalLines,
+          truncated,
+          content: numbered,
+        },
+      };
+    }
+
+    if (toolName === 'list_directory') {
+      const { absPath, relPath, roots } = resolveManagedFileTarget(args.path || '.', {
+        outDir, workspaceDir, outputBaseDir, extensionsDir, userWorkflowsDir, safeReadDirs, uiPrefs, forWrite: false,
+      });
+      if (!fs.existsSync(absPath)) throw new Error(`目录不存在：${relPath}`);
+      const st = fs.statSync(absPath);
+      if (!st.isDirectory()) throw new Error(`目标为文件而非目录，请改用 read_file：${relPath}`);
+      const dirents = fs.readdirSync(absPath, { withFileTypes: true });
+      const entries = dirents.slice(0, 200).map((ent) => {
+        const full = path.join(absPath, ent.name);
+        let sizeBytes = 0;
+        if (ent.isFile()) {
+          try { sizeBytes = fs.statSync(full).size; } catch {}
+        }
+        return {
+          name: ent.name,
+          relPath: resolveDisplayRelPathForTool(full, roots),
+          isDirectory: ent.isDirectory(),
+          sizeBytes,
+        };
+      });
+      return {
+        summary: `已列出目录 ${relPath}（${entries.length}${dirents.length > 200 ? `/${dirents.length}` : ''} 项）`,
+        data: {
+          ok: true,
+          relPath,
+          dirPath: absPath,
+          isDirectory: true,
+          count: entries.length,
+          truncated: dirents.length > 200,
+          entries,
+        },
+      };
+    }
+
+    if (toolName === 'search_files') {
+      const pattern = String(args.pattern || '').trim();
+      const query = String(args.query || '').trim();
+      if (!pattern && !query) throw new Error('search_files 至少需要提供 pattern 或 query 之一。');
+      const { absPath, relPath, roots } = resolveManagedFileTarget(args.path || '.', {
+        outDir, workspaceDir, outputBaseDir, extensionsDir, userWorkflowsDir, safeReadDirs, uiPrefs, forWrite: false,
+      });
+      if (!fs.existsSync(absPath)) throw new Error(`搜索目标不存在：${relPath}`);
+      const maxResults = Math.max(1, Math.min(200, Number(args.maxResults) || 80));
+      const patRe = pattern ? globToRegExp(pattern) : null;
+      const queryLower = query.toLowerCase();
+      const matches = [];
+      let truncated = false;
+      let scannedFiles = 0;
+      const MAX_SCAN_FILES = 1500;
+
+      const scanFile = (fileAbs) => {
+        if (truncated || scannedFiles >= MAX_SCAN_FILES) {
+          truncated = true;
+          return;
+        }
+        scannedFiles += 1;
+        const fileRel = resolveDisplayRelPathForTool(fileAbs, roots);
+        const baseName = path.basename(fileAbs);
+        if (patRe && !patRe.test(fileRel) && !patRe.test(baseName)) {
+          return;
+        }
+        if (!query) {
+          matches.push({ relPath: fileRel, line: 0, text: '' });
+          if (matches.length >= maxResults) truncated = true;
+          return;
+        }
+        if (BINARY_FILE_EXT_RE.test(fileAbs)) return;
+        let st;
+        try { st = fs.statSync(fileAbs); } catch { return; }
+        if (!st.isFile() || st.size > 2 * 1024 * 1024) return;
+        let content;
+        try { content = fs.readFileSync(fileAbs, 'utf8'); } catch { return; }
+        const lines = content.replace(/\r\n/g, '\n').split('\n');
+        for (let i = 0; i < lines.length; i += 1) {
+          if (lines[i].toLowerCase().includes(queryLower)) {
+            matches.push({ relPath: fileRel, line: i + 1, text: lines[i].trim().slice(0, 220) });
+            if (matches.length >= maxResults) {
+              truncated = true;
+              break;
+            }
+          }
+        }
+      };
+
+      const walk = (dirAbs) => {
+        if (truncated) return;
+        let dirents;
+        try { dirents = fs.readdirSync(dirAbs, { withFileTypes: true }); } catch { return; }
+        for (const ent of dirents) {
+          if (truncated) return;
+          if (ent.isDirectory()) {
+            if (SEARCH_IGNORED_DIRS.has(ent.name)) continue;
+            walk(path.join(dirAbs, ent.name));
+          } else if (ent.isFile()) {
+            scanFile(path.join(dirAbs, ent.name));
+          }
+        }
+      };
+
+      if (fs.statSync(absPath).isFile()) scanFile(absPath);
+      else walk(absPath);
+
+      const label = query ? `"${query.slice(0, 32)}"` : pattern;
+      return {
+        summary: `已在 ${relPath} 搜索 ${label}（命中 ${matches.length} 处${truncated ? '，已截断' : ''}）`,
+        data: {
+          ok: true,
+          relPath,
+          pattern,
+          query,
+          totalMatches: matches.length,
+          truncated,
+          matches,
+        },
+      };
+    }
+
+    if (toolName === 'edit_file') {
+      const rawPath = String(args.path || args.filePath || '').trim();
+      if (!rawPath) throw new Error('edit_file 需要提供 path 参数。');
+      const oldText = args.oldText === undefined || args.oldText === null ? '' : String(args.oldText);
+      const newText = args.newText === undefined || args.newText === null ? '' : String(args.newText);
+      if (!oldText) throw new Error('edit_file 需要提供非空的 oldText 参数。');
+      const replaceAll = Boolean(args.replaceAll);
+      const { absPath, relPath } = resolveManagedFileTarget(rawPath, {
+        outDir, workspaceDir, outputBaseDir, extensionsDir, userWorkflowsDir, safeReadDirs, uiPrefs, forWrite: true,
+      });
+      if (!fs.existsSync(absPath)) throw new Error(`文件不存在：${relPath}`);
+      const originalRaw = fs.readFileSync(absPath, 'utf8');
+      const useCrlf = originalRaw.includes('\r\n') && !oldText.includes('\r\n');
+      const normalizedOrig = useCrlf ? originalRaw.replace(/\r\n/g, '\n') : originalRaw;
+      const normalizedOld = useCrlf ? oldText.replace(/\r\n/g, '\n') : oldText;
+      const normalizedNew = useCrlf ? newText.replace(/\r\n/g, '\n') : newText;
+
+      const occurrences = normalizedOrig.split(normalizedOld).length - 1;
+      if (occurrences === 0) {
+        throw new Error(`在 ${relPath} 中未找到匹配的 oldText，请先用 read_file 核对精确文本。`);
+      }
+      if (occurrences > 1 && !replaceAll) {
+        throw new Error(`在 ${relPath} 中找到 ${occurrences} 处匹配，请提供更长上下文或传入 replaceAll: true。`);
+      }
+      const updatedNorm = replaceAll
+        ? normalizedOrig.split(normalizedOld).join(normalizedNew)
+        : normalizedOrig.replace(normalizedOld, () => normalizedNew);
+      const finalContent = useCrlf ? updatedNorm.replace(/\n/g, '\r\n') : updatedNorm;
+      const diffStats = computeLineDiffStats(normalizedOrig, updatedNorm);
+
+      const tmpPath = `${absPath}.${process.pid}.${Date.now()}.tmp`;
+      fs.writeFileSync(tmpPath, finalContent, 'utf8');
+      try {
+        fs.renameSync(tmpPath, absPath);
+      } catch (err) {
+        try { fs.unlinkSync(tmpPath); } catch {}
+        throw err;
+      }
+
+      const fileName = path.basename(absPath);
+      return {
+        summary: `已编辑 ${relPath}（+${diffStats.added} -${diffStats.removed}）`,
+        fileArtifact: {
+          filePath: absPath,
+          fileName,
+          relPath,
+          ext: path.extname(fileName).toLowerCase(),
+          sizeBytes: Buffer.byteLength(finalContent, 'utf8'),
+        },
+        data: {
+          ok: true,
+          fileName,
+          relPath,
+          filePath: absPath,
+          isDirectory: false,
+          replacements: replaceAll ? occurrences : 1,
+          diffStats,
+        },
+      };
+    }
+
     if (toolName === 'workspace_file_write') {
       const rawPath = String(args.filePath || '').trim();
+      const writeRoots = resolveManagedRoots({ outDir, workspaceDir, outputBaseDir, extensionsDir, uiPrefs, forWrite: true });
       const target = path.isAbsolute(rawPath) ? path.resolve(rawPath) : path.resolve(outDir, rawPath);
       const repoAllowed = uiPrefs?.agentPrefs?.devSourceMode && uiPrefs?.agentPrefs?.sourceRepoDir
         && isPathInside(uiPrefs.agentPrefs.sourceRepoDir, target);
-      const outAllowed = isPathInside(outDir, target) || isPathInside(extensionsDir, target);
+      const outAllowed = isPathInside(outDir, target) || isPathInside(extensionsDir, target) || (workspaceDir && isPathInside(workspaceDir, target));
       if (!outAllowed && !repoAllowed) {
         throw new Error('写路径不在允许的沙盒输出/扩展目录内；如需修改源码请在设置开启「开发者源码直改模式」。');
       }
       const contentStr = String(args.content || '');
+      const prevContent = fs.existsSync(target) && fs.statSync(target).isFile()
+        ? fs.readFileSync(target, 'utf8')
+        : '';
+      const diffStats = computeLineDiffStats(prevContent, contentStr);
       fs.mkdirSync(path.dirname(target), { recursive: true });
       // Windows PowerShell 5.1 会把不带 BOM 的 .ps1 按系统 ANSI（中文系统即 GBK）解码，脚本里的中文路径会变成乱码
       const utf8Bom = String.fromCharCode(0xFEFF);
       const needsBom = /\.ps1$/i.test(target) && !contentStr.startsWith(utf8Bom);
       fs.writeFileSync(target, needsBom ? utf8Bom + contentStr : contentStr, 'utf8');
       const fileName = path.basename(target);
-      const relPath = isPathInside(outDir, target) ? path.relative(outDir, target).replace(/\\/g, '/') : fileName;
+      const relPath = resolveDisplayRelPathForTool(target, writeRoots);
       return {
-        summary: `已生成文档产物：${fileName}`,
+        summary: `已生成文档产物：${relPath}（+${diffStats.added} -${diffStats.removed}）`,
         fileArtifact: {
           filePath: target,
           fileName,
@@ -3170,7 +3759,7 @@ function createAgentToolExecutor({
           ext: path.extname(fileName).toLowerCase(),
           sizeBytes: Buffer.byteLength(contentStr, 'utf8'),
         },
-        data: { ok: true, fileName, relPath, filePath: target },
+        data: { ok: true, fileName, relPath, filePath: target, isDirectory: false, diffStats },
       };
     }
 
@@ -4043,6 +4632,7 @@ module.exports = {
   inferArtifactImageLabel,
   isPathInside,
   isSafeReadOnlyCommand,
+  computeLineDiffStats,
   classifyToolRisk,
   shouldRequireApproval,
   killProcessTreeSync,

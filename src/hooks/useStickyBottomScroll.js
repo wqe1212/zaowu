@@ -1,21 +1,25 @@
 /**
  * 意图驱动的智能贴底滚动 Hook（useStickyBottomScroll）：
- * - 贴底态（<= 48px）由 ResizeObserver 驱动每帧即时紧咬底部，零抽搐、零抢手；
- * - 用户滚轮上滑 / 触摸下拉 / 拖动滚动条 / 上键操作瞬间立即解除锁定并显示回底胶囊；
- * - 点击回底胶囊或发送新消息执行受保护的平滑滚底（smooth 动画期间不被中间帧 onScroll 误解锁）。
+ * - contentRef 采用兼容 .current 的 callback ref：空会话首次挂载 .zw-thread 时立即注册 ResizeObserver；
+ * - 流式贴底采用 followBottomSync（供 useLayoutEffect 在浏览器 paint 前同步完成，0 帧滞后）；
+ * - 切会话置底改用 useLayoutEffect（彻底消灭双 rAF 先闪顶再砸底）；
+ * - 发送新消息支持 requestSendScroll 标记，在 DOM 挂载真实新消息高度后再平滑滚底；
+ * - 用户滚轮上滑 / 触摸下拉 / 拖动滚动条 / 上键操作瞬间解除锁定并显示回底胶囊。
  */
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 
 const STICKY_THRESHOLD_PX = 48;
 const JUMP_BOTTOM_THRESHOLD_PX = 96;
 
 export function useStickyBottomScroll({ sessionKey }) {
   const scrollerRef = useRef(null);
-  const contentRef = useRef(null);
+  const contentElRef = useRef(null);
+  const roRef = useRef(null);
 
   const pinnedRef = useRef(true);
   const programmaticScrollRef = useRef(false);
   const smoothUnlockGuardUntilRef = useRef(0);
+  const pendingSendScrollRef = useRef(false);
   const lastScrollTopRef = useRef(0);
   const touchStartYRef = useRef(null);
   const rafRef = useRef(0);
@@ -48,6 +52,7 @@ export function useStickyBottomScroll({ sessionKey }) {
       rafRef.current = 0;
     }
     smoothUnlockGuardUntilRef.current = 0;
+    pendingSendScrollRef.current = false;
     pinnedRef.current = true;
     syncJumpState(false, false);
     if (!el) return;
@@ -62,7 +67,7 @@ export function useStickyBottomScroll({ sessionKey }) {
   const applyPinnedScrollInstant = useCallback(() => {
     const el = scrollerRef.current;
     // 空状态仅渲染 Hero（.zw-thread 未挂载）时严禁贴底滚，避免矮视口顶部 Logo 与标题被顶栏截断
-    if (!el || !pinnedRef.current || !contentRef.current) return;
+    if (!el || !pinnedRef.current || !contentElRef.current) return;
     programmaticScrollRef.current = true;
     el.scrollTop = el.scrollHeight;
     lastScrollTopRef.current = el.scrollTop;
@@ -73,6 +78,7 @@ export function useStickyBottomScroll({ sessionKey }) {
 
   const unlockByUserIntent = useCallback(() => {
     smoothUnlockGuardUntilRef.current = 0;
+    pendingSendScrollRef.current = false;
     if (!pinnedRef.current) return;
     pinnedRef.current = false;
     const el = scrollerRef.current;
@@ -84,8 +90,25 @@ export function useStickyBottomScroll({ sessionKey }) {
     }
   }, [syncJumpState]);
 
+  // 同步即时贴底（供 ActiveStreamTurn 的 useLayoutEffect 调用，paint 前完成 0 帧滞后）
+  const followBottomSync = useCallback(() => {
+    if (!contentElRef.current) return;
+    if (!pinnedRef.current) {
+      const el = scrollerRef.current;
+      if (el && getDistanceToBottom(el) > JUMP_BOTTOM_THRESHOLD_PX) {
+        syncJumpState(true, true);
+      }
+      return;
+    }
+    if (rafRef.current) {
+      cancelAnimationFrame(rafRef.current);
+      rafRef.current = 0;
+    }
+    applyPinnedScrollInstant();
+  }, [applyPinnedScrollInstant, syncJumpState]);
+
   const scheduleFollowBottom = useCallback(() => {
-    if (!contentRef.current) return;
+    if (!contentElRef.current) return;
     if (!pinnedRef.current) {
       const el = scrollerRef.current;
       if (el && getDistanceToBottom(el) > JUMP_BOTTOM_THRESHOLD_PX) {
@@ -100,9 +123,24 @@ export function useStickyBottomScroll({ sessionKey }) {
     });
   }, [applyPinnedScrollInstant, syncJumpState]);
 
+  // 兼容 .current 读取的 callback ref，确保 .zw-thread 从 null 挂载那一刻立即被 ResizeObserver 监听
+  const contentRef = useCallback((node) => {
+    const prev = contentElRef.current;
+    if (prev === node) return;
+    if (prev && roRef.current) {
+      try { roRef.current.unobserve(prev); } catch {}
+    }
+    contentElRef.current = node;
+    contentRef.current = node;
+    if (node && roRef.current) {
+      try { roRef.current.observe(node); } catch {}
+    }
+  }, []);
+  contentRef.current = contentElRef.current;
+
   const scrollToBottom = useCallback((smooth = true) => {
     const el = scrollerRef.current;
-    if (!contentRef.current) {
+    if (!contentElRef.current) {
       resetToTop();
       return;
     }
@@ -121,6 +159,19 @@ export function useStickyBottomScroll({ sessionKey }) {
     smoothUnlockGuardUntilRef.current = Date.now() + 700;
     el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
   }, [applyPinnedScrollInstant, resetToTop, syncJumpState]);
+
+  const requestSendScroll = useCallback(() => {
+    pendingSendScrollRef.current = true;
+    pinnedRef.current = true;
+    syncJumpState(false, false);
+  }, [syncJumpState]);
+
+  const flushPendingSendScroll = useCallback(() => {
+    if (!pendingSendScrollRef.current) return;
+    if (!contentElRef.current) return;
+    pendingSendScrollRef.current = false;
+    scrollToBottom(true);
+  }, [scrollToBottom]);
 
   const handleScroll = useCallback((e) => {
     const el = e?.currentTarget || scrollerRef.current;
@@ -198,41 +249,37 @@ export function useStickyBottomScroll({ sessionKey }) {
 
   // ResizeObserver 监听消息流高度与可视区压缩（输入框撑高 / 图片加载 / 流式吐字）
   useEffect(() => {
-    const contentEl = contentRef.current;
     const scrollerEl = scrollerRef.current;
     if (!scrollerEl || typeof ResizeObserver === 'undefined') return undefined;
 
     const ro = new ResizeObserver(() => {
-      if (!contentRef.current) return;
+      if (!contentElRef.current) return;
       if (pinnedRef.current) {
-        scheduleFollowBottom();
+        followBottomSync();
       } else if (getDistanceToBottom(scrollerEl) > JUMP_BOTTOM_THRESHOLD_PX) {
         syncJumpState(true, true);
       }
     });
-    if (contentEl) ro.observe(contentEl);
+    roRef.current = ro;
+    if (contentElRef.current) ro.observe(contentElRef.current);
     ro.observe(scrollerEl);
-    return () => ro.disconnect();
-  }, [scheduleFollowBottom, syncJumpState, sessionKey]);
+    return () => {
+      ro.disconnect();
+      if (roRef.current === ro) roRef.current = null;
+    };
+  }, [followBottomSync, syncJumpState, sessionKey]);
 
-  // 切换会话：非空消息流立即置底，空状态复位至顶部避免矮视口 Hero 被顶栏裁切（双 rAF 稳定异步排版）
-  useEffect(() => {
+  // 切换会话：在浏览器绘制前同步完成置底/复位，彻底消灭先闪顶部再砸底部
+  useLayoutEffect(() => {
     pinnedRef.current = true;
     smoothUnlockGuardUntilRef.current = 0;
+    pendingSendScrollRef.current = false;
     syncJumpState(false, false);
-    let innerId = 0;
-    const syncPos = () => {
-      if (contentRef.current) applyPinnedScrollInstant();
-      else resetToTop();
-    };
-    const outerId = requestAnimationFrame(() => {
-      syncPos();
-      innerId = requestAnimationFrame(syncPos);
-    });
-    return () => {
-      cancelAnimationFrame(outerId);
-      if (innerId) cancelAnimationFrame(innerId);
-    };
+    if (contentElRef.current) {
+      applyPinnedScrollInstant();
+    } else {
+      resetToTop();
+    }
   }, [sessionKey, applyPinnedScrollInstant, resetToTop, syncJumpState]);
 
   useEffect(() => () => {
@@ -248,9 +295,13 @@ export function useStickyBottomScroll({ sessionKey }) {
     setShowJumpBottom: (v) => syncJumpState(Boolean(v), unreadRef.current),
     setHasUnreadStream: (v) => syncJumpState(showJumpRef.current, Boolean(v)),
     scrollToBottom,
+    requestSendScroll,
+    flushPendingSendScroll,
     resetToTop,
     handleScroll,
-    notifyStreamTick: scheduleFollowBottom,
+    notifyStreamTick: followBottomSync,
+    followBottomSync,
+    scheduleFollowBottom,
     markPinned: () => {
       pinnedRef.current = true;
       syncJumpState(false, false);
