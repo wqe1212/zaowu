@@ -65,6 +65,17 @@ const TOOL_CATEGORY_LABELS = {
   zaowu_external_handoff_ingest: '回流外部网页产出并绑定卡片',
   zaowu_skills_list: '列出声明式垂直创作技能',
   zaowu_skills_invoke: '调用垂直导演创作技能',
+  design_fetch_reference_url: '抓取参考网页上下文',
+  design_create_artifact: '创建设计活产物',
+  design_patch_element: '定点局部精修元素',
+  design_apply_tweaks: '应用全局令牌微调',
+  design_self_review: '五维视觉质量审计',
+  design_export_handoff: '导出交付产物',
+  design_ask_clarification: '发起方向确认',
+  skill_list: '列出可用技能包',
+  skill_search_data: '检索技能知识表',
+  skill_read_ref: '读取技能参考文档',
+  skill_run_script: '受控运行技能脚本',
 };
 
 const TOOL_ALIAS_LABELS = {

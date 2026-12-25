@@ -41,8 +41,10 @@ const {
   pushArtifactRevision,
   getRevisionState,
   stepArtifactRevision,
+  extractValidImageDataUrls,
   runDesignAgentTurn,
 } = require('./design-agent-loop.cjs');
+const { createSkillRegistry } = require('./skill-registry.cjs');
 const { extractTokens } = require('../../shared/design-token-evidence.cjs');
 const {
   FIRST_CLASS_ARTIFACT_KINDS,
@@ -90,6 +92,7 @@ const HYPERFRAMES_TEMPLATE = Object.freeze({
 });
 
 const ALL_TEMPLATES = Object.freeze([...TEMPLATE_CATALOG, HYPERFRAMES_TEMPLATE]);
+const TEMPLATE_IDS = Object.freeze(ALL_TEMPLATES.map((t) => t.id));
 
 let __zwLlmClient = null;
 function loadLlmClientSafe() {
@@ -323,7 +326,7 @@ async function fetchUrlContexts(urls = [], fetchImpl = null) {
   return { contexts, warnings };
 }
 
-function buildDesignSystemPrompt({ templateId, title, brief, designSystem, tokens, urlContexts = [] }) {
+function buildDesignSystemPrompt({ templateId, title, brief, designSystem, tokens, urlContexts = [], skillPromptBlock = '' }) {
   const tplMeta = ALL_TEMPLATES.find((t) => t.id === templateId) || TEMPLATE_CATALOG[0];
   const cssVars = tokensToCssVariables(tokens, ':root');
   const rulesList = Array.isArray(designSystem?.rules) && designSystem.rules.length > 0
@@ -349,6 +352,7 @@ function buildDesignSystemPrompt({ templateId, title, brief, designSystem, token
     '',
     '【必须内联的 DESIGN.md CSS 令牌变量】',
     cssVars,
+    ...(skillPromptBlock ? ['', skillPromptBlock] : []),
   ].join('\n');
 
   const urlSection = Array.isArray(urlContexts) && urlContexts.length > 0
@@ -1072,8 +1076,20 @@ function createDesignStudioService(options = {}) {
   const systemsDir = path.join(baseDir, 'systems');
   const artifactsDir = path.join(baseDir, 'artifacts');
   const exportsDir = path.join(baseDir, 'exports');
+  const conversationPath = path.join(baseDir, 'conversation.json');
   const getLlmConfig = typeof options.getLlmConfig === 'function' ? options.getLlmConfig : null;
   const onStreamEvent = typeof options.onStreamEvent === 'function' ? options.onStreamEvent : null;
+  let lazySkillRegistry = options.skillRegistry || null;
+  const getSkillRegistry = () => {
+    if (!lazySkillRegistry) {
+      lazySkillRegistry = createSkillRegistry({
+        skillsDir: path.resolve(__dirname, '../../skills'),
+        userSkillsDir: path.join(baseDir, 'skills'),
+        configPath: path.join(baseDir, 'skills-registry.json'),
+      });
+    }
+    return lazySkillRegistry;
+  };
 
   const emitStream = (ev) => {
     if (!onStreamEvent) return;
@@ -1114,6 +1130,38 @@ function createDesignStudioService(options = {}) {
     const customs = getCustomSystems();
     const all = [...customs, ...presets];
     return all.find((s) => s.id === id) || presets[0] || null;
+  };
+
+  const matchSystemByBrief = (briefText = '') => {
+    const presets = loadBuiltinPresets();
+    const customs = getCustomSystems();
+    const all = [...customs, ...presets];
+    const q = String(briefText || '').toLowerCase();
+    if (!q) return presets[0] || null;
+    const rules = [
+      [/apple|苹果|极简硬件|旗舰手机/, /apple/],
+      [/linear|暗夜|极客|研发工具|代码/, /linear/],
+      [/stripe|支付|清算|计费|saas 定价|定价/, /stripe/],
+      [/notion|暖纸|知识|协作|笔记/, /notion/],
+      [/vercel|单色|瑞士|开发者/, /vercel/],
+      [/airbnb|民宿|旅行|温暖生活/, /airbnb/],
+      [/美妆|奢华|香氛|高定|luxury/, /luxury/],
+      [/咖啡|烘焙|手冲|coffee/, /coffee/],
+      [/医疗|健康|生物|health|诊所/, /health/],
+      [/ai|大模型|路演|独角兽|deck|pitch/, /ai-startup/],
+      [/茶|东方|瓷|国风|文旅|oriental/, /oriental/],
+      [/金融|投研|银行|fintech/, /fintech/],
+      [/硬件|工业|数码|电子/, /hardware/],
+      [/看板|中台|数据|dashboard|b2b/, /saas-data/],
+      [/电商|大促|转化|promo/, /ecommerce/],
+    ];
+    for (const [kwRe, idRe] of rules) {
+      if (kwRe.test(q)) {
+        const hit = all.find((s) => idRe.test(`${s.id} ${s.name} ${s.category || ''}`.toLowerCase()));
+        if (hit) return hit;
+      }
+    }
+    return presets[0] || null;
   };
 
   const listSystems = async () => {
@@ -1335,11 +1383,13 @@ function createDesignStudioService(options = {}) {
     const rawTpl = payload.templateId || payload.kind || 'prototype';
     const templateId = ALL_TEMPLATES.some((t) => t.id === rawTpl) ? rawTpl : 'prototype';
     const kind = normalizeArtifactKind(payload.kind || templateId);
-    const system = payload.designSystem
-      ? payload.designSystem
-      : (findSystemById(payload.designSystemId) || { id: 'default', name: '默认设计系统', tokens: normalizeTokens({}) });
     const tplLabel = (ALL_TEMPLATES.find((t) => t.id === templateId) || ALL_TEMPLATES[0]).label;
     const brief = String(payload.brief || payload.prompt || '').trim();
+    const explicitSysId = String(payload.designSystemId || '').trim();
+    const system = payload.designSystem
+      ? payload.designSystem
+      : ((explicitSysId ? findSystemById(explicitSysId) : matchSystemByBrief(brief))
+        || { id: 'default', name: '默认设计系统', tokens: normalizeTokens({}) });
     const title = deriveSafeTitle(payload.title, brief, tplLabel);
     const durationSec = Math.max(1, Math.min(120, Number(payload.durationSec) || 4));
     const fps = Math.max(12, Math.min(60, Number(payload.fps) || 60));
@@ -1422,6 +1472,11 @@ function createDesignStudioService(options = {}) {
         urlContextWarnings,
       });
 
+      const skillReg = getSkillRegistry();
+      const skillIds = Array.isArray(payload.skillIds) ? payload.skillIds : [];
+      const skillSummary = skillReg && typeof skillReg.buildMultiSkillSummary === 'function'
+        ? skillReg.buildMultiSkillSummary(skillIds, brief, { autoMatch: payload.autoMatchSkills !== false, limit: 3 })
+        : { skills: [], promptBlock: '' };
       const builtPrompt = buildDesignSystemPrompt({
         templateId,
         title,
@@ -1429,15 +1484,23 @@ function createDesignStudioService(options = {}) {
         designSystem: { ...system, tokens },
         tokens,
         urlContexts,
+        skillPromptBlock: skillSummary.promptBlock,
       });
       const activeAgent = payload.agentId ? getDesignAgentById(payload.agentId) : null;
       const refAttachments = Array.isArray(payload.attachments) ? payload.attachments.slice(0, 4) : [];
+      const imageDataUrls = extractValidImageDataUrls(refAttachments, 4);
       const systemPrompt = activeAgent
         ? `${activeAgent.systemDirective}\n\n${builtPrompt.systemPrompt}`
         : builtPrompt.systemPrompt;
       const userPrompt = refAttachments.length > 0
         ? `${builtPrompt.userPrompt}\n\n用户附带参考图（${refAttachments.length} 张）：${refAttachments.map((a, idx) => `图${idx + 1}(${a.name || 'ref'})`).join('、')}，请呼应其构图比例与视觉调性。`
         : builtPrompt.userPrompt;
+      const llmMessages = imageDataUrls.length > 0
+        ? [
+          { role: 'system', content: systemPrompt },
+          { role: 'user', content: userPrompt, images: imageDataUrls },
+        ]
+        : null;
 
       const DESIGN_STREAM_FLUSH_MS = 40;
       let rawBuffer = '';
@@ -1476,6 +1539,7 @@ function createDesignStudioService(options = {}) {
         const llmRes = await llmClient.callChatCompletion(buildLlmCallParams(llmCfg, {
           systemPrompt,
           userPrompt,
+          ...(llmMessages ? { messages: llmMessages } : {}),
           expectJson: false,
           preferStream: true,
           maxTokens: 8192,
@@ -1881,7 +1945,7 @@ function createDesignStudioService(options = {}) {
       fs.writeFileSync(mdPath, designMd, 'utf8');
     }
 
-    const review = evaluateDesignArtifact({ html, tokens, designMd });
+    const review = evaluateDesignArtifact({ html, tokens, rawTokens: tokens, designMd, brief: meta.brief || '' });
     const reviews = readJsonSafe(path.join(dir, 'reviews.json'), []);
     reviews.push({ ...review, appliedFixes });
     writeJsonAtomic(path.join(dir, 'reviews.json'), reviews.slice(-30));
@@ -1972,7 +2036,7 @@ function createDesignStudioService(options = {}) {
       { title: meta.title, brief: meta.brief, customManifest: payload.tweaksManifest || existingManifest }
     );
     const designMd = serializeDesignMarkdown({ id: meta.designSystemId, name: meta.designSystemName, tokens });
-    const nextReview = evaluateDesignArtifact({ html, tokens, designMd });
+    const nextReview = evaluateDesignArtifact({ html, tokens, rawTokens: tokens, designMd, brief: meta.brief || '' });
     const now = new Date().toISOString();
     meta.version = (meta.version || 1) + 1;
     meta.updatedAt = now;
@@ -2521,9 +2585,152 @@ function createDesignStudioService(options = {}) {
     exportHandoff,
     fetchUrlContexts,
     emitStream,
+    skillRegistry: getSkillRegistry(),
+    templateIds: TEMPLATE_IDS,
     llmClientOverride: options.llmClient || null,
     fetchImpl: options.fetchImpl || null,
   });
+
+  // ───────── 开放复合型 Skill 技能底座代理 ─────────
+  const listSkills = async () => {
+    const reg = getSkillRegistry();
+    return {
+      ok: true,
+      skills: reg.listSkills(),
+      dirs: reg.listSkillDirs(),
+      userSkillsDir: reg.userSkillsDir || '',
+    };
+  };
+  const importSkillDir = async (payload = {}) => {
+    const reg = getSkillRegistry();
+    return reg.importSkillDir(payload.dirPath || payload.path || '');
+  };
+  const removeSkillDir = async (payload = {}) => {
+    const reg = getSkillRegistry();
+    return reg.removeSkillDir(payload.dirPath || payload.path || '');
+  };
+  const reloadSkills = async () => {
+    const reg = getSkillRegistry();
+    const skills = reg.reload();
+    return { ok: true, skills, dirs: reg.listSkillDirs() };
+  };
+  const searchSkillData = async (payload = {}) => {
+    const reg = getSkillRegistry();
+    return reg.searchSkillData(payload.skillId || payload.id, payload.query || '', {
+      domain: payload.domain || '',
+      file: payload.file || '',
+      topK: payload.topK || payload.limit || 5,
+    });
+  };
+  const readSkillRef = async (payload = {}) => {
+    const reg = getSkillRegistry();
+    return reg.readSkillReference(payload.skillId || payload.id, payload.path || 'SKILL.md', {
+      query: payload.query || '',
+      offset: payload.offset || 0,
+      limit: payload.limit || 4000,
+    });
+  };
+  const runSkillScript = async (payload = {}) => {
+    const reg = getSkillRegistry();
+    return reg.runSkillScript(payload.skillId || payload.id, payload.scriptPath || payload.path, payload.args || [], {
+      authorized: payload.authorized === true,
+      timeoutMs: payload.timeoutMs || 15000,
+    });
+  };
+
+  // ───────── 设计工作室对话与工作态本地持久化（防切 Tab / 重启丢失） ─────────
+  const sanitizeMessagesForDisk = (rawList) => {
+    if (!Array.isArray(rawList)) return [];
+    return rawList.slice(-80).map((m) => {
+      if (!m || typeof m !== 'object') return null;
+      return {
+        id: String(m.id || `m-${Date.now().toString(36)}`),
+        role: m.role === 'user' ? 'user' : 'assistant',
+        kind: String(m.kind || ''),
+        text: String(m.text || '').slice(0, 12000),
+        thinking: String(m.thinking || '').slice(0, 16000),
+        thinkingDurationMs: Number(m.thinkingDurationMs) || 0,
+        engineTag: String(m.engineTag || ''),
+        pinLabel: String(m.pinLabel || ''),
+        errorCode: String(m.errorCode || ''),
+        attachmentNames: Array.isArray(m.attachmentNames) ? m.attachmentNames.slice(0, 4).map(String) : [],
+        activatedSkills: Array.isArray(m.activatedSkills)
+          ? m.activatedSkills.slice(0, 6).map((s) => ({ id: String(s?.id || ''), title: String(s?.title || ''), source: String(s?.source || '') }))
+          : [],
+        toolSteps: Array.isArray(m.toolSteps)
+          ? m.toolSteps.slice(0, 30).map((st) => ({
+            id: String(st?.id || ''),
+            tool: String(st?.tool || ''),
+            toolLabel: String(st?.toolLabel || st?.label || ''),
+            label: String(st?.label || ''),
+            status: String(st?.status || 'done'),
+            summary: String(st?.summary || st?.detail || '').slice(0, 300),
+            detail: String(st?.detail || '').slice(0, 180),
+            argsPreview: String(st?.argsPreview || '').slice(0, 600),
+            outputTail: String(st?.outputTail || '').slice(0, 800),
+            durationMs: Number(st?.durationMs) || 0,
+            artifactId: String(st?.artifactId || ''),
+          }))
+          : [],
+        clarification: m.clarification && typeof m.clarification === 'object' ? m.clarification : null,
+        createdAt: Number(m.createdAt) || Date.now(),
+      };
+    }).filter(Boolean);
+  };
+
+  const loadConversation = async () => {
+    ensureWorkspace();
+    const saved = readJsonSafe(conversationPath, null);
+    if (!saved || typeof saved !== 'object') {
+      return { ok: true, state: null };
+    }
+    return {
+      ok: true,
+      state: {
+        messages: sanitizeMessagesForDisk(saved.messages),
+        activeArtifactId: String(saved.activeArtifactId || ''),
+        selectedSystemId: String(saved.selectedSystemId || ''),
+        selectedAgentId: String(saved.selectedAgentId || 'design-director'),
+        selectedTemplateId: String(saved.selectedTemplateId || 'landing'),
+        designChatMode: saved.designChatMode === 'plan' ? 'plan' : 'agent',
+        selectedModelKey: String(saved.selectedModelKey || ''),
+        activeSkillIds: Array.isArray(saved.activeSkillIds) ? saved.activeSkillIds.map(String).filter(Boolean) : [],
+        autoMatchSkills: saved.autoMatchSkills !== false,
+        queueItems: Array.isArray(saved.queueItems) ? saved.queueItems.slice(0, 30) : [],
+        pickedElement: saved.pickedElement && typeof saved.pickedElement === 'object' ? saved.pickedElement : null,
+        updatedAt: saved.updatedAt || null,
+      },
+    };
+  };
+
+  const saveConversation = async (payload = {}) => {
+    ensureWorkspace();
+    const state = {
+      version: 1,
+      updatedAt: new Date().toISOString(),
+      messages: sanitizeMessagesForDisk(payload.messages),
+      activeArtifactId: String(payload.activeArtifactId || ''),
+      selectedSystemId: String(payload.selectedSystemId || ''),
+      selectedAgentId: String(payload.selectedAgentId || 'design-director'),
+      selectedTemplateId: String(payload.selectedTemplateId || 'landing'),
+      designChatMode: payload.designChatMode === 'plan' ? 'plan' : 'agent',
+      selectedModelKey: String(payload.selectedModelKey || ''),
+      activeSkillIds: Array.isArray(payload.activeSkillIds) ? payload.activeSkillIds.map(String).filter(Boolean) : [],
+      autoMatchSkills: payload.autoMatchSkills !== false,
+      queueItems: Array.isArray(payload.queueItems) ? payload.queueItems.slice(0, 30) : [],
+      pickedElement: payload.pickedElement && typeof payload.pickedElement === 'object' ? payload.pickedElement : null,
+    };
+    writeJsonAtomic(conversationPath, state);
+    return { ok: true, updatedAt: state.updatedAt };
+  };
+
+  const clearConversation = async () => {
+    ensureWorkspace();
+    if (fs.existsSync(conversationPath)) {
+      try { fs.unlinkSync(conversationPath); } catch {}
+    }
+    return { ok: true };
+  };
 
   const undoArtifactRevision = async (payload = {}) => {
     const dir = getArtifactDir(payload.artifactId);
@@ -2554,6 +2761,16 @@ function createDesignStudioService(options = {}) {
     },
     listAgents,
     agentChatTurn,
+    listSkills,
+    importSkillDir,
+    removeSkillDir,
+    reloadSkills,
+    searchSkillData,
+    readSkillRef,
+    runSkillScript,
+    loadConversation,
+    saveConversation,
+    clearConversation,
     undoArtifactRevision,
     redoArtifactRevision,
     extractTokens: handleExtractTokens,
@@ -2590,6 +2807,8 @@ module.exports = {
   createDesignStudioService,
   DESIGN_AGENTS,
   TEMPLATE_CATALOG,
+  ALL_TEMPLATES,
+  TEMPLATE_IDS,
   evaluateDesignArtifact,
   applyAutoFixes,
   applySurgicalPatchToHtml,

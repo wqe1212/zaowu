@@ -1378,6 +1378,8 @@
   font-weight: 400;
   color: var(--text-3);
   font-size: var(--fs-12);
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .zw-ask-row-desc {

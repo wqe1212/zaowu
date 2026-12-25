@@ -3,6 +3,11 @@ import { ZwIcon } from './Icons.jsx';
 import { toMediaUrl } from '../utils/output-format.js';
 import { useI18n } from '../hooks/useI18n.js';
 import {
+  buildSanitizedDiagnosticsReport,
+  copyDiagnosticsText,
+  openFeedbackIssue,
+} from '../utils/diagnostics.js';
+import {
   classifyDirectorError,
   formatAskResolvedSummary,
   formatProductionPlanCompactSummary,
@@ -1027,6 +1032,9 @@ export function DirectorErrorGuideCard({
   errorInfo = null,
   failedPrompt = '',
   backupModels = [],
+  appState = null,
+  errorArea = 'director',
+  onShowToast,
   onSelectBackupModel,
   onOpenModelMenu,
   onOpenModelHub,
@@ -1141,6 +1149,40 @@ export function DirectorErrorGuideCard({
             {diagOpen ? '收起诊断' : '查看诊断'}
           </button>
         )}
+
+        <button
+          type="button"
+          className="zw-inline-link-btn"
+          data-testid="director-error-copy-diag"
+          onClick={async () => {
+            const diag = buildSanitizedDiagnosticsReport({
+              appState,
+              area: errorArea,
+              errorText: diagnosed.detail || errorText,
+            });
+            const ok = await copyDiagnosticsText(diag);
+            onShowToast?.(ok ? '已复制脱敏诊断摘要，可随时粘贴反馈' : '复制失败，请检查剪贴板权限', ok ? 'ok' : 'err');
+          }}
+        >
+          复制诊断
+        </button>
+
+        <button
+          type="button"
+          className="zw-inline-link-btn"
+          data-testid="director-error-feedback"
+          onClick={async () => {
+            const res = await openFeedbackIssue({
+              appState,
+              area: errorArea,
+              errorText: diagnosed.detail || errorText,
+              kind: 'bug',
+            });
+            onShowToast?.(res.ok ? '已打开反馈页（已预填版本与脱敏错误）' : '无法打开浏览器，请先复制诊断摘要反馈', res.ok ? 'ok' : 'warn');
+          }}
+        >
+          反馈问题
+        </button>
       </div>
 
       {diagOpen && hasDiag && (

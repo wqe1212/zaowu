@@ -1,10 +1,19 @@
 import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { ZwIcon } from './Icons.jsx';
-import { ZwSelect, ZwModelPicker } from './ui/index.js';
+import { ZwSelect, ZwModelPicker, ZwPopover } from './ui/index.js';
 import DirectManipulationCanvas from './design/DirectManipulationCanvas.jsx';
 import BrandKitDrawer from './design/BrandKitDrawer.jsx';
 import TouchEditQueueBar from './design/TouchEditQueueBar.jsx';
-import { buildSanitizedDiagnosticsReport } from '../utils/diagnostics.js';
+import ExecutionFeed from './director/ExecutionFeed.jsx';
+import ThinkingFold from './director/ThinkingFold.jsx';
+import LiveStatusFooter from './director/LiveStatusFooter.jsx';
+import { DirectorAskChoicesCard } from './DirectorGuidedCards.jsx';
+import MarkdownMessageView from './MarkdownMessageView.jsx';
+import {
+  buildSanitizedDiagnosticsReport,
+  copyDiagnosticsText,
+  openFeedbackIssue,
+} from '../utils/diagnostics.js';
 import visualCodeSync from '../../shared/visual-code-sync.cjs';
 import dtcgTokensMod from '../../shared/dtcg-tokens.cjs';
 import commandTransaction from '../../shared/command-transaction.cjs';
@@ -202,6 +211,17 @@ function resolveDesignApi() {
     listSystems: api.designListSystems,
     listAgents: api.designListAgents,
     agentTurn: api.designAgentTurn,
+    listSkills: api.designListSkills,
+    importSkillDir: api.designImportSkillDir,
+    pickAndImportSkillDir: api.designPickAndImportSkillDir,
+    removeSkillDir: api.designRemoveSkillDir,
+    reloadSkills: api.designReloadSkills,
+    searchSkillData: api.designSearchSkillData,
+    readSkillRef: api.designReadSkillRef,
+    runSkillScript: api.designRunSkillScript,
+    loadConversation: api.designLoadConversation,
+    saveConversation: api.designSaveConversation,
+    clearConversation: api.designClearConversation,
     undoRevision: api.designUndo,
     redoRevision: api.designRedo,
     pickReferenceImages: api.designPickReferenceImages,
@@ -427,9 +447,70 @@ function injectIframeBridge(rawHtml, pinEnabled) {
       }
       return patched;
     }
-    function applyStreamHtml(nextHtml){
-      if(!nextHtml || typeof nextHtml !== 'string') return;
+    var lastStreamCss = '';
+    var lastStreamHtml = '';
+    var pendingStreamHtml = '';
+    var streamRafId = 0;
+    var lastStreamFlushAt = 0;
+    function syncAttrs(curEl, nextEl){
+      var oldAttrs = curEl.attributes;
+      for(var oi = oldAttrs.length - 1; oi >= 0; oi--){
+        var oa = oldAttrs[oi].name;
+        if(!nextEl.hasAttribute(oa)) curEl.removeAttribute(oa);
+      }
+      var newAttrs = nextEl.attributes;
+      for(var ni = 0; ni < newAttrs.length; ni++){
+        var na = newAttrs[ni];
+        if(curEl.getAttribute(na.name) !== na.value){
+          curEl.setAttribute(na.name, na.value);
+        }
+      }
+    }
+    function morphChildren(curParent, nextParent){
+      var curIdx = 0;
+      var nextChild = nextParent.firstChild;
+      while(nextChild){
+        var curChild = curParent.childNodes[curIdx];
+        if(curChild && (curChild.id === '__zw_pin_hl' || curChild.id === '__zw_pin_layer')){
+          curIdx++;
+          continue;
+        }
+        var clonedNext;
+        if(!curChild){
+          clonedNext = document.importNode(nextChild, true);
+          curParent.appendChild(clonedNext);
+          curIdx++;
+        } else if(curChild.nodeType === nextChild.nodeType && curChild.nodeType === 3){
+          if(curChild.nodeValue !== nextChild.nodeValue) curChild.nodeValue = nextChild.nodeValue;
+          curIdx++;
+        } else if(curChild.nodeType === nextChild.nodeType && curChild.nodeType === 1 && curChild.tagName === nextChild.tagName){
+          syncAttrs(curChild, nextChild);
+          morphChildren(curChild, nextChild);
+          curIdx++;
+        } else {
+          clonedNext = document.importNode(nextChild, true);
+          curParent.replaceChild(clonedNext, curChild);
+          curIdx++;
+        }
+        nextChild = nextChild.nextSibling;
+      }
+      while(curParent.childNodes.length > curIdx){
+        var tail = curParent.childNodes[curIdx];
+        if(tail && (tail.id === '__zw_pin_hl' || tail.id === '__zw_pin_layer')){
+          curIdx++;
+          continue;
+        }
+        curParent.removeChild(tail);
+      }
+    }
+    function flushStreamHtml(){
+      streamRafId = 0;
+      var nextHtml = pendingStreamHtml;
+      if(!nextHtml || typeof nextHtml !== 'string' || nextHtml === lastStreamHtml) return;
+      lastStreamHtml = nextHtml;
+      lastStreamFlushAt = Date.now();
       try {
+        var keepScrollY = window.scrollY || (document.scrollingElement ? document.scrollingElement.scrollTop : 0);
         var doc = new DOMParser().parseFromString(nextHtml, 'text/html');
         var nextStyles = Array.prototype.map.call(doc.querySelectorAll('style'), function(s){ return s.textContent || ''; }).join('\\n');
         var hostStyle = document.getElementById('__zw_stream_style');
@@ -438,15 +519,31 @@ function injectIframeBridge(rawHtml, pinEnabled) {
           hostStyle.id = '__zw_stream_style';
           document.head.appendChild(hostStyle);
         }
-        if(nextStyles) hostStyle.textContent = nextStyles;
+        if(nextStyles && nextStyles !== lastStreamCss){
+          lastStreamCss = nextStyles;
+          hostStyle.textContent = nextStyles;
+        }
         if(doc.body){
-          var prevHl = hl;
-          var prevPin = pinLayer;
-          document.body.innerHTML = doc.body.innerHTML;
-          if(prevHl) document.body.appendChild(prevHl);
-          if(prevPin) document.body.appendChild(prevPin);
+          morphChildren(document.body, doc.body);
+          if(hl && hl.parentNode !== document.body) document.body.appendChild(hl);
+          if(pinLayer && pinLayer.parentNode !== document.body) document.body.appendChild(pinLayer);
+          if(keepScrollY > 0 && document.scrollingElement){
+            document.scrollingElement.scrollTop = keepScrollY;
+          }
         }
       } catch (e) {}
+    }
+    function applyStreamHtml(nextHtml){
+      if(!nextHtml || typeof nextHtml !== 'string') return;
+      pendingStreamHtml = nextHtml;
+      var nowTs = Date.now();
+      if(!streamRafId){
+        if(nowTs - lastStreamFlushAt >= 120){
+          streamRafId = (window.requestAnimationFrame || function(cb){ return setTimeout(cb, 16); })(flushStreamHtml);
+        } else {
+          streamRafId = setTimeout(flushStreamHtml, Math.max(24, 120 - (nowTs - lastStreamFlushAt)));
+        }
+      }
     }
     window.addEventListener('message', function(ev){
       var d = ev && ev.data;
@@ -688,12 +785,17 @@ export default function DesignStudioPanel({
   const iframeHtmlKeyRef = useRef('');
   const directPersistTimerRef = useRef(null);
   const streamIframeMountedRef = useRef(false);
+  const streamHtmlPendingRef = useRef('');
+  const streamHtmlFlushTimerRef = useRef(null);
+  const convHydratedRef = useRef(false);
+  const convSaveTimerRef = useRef(null);
   const [streamBaseDoc, setStreamBaseDoc] = useState('');
   const [bottomBarsHeight, setBottomBarsHeight] = useState(0);
   const [stageError, setStageError] = useState(null);
 
   const [systems, setSystems] = useState([]);
   const [artifacts, setArtifacts] = useState([]);
+  // 零门槛：默认不强制绑定设计系统，留空表示「按需自动匹配，可随时切换」
   const [selectedSystemId, setSelectedSystemId] = useState(initialDesignSystemId || '');
   const [selectedArtifactId, setSelectedArtifactId] = useState(initialArtifactId || '');
   const [selectedTemplateId, setSelectedTemplateId] = useState('landing');
@@ -703,9 +805,21 @@ export default function DesignStudioPanel({
   const [busyText, setBusyText] = useState('');
   const [bridgeMissing, setBridgeMissing] = useState(false);
 
-  // 实时流式创作态
+  // 实时流式创作态（右侧画布预览流）
   const [streamState, setStreamState] = useState(null);
   const [stageViewMode, setStageViewMode] = useState('canvas'); // 'canvas' | 'code'
+
+  // 统一实时活动流（左侧对话：实时思考展开 / 无框工具流 / 正文流式 / 等待心跳）
+  const [liveTurn, setLiveTurn] = useState(null);
+
+  // 开放复合型 Skill 技能底座状态
+  const [skills, setSkills] = useState([]);
+  const [skillDirs, setSkillDirs] = useState([]);
+  const [activeSkillIds, setActiveSkillIds] = useState([]);
+  const [autoMatchSkills, setAutoMatchSkills] = useState(true);
+  const [skillPopoverOpen, setSkillPopoverOpen] = useState(false);
+  const [manualSkillPath, setManualSkillPath] = useState('');
+  const [skillBusy, setSkillBusy] = useState(false);
 
   // 对话流与输入框（Agentic Design Surface：智能体 + 模型路由 + 多模态参考图 + 三源撤销）
   const [designAgents, setDesignAgents] = useState(DEFAULT_DESIGN_AGENTS);
@@ -718,7 +832,7 @@ export default function DesignStudioPanel({
     {
       id: 'welcome',
       role: 'assistant',
-      text: '选择下方模型与设计智能体，直接说出你想做的官网、交互原型、路演 PPT、海报或 60fps 动效（支持贴参考图与网址）。',
+      text: '直接说出你想做的官网、交互原型、路演 Deck、海报或 60fps 动效（支持贴参考图与网址，无需先选设计系统）。',
       kind: 'welcome',
     },
   ]);
@@ -1160,6 +1274,95 @@ export default function DesignStudioPanel({
     } catch {}
   }, []);
 
+  const loadSkillsList = useCallback(async () => {
+    const api = resolveDesignApi();
+    if (!api?.listSkills) return;
+    try {
+      const res = await api.listSkills();
+      if (res?.ok) {
+        setSkills(Array.isArray(res.skills) ? res.skills : []);
+        setSkillDirs(Array.isArray(res.dirs) ? res.dirs : []);
+      }
+    } catch {}
+  }, []);
+
+  const handleToggleSkillId = useCallback((skillId) => {
+    const sid = String(skillId || '').trim();
+    if (!sid) return;
+    setActiveSkillIds((prev) => (prev.includes(sid) ? prev.filter((x) => x !== sid) : [...prev, sid]));
+  }, []);
+
+  const handleImportSkillDirPath = useCallback(async (rawPath = '') => {
+    const api = resolveDesignApi();
+    const targetPath = String(rawPath || '').trim();
+    if (!api) return;
+    setSkillBusy(true);
+    try {
+      const res = targetPath && api.importSkillDir
+        ? await api.importSkillDir({ dirPath: targetPath })
+        : (api.pickAndImportSkillDir ? await api.pickAndImportSkillDir() : { ok: false, error: '当前环境不支持导入本地技能包' });
+      if (res?.canceled) return;
+      if (!res?.ok) {
+        notify(res?.error || '导入技能包失败', true);
+        return;
+      }
+      setSkills(Array.isArray(res.skills) ? res.skills : []);
+      setSkillDirs(Array.isArray(res.dirs) ? res.dirs : []);
+      if (Array.isArray(res.importedSkills) && res.importedSkills.length > 0) {
+        // 默认仅自动勾选最核心的 1 个主技能（其余保持可按需点选或由自动匹配调度，避免喧宾夺主）
+        const primary = res.importedSkills.find((s) => s.id === 'ui-ux-pro-max') || res.importedSkills[0];
+        if (res.importedSkills.length === 1 || primary) {
+          setActiveSkillIds((prev) => Array.from(new Set([...prev, primary.id])));
+        }
+      }
+      setManualSkillPath('');
+      notify(`已导入 ${res.importedCount || 0} 个技能包`);
+    } catch (err) {
+      notify(String(err?.message || err || '导入技能包失败'), true);
+    } finally {
+      setSkillBusy(false);
+    }
+  }, [notify]);
+
+  const handleRemoveSkillDir = useCallback(async (dirPath) => {
+    const api = resolveDesignApi();
+    if (!api?.removeSkillDir || !dirPath) return;
+    setSkillBusy(true);
+    try {
+      const res = await api.removeSkillDir({ dirPath });
+      if (!res?.ok) {
+        notify(res?.error || '移除技能目录失败', true);
+        return;
+      }
+      const nextSkills = Array.isArray(res.skills) ? res.skills : [];
+      const validIds = new Set(nextSkills.map((s) => s.id));
+      setSkills(nextSkills);
+      setSkillDirs(Array.isArray(res.dirs) ? res.dirs : []);
+      setActiveSkillIds((prev) => prev.filter((id) => validIds.has(id)));
+      notify('已移除外部技能目录');
+    } catch (err) {
+      notify(String(err?.message || err || '移除失败'), true);
+    } finally {
+      setSkillBusy(false);
+    }
+  }, [notify]);
+
+  const handleReloadSkills = useCallback(async () => {
+    const api = resolveDesignApi();
+    if (!api?.reloadSkills) return;
+    setSkillBusy(true);
+    try {
+      const res = await api.reloadSkills();
+      if (res?.ok) {
+        setSkills(Array.isArray(res.skills) ? res.skills : []);
+        setSkillDirs(Array.isArray(res.dirs) ? res.dirs : []);
+        notify(`已重新扫描（共 ${res.skills?.length || 0} 个技能）`);
+      }
+    } finally {
+      setSkillBusy(false);
+    }
+  }, [notify]);
+
   const loadWorkspace = useCallback(async () => {
     const api = resolveDesignApi();
     if (!api || typeof api.listSystems !== 'function') {
@@ -1169,16 +1372,40 @@ export default function DesignStudioPanel({
     setBridgeMissing(false);
     setLoading(true);
     try {
-      const [sysRes, artRes] = await Promise.all([
+      const [sysRes, artRes, convRes] = await Promise.all([
         api.listSystems(),
         typeof api.listArtifacts === 'function' ? api.listArtifacts() : Promise.resolve({ artifacts: [] }),
+        typeof api.loadConversation === 'function' ? api.loadConversation() : Promise.resolve({ ok: true, state: null }),
+        loadSkillsList(),
       ]);
       const sysList = Array.isArray(sysRes?.systems) ? sysRes.systems : (Array.isArray(sysRes) ? sysRes : []);
       const artList = Array.isArray(artRes?.artifacts) ? artRes.artifacts : (Array.isArray(artRes) ? artRes : []);
       setSystems(sysList);
       setArtifacts(artList);
-      setSelectedSystemId((prev) => prev || initialDesignSystemId || sysList[0]?.id || '');
-      const nextArtId = selectedArtifactId || initialArtifactId || artList[0]?.id || '';
+
+      const savedConv = !convHydratedRef.current && convRes?.ok ? convRes.state : null;
+      convHydratedRef.current = true;
+      if (savedConv) {
+        if (Array.isArray(savedConv.messages) && savedConv.messages.length > 0) {
+          setMessages(savedConv.messages);
+        }
+        if (savedConv.selectedSystemId) setSelectedSystemId(savedConv.selectedSystemId);
+        if (savedConv.selectedAgentId) setSelectedAgentId(savedConv.selectedAgentId);
+        if (savedConv.selectedTemplateId) setSelectedTemplateId(savedConv.selectedTemplateId);
+        if (savedConv.designChatMode === 'plan' || savedConv.designChatMode === 'agent') {
+          setDesignChatMode(savedConv.designChatMode);
+        }
+        if (savedConv.selectedModelKey !== undefined) setSelectedModelKey(savedConv.selectedModelKey || '');
+        if (Array.isArray(savedConv.activeSkillIds)) setActiveSkillIds(savedConv.activeSkillIds);
+        if (typeof savedConv.autoMatchSkills === 'boolean') setAutoMatchSkills(savedConv.autoMatchSkills);
+        if (Array.isArray(savedConv.queueItems)) setQueueItems(savedConv.queueItems);
+        if (savedConv.pickedElement) setPickedElement(savedConv.pickedElement);
+      } else if (initialDesignSystemId) {
+        setSelectedSystemId((prev) => prev || initialDesignSystemId);
+      }
+
+      // 优先加载显式传入的 initialArtifactId，其次当前已选，其次持久化恢复的 activeArtifactId，最后最新一份产物
+      const nextArtId = initialArtifactId || selectedArtifactId || savedConv?.activeArtifactId || artList[0]?.id || '';
       if (nextArtId && typeof api.getArtifact === 'function') {
         const res = await api.getArtifact({ artifactId: nextArtId });
         const loaded = res?.artifact || (res?.html ? res : null);
@@ -1197,28 +1424,121 @@ export default function DesignStudioPanel({
     } finally {
       setLoading(false);
     }
-  }, [initialDesignSystemId, initialArtifactId, selectedArtifactId, lockIframeForArtifact, notify]);
+  }, [initialDesignSystemId, initialArtifactId, selectedArtifactId, lockIframeForArtifact, loadSkillsList, notify]);
 
   const workspaceLoadedRef = useRef(false);
   useEffect(() => {
+    // 仅在首次打开时加载一次工作区与磁盘会话，切换 Tab 保活不再反复 reset 状态
     if (active && !workspaceLoadedRef.current) {
       workspaceLoadedRef.current = true;
       loadWorkspace();
-    } else if (!active) {
-      workspaceLoadedRef.current = false;
     }
   }, [active, loadWorkspace]);
 
-  // 订阅真实 LLM 流式进度事件（无闪白 postMessage 增量热更）
+  // 自动防抖持久化对话记录、Skill 选中态、待修改队列与当前产物 ID 到本地磁盘
+  useEffect(() => {
+    if (!convHydratedRef.current) return undefined;
+    const api = resolveDesignApi();
+    if (!api?.saveConversation) return undefined;
+    if (convSaveTimerRef.current) clearTimeout(convSaveTimerRef.current);
+    convSaveTimerRef.current = setTimeout(() => {
+      api.saveConversation({
+        messages,
+        activeArtifactId: artifact?.id || selectedArtifactId || '',
+        selectedSystemId,
+        selectedAgentId,
+        selectedTemplateId,
+        designChatMode,
+        selectedModelKey,
+        activeSkillIds,
+        autoMatchSkills,
+        queueItems,
+        pickedElement,
+      }).catch(() => {});
+    }, 260);
+    return () => {
+      if (convSaveTimerRef.current) clearTimeout(convSaveTimerRef.current);
+    };
+  }, [
+    messages,
+    artifact?.id,
+    selectedArtifactId,
+    selectedSystemId,
+    selectedAgentId,
+    selectedTemplateId,
+    designChatMode,
+    selectedModelKey,
+    activeSkillIds,
+    autoMatchSkills,
+    queueItems,
+    pickedElement,
+  ]);
+
+  const handleResetConversation = useCallback(async () => {
+    const api = resolveDesignApi();
+    setMessages([{
+      id: `welcome-${Date.now().toString(36)}`,
+      role: 'assistant',
+      text: '已开启新对话。直接输入新需求或继续微调右侧当前画布作品。',
+      kind: 'welcome',
+    }]);
+    setPickedElement(null);
+    setQueueItems([]);
+    setLiveTurn(null);
+    setStageError(null);
+    try { await api?.clearConversation?.(); } catch {}
+    notify('已开启新对话（已保存产物与技能包均已保留）');
+  }, [notify]);
+
+  // 订阅统一实时活动流 + 右侧无闪白增量 HTML 预览流
   useEffect(() => {
     const api = resolveDesignApi();
     if (!api || typeof api.onStream !== 'function') return undefined;
+    const flushStreamPreviewToIframe = () => {
+      streamHtmlFlushTimerRef.current = null;
+      const html = streamHtmlPendingRef.current;
+      if (!html) return;
+      if (!streamIframeMountedRef.current) {
+        streamIframeMountedRef.current = true;
+        setStreamBaseDoc(injectIframeBridge(html, false));
+      } else {
+        try {
+          iframeRef.current?.contentWindow?.postMessage({
+            type: 'zw-design:stream-html',
+            html,
+          }, '*');
+        } catch {}
+      }
+    };
     const dispose = api.onStream((ev) => {
       if (!ev || typeof ev !== 'object') return;
+      if (ev.stage === 'wait_status' || ev.stage === 'thinking' || ev.stage === 'tool' || ev.stage === 'assistant_delta') {
+        setLiveTurn((prev) => ({
+          requestId: ev.requestId || prev?.requestId || '',
+          startedAt: ev.startedAt || prev?.startedAt || Date.now(),
+          model: ev.model || prev?.model || '',
+          thinking: ev.thinking !== undefined ? ev.thinking : (prev?.thinking || ''),
+          thinkingDurationMs: Number(ev.thinkingDurationMs ?? prev?.thinkingDurationMs ?? 0),
+          toolSteps: Array.isArray(ev.toolSteps) ? ev.toolSteps : (prev?.toolSteps || []),
+          replyText: ev.replyText !== undefined ? ev.replyText : (prev?.replyText || ''),
+          waitLabel: ev.stage === 'wait_status'
+            ? (ev.label || `等待 ${ev.model || '模型'} 响应…`)
+            : (ev.stage === 'tool' ? (ev.label || prev?.waitLabel || '') : (prev?.waitLabel || '')),
+          activatedSkills: Array.isArray(ev.activatedSkills) ? ev.activatedSkills : (prev?.activatedSkills || []),
+          active: true,
+        }));
+        return;
+      }
       if (ev.stage === 'error') {
+        if (streamHtmlFlushTimerRef.current) {
+          clearTimeout(streamHtmlFlushTimerRef.current);
+          streamHtmlFlushTimerRef.current = null;
+        }
+        streamHtmlPendingRef.current = '';
         streamIframeMountedRef.current = false;
         setStreamBaseDoc('');
         setStreamState(null);
+        setLiveTurn((prev) => (prev ? { ...prev, active: false } : null));
         setStageError({
           errorCode: ev.errorCode || 'LLM_GENERATION_FAILED',
           error: ev.error || ev.label || '生成失败，请检查模型配置后重试。',
@@ -1226,9 +1546,15 @@ export default function DesignStudioPanel({
         return;
       }
       if (ev.stage === 'done') {
+        if (streamHtmlFlushTimerRef.current) {
+          clearTimeout(streamHtmlFlushTimerRef.current);
+          streamHtmlFlushTimerRef.current = null;
+        }
+        streamHtmlPendingRef.current = '';
         streamIframeMountedRef.current = false;
         setStreamBaseDoc('');
         setStageError(null);
+        setLiveTurn(null);
         setStreamState({
           ...ev,
           progress: 100,
@@ -1247,16 +1573,11 @@ export default function DesignStudioPanel({
         return;
       }
       if (ev.previewHtml) {
+        streamHtmlPendingRef.current = ev.previewHtml;
         if (!streamIframeMountedRef.current) {
-          streamIframeMountedRef.current = true;
-          setStreamBaseDoc(injectIframeBridge(ev.previewHtml, false));
-        } else {
-          try {
-            iframeRef.current?.contentWindow?.postMessage({
-              type: 'zw-design:stream-html',
-              html: ev.previewHtml,
-            }, '*');
-          } catch {}
+          flushStreamPreviewToIframe();
+        } else if (!streamHtmlFlushTimerRef.current) {
+          streamHtmlFlushTimerRef.current = setTimeout(flushStreamPreviewToIframe, 96);
         }
       }
       setStreamState((prev) => ({
@@ -1275,13 +1596,17 @@ export default function DesignStudioPanel({
       }));
     });
     return () => {
+      if (streamHtmlFlushTimerRef.current) {
+        clearTimeout(streamHtmlFlushTimerRef.current);
+        streamHtmlFlushTimerRef.current = null;
+      }
       if (typeof dispose === 'function') dispose();
     };
   }, [lockIframeForArtifact]);
 
   useEffect(() => {
     chatEndRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'end' });
-  }, [messages.length, streamState?.active]);
+  }, [messages.length, streamState?.active, liveTurn?.replyText, liveTurn?.toolSteps?.length, liveTurn?.thinking?.length]);
 
   useEffect(() => {
     const el = stageRef.current;
@@ -1643,7 +1968,8 @@ export default function DesignStudioPanel({
     }
     const resolvedTpl = templateId || inferTemplateFromPrompt(prompt);
     const matchedSys = matchSystemByHint(systems, systemHint, prompt);
-    const sysId = matchedSys?.id || selectedSystemId || systems[0]?.id || '';
+    // 零门槛：未显式选择设计系统时留空交由后端自动匹配，不再强制绑定第一套预设
+    const sysId = matchedSys?.id || selectedSystemId || '';
     const resolvedTitle = title || inferTitleFromPrompt(prompt, resolvedTpl);
 
     setStageError(null);
@@ -1672,7 +1998,9 @@ export default function DesignStudioPanel({
         prompt,
         modelOverride: activeModelOverride || undefined,
         agentId: selectedAgentId,
-        attachments: attachments.map((a) => ({ name: a.name, mime: a.mime, filePath: a.filePath || '' })),
+        skillIds: activeSkillIds,
+        autoMatchSkills,
+        attachments: attachments.map((a) => ({ name: a.name, mime: a.mime, filePath: a.filePath || '', dataUrl: a.dataUrl || '' })),
       });
       if (res && res.ok === false) {
         const errCode = res.errorCode || res.code || 'LLM_GENERATION_FAILED';
@@ -2045,24 +2373,38 @@ export default function DesignStudioPanel({
     }
   }, [artifact?.id, tweakValues, tweakCopyDrafts, notify]);
 
-  const handleSendChat = useCallback(async (rawText = null) => {
+  const handleSendChat = useCallback(async (rawText = null, opts = {}) => {
     const text = String(rawText !== null ? rawText : chatInput).trim();
     if (!text || busyText) return;
     const turnAttachments = attachments.slice();
     setChatInput('');
     setAttachments([]);
-    appendMsg({
-      role: 'user',
-      text,
-      pinLabel: pickedElement ? (pickedElement.textPreview || pickedElement.selector) : '',
-      attachmentNames: turnAttachments.map((a) => a.name),
-    });
+    if (!opts.skipUserAppend) {
+      appendMsg({
+        role: 'user',
+        text,
+        pinLabel: pickedElement ? (pickedElement.textPreview || pickedElement.selector) : '',
+        attachmentNames: turnAttachments.map((a) => a.name),
+      });
+    }
 
     const api = resolveDesignApi();
-    // 优先走真正的后端多轮 Agentic Loop（Tool-Mediated Host + Shared State + Custom Agent + Model Override）
+    // 优先走真正的后端多轮 Agentic Loop（Tool-Mediated Host + Shared State + 复合 Skill + 实时活动流）
     if (api?.agentTurn) {
       setStageError(null);
-      setBusyText(`${currentAgent.shortName}正在思考并调度设计工具…`);
+      setLiveTurn({
+        requestId: '',
+        startedAt: Date.now(),
+        model: activeModelOverride?.model || globalLlmBinding.modelId || '',
+        thinking: '',
+        thinkingDurationMs: 0,
+        toolSteps: [],
+        replyText: '',
+        waitLabel: `等待 ${activeModelOverride?.model || globalLlmBinding.modelId || currentAgent.shortName} 响应…`,
+        activatedSkills: [],
+        active: true,
+      });
+      setBusyText(`${currentAgent.shortName}正在理解需求…`);
       const historyPayload = messages
         .filter((m) => m && m.kind !== 'welcome' && m.text)
         .slice(-10)
@@ -2072,13 +2414,15 @@ export default function DesignStudioPanel({
           message: text,
           history: historyPayload,
           artifactId: artifact?.id || '',
-          designSystemId: selectedSystemId || systems[0]?.id || '',
+          designSystemId: selectedSystemId || '',
           templateId: selectedTemplateId,
           pickedElement: pickedElement || null,
-          attachments: turnAttachments.map((a) => ({ name: a.name, mime: a.mime, filePath: a.filePath || '' })),
+          attachments: turnAttachments.map((a) => ({ name: a.name, mime: a.mime, filePath: a.filePath || '', dataUrl: a.dataUrl || '' })),
           agentId: selectedAgentId,
-          chatMode: designChatMode,
+          chatMode: opts.chatModeOverride || designChatMode,
           modelOverride: activeModelOverride || undefined,
+          activeSkillIds,
+          autoMatchSkills,
         });
 
         if (!res || res.ok === false) {
@@ -2089,7 +2433,10 @@ export default function DesignStudioPanel({
             role: 'assistant',
             kind: 'error',
             errorCode: errCode,
+            thinking: res?.thinking || '',
+            thinkingDurationMs: Number(res?.thinkingDurationMs) || 0,
             toolSteps: Array.isArray(res?.toolSteps) ? res.toolSteps : [],
+            activatedSkills: Array.isArray(res?.activatedSkills) ? res.activatedSkills : [],
             text: errMsg,
           });
           notify(errMsg, true);
@@ -2133,16 +2480,27 @@ export default function DesignStudioPanel({
           role: 'assistant',
           kind: res.clarification ? 'clarification' : (res.review ? 'review' : 'agent-reply'),
           engineTag: `${res.agentName || currentAgent.shortName}${res.modelUsed ? ` · ${res.modelUsed}` : ''}`,
+          thinking: res.thinking || '',
+          thinkingDurationMs: Number(res.thinkingDurationMs) || 0,
           toolSteps: Array.isArray(res.toolSteps) ? res.toolSteps : [],
+          activatedSkills: Array.isArray(res.activatedSkills) ? res.activatedSkills : [],
           clarification: res.clarification || null,
           text: res.reply || '已完成处理。',
         });
       } catch (err) {
         const msg = String(err?.message || err);
-        appendMsg({ role: 'assistant', kind: 'error', text: msg });
+        appendMsg({
+          role: 'assistant',
+          kind: 'error',
+          thinking: liveTurn?.thinking || '',
+          thinkingDurationMs: Number(liveTurn?.thinkingDurationMs) || 0,
+          toolSteps: Array.isArray(liveTurn?.toolSteps) ? liveTurn.toolSteps : [],
+          text: msg,
+        });
         notify(msg, true);
       } finally {
         setBusyText('');
+        setLiveTurn(null);
         setStreamState((prev) => (prev ? { ...prev, active: false } : null));
       }
       return;
@@ -2213,8 +2571,11 @@ export default function DesignStudioPanel({
     selectedAgentId,
     designChatMode,
     activeModelOverride,
+    activeSkillIds,
+    autoMatchSkills,
+    globalLlmBinding.modelId,
+    liveTurn,
     currentAgent.shortName,
-    systems,
     appendMsg,
     createDesignFromPrompt,
     dispatchDomPatch,
@@ -2222,6 +2583,32 @@ export default function DesignStudioPanel({
     onArtifactChange,
     notify,
   ]);
+
+  const handleSubmitClarification = useCallback(async (msgId, card, answerPayload = {}) => {
+    const cancelled = Boolean(answerPayload.cancelled);
+    const summaryText = cancelled
+      ? '已取消本次确认'
+      : String(answerPayload.summaryText || answerPayload.customText || '已确认设计方向').trim();
+    setMessages((prev) => prev.map((m) => (
+      m.id === msgId && m.clarification
+        ? {
+          ...m,
+          clarification: {
+            ...m.clarification,
+            status: cancelled ? 'cancelled' : 'submitted',
+            submittedSummary: summaryText,
+            submittedText: answerPayload.customText || '',
+            response: answerPayload,
+          },
+        }
+        : m
+    )));
+    if (!cancelled && summaryText) {
+      setDesignChatMode('agent');
+      await handleSendChat(`我已确认设计偏好：${summaryText}。请直接按此方向执行并实时构建设计稿。`, { chatModeOverride: 'agent' });
+    }
+    return { ok: true };
+  }, [handleSendChat]);
 
   const handleOpenImportModal = useCallback(() => {
     setShowImportModal(true);
@@ -2372,7 +2759,13 @@ export default function DesignStudioPanel({
       : []);
 
   const systemSelectOptions = useMemo(() => {
-    const groups = [];
+    const groups = [
+      {
+        id: 'auto',
+        group: '零门槛默认',
+        items: [{ value: '', label: '自动匹配风格（可随时切换）' }],
+      },
+    ];
     if (builtinSystems.length > 0) {
       groups.push({
         id: 'builtin',
@@ -2386,9 +2779,6 @@ export default function DesignStudioPanel({
         group: `已导入规范（${customSystems.length} 套）`,
         items: customSystems.map((sys) => ({ value: sys.id, label: sys.name })),
       });
-    }
-    if (groups.length === 0) {
-      return [{ value: '', label: '默认设计系统' }];
     }
     return groups;
   }, [builtinSystems, customSystems]);
@@ -2415,7 +2805,7 @@ export default function DesignStudioPanel({
               triggerClassName="zw-ds-sys-select"
               value={selectedSystemId}
               ariaLabel="选择品牌设计系统"
-              placeholder="选择品牌设计系统"
+              placeholder="自动匹配风格（可随时切换）"
               options={systemSelectOptions}
               onValueChange={(nextId) => {
                 setSelectedSystemId(nextId);
@@ -2423,6 +2813,16 @@ export default function DesignStudioPanel({
                 if (found) onSelectDesignSystem?.(found);
               }}
             />
+            <button
+              type="button"
+              className="zw-ds-icon-btn"
+              data-testid="ds-new-chat-btn"
+              onClick={handleResetConversation}
+              title="开启新对话（保留已保存产物与技能包）"
+              aria-label="开启新对话"
+            >
+              <ZwIcon name="square-pen" size={14} />
+            </button>
           </div>
 
           <div className="zw-ds-head-actions">
@@ -2432,8 +2832,8 @@ export default function DesignStudioPanel({
                   <span key={`${currentSystem?.id || 'sys'}-${idx}`} className="zw-ds-swatch" style={{ background: sw }} />
                 ))}
               </span>
-              <span className="zw-ds-sys-tone" title={currentSystem?.brandTone || ''}>
-                {currentSystem?.category || currentSystem?.brandTone || ''}
+              <span className="zw-ds-sys-tone" title={selectedSystemId ? (currentSystem?.brandTone || '') : '按需求自动匹配设计系统'}>
+                {selectedSystemId ? (currentSystem?.category || currentSystem?.brandTone || '') : '自动匹配'}
               </span>
             </div>
             <div className="zw-ds-head-btns">
@@ -2462,103 +2862,189 @@ export default function DesignStudioPanel({
 
         <div className="zw-ds-chat-list">
           {messages.map((m) => (
-            <div key={m.id} className={`zw-ds-msg is-${m.role}${m.kind === 'error' ? ' is-error' : ''}`}>
-              {m.pinLabel && (
-                <div className="zw-ds-msg-pin">
-                  <ZwIcon name="crosshair" size={11} />
-                  <span>{m.pinLabel}</span>
+            <div
+              key={m.id}
+              className={`zw-ds-turn is-${m.role}${m.kind === 'error' ? ' is-error' : ''}${m.kind === 'welcome' ? ' is-welcome' : ''}`}
+              data-testid={m.role === 'user' ? 'ds-user-msg' : 'ds-assistant-msg'}
+            >
+              {m.role === 'user' ? (
+                <div className="zw-ds-user-bubble">
+                  {m.pinLabel && (
+                    <div className="zw-ds-msg-pin">
+                      <ZwIcon name="crosshair" size={11} />
+                      <span>{m.pinLabel}</span>
+                    </div>
+                  )}
+                  {Array.isArray(m.attachmentNames) && m.attachmentNames.length > 0 && (
+                    <div className="zw-ds-msg-atts">
+                      {m.attachmentNames.map((name, idx) => (
+                        <span key={`${m.id}-att-${idx}`} className="zw-ds-att-chip">
+                          <ZwIcon name="image" size={11} />
+                          <span>{name}</span>
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                  <div className="zw-ds-msg-body">{m.text}</div>
                 </div>
-              )}
-              {m.engineTag && (
-                <span className={`zw-ds-engine-badge${m.engineTag === '离线脚手架' ? ' is-local' : ''}`}>
-                  {m.engineTag}
-                </span>
-              )}
-              {Array.isArray(m.attachmentNames) && m.attachmentNames.length > 0 && (
-                <div className="zw-ds-msg-atts">
-                  {m.attachmentNames.map((name, idx) => (
-                    <span key={`${m.id}-att-${idx}`} className="zw-ds-att-chip">
-                      <ZwIcon name="image" size={11} />
-                      <span>{name}</span>
-                    </span>
-                  ))}
-                </div>
-              )}
-              {Array.isArray(m.toolSteps) && m.toolSteps.length > 0 && (
-                <div className="zw-ds-tool-steps">
-                  {m.toolSteps.map((st, idx) => (
-                    <span key={`${m.id}-st-${idx}`} className={`zw-ds-tool-pill is-${st.status || 'done'}`}>
-                      <ZwIcon name={st.status === 'error' ? 'alert-circle' : 'check'} size={11} />
-                      <span>{st.label}</span>
-                    </span>
-                  ))}
-                </div>
-              )}
-              <div className="zw-ds-msg-body">{m.text}</div>
-              {m.clarification && Array.isArray(m.clarification.options) && m.clarification.options.length > 0 && (
-                <div className="zw-ds-clarify-card">
-                  <div className="zw-ds-clarify-title">{m.clarification.title || '请选择设计方向'}</div>
-                  <div className="zw-ds-clarify-opts">
-                    {m.clarification.options.map((opt, idx) => (
+              ) : (
+                <div className="zw-ds-assistant-flow">
+                  {m.thinking && (
+                    <ThinkingFold
+                      text={m.thinking}
+                      durationMs={m.thinkingDurationMs || 0}
+                      activeStreaming={false}
+                      thinkingDisplay="collapsed"
+                    />
+                  )}
+                  {Array.isArray(m.toolSteps) && m.toolSteps.length > 0 && (
+                    <ExecutionFeed
+                      steps={m.toolSteps}
+                      activeStreaming={false}
+                      hideRawNodeIds={false}
+                    />
+                  )}
+                  {(m.engineTag || (Array.isArray(m.activatedSkills) && m.activatedSkills.length > 0)) && m.kind !== 'welcome' && (
+                    <div className="zw-ds-meta-strip">
+                      {m.engineTag && (
+                        <span className={`zw-ds-meta-tag${m.engineTag === '离线脚手架' ? ' is-local' : ''}`}>
+                          {m.engineTag}
+                        </span>
+                      )}
+                      {Array.isArray(m.activatedSkills) && m.activatedSkills.map((sk) => (
+                        <span key={`${m.id}-sk-${sk.id}`} className="zw-ds-meta-tag">
+                          Skill: {sk.title || sk.id}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                  {m.text && (
+                    <div className={`zw-ds-flow-text${m.kind === 'error' ? ' is-err' : ''}`}>
+                      <MarkdownMessageView text={m.text} />
+                    </div>
+                  )}
+                  {m.clarification && (
+                    <DirectorAskChoicesCard
+                      card={
+                        Array.isArray(m.clarification.questions) && m.clarification.questions.length > 0
+                          ? m.clarification
+                          : {
+                            interactionId: m.clarification.interactionId || m.id,
+                            title: m.clarification.title || '先确认设计方向',
+                            summary: m.clarification.summary || '',
+                            status: m.clarification.status || 'pending',
+                            questions: [{
+                              id: 'q_1',
+                              question: m.clarification.question || '请选择更贴近你预期的方向：',
+                              multiSelect: false,
+                              allowCustomText: true,
+                              options: (m.clarification.options || []).map((opt, idx) => ({
+                                id: `opt_${idx}`,
+                                label: opt.label,
+                                description: opt.desc || opt.description || '',
+                                recommended: Boolean(opt.recommended),
+                              })),
+                            }],
+                          }
+                      }
+                      disabled={Boolean(busyText)}
+                      onSubmit={(payload) => handleSubmitClarification(m.id, m.clarification, payload)}
+                    />
+                  )}
+                  {m.kind === 'error' && (
+                    <div className="zw-ds-err-actions">
+                      {m.errorCode === 'LLM_NOT_CONFIGURED' && (
+                        <button type="button" className="zw-btn sm pri" onClick={openModelSettings}>
+                          <ZwIcon name="settings" size={12} />
+                          <span>前往模型中心</span>
+                        </button>
+                      )}
                       <button
-                        key={`${m.id}-cl-${idx}`}
                         type="button"
-                        className="zw-ds-clarify-opt"
-                        onClick={() => {
-                          setDesignChatMode('agent');
-                          handleSendChat(`我选择「${opt.label}」${opt.desc ? `（${opt.desc}）` : ''}，请直接按此方向生成设计稿。`);
+                        className="zw-btn sm ghost"
+                        onClick={async () => {
+                          const diag = buildSanitizedDiagnosticsReport({
+                            appState,
+                            area: 'design-studio',
+                            errorText: m.text,
+                          });
+                          const ok = await copyDiagnosticsText(diag);
+                          notify(ok ? '已复制脱敏诊断摘要，可直接粘贴到 GitHub Issue' : '复制失败，请检查剪贴板权限');
                         }}
                       >
-                        <b>{opt.label}</b>
-                        {opt.desc && <small>{opt.desc}</small>}
+                        <ZwIcon name="copy" size={12} />
+                        <span>复制脱敏诊断</span>
                       </button>
-                    ))}
-                  </div>
+                      <button
+                        type="button"
+                        className="zw-btn sm ghost"
+                        data-testid="ds-error-feedback"
+                        onClick={async () => {
+                          const res = await openFeedbackIssue({
+                            appState,
+                            area: 'design-studio',
+                            errorText: m.text,
+                            kind: 'bug',
+                          });
+                          notify(res.ok ? '已打开反馈页（已预填版本与脱敏错误）' : '无法打开浏览器，请先复制脱敏诊断');
+                        }}
+                      >
+                        <ZwIcon name="message-square-plus" size={12} />
+                        <span>反馈问题</span>
+                      </button>
+                    </div>
+                  )}
+                  {m.kind === 'review' && reviewIssues.length > 0 && (
+                    <div className="zw-ds-inline-action">
+                      <button type="button" className="zw-btn sm pri" onClick={handleAutoFixReview}>
+                        一键自动修复
+                      </button>
+                    </div>
+                  )}
                 </div>
-              )}
-              {m.kind === 'error' && m.errorCode === 'LLM_NOT_CONFIGURED' && (
-                <div className="zw-ds-err-actions" style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 8 }}>
-                  <button type="button" className="zw-btn sm pri" onClick={openModelSettings}>
-                    <ZwIcon name="settings" size={12} />
-                    <span>前往模型中心</span>
-                  </button>
-                  <button
-                    type="button"
-                    className="zw-btn sm ghost"
-                    onClick={() => {
-                      const diag = buildSanitizedDiagnosticsReport({
-                        appState,
-                        area: 'design-studio',
-                        errorText: m.text,
-                      });
-                      navigator.clipboard?.writeText?.(diag).catch(() => {});
-                      notify('已复制脱敏诊断摘要，可直接粘贴到 GitHub Issue');
-                    }}
-                  >
-                    <ZwIcon name="copy" size={12} />
-                    <span>复制脱敏诊断</span>
-                  </button>
-                </div>
-              )}
-              {m.kind === 'review' && reviewIssues.length > 0 && (
-                <button type="button" className="zw-btn sm pri" onClick={handleAutoFixReview}>
-                  一键自动修复
-                </button>
               )}
             </div>
           ))}
 
-          {streamState?.active && (
-            <div className="zw-ds-stream-card">
-              <div className="zw-ds-stream-head">
-                <span className="zw-ds-stream-title">
-                  <ZwIcon name="loader-circle" size={13} className="zw-ds-spin" />
-                  <span>{streamState.label}</span>
-                </span>
-                <span className="zw-ds-engine-badge">
-                  {streamState.model ? `AI 实时生成 · ${streamState.model}` : 'AI 实时生成'}
-                </span>
+          {liveTurn?.active && (
+            <div className="zw-ds-turn is-assistant is-live" data-testid="ds-live-turn">
+              <div className="zw-ds-assistant-flow">
+                {liveTurn.thinking && (
+                  <ThinkingFold
+                    text={liveTurn.thinking}
+                    durationMs={liveTurn.thinkingDurationMs || 0}
+                    activeStreaming
+                  />
+                )}
+                {Array.isArray(liveTurn.toolSteps) && liveTurn.toolSteps.length > 0 && (
+                  <ExecutionFeed
+                    steps={liveTurn.toolSteps}
+                    activeStreaming
+                    turnStartedAt={liveTurn.startedAt}
+                    hideRawNodeIds={false}
+                  />
+                )}
+                {liveTurn.replyText && (
+                  <div className="zw-ds-flow-text">
+                    <MarkdownMessageView text={liveTurn.replyText} streaming showCaret />
+                  </div>
+                )}
+                <LiveStatusFooter
+                  label={liveTurn.waitLabel || busyText || '正在等待模型响应…'}
+                  startedAt={liveTurn.startedAt}
+                  active
+                />
               </div>
+            </div>
+          )}
+
+          {streamState?.active && !liveTurn?.active && (
+            <div className="zw-ds-assistant-flow zw-ds-stream-inline">
+              <LiveStatusFooter
+                label={`${streamState.label}${streamState.charCount > 0 ? ` · 已生成 ${streamState.charCount} 字` : ''}`}
+                startedAt={Date.now()}
+                active
+              />
               <div className="zw-ds-progress-track">
                 <div className="zw-ds-progress-fill" style={{ width: `${Math.max(8, Math.min(100, streamState.progress || 15))}%` }} />
               </div>
@@ -2573,14 +3059,10 @@ export default function DesignStudioPanel({
                   </span>
                 ))}
               </div>
-              <div className="zw-ds-stream-meta">
-                <span>{streamState.charCount > 0 ? `已生成 ${streamState.charCount} 字符` : '准备画布中'}</span>
-                <span>{streamState.progress || 15}%</span>
-              </div>
             </div>
           )}
 
-          {artifact && !busyText && !streamState?.active && (
+          {artifact && !busyText && !streamState?.active && !liveTurn?.active && (
             <div className="zw-ds-chip-row">
               {FOLLOWUP_CHIPS.map((chip) => (
                 <button
@@ -2595,12 +3077,9 @@ export default function DesignStudioPanel({
             </div>
           )}
 
-          {busyText && !streamState?.active && (
-            <div className="zw-ds-msg is-assistant">
-              <span className="zw-ds-stream-title">
-                <ZwIcon name="loader-circle" size={13} className="zw-ds-spin" />
-                <span>{busyText}</span>
-              </span>
+          {busyText && !streamState?.active && !liveTurn?.active && (
+            <div className="zw-ds-assistant-flow">
+              <LiveStatusFooter label={busyText} startedAt={Date.now()} active />
             </div>
           )}
           <div ref={chatEndRef} />
@@ -2697,6 +3176,141 @@ export default function DesignStudioPanel({
               <ZwIcon name={designChatMode === 'plan' ? 'list-checks' : 'sparkles'} size={12} />
               <span>{designChatMode === 'plan' ? 'Plan' : 'Agent'}</span>
             </button>
+
+            <ZwPopover
+              open={skillPopoverOpen}
+              onOpenChange={setSkillPopoverOpen}
+              side="top"
+              align="start"
+              className="zw-ds-skills-pop"
+              trigger={(
+                <button
+                  type="button"
+                  className={`zw-ds-skills-btn${activeSkillIds.length > 0 ? ' is-active' : ''}`}
+                  data-testid="ds-skills-btn"
+                  title="挂载或导入开放复合型 Skill 技能包（含 CSV 设计表与参考文档）"
+                  aria-label="管理设计技能包"
+                >
+                  <ZwIcon name="book-open" size={12} />
+                  <span>{activeSkillIds.length > 0 ? `Skills · ${activeSkillIds.length}` : 'Skills'}</span>
+                </button>
+              )}
+            >
+              <div className="zw-ds-skills-panel" data-testid="ds-skills-panel">
+                <div className="zw-ds-skills-head">
+                  <b>复合技能包</b>
+                  <div className="zw-ds-skills-head-ops">
+                    <button
+                      type="button"
+                      className="zw-ds-inline-text-btn"
+                      disabled={skillBusy}
+                      onClick={handleReloadSkills}
+                    >
+                      重新扫描
+                    </button>
+                  </div>
+                </div>
+                <label className="zw-ds-skills-auto">
+                  <input
+                    type="checkbox"
+                    checked={autoMatchSkills}
+                    onChange={(e) => setAutoMatchSkills(e.target.checked)}
+                  />
+                  <span>自动按需求关键词匹配技能</span>
+                </label>
+
+                <div className="zw-ds-skills-list">
+                  {skills.length === 0 ? (
+                    <div className="zw-ds-skills-empty">暂未检测到技能包，可在下方导入本地目录。</div>
+                  ) : skills.map((sk) => {
+                    const checked = activeSkillIds.includes(sk.id);
+                    const rc = sk.resources?.counts || { data: 0, references: 0, scripts: 0 };
+                    const resParts = [];
+                    if (rc.data > 0) resParts.push(`${rc.data}表`);
+                    if (rc.references > 0) resParts.push(`${rc.references}文档`);
+                    if (rc.scripts > 0) resParts.push(`${rc.scripts}脚本`);
+                    return (
+                      <button
+                        key={sk.id}
+                        type="button"
+                        className={`zw-ds-skill-row${checked ? ' is-on' : ''}`}
+                        onClick={() => handleToggleSkillId(sk.id)}
+                      >
+                        <span className="zw-ds-skill-check" aria-hidden="true">
+                          <ZwIcon name={checked ? 'circle-check' : 'circle-dashed'} size={13} />
+                        </span>
+                        <span className="zw-ds-skill-info">
+                          <span className="zw-ds-skill-title-line">
+                            <b>{sk.title || sk.id}</b>
+                            <small>{sk.source === 'external' ? '已导入' : (sk.source === 'user' ? '本地' : '内置')}</small>
+                          </span>
+                          {resParts.length > 0 && (
+                            <span className="zw-ds-skill-res">{resParts.join(' · ')}</span>
+                          )}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {skillDirs.filter((d) => d.removable).length > 0 && (
+                  <div className="zw-ds-skills-dirs">
+                    <div className="zw-ds-skills-sub">已导入外部目录</div>
+                    {skillDirs.filter((d) => d.removable).map((d) => (
+                      <div key={d.path} className="zw-ds-skill-dir-row">
+                        <span className="zw-ds-skill-dir-path" title={d.path}>{d.path}</span>
+                        <button
+                          type="button"
+                          className="zw-ds-inline-text-btn"
+                          disabled={skillBusy}
+                          onClick={() => handleRemoveSkillDir(d.path)}
+                        >
+                          移除
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                <div className="zw-ds-skills-foot">
+                  <div className="zw-ds-skills-path-row">
+                    <input
+                      type="text"
+                      className="zw-ds-mini-input"
+                      data-testid="ds-skill-path-input"
+                      value={manualSkillPath}
+                      placeholder="粘贴本地技能目录路径…"
+                      onChange={(e) => setManualSkillPath(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' && manualSkillPath.trim()) {
+                          e.preventDefault();
+                          handleImportSkillDirPath(manualSkillPath);
+                        }
+                      }}
+                    />
+                    <button
+                      type="button"
+                      className="zw-btn sm ghost"
+                      disabled={skillBusy || !manualSkillPath.trim()}
+                      data-testid="ds-skill-import-path-btn"
+                      onClick={() => handleImportSkillDirPath(manualSkillPath)}
+                    >
+                      挂载
+                    </button>
+                  </div>
+                  <button
+                    type="button"
+                    className="zw-btn sm pri zw-ds-skills-import-btn"
+                    disabled={skillBusy}
+                    data-testid="ds-import-skill-btn"
+                    onClick={() => handleImportSkillDirPath('')}
+                  >
+                    <ZwIcon name="folder-plus" size={12} />
+                    <span>导入本地技能包…</span>
+                  </button>
+                </div>
+              </div>
+            </ZwPopover>
 
             <ZwModelPicker
               size="xs"
@@ -2907,7 +3521,7 @@ export default function DesignStudioPanel({
               )}
               <div className="zw-ds-empty-head">
                 <h2>像聊天一样，实时创作世界级设计稿</h2>
-                <p>内置 16 套设计系统与 10 类商业场景，无需前置勾选，直接说需求或贴网址即可开干。</p>
+                <p>内置 16 套设计系统与 11 类商业/动效场景，无需前置勾选，直接说需求或贴网址即可开干。</p>
                 <div style={{ marginTop: 12, display: 'inline-flex', gap: 8, flexWrap: 'wrap', justifyContent: 'center' }}>
                   <button
                     type="button"

@@ -827,8 +827,14 @@ function registerIpc() {
   });
 
   __zwStartupTrace('ipc-orchestrator-created', { sinceIpcStartMs: Date.now() - __zwIpcT0 });
+  const skillRegistry = createSkillRegistry({
+    skillsDir: path.resolve(__dirname, '../skills'),
+    userSkillsDir: path.join(app.getPath('userData'), 'skills'),
+    configPath: path.join(app.getPath('userData'), 'skills-registry.json'),
+  });
   const designStudioService = createDesignStudioService({
     baseDir: path.join(app.getPath('userData'), 'design-studio'),
+    skillRegistry,
     getLlmConfig: (override = null) => {
       try {
         const userDataDir = app.getPath('userData');
@@ -902,10 +908,16 @@ function registerIpc() {
         return null;
       }
     },
-    capturePngBuffer: async (html, { width = 1280, height = 800 } = {}) => {
+    capturePngBuffer: async (htmlOrOpts, maybeOpts = {}) => {
+      const isObj = htmlOrOpts && typeof htmlOrOpts === 'object';
+      const html = isObj ? String(htmlOrOpts.html || '') : String(htmlOrOpts || '');
+      const opts = isObj ? htmlOrOpts : (maybeOpts || {});
+      const width = Math.max(320, Number(opts.width) || 1280);
+      const height = Math.max(240, Number(opts.height) || 800);
+      if (!html.trim()) return null;
       const tmpPng = path.join(os.tmpdir(), `zw-ds-cap-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.png`);
       try {
-        await renderHtmlToPng(html, tmpPng, Math.max(320, Number(width) || 1280), Math.max(240, Number(height) || 800));
+        await renderHtmlToPng(html, tmpPng, width, height);
         return fs.readFileSync(tmpPng);
       } finally {
         try { fs.unlinkSync(tmpPng); } catch {}
@@ -918,9 +930,6 @@ function registerIpc() {
         mainWindow.webContents.send('design:stream', payload);
       }
     },
-  });
-  const skillRegistry = createSkillRegistry({
-    skillsDir: path.resolve(__dirname, '../skills'),
   });
   const directorPrevisService = createDirectorPrevisService({
     baseDir: path.join(app.getPath('userData'), 'director-previs'),
@@ -1137,6 +1146,22 @@ function registerIpc() {
       };
     } catch (err) {
       return { ok: false, error: String(err?.message || err || '读取文件失败') };
+    }
+  });
+  ipcMain.removeHandler('design:pickAndImportSkillDir');
+  ipcMain.handle('design:pickAndImportSkillDir', async () => {
+    try {
+      const parentWin = (mainWindow && !mainWindow.isDestroyed()) ? mainWindow : undefined;
+      const result = await dialog.showOpenDialog(parentWin, {
+        title: '选择本地复合型 Skill 技能包目录（含 SKILL.md）',
+        properties: ['openDirectory'],
+      });
+      if (!result || result.canceled || !Array.isArray(result.filePaths) || result.filePaths.length === 0) {
+        return { ok: false, canceled: true };
+      }
+      return await designStudioService.importSkillDir({ dirPath: result.filePaths[0] });
+    } catch (err) {
+      return { ok: false, error: String(err?.message || err || '导入技能目录失败') };
     }
   });
   ipcMain.removeHandler('design:pickReferenceImages');

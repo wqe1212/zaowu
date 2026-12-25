@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { BrandTile, BrandWordmark } from './BrandMark.jsx';
 import { ZwIcon } from './Icons.jsx';
+import FeedbackTrigger from './FeedbackTrigger.jsx';
 import { getSessionRunBadge } from '../app/run-reducer.js';
 import { useI18n } from '../hooks/useI18n.js';
 
@@ -59,6 +60,9 @@ export default function Sidebar({
   userProfile = {},
   teamOnline = false,
   language = 'zh-CN',
+  appState = null,
+  feedbackArea = 'general',
+  onShowToast,
   onOpenSettings,
   onRequestConfirm,
 }) {
@@ -183,6 +187,13 @@ export default function Sidebar({
           {(todos.length > 0 || runningSopCount > 0) && <i className="dot" aria-hidden="true" />}
         </button>
         <span className="zw-sb-rail-spacer" />
+        <FeedbackTrigger
+          variant="rail"
+          appState={appState}
+          area={feedbackArea}
+          language={language}
+          onShowToast={onShowToast}
+        />
         <button type="button" className="zw-ib" onClick={() => onOpenSettings?.('general')} title={t('sidebar.settings')}>
           <ZwIcon name="settings" size={18} />
         </button>
@@ -611,6 +622,17 @@ export default function Sidebar({
             </div>
           </div>
         </div>
+      </div>
+
+      {/* 底部反馈直通车（位于设置上方，持久但不打扰） */}
+      <div className="zw-sb-feedback-row">
+        <FeedbackTrigger
+          variant="sidebar-foot"
+          appState={appState}
+          area={feedbackArea}
+          language={language}
+          onShowToast={onShowToast}
+        />
       </div>
 
       {/* 底部用户区 */}

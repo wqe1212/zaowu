@@ -14,6 +14,7 @@ import { useAgentTurn } from './hooks/useAgentTurn.js';
 import { ZwIcon } from './components/Icons.jsx';
 import Sidebar from './components/Sidebar.jsx';
 import DirectorPanel from './components/DirectorPanel.jsx';
+import FeedbackTrigger from './components/FeedbackTrigger.jsx';
 // 启动段瘦身（工单 47）：非首屏重模块按需拆分，主包只保留首屏外壳；各模块在首次需要时才加载。
 const ExpertCanvasPanel = lazy(() => import('./components/ExpertCanvasPanel.jsx'));
 const InfiniteCanvasView = lazy(() => import('./components/InfiniteCanvasView.jsx'));
@@ -745,7 +746,13 @@ export default function App() {
       else if (mod && e.key === '[') { e.preventDefault(); toggleLeftCanvas(); }
       else if (mod && e.key === ']') { e.preventDefault(); toggleRightCanvas(); }
       else if (e.key === 'Escape') {
+        if (e.defaultPrevented) return;
         if (confirmDialog.open || document.querySelector('[role="alertdialog"]')) return;
+        // 优先让已打开的浮层/菜单/下拉框/弹窗自行消费 Escape，禁止连带关闭整个设计工作室
+        if (
+          e.target?.closest?.('[data-radix-popper-content-wrapper], [role="dialog"], [role="menu"], [role="listbox"]')
+          || document.querySelector('[data-radix-popper-content-wrapper], [role="dialog"], [role="menu"], [role="listbox"]')
+        ) return;
         if (designStudioOpen) { setDesignStudioOpen(false); setPrimaryFlow('studio'); return; }
         if (document.querySelector('[aria-label="双视图 3D 导演舞台"]')) return;
       }
@@ -1000,6 +1007,9 @@ export default function App() {
         userProfile={uiPrefs.userProfile}
         teamOnline={isTeamOnline}
         language={language}
+        appState={appState}
+        feedbackArea={isDesignTabActive ? 'design-studio' : (isWorkflowTabActive ? 'workflow' : 'director')}
+        onShowToast={showToast}
         onOpenSettings={(pageId = 'general', teamTab = 'connect') => setSettingsModal({ open: true, page: pageId, teamTab })}
         onRequestConfirm={requestConfirm}
       />
@@ -1057,7 +1067,7 @@ export default function App() {
             </nav>
           </div>
 
-          {/* 右侧（严格位于 Windows titleBarOverlay 安全区左侧）：仅在「创作台」展示 1 枚轻巧的无限画布分屏开关 */}
+          {/* 右侧（严格位于 Windows titleBarOverlay 安全区左侧）：创作台无限画布开关 + 轻量反馈直通车 */}
           <div className="zw-top-right">
             {isStudioTabActive && blocks.infiniteCanvas !== false && (
               <button
@@ -1075,6 +1085,13 @@ export default function App() {
                 <span>{t('flow.infiniteCanvas')}</span>
               </button>
             )}
+            <FeedbackTrigger
+              variant="topbar"
+              appState={appState}
+              area={isDesignTabActive ? 'design-studio' : (isWorkflowTabActive ? 'workflow' : 'director')}
+              language={language}
+              onShowToast={showToast}
+            />
           </div>
         </header>
 
@@ -1112,37 +1129,47 @@ export default function App() {
           </div>
         )}
 
-        {isDesignTabActive ? (
-          <div className="zw-ds-stage-host" data-testid="design-studio-host">
-            {designStudioSeen && (
-              <Suspense fallback={null}>
-                <DesignStudioPanel
-                  active={designStudioOpen}
-                  appState={appState}
-                  slots={slots}
-                  initialArtifactId={designInitialArtifactId}
-                  initialPrompt={designInitialPrompt}
-                  onOpenSettings={(page = 'models') => setSettingsModal({ open: true, page })}
-                  onStateChange={(nextState) => { if (nextState) setAppState(nextState); }}
-                  onSaveSlots={async (nextSlots) => {
-                    const nextState = await window.zaowuAPI?.saveSlots?.(nextSlots);
-                    if (nextState) setAppState(nextState);
-                  }}
-                  onSyncBrandKitToStoryboard={handleSyncBrandKitToProject}
-                  onClose={() => {
-                    setDesignStudioOpen(false);
-                    setPrimaryFlow('studio');
-                  }}
-                  onToast={(msg, kind) => showToast(msg, kind || 'info')}
-                />
-              </Suspense>
-            )}
+        {designStudioSeen && (
+          <div
+            className="zw-ds-stage-host"
+            data-testid="design-studio-host"
+            hidden={!isDesignTabActive}
+            aria-hidden={!isDesignTabActive}
+            style={{ display: isDesignTabActive ? 'flex' : 'none' }}
+          >
+            <Suspense fallback={null}>
+              <DesignStudioPanel
+                active={designStudioOpen}
+                appState={appState}
+                slots={slots}
+                initialArtifactId={designInitialArtifactId}
+                initialPrompt={designInitialPrompt}
+                onOpenSettings={(page = 'models') => setSettingsModal({ open: true, page })}
+                onStateChange={(nextState) => { if (nextState) setAppState(nextState); }}
+                onSaveSlots={async (nextSlots) => {
+                  const nextState = await window.zaowuAPI?.saveSlots?.(nextSlots);
+                  if (nextState) setAppState(nextState);
+                }}
+                onSyncBrandKitToStoryboard={handleSyncBrandKitToProject}
+                onClose={() => {
+                  setDesignStudioOpen(false);
+                  setPrimaryFlow('studio');
+                }}
+                onToast={(msg, kind) => showToast(msg, kind || 'info')}
+              />
+            </Suspense>
           </div>
-        ) : (
+        )}
         <div
           ref={stageRef}
           className={stageClass}
-          style={{ '--panel-px': `${panelPx}px`, '--panel-basis': `${panelPx}px` }}
+          hidden={isDesignTabActive}
+          aria-hidden={isDesignTabActive}
+          style={{
+            ...(isDesignTabActive ? { display: 'none' } : {}),
+            '--panel-px': `${panelPx}px`,
+            '--panel-basis': `${panelPx}px`,
+          }}
         >
           <div className="zw-slot zw-slot-l" aria-hidden={!openLeft && maxPanel !== 'L'}>
             <div className="zw-panel">
@@ -1290,7 +1317,6 @@ export default function App() {
             </div>
           </div>
         </div>
-        )}
       </div>
 
       {pendingHitlNode && (
@@ -1344,6 +1370,7 @@ export default function App() {
         <Suspense fallback={null}>
         <EmployeeFormView
           open={formOpen} sop={activeSop} sops={workflowItems} activeSopPath={activePath}
+        appState={appState} onShowToast={showToast}
         slots={slots} ffmpegInfo={appState?.ffmpeg}
         projectId={activeProjectId}
         collabConnected={Boolean(collabState?.client?.connected)}

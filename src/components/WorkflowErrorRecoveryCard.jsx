@@ -1,5 +1,10 @@
 import React, { useState } from 'react';
 import { ZwIcon } from './Icons.jsx';
+import {
+  buildSanitizedDiagnosticsReport,
+  copyDiagnosticsText,
+  openFeedbackIssue,
+} from '../utils/diagnostics.js';
 
 export function cleanWorkflowErrorText(rawError = '') {
   return String(rawError || '')
@@ -45,6 +50,8 @@ export function diagnoseWorkflowError(rawError = '', noVideoModel = false, error
 export default function WorkflowErrorRecoveryCard({
   runState,
   sop,
+  appState = null,
+  onShowToast,
   embedded = false,
   onRetryFailedNode,
   onFallbackLocalFailedNode,
@@ -238,6 +245,42 @@ export default function WorkflowErrorRecoveryCard({
             )}
           </>
         )}
+        <button
+          type="button"
+          className="zw-btn sm ghost"
+          data-testid="workflow-error-copy-diag"
+          onClick={async () => {
+            const diag = buildSanitizedDiagnosticsReport({
+              appState,
+              area: 'workflow',
+              errorText: rawError,
+              extra: failedNodeId ? { nodeId: failedNodeId, nodeTitle: failedTitle } : {},
+            });
+            const ok = await copyDiagnosticsText(diag);
+            onShowToast?.(ok ? '已复制脱敏诊断摘要，可随时粘贴反馈' : '复制失败，请检查剪贴板权限', ok ? 'ok' : 'err');
+          }}
+        >
+          <ZwIcon name="copy" size={13} />
+          <span>复制诊断</span>
+        </button>
+        <button
+          type="button"
+          className="zw-btn sm ghost"
+          data-testid="workflow-error-feedback"
+          onClick={async () => {
+            const res = await openFeedbackIssue({
+              appState,
+              area: 'workflow',
+              errorText: rawError,
+              kind: 'bug',
+              extra: failedNodeId ? { nodeId: failedNodeId, nodeTitle: failedTitle } : {},
+            });
+            onShowToast?.(res.ok ? '已打开反馈页（已预填版本与脱敏错误）' : '无法打开浏览器，请先复制诊断摘要反馈', res.ok ? 'ok' : 'warn');
+          }}
+        >
+          <ZwIcon name="message-square-plus" size={13} />
+          <span>反馈问题</span>
+        </button>
       </div>
     </div>
   );

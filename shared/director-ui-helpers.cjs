@@ -865,11 +865,13 @@ const TOOL_ACTION_SKIP = new Set([
   'present_production_plan',
   'publish_plan_steps',
   'fallback_llm_switch',
+  'design_ask_clarification',
 ]);
 
 const TOOL_ACTION_COMMAND = new Set([
   'run_shell_command',
   'execute_workflow_run',
+  'skill_run_script',
 ]);
 
 const TOOL_ACTION_READ = new Set([
@@ -887,6 +889,10 @@ const TOOL_ACTION_READ = new Set([
   'zaowu_timeline_get',
   'zaowu_timeline_preflight',
   'zaowu_skills_list',
+  'skill_list',
+  'skill_read_ref',
+  'design_fetch_reference_url',
+  'design_self_review',
 ]);
 
 const TOOL_ACTION_SEARCH = new Set([
@@ -894,6 +900,7 @@ const TOOL_ACTION_SEARCH = new Set([
   'grep_files',
   'search_files',
   'zaowu_skills_invoke',
+  'skill_search_data',
 ]);
 
 const TOOL_ACTION_EDIT = new Set([
@@ -912,6 +919,9 @@ const TOOL_ACTION_EDIT = new Set([
   'zaowu_timeline_mutate',
   'zaowu_timeline_export',
   'tts_upsert_cast_voice',
+  'design_patch_element',
+  'design_apply_tweaks',
+  'design_export_handoff',
 ]);
 
 const TOOL_ACTION_GENERATE = new Set([
@@ -929,6 +939,7 @@ const TOOL_ACTION_GENERATE = new Set([
   'zaowu_character_turnaround_lock',
   'zaowu_external_handoff_prepare',
   'zaowu_external_handoff_ingest',
+  'design_create_artifact',
 ]);
 
 const TOOL_ACTION_CANVAS = new Set([

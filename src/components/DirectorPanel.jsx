@@ -429,6 +429,9 @@ const HistoryTurnItem = React.memo(function HistoryTurnItem({
               errorInfo={m.errorInfo}
               failedPrompt={m.failedPrompt || ''}
               backupModels={backupLlmModels}
+              appState={appState}
+              errorArea="director"
+              onShowToast={onShowToast}
               onSelectBackupModel={(modelItem, retryPrompt) => onSwitchToBackupModel(modelItem, retryPrompt ?? m.failedPrompt ?? '')}
               onOpenModelMenu={() => (hasMultipleModels ? onOpenModelMenu() : (onShowToast?.(t('director.noModel'), 'info'), onOpenSettings?.('model')))}
               onOpenModelHub={() => onOpenSettings?.('model')}
@@ -2964,6 +2967,8 @@ export default function DirectorPanel({
                 <WorkflowErrorRecoveryCard
                   runState={runState}
                   sop={sop}
+                  appState={appState}
+                  onShowToast={onShowToast}
                   onRetryFailedNode={(nodeId, opts) => onRerunFailedNode?.(nodeId, opts)}
                   onInspectFailedNode={(nodeId) => {
                     onOpenCanvasSide?.('L');

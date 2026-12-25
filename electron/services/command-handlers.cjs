@@ -1807,6 +1807,27 @@ function createM2CommandHandlers({
       const promptContext = reg.buildSkillPromptContext(matched.id, args.userInput || args.prompt || '');
       return { ok: true, skill: matched, context: promptContext };
     },
+    'skill.searchData': async (args = {}) => {
+      const reg = getSkillRegistry();
+      if (typeof reg.searchSkillData !== 'function') {
+        return { ok: false, code: 'SKILL_SEARCH_UNAVAILABLE', error: '当前技能引擎不支持表格检索' };
+      }
+      return reg.searchSkillData(args.skillId || args.id, args.query || '', {
+        domain: args.domain || '',
+        topK: args.topK || args.limit || 5,
+      });
+    },
+    'skill.readRef': async (args = {}) => {
+      const reg = getSkillRegistry();
+      if (typeof reg.readSkillReference !== 'function') {
+        return { ok: false, code: 'SKILL_REF_UNAVAILABLE', error: '当前技能引擎不支持参考文档读取' };
+      }
+      return reg.readSkillReference(args.skillId || args.id, args.path || 'SKILL.md', {
+        query: args.query || '',
+        offset: args.offset || 0,
+        limit: args.limit || 4000,
+      });
+    },
 
     // ───────── 画板与时间线真实事务栈 undo / redo ─────────
     'canvas.undo': async (args = {}) => {

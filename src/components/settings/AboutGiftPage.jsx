@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { ZwIcon } from '../Icons.jsx';
 import { BrandLockup, BrandTile } from '../BrandMark.jsx';
+import { openFeedbackIssue } from '../../utils/diagnostics.js';
 
 export default function AboutGiftPage({ appState, onStateChange }) {
   const [giftInput, setGiftInput] = useState('');
@@ -68,7 +69,7 @@ export default function AboutGiftPage({ appState, onStateChange }) {
   return (
     <div>
       <h3>共创码与开源</h3>
-      <div className="sub">造物 ZaoWu {appState?.appVersion || '0.0.2'} · Apache-2.0</div>
+      <div className="sub">造物 ZaoWu {appState?.appVersion || '0.0.8'} · Apache-2.0</div>
 
       <div className="zw-box soft u-flex u-g14 u-ac">
         <BrandTile size={44} />
@@ -86,13 +87,22 @@ export default function AboutGiftPage({ appState, onStateChange }) {
           <ZwIcon name="external-link" size={13} />
           <span>打开 GitHub 仓库</span>
         </button>
+        <button
+          type="button"
+          className="zw-btn sm ghost"
+          data-testid="about-feedback-btn"
+          onClick={() => openFeedbackIssue({ appState, area: 'settings', kind: 'bug' })}
+        >
+          <ZwIcon name="message-square-plus" size={13} />
+          <span>反馈 / 提建议</span>
+        </button>
       </div>
 
       <h4><ZwIcon name="refresh-cw" size={15} />应用内更新</h4>
       <div className="zw-box">
         <div className="zw-kv">
           <span>当前版本</span>
-          <span className="zw-mono">v{appState?.appVersion || '0.0.2'}</span>
+          <span className="zw-mono">v{appState?.appVersion || '0.0.8'}</span>
         </div>
         <div className="zw-note u-mt6">{updateHint}</div>
         {updateStatus === 'downloading' && (
@@ -214,8 +224,20 @@ export default function AboutGiftPage({ appState, onStateChange }) {
 
       <div className="zw-srow u-mt12">
         <div className="l">
-          <b>第三方许可</b>
-          <span>Lucide 图标（ISC）、three.js（MIT）、@xyflow/react（MIT）、Inter / Geist / Noto CJK（OFL）。第三方开源许可证见安装目录下的 LICENSES.chromium.html.gz</span>
+          <b>开源致谢与参考来源</b>
+          <span>
+            设计契约与交互范式参考或兼容 OpenDesign（nexu-io，Apache-2.0）、OpenTV（nexu-io，Apache-2.0，不含 yt-dlp）、HyperFrames（heygen-com，Apache-2.0）、UI UX Pro Max（nextlevelbuilder，MIT，按需本地导入、未内置源码）、awesome-design-md（VoltAgent，MIT）、Thesys OpenUI（thesysdev，MIT，仅交互理念启发、未集成源码）。
+          </span>
+        </div>
+        <div className="r">
+          <span className="zw-badge">致谢</span>
+        </div>
+      </div>
+
+      <div className="zw-srow u-mt8">
+        <div className="l">
+          <b>第三方基础组件许可</b>
+          <span>Electron（MIT）、React（MIT）、Vite（MIT）、Lucide 图标（ISC）、three.js（MIT）、@xyflow/react（MIT）、Radix UI（MIT）、JSZip（MIT）、ws（MIT）、Inter / Geist / Noto CJK（OFL）。完整归属见仓库 NOTICE 与安装目录下的 LICENSES.chromium.html.gz</span>
         </div>
         <div className="r">
           <span className="zw-badge">已内置</span>

@@ -14,6 +14,8 @@ export default function EmployeeFormView({
   sop: rawSop,
   sops = [],
   activeSopPath = '',
+  appState = null,
+  onShowToast,
   slots,
   ffmpegInfo,
   projectId = '',
@@ -400,6 +402,8 @@ export default function EmployeeFormView({
                     embedded
                     runState={effectiveRunState}
                     sop={sop}
+                    appState={appState}
+                    onShowToast={onShowToast}
                     onRetryFailedNode={onRetryFailedNode}
                     onFallbackLocalFailedNode={onFallbackLocalFailedNode}
                     onSkipFailedNode={onSkipFailedNode}

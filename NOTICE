@@ -48,3 +48,23 @@ modification summary in their file headers.
        registry (window.__timelines[id]) adapted for ZaoWu's lightweight
        browser 60fps preview and Electron offscreen + FFmpeg pipe renderer.
      * Puppeteer and secondary Chromium runtimes are NOT bundled.
+
+================================================================================
+ECOSYSTEM COMPATIBILITY & CONCEPTUAL REFERENCES (NOT BUNDLED)
+================================================================================
+
+The following open-source projects are NOT vendored or bundled inside ZaoWu.
+They are acknowledged here as compatibility targets or conceptual references:
+
+1. UI UX Pro Max (nextlevelbuilder/ui-ux-pro-max-skill) — MIT License
+   - Repository: https://github.com/nextlevelbuilder/ui-ux-pro-max-skill
+   - Composite Skill format reference (SKILL.md + data/*.csv + references/*.md
+     + scripts/) supported for user-initiated local import.
+
+2. awesome-design-md (VoltAgent/awesome-design-md) — MIT License
+   - Repository: https://github.com/VoltAgent/awesome-design-md
+   - Community DESIGN.md document format compatibility reference.
+
+3. OpenUI (thesysdev/openui) — MIT License
+   - Repository: https://github.com/thesysdev/openui
+   - Conceptual inspiration for structured, chat-native interactive UI flows.

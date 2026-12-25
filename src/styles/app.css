@@ -1107,3 +1107,163 @@ html, body, #root {
   right: 12px;
   z-index: 12;
 }
+
+/* ---------- 5 秒一键反馈入口与浮层（全令牌化，零硬编码色） ---------- */
+.zw-sb-feedback-row {
+  display: none;
+  padding: 6px 12px 2px;
+  min-width: 288px;
+  flex: none;
+}
+
+.zw-app.sb-open .zw-sb-feedback-row {
+  display: flex;
+}
+
+.zw-sb-feedback-btn {
+  width: 100%;
+  height: 30px;
+  padding: 0 10px;
+  border: 1px solid transparent;
+  border-radius: var(--r-md);
+  background: transparent;
+  color: var(--text-2);
+  font-size: var(--fs-12);
+  font-weight: 500;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  transition: background var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out);
+}
+
+.zw-sb-feedback-btn .txt {
+  flex: 1;
+  min-width: 0;
+  text-align: left;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.zw-sb-feedback-btn .zw-sb-feedback-ext {
+  color: var(--text-3);
+  flex: none;
+  opacity: 0.72;
+}
+
+.zw-sb-feedback-btn:hover {
+  background: var(--surface-2);
+  color: var(--text);
+  border-color: var(--line);
+}
+
+.zw-fb-icon-btn {
+  flex: none;
+}
+
+.zw-ui-popover-content.zw-fb-popover {
+  min-width: 268px;
+  max-width: 320px;
+  padding: 8px;
+}
+
+.zw-fb-head {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 4px 8px 8px;
+  border-bottom: 1px solid var(--line);
+}
+
+.zw-fb-head b {
+  font-size: var(--fs-13);
+  font-weight: 600;
+  color: var(--text);
+}
+
+.zw-fb-head span {
+  font-size: var(--fs-11);
+  color: var(--text-3);
+  line-height: 1.4;
+}
+
+.zw-fb-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px 0;
+}
+
+.zw-fb-item {
+  width: 100%;
+  border: 0;
+  border-radius: var(--r-md);
+  background: transparent;
+  padding: 7px 8px;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  text-align: left;
+  color: var(--text);
+  cursor: pointer;
+  transition: background var(--dur-fast) var(--ease-out);
+}
+
+.zw-fb-item:hover {
+  background: var(--surface-2);
+}
+
+.zw-fb-item-ic {
+  width: 26px;
+  height: 26px;
+  border-radius: var(--r-sm);
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  color: var(--text-2);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+}
+
+.zw-fb-item:hover .zw-fb-item-ic {
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 40%, var(--line));
+  background: var(--accent-soft);
+}
+
+.zw-fb-item-txt {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.zw-fb-item-txt b {
+  font-size: var(--fs-12);
+  font-weight: 500;
+  color: var(--text);
+}
+
+.zw-fb-item-txt span {
+  font-size: var(--fs-11);
+  color: var(--text-3);
+  line-height: 1.35;
+}
+
+.zw-fb-item-ext {
+  color: var(--text-3);
+  flex: none;
+}
+
+.zw-fb-foot {
+  padding: 6px 8px 2px;
+  border-top: 1px solid var(--line);
+  font-size: var(--fs-11);
+  color: var(--text-3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}

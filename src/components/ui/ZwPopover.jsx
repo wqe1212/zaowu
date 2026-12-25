@@ -52,7 +52,12 @@ export default function ZwPopover({
           sideOffset={sideOffset}
           collisionPadding={collisionPadding}
           avoidCollisions
-          onEscapeKeyDown={onEscapeKeyDown}
+          onEscapeKeyDown={(ev) => {
+            ev?.stopPropagation?.();
+            ev?.preventDefault?.();
+            onOpenChange?.(false);
+            onEscapeKeyDown?.(ev);
+          }}
           onInteractOutside={onInteractOutside}
         >
           {children}

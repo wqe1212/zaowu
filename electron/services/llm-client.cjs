@@ -1253,7 +1253,8 @@ function mapMessagesForOpenAiResponses(userPrompt, messages = null) {
   const normalized = normalizeToolCallMessageHistory(messages);
   if (normalized.length === 0) return String(userPrompt || '');
   const hasAnyTool = normalized.some((m) => (m.role === 'tool') || (Array.isArray(m.toolCalls) && m.toolCalls.length > 0));
-  if (!hasAnyTool) {
+  const hasAnyImages = normalized.some((m) => Array.isArray(m.images) && m.images.length > 0);
+  if (!hasAnyTool && !hasAnyImages) {
     return normalized.map((m) => {
       const roleTag = m.role === 'user' ? '[User]' : `[${m.role}]`;
       return `${roleTag}\n${String(m.content || '')}`;
@@ -1278,6 +1279,15 @@ function mapMessagesForOpenAiResponses(userPrompt, messages = null) {
         type: 'function_call_output',
         call_id: m.toolCallId || m.id || 'call_1',
         output: typeof m.content === 'string' ? m.content : JSON.stringify(m.content || {}),
+      });
+    } else if (Array.isArray(m.images) && m.images.length > 0) {
+      const parts = [{ type: 'input_text', text: String(m.content || '') }];
+      for (const imgUrl of m.images.slice(0, 4)) {
+        if (imgUrl) parts.push({ type: 'input_image', image_url: imgUrl });
+      }
+      input.push({
+        role: m.role === 'assistant' ? 'assistant' : 'user',
+        content: parts,
       });
     } else {
       input.push({
@@ -1403,6 +1413,14 @@ function buildProtocolPayloads({
     ? modelCapabilities.buildApiThinkingParams({ protocol, providerId, modelId: model, thoughtLevel })
     : null;
 
+  const resolveToolSchema = (tool) => (
+    tool?.parameters && typeof tool.parameters === 'object'
+      ? tool.parameters
+      : (tool?.inputSchema && typeof tool.inputSchema === 'object'
+        ? tool.inputSchema
+        : { type: 'object', properties: {} })
+  );
+
   if (protocol === 'anthropic_messages') {
     const resolvedMaxTokens = Number(maxTokens) > 0 ? Math.floor(Number(maxTokens)) : 8192;
     const base = {
@@ -1416,7 +1434,7 @@ function buildProtocolPayloads({
             tools: tools.map((t) => ({
               name: t.name,
               description: t.description || '',
-              input_schema: t.parameters || { type: 'object', properties: {} },
+              input_schema: resolveToolSchema(t),
             })),
           }
         : {}),
@@ -1436,7 +1454,7 @@ function buildProtocolPayloads({
               type: 'function',
               name: t.name,
               description: t.description || '',
-              parameters: t.parameters || { type: 'object', properties: {} },
+              parameters: resolveToolSchema(t),
             })),
           }
         : {}),
@@ -1453,7 +1471,7 @@ function buildProtocolPayloads({
           functionDeclarations: tools.map((t) => ({
             name: t.name,
             description: t.description || '',
-            parameters: sanitizeSchemaForGemini(t.parameters),
+            parameters: sanitizeSchemaForGemini(resolveToolSchema(t)),
           })),
         }],
       } : {}),
@@ -1467,7 +1485,7 @@ function buildProtocolPayloads({
 
   const chatMessages = mapMessagesForOpenAiChat(systemPrompt, userPrompt, messages);
   const openAiTools = hasTools
-    ? tools.map((t) => ({ type: 'function', function: { name: t.name, description: t.description || '', parameters: t.parameters || { type: 'object', properties: {} } } }))
+    ? tools.map((t) => ({ type: 'function', function: { name: t.name, description: t.description || '', parameters: resolveToolSchema(t) } }))
     : null;
   const chatBase = {
     model,
