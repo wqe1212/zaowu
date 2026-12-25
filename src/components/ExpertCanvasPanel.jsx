@@ -837,6 +837,7 @@ export default function ExpertCanvasPanel({
           nodes={flowNodes}
           edges={flowEdges}
           nodeTypes={nodeTypes}
+          proOptions={{ hideAttribution: true }}
           onInit={(inst) => {
             setRfInstance(inst);
             setTimeout(() => inst.fitView?.({ padding: 0.18 }), 80);

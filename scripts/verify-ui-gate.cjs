@@ -175,6 +175,7 @@ async function auditDomGeometry(page, sceneName, options = {}) {
       '.zw-pfoot',
       '.zw-inf-tools-dock',
       '.zw-inf-tl-head',
+      '.zw-tl-toolbar',
     ];
     for (const sel of checkSelectors) {
       for (const el of document.querySelectorAll(sel)) {
@@ -203,10 +204,17 @@ async function auditDomGeometry(page, sceneName, options = {}) {
             text: (el.innerText || '').trim().slice(0, 60),
           });
         }
-        // 如果是隐形滚动条的水平溢出（例如 .zw-set-tabs / .zw-ds-toolbar / .zw-inf-tools-dock 吞掉了按钮）
+        // 如果是隐形滚动条的水平溢出（例如 .zw-set-tabs / .zw-ds-toolbar / .zw-inf-tools-dock / .zw-tl-toolbar 吞掉了按钮）
         if (
           overflowX > 6 &&
-          (sel === '.zw-set-tabs' || sel === '.zw-ds-toolbar' || sel === '.zw-inf-tools-dock' || sel === '.zw-seg')
+          (
+            sel === '.zw-set-tabs'
+            || sel === '.zw-ds-toolbar'
+            || sel === '.zw-inf-tools-dock'
+            || sel === '.zw-inf-tl-head'
+            || sel === '.zw-tl-toolbar'
+            || sel === '.zw-seg'
+          )
         ) {
           violations.push({
             type: 'HIDDEN_SCROLL_SWALLOWED_CONTROLS',
@@ -220,7 +228,7 @@ async function auditDomGeometry(page, sceneName, options = {}) {
 
     // 4. 所有可见按钮/药丸/徽章不能被压成畸形或超宽裁切
     const pillEls = document.querySelectorAll(
-      '.zw-set-tab, .zw-pv-slot-meta button, .zw-pv-model-acts button, .zw-ds-toolbar button, .zw-ds-kind-grid button, .zw-ds-left button, .zw-inf-tl-head button',
+      '.zw-set-tab, .zw-pv-slot-meta button, .zw-pv-model-acts button, .zw-ds-toolbar button, .zw-ds-kind-grid button, .zw-ds-left button, .zw-inf-tl-head button, .zw-tl-toolbar button',
     );
     for (const el of pillEls) {
       if (!isVisible(el)) continue;
@@ -433,6 +441,34 @@ async function auditDomGeometry(page, sceneName, options = {}) {
               timelineTop: Math.round(tlr.top),
             });
           }
+        }
+      }
+      // 严禁任何可见画布裸露 React Flow 开源库水印
+      for (const attrEl of document.querySelectorAll('.react-flow__attribution')) {
+        if (isVisible(attrEl)) {
+          violations.push({
+            type: 'THIRD_PARTY_ATTRIBUTION_EXPOSED',
+            scene: name,
+            text: (attrEl.innerText || '').trim().slice(0, 40),
+          });
+        }
+      }
+      // 时间线展开时：验证 --zw-tl-offset 真实生效（防止重复 style prop 静默覆盖），且新手大横幅自动退让
+      if (tlDrawer && isVisible(tlDrawer) && pbody) {
+        const tlOffsetVal = window.getComputedStyle(pbody).getPropertyValue('--zw-tl-offset').trim();
+        if (!tlOffsetVal) {
+          violations.push({
+            type: 'TIMELINE_OFFSET_CSS_VAR_MISSING',
+            scene: name,
+          });
+        }
+        const hintEl = pbody.querySelector('.zw-ctx-hint');
+        if (hintEl && isVisible(hintEl)) {
+          violations.push({
+            type: 'TIMELINE_OPEN_HINT_BANNER_CLUTTER',
+            scene: name,
+            hintHeightPx: Math.round(hintEl.getBoundingClientRect().height),
+          });
         }
       }
       // 时间线展开时轨道可视区不得被多行工具栏挤扁（最小可视高度 >= 84px）

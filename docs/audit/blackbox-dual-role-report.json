@@ -1,6 +1,6 @@
 {
-  "startedAt": "2026-12-22T15:29:59.466Z",
-  "finishedAt": "2026-12-22T15:30:11.785Z",
+  "startedAt": "2026-12-25T01:30:17.649Z",
+  "finishedAt": "2026-12-25T01:30:30.545Z",
   "ok": true,
   "summary": {
     "total": 7,
@@ -51,7 +51,7 @@
           "id": "ADV-03",
           "title": "1080×720 最小宽分屏 + 22 画布/100 字超长名 + 展开时间线：0 水平溢出、0 原生下拉、轨道高度充足",
           "ok": true,
-          "detail": "{\"docOverflow\":0,\"nativeSelects\":0,\"trackVisH\":169,\"hasRawObj\":false}"
+          "detail": "{\"docOverflow\":0,\"nativeSelects\":0,\"trackVisH\":165,\"hasRawObj\":false}"
         },
         {
           "id": "ADV-04",

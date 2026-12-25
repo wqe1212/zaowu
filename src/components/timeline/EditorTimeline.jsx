@@ -12,6 +12,7 @@
 
 import React, { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ZwIcon } from '../Icons.jsx';
+import { ZwMenu } from '../ui/index.js';
 import { usePlayheadSec, usePlayheadPlaying } from '../../state/playheadStore.js';
 import timelineContract from '../../../shared/timeline-contract.cjs';
 import timelineEngine from '../../../shared/timeline-engine.cjs';
@@ -89,17 +90,17 @@ const PlayheadTransport = memo(function PlayheadTransport({ store, maxDuration, 
     <>
       <button
         type="button"
-        className={`zw-tl-btn ${playing ? 'is-play-active' : ''}`}
+        className={`zw-tl-btn zw-tl-play-btn ${playing ? 'is-play-active' : ''}`}
         aria-label={playing ? (isZh ? '暂停 (Space)' : 'Pause (Space)') : (isZh ? '播放 (Space)' : 'Play (Space)')}
         title={playing ? (isZh ? '暂停 (Space)' : 'Pause (Space)') : (isZh ? '播放 (Space)' : 'Play (Space)')}
         onClick={() => store?.togglePlay?.(maxDuration)}
       >
         <ZwIcon name={playing ? 'pause' : 'play'} size={12} />
-        <span>{playing ? (isZh ? '暂停' : 'Pause') : (isZh ? '播放' : 'Play')}</span>
+        <span className="zw-tl-play-lb">{playing ? (isZh ? '暂停' : 'Pause') : (isZh ? '播放' : 'Play')}</span>
       </button>
       <button
         type="button"
-        className="zw-tl-btn"
+        className="zw-tl-btn zw-tl-rate-btn"
         title={isZh ? '切换播放倍速' : 'Playback speed'}
         onClick={cycleRate}
       >
@@ -891,6 +892,71 @@ export function EditorTimeline({
   }, [rulerDuration, trackWidthPx, pxPerSec, majorSec, minorDivisions]);
 
   const hasMissing = Boolean(missingMessage) || missingSet.size > 0;
+  const overflowMenuItems = useMemo(() => ([
+    {
+      key: 'compact',
+      icon: <ZwIcon name="layers" size={13} />,
+      label: isZh ? '紧缩视频轨空隙' : 'Ripple Compact',
+      disabled: videoClips.length < 2,
+      onSelect: handleRippleCompact,
+    },
+    { type: 'separator' },
+    {
+      key: 'undo',
+      icon: <ZwIcon name="rotate-ccw" size={13} />,
+      label: isZh ? '撤销 (Ctrl+Z)' : 'Undo (Ctrl+Z)',
+      disabled: !canUndo,
+      onSelect: () => onUndo?.(),
+    },
+    {
+      key: 'redo',
+      icon: <ZwIcon name="rotate-cw" size={13} />,
+      label: isZh ? '重做 (Ctrl+Shift+Z)' : 'Redo (Ctrl+Shift+Z)',
+      disabled: !canRedo,
+      onSelect: () => onRedo?.(),
+    },
+    { type: 'separator' },
+    {
+      key: 'snap',
+      icon: <ZwIcon name="link" size={13} />,
+      label: isZh ? '磁性吸附对齐' : 'Magnetic Snap',
+      badge: snapEnabled ? (isZh ? '开' : 'On') : (isZh ? '关' : 'Off'),
+      active: snapEnabled,
+      onSelect: () => setSnapEnabled((v) => !v),
+    },
+    {
+      key: 'zoom-in',
+      icon: <ZwIcon name="zoom-in" size={13} />,
+      label: isZh ? '放大时间轴' : 'Zoom In',
+      disabled: pxPerSec >= MAX_TIMELINE_PX_PER_SEC - 0.1,
+      onSelect: () => zoomTo(pxPerSec * 1.3),
+    },
+    {
+      key: 'zoom-out',
+      icon: <ZwIcon name="zoom-out" size={13} />,
+      label: isZh ? '缩小时间轴' : 'Zoom Out',
+      disabled: pxPerSec <= MIN_TIMELINE_PX_PER_SEC + 0.1,
+      onSelect: () => zoomTo(pxPerSec / 1.3),
+    },
+    {
+      key: 'fit-all',
+      icon: <ZwIcon name="maximize" size={13} />,
+      label: isZh ? '适配全片视野' : 'Fit Timeline',
+      onSelect: handleFitAll,
+    },
+  ]), [
+    isZh,
+    videoClips.length,
+    handleRippleCompact,
+    canUndo,
+    canRedo,
+    onUndo,
+    onRedo,
+    snapEnabled,
+    pxPerSec,
+    zoomTo,
+    handleFitAll,
+  ]);
 
   return (
     <div
@@ -899,51 +965,58 @@ export function EditorTimeline({
       onKeyDown={handleRootKeyDown}
     >
       <div className="zw-tl-toolbar">
-        <div className="zw-tl-tool-group">
+        <div className="zw-tl-tool-group is-primary">
           {store && <PlayheadTransport store={store} maxDuration={actualContentEnd} isZh={isZh} />}
           {store && <PlayheadTimecode store={store} fps={fps} />}
           <span className="zw-tl-duration-pill">{actualContentEnd.toFixed(1)}s</span>
           <span className="zw-tl-divider" aria-hidden="true" />
           <button
             type="button"
-            className="zw-tl-btn"
+            className="zw-tl-btn zw-tl-edit-btn"
+            aria-label={isZh ? '在播放头位置分割片段 (S)' : 'Split clip at playhead (S)'}
             title={isZh ? '在播放头位置分割片段 (S)' : 'Split clip at playhead (S)'}
             onClick={handleSplit}
           >
             <ZwIcon name="sliders-horizontal" size={13} />
-            <span>{isZh ? '分割' : 'Split'}</span>
+            <span className="zw-tl-btn-lb">{isZh ? '分割' : 'Split'}</span>
           </button>
           <button
             type="button"
-            className="zw-tl-btn"
+            className="zw-tl-btn zw-tl-edit-btn"
             disabled={!selection}
+            aria-label={isZh ? '删除选中项 (Delete)' : 'Delete selected (Delete)'}
             title={isZh ? '删除选中项 (Delete)' : 'Delete selected (Delete)'}
             onClick={handleDelete}
           >
             <ZwIcon name="trash-2" size={13} />
-            <span>{isZh ? '删除' : 'Delete'}</span>
-          </button>
-          <button
-            type="button"
-            className="zw-tl-btn"
-            disabled={videoClips.length < 2}
-            title={isZh ? '紧缩视频轨消除空隙' : 'Ripple compact video track'}
-            onClick={handleRippleCompact}
-          >
-            <ZwIcon name="layers" size={13} />
-            <span>{isZh ? '紧缩' : 'Compact'}</span>
+            <span className="zw-tl-btn-lb">{isZh ? '删除' : 'Delete'}</span>
           </button>
           {onAddSubtitle && (
             <button
               type="button"
-              className="zw-tl-btn"
+              className="zw-tl-btn zw-tl-edit-btn"
+              aria-label={isZh ? '在播放头位置添加字幕' : 'Add subtitle at playhead'}
               title={isZh ? '在播放头位置添加字幕' : 'Add subtitle at playhead'}
               onClick={onAddSubtitle}
             >
               <ZwIcon name="type" size={13} />
-              <span>{isZh ? '字幕' : 'Subtitle'}</span>
+              <span className="zw-tl-btn-lb">{isZh ? '字幕' : 'Subtitle'}</span>
             </button>
           )}
+        </div>
+
+        <div className="zw-tl-tool-group is-secondary">
+          <button
+            type="button"
+            className="zw-tl-btn zw-tl-edit-btn"
+            disabled={videoClips.length < 2}
+            aria-label={isZh ? '紧缩视频轨消除空隙' : 'Ripple compact video track'}
+            title={isZh ? '紧缩视频轨消除空隙' : 'Ripple compact video track'}
+            onClick={handleRippleCompact}
+          >
+            <ZwIcon name="layers" size={13} />
+            <span className="zw-tl-btn-lb">{isZh ? '紧缩' : 'Compact'}</span>
+          </button>
           <span className="zw-tl-divider" aria-hidden="true" />
           <button
             type="button"
@@ -965,18 +1038,17 @@ export function EditorTimeline({
           >
             <ZwIcon name="rotate-cw" size={13} />
           </button>
-        </div>
-
-        <div className="zw-tl-tool-group">
+          <span className="zw-tl-divider" aria-hidden="true" />
           <button
             type="button"
-            className={`zw-tl-btn ${snapEnabled ? 'is-active' : ''}`}
+            className={`zw-tl-btn zw-tl-edit-btn ${snapEnabled ? 'is-active' : ''}`}
             aria-pressed={snapEnabled}
+            aria-label={isZh ? '吸附对齐开关' : 'Toggle magnetic snap'}
             title={isZh ? '吸附对齐开关' : 'Toggle magnetic snap'}
             onClick={() => setSnapEnabled((v) => !v)}
           >
             <ZwIcon name="link" size={13} />
-            <span>{isZh ? '吸附' : 'Snap'}</span>
+            <span className="zw-tl-btn-lb">{isZh ? '吸附' : 'Snap'}</span>
           </button>
           <span className="zw-tl-divider" aria-hidden="true" />
           <button
@@ -1009,13 +1081,32 @@ export function EditorTimeline({
           </button>
           <button
             type="button"
-            className="zw-tl-btn"
+            className="zw-tl-btn zw-tl-edit-btn"
+            aria-label={isZh ? '适配全长' : 'Fit timeline'}
             title={isZh ? '适配全长' : 'Fit timeline'}
             onClick={handleFitAll}
           >
             <ZwIcon name="maximize" size={12} />
-            <span>{isZh ? '全览' : 'Fit'}</span>
+            <span className="zw-tl-btn-lb">{isZh ? '全览' : 'Fit'}</span>
           </button>
+        </div>
+
+        <div className="zw-tl-more-wrap">
+          <ZwMenu
+            side="top"
+            align="end"
+            items={overflowMenuItems}
+            trigger={
+              <button
+                type="button"
+                className="zw-tl-icon-btn"
+                aria-label={isZh ? '更多时间线工具' : 'More timeline tools'}
+                title={isZh ? '更多时间线工具（紧缩 / 撤销 / 吸附 / 缩放）' : 'More timeline tools'}
+              >
+                <ZwIcon name="more-horizontal" size={14} />
+              </button>
+            }
+          />
         </div>
       </div>
 

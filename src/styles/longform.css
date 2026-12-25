@@ -285,6 +285,17 @@
 .zw-tbtn.is-longform { border-color: var(--warm); }
 
 /* ---------- WP-2B：无限画布多轨时间线抽屉 / PromptToolbar 动态避让 / 资产搜索与分类 ---------- */
+@keyframes zw-tl-drawer-in {
+  from {
+    opacity: 0.92;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
 .zw-inf-tl-drawer {
   position: relative;
   flex: none;
@@ -298,6 +309,13 @@
   box-shadow: var(--shadow-up);
   z-index: var(--z-timeline);
   overflow: hidden;
+  animation: zw-tl-drawer-in var(--dur-enter) var(--ease-apple) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .zw-inf-tl-drawer {
+    animation: none;
+  }
 }
 
 .zw-inf-tl-resizer {
@@ -344,6 +362,25 @@
   max-width: calc(100% - 24px);
   overflow: visible !important;
   flex-wrap: nowrap;
+  background: var(--surface-glass);
+  backdrop-filter: blur(12px);
+  border: 1px solid var(--line-strong);
+  transition: box-shadow var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out);
+}
+.zw-inf-tools-dock .zw-inf-dock-sep {
+  width: 1px;
+  height: 14px;
+  background: var(--line);
+  margin: 0 2px;
+  flex: none;
+}
+.zw-inf-tools-dock .zw-inf-dock-zoom {
+  padding: 0 5px;
+  font-size: var(--fs-11);
+  color: var(--text-2);
+  font-variant-numeric: tabular-nums;
+  min-width: 36px;
+  text-align: center;
 }
 .zw-inf-tools-dock .zw-inf-dock-secondary {
   display: inline-flex;
@@ -376,17 +413,15 @@
   align-items: center;
   flex-wrap: nowrap;
   gap: 6px;
-  height: 34px;
-  min-height: 34px;
+  height: 36px;
+  min-height: 36px;
   padding: 0 10px;
   background: var(--surface);
   border-bottom: 1px solid var(--line);
   font-size: var(--fs-12);
   color: var(--text);
-  overflow-x: auto;
-  scrollbar-width: none;
+  overflow: hidden;
 }
-.zw-inf-tl-head::-webkit-scrollbar { display: none; }
 .zw-inf-tl-head > * { flex-shrink: 0; white-space: nowrap; }
 .zw-inf-tl-head > .u-f1 { flex: 1 1 4px; min-width: 4px; }
 .zw-inf-tl-head button { flex: none; white-space: nowrap; padding: 0 7px; }

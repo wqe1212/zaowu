@@ -1,5 +1,5 @@
 {
-  "startedAt": "2026-12-22T15:29:35.729Z",
+  "startedAt": "2026-12-25T01:29:52.847Z",
   "root": "D:\\造物\\v3-worktrees\\main",
   "fatalErrors": [],
   "scenes": [
@@ -145,22 +145,22 @@
     {
       "scene": "05-canvas-card-selected-1440",
       "file": "docs/audit/ui-gate/05-canvas-card-selected-1440.png",
-      "bytes": 163041
+      "bytes": 159024
     },
     {
       "scene": "06-canvas-prompt-timeline-1080",
       "file": "docs/audit/ui-gate/06-canvas-prompt-timeline-1080.png",
-      "bytes": 139628
+      "bytes": 133842
     },
     {
       "scene": "07-canvas-context-menu-corner",
       "file": "docs/audit/ui-gate/07-canvas-context-menu-corner.png",
-      "bytes": 150023
+      "bytes": 147332
     },
     {
       "scene": "08-design-studio-1080",
       "file": "docs/audit/ui-gate/08-design-studio-1080.png",
-      "bytes": 167897
+      "bytes": 167896
     },
     {
       "scene": "08b-design-studio-model-picker-open",
@@ -175,7 +175,7 @@
     {
       "scene": "10-command-palette-1440",
       "file": "docs/audit/ui-gate/10-command-palette-1440.png",
-      "bytes": 192712
+      "bytes": 230408
     },
     {
       "scene": "11-design-studio-zoom-125",
@@ -185,10 +185,10 @@
     {
       "scene": "12-shell-zoom-150",
       "file": "docs/audit/ui-gate/12-shell-zoom-150.png",
-      "bytes": 82303
+      "bytes": 87397
     }
   ],
   "totalViolations": 0,
   "ok": true,
-  "finishedAt": "2026-12-22T15:29:58.561Z"
+  "finishedAt": "2026-12-25T01:30:15.348Z"
 }
