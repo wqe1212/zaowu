@@ -612,9 +612,42 @@ function sanitizeSystemPromptForDsml(rawPrompt = '') {
     .trim();
 }
 
+function detectEmbeddedAcpError(rawText = '', stopReason = '') {
+  const txt = String(rawText || '').trim();
+  if (!txt) return null;
+  const tail = txt.slice(-600);
+  // 仅匹配明确的上游 ACP / Google / transport 错误格式，避免误伤普通讨论中的文字
+  const invalidArgMatch = /(?:transport error\s*\([^)]*InvalidArgument[^)]*\)\s*:?\s*)?(INVALID_ARGUMENT\s*\(code\s*400\)\s*:?\s*[^\r\n]{0,200})/i.exec(tail)
+    || /transport error\s*\(InvalidArgument,\s*HTTP\s*400\)\s*:?\s*([^\r\n]{0,200})/i.exec(tail);
+  if (invalidArgMatch) {
+    const rawMsg = String(invalidArgMatch[0] || invalidArgMatch[1] || 'INVALID_ARGUMENT (code 400)').trim();
+    return {
+      code: 'INVALID_ARGUMENT',
+      status: 400,
+      isInvalidArgument: true,
+      stopReason: String(stopReason || 'end_turn'),
+      message: rawMsg.slice(0, 260),
+    };
+  }
+  const rpc400Line = /(?:^|\n)\s*[\u26a0!\s]*((?:FAILED_PRECONDITION|INVALID_ARGUMENT)\s*\(code\s*400\)\s*:[^\r\n]{0,200})/i.exec(tail);
+  if (rpc400Line) {
+    return {
+      code: 'INVALID_ARGUMENT',
+      status: 400,
+      isInvalidArgument: true,
+      stopReason: String(stopReason || 'end_turn'),
+      message: String(rpc400Line[1] || '').trim().slice(0, 260),
+    };
+  }
+  return null;
+}
+
 function buildAcpTextPrompt({ systemPrompt = '', userPrompt = '', messages = null, tools = null, useMcpTools = false, expectJson = false }) {
   const parts = [];
   parts.push('当前会话运行于「造物 ZaoWu」桌面端独立工作区，请优先准确理解并直接执行用户本轮指令，保持模型原生推理习惯。');
+  if (useMcpTools && Array.isArray(tools) && tools.some((t) => t && t.name === 'ask_user_choices')) {
+    parts.push('提示：当任务确有需用户拍板的关键决策或方案选择（如多组待确认选项）时，必须调用 ask_user_choices 弹出结构化选项界面并等待答复，勿仅在正文列编号让用户手打回复；普通说明性列举无需调用。');
+  }
   const effSystemPrompt = (!useMcpTools && systemPrompt)
     ? sanitizeSystemPromptForDsml(systemPrompt)
     : String(systemPrompt || '').trim();
@@ -792,6 +825,7 @@ async function runAcpPrompt({
       msgSplitter.flush(emitAcpSplitEvent);
       afterToolBoundary = true;
       acpToolEvents.push(upd);
+      if (acpToolEvents.length > 300) acpToolEvents.shift();
       onToolEvent?.(upd);
     }
   };
@@ -978,9 +1012,11 @@ async function runAcpPrompt({
       throw abortErr;
     }
 
+    const cleanFinalText = accText.trim();
+    const embeddedError = detectEmbeddedAcpError(cleanFinalText, promptRes?.stopReason || 'end_turn');
     return {
-      content: accText.trim(),
-      cleanText: accText.trim(),
+      content: cleanFinalText,
+      cleanText: cleanFinalText,
       reasoning: accThinking.trim(),
       toolCalls: [],
       acpToolEvents,
@@ -992,6 +1028,7 @@ async function runAcpPrompt({
       endpointUsed: `acp://${path.basename(binaryPath)}`,
       protocolUsed: 'acp',
       streamUsed: true,
+      ...(embeddedError ? { embeddedError } : {}),
     };
   } catch (err) {
     shouldEvictFromPool = true;
@@ -1040,6 +1077,7 @@ module.exports = {
   extractModelsFromSessionResult,
   probeSessionCapabilities,
   sanitizeSystemPromptForDsml,
+  detectEmbeddedAcpError,
   buildAcpTextPrompt,
   runAcpPrompt,
 };

@@ -4,6 +4,8 @@ const mediaGen = require('../services/media-gen.cjs');
 const thumbnailCache = require('../services/thumbnail-cache.cjs');
 const boardCatalog = require('../services/board-catalog.cjs');
 const mediaCapabilities = require('../../shared/media-capabilities.cjs');
+const { verifyLocalMedia, failure } = require('../services/local-media-delivery.cjs');
+const { normalizeLocalMediaReference } = require('../../shared/local-media-links.cjs');
 const { providerQueue, resolveProviderEndpoint, shouldQueueRemoteVideo, shouldQueueProviderRequest } = require('../services/provider-queue.cjs');
 const { createRemoteTaskService } = require('../services/remote-task-service.cjs');
 const { resolveVoiceForShot, normalizeVoiceCast } = require('../../shared/voice-cast.cjs');
@@ -102,6 +104,8 @@ function registerInfiniteIpc(ctx) {
     projectStore,
     allowMediaRoot,
     allowMediaPathsFromObject,
+    mediaAllowlist,
+    syncBaseMediaRoots,
     getMainWindow,
     getInfiniteBoardsDir,
     getProjectsDir,
@@ -243,7 +247,39 @@ function registerInfiniteIpc(ctx) {
   ipcMain.handle('infinite:loadBoard', async (_event, { boardId, fallbackTitle } = {}) => {
     const board = await infiniteBoardRepo.loadBoardAsync(getInfiniteBoardsDir(), boardId, fallbackTitle, uiLocale());
     if (board && allowMediaPathsFromObject) allowMediaPathsFromObject(board);
+    for (const node of board?.nodes || []) {
+      if (!node.data?.localFilm) continue;
+      try {
+        const film = await verifyLocalMedia(node.data.localFilm.filePath, { allowlist: mediaAllowlist, ffmpegInfo: getFfmpegInfo?.() || {}, videoOnly: true });
+        if (film.fingerprint !== node.data.localFilm.fingerprint) throw failure('MEDIA_CHANGED', '归档文件已变化，请重新归档验证已有文件，无需重新生成。');
+      } catch (err) {
+        node.data = { ...node.data, videoPath: '', status: 'error', badgeText: '归档文件待恢复', errorText: err.message, localFilm: { ...node.data.localFilm, availability: err.code || 'MEDIA_VERIFY_FAILED' } };
+      }
+    }
     return board;
+  });
+
+  ipcMain.handle('infinite:archiveLocalFilm', async (_event, payload = {}) => {
+    try {
+      if (!commandBus) throw failure('ARCHIVE_UNAVAILABLE', '归档服务尚未就绪，请稍后重试。');
+      let filePath = normalizeLocalMediaReference(payload.filePath);
+      if (payload.filePath) {
+        syncBaseMediaRoots?.();
+        if (!filePath || !mediaAllowlist?.isAllowedMediaPath(filePath)) throw failure('MEDIA_PATH_BLOCKED', '文件超出可信目录，请通过归档文件选择器重新选择。');
+      } else {
+        const picked = await dialog.showOpenDialog(getMainWindow(), {
+          title: '验证并归档已有本地成片',
+          properties: ['openFile'],
+          filters: [{ name: '本地视频', extensions: ['mp4', 'mov', 'm4v', 'webm', 'mkv', 'avi'] }],
+        });
+        if (picked.canceled || !picked.filePaths?.length) return { canceled: true };
+        filePath = picked.filePaths[0];
+      }
+      const env = await commandBus.dispatch('infinite.generateNode', { boardId: payload.boardId, nodeId: payload.nodeId, mode: 'compose', localVideoPath: filePath }, { source: 'ui', approvedFilePath: filePath });
+      return env.data;
+    } catch (err) {
+      return { ok: false, code: err.code || 'ARCHIVE_FAILED', error: err.message || '归档失败，请重试已有文件。' };
+    }
   });
 
   ipcMain.handle('infinite:saveBoard', async (_event, board) => {

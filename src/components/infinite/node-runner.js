@@ -32,6 +32,7 @@ export async function executeInfiniteCanvasNode({
   patchNodeData,
   appendSideCards,
   forceLocal = false,
+  archiveLocal = false,
 }) {
   const target = nodes.find((n) => n.id === nodeId);
   if (!target || typeof window === 'undefined' || !window.zaowuAPI?.runInfiniteNode) return;
@@ -380,6 +381,19 @@ export async function executeInfiniteCanvasNode({
     }
 
     if (kind === 'compose') {
+      if (archiveLocal || up.videoPaths.length === 0) {
+        const res = await window.zaowuAPI.archiveInfiniteLocalFilm({ boardId, nodeId });
+        if (!canCommit()) return;
+        if (res?.canceled) {
+          patchNodeData(nodeId, { isBusy: false, status: target.data?.status || 'prompted', busyText: '', busyPercent: null, busyStage: '' });
+          return;
+        }
+        if (!res?.ok) throw new Error(res?.error || '已有成片归档失败，请重试已有文件。');
+        const savedNode = res.board?.nodes?.find((node) => node.id === nodeId);
+        if (!savedNode?.data?.localFilm) throw new Error('归档未返回已保存的文件记录，请重试已有文件。');
+        patchNodeData(nodeId, savedNode.data);
+        return;
+      }
       const res = await window.zaowuAPI.runInfiniteNode({
         boardId,
         nodeId,

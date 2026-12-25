@@ -6,6 +6,9 @@ import {
   formatToolActionVerb,
   resolveStepDisplayTarget,
   formatToolGroupSummary,
+  collectChangedFiles,
+  formatLiveActivitySummary,
+  sanitizeCommandForDisplay,
 } from '../../../shared/director-ui-helpers.cjs';
 import { useChatStreamSnapshot } from '../../state/chatStreamStore.js';
 
@@ -273,8 +276,10 @@ export default function ExecutionFeed({
   iconFor = null,
   hideRawNodeIds = true,
   onOpenDesignStudio = null,
+  turnChangedFiles = null,
 }) {
   const [groupExpanded, setGroupExpanded] = useState(Boolean(initialExpanded));
+  const [diffExpanded, setDiffExpanded] = useState(false);
   const [stepOrigins, setStepOrigins] = useState({});
   const [showAllSteps, setShowAllSteps] = useState(false);
   const prevInitRef = useRef(initialExpanded);
@@ -308,16 +313,61 @@ export default function ExecutionFeed({
   );
 
   const liveArtifact = useMemo(() => detectRealArtifactFromSteps(realSteps), [realSteps]);
+  const runningStep = realSteps.find((st) => statusIsActive(st.effectiveStatus)) || null;
+  const hasActiveRunning = Boolean(activeStreaming && runningStep);
+
+  const allChangedFiles = useMemo(() => {
+    const merged = new Set();
+    if (Array.isArray(turnChangedFiles)) {
+      for (const f of turnChangedFiles) {
+        if (f) merged.add(String(f));
+      }
+    }
+    for (const f of collectChangedFiles(realSteps)) {
+      if (f) merged.add(String(f));
+    }
+    return Array.from(merged);
+  }, [turnChangedFiles, realSteps]);
+  const liveActivity = useMemo(
+    () => (hasActiveRunning
+      ? formatLiveActivitySummary(realSteps, { isEn, totalChangedFiles: allChangedFiles.length })
+      : null),
+    [hasActiveRunning, realSteps, isEn, allChangedFiles.length],
+  );
+  const diffEntries = useMemo(() => {
+    const byPath = new Map();
+    for (const st of realSteps) {
+      if (classifyToolAction(st) !== 'edit') continue;
+      if (Array.isArray(st.diffFiles) && st.diffFiles.length > 0) {
+        for (const df of st.diffFiles) {
+          if (!df?.path) continue;
+          byPath.set(String(df.path), {
+            path: String(df.path),
+            added: Number(df.added) || 0,
+            removed: Number(df.removed) || 0,
+          });
+        }
+      } else {
+        const p = String(st.relPath || resolveStepDisplayTarget(st) || '').trim();
+        if (!p || p.startsWith('type=')) continue;
+        const prev = byPath.get(p) || { path: p, added: 0, removed: 0 };
+        byPath.set(p, {
+          path: p,
+          added: prev.added + (Number(st.diffStats?.added) || 0),
+          removed: prev.removed + (Number(st.diffStats?.removed) || 0),
+        });
+      }
+    }
+    return Array.from(byPath.values());
+  }, [realSteps]);
 
   if (realSteps.length === 0) return null;
 
   const formatDirectorDisplay = (raw) => (hideRawNodeIds ? sanitizeDirectorText(raw) : String(raw || ''));
 
-  const runningStep = realSteps.find((st) => statusIsActive(st.effectiveStatus)) || null;
   const finishedSteps = realSteps.filter((st) => !statusIsActive(st.effectiveStatus));
   const errorCount = finishedSteps.filter((st) => statusIsError(st.effectiveStatus)).length;
   const abortedCount = finishedSteps.filter((st) => st.effectiveStatus === 'aborted').length;
-  const hasActiveRunning = Boolean(activeStreaming && runningStep);
 
   const totalDurationMs = !hasActiveRunning ? (
     (() => {
@@ -342,12 +392,23 @@ export default function ExecutionFeed({
 
   const semanticHeadline = formatToolGroupSummary(realSteps, { isEn });
   const abortedFallback = abortedCount > 0 ? t('tools.summaryAborted', { total: realSteps.length, aborted: abortedCount }) : '';
+
   const runningTarget = runningStep ? resolveStepDisplayTarget(runningStep) : '';
   const runningKind = runningStep ? classifyToolAction(runningStep) : 'other';
   const runningFallbackLabel = runningStep ? getToolDisplayLabel(runningStep.tool, runningStep.toolLabel) : '';
-  const runningText = runningStep
-    ? `${getRunningVerb(runningKind, runningStep, runningTarget, isEn)} ${formatDirectorDisplay(runningTarget || runningFallbackLabel)}…`
+  const runningText = liveActivity?.headline
+    || (runningStep
+      ? `${getRunningVerb(runningKind, runningStep, runningTarget, isEn)} ${formatDirectorDisplay(runningTarget || runningFallbackLabel)}…`
+      : '');
+  const runningDetailText = liveActivity?.detail
+    ? (liveActivity.kind === 'command'
+      ? sanitizeCommandForDisplay(liveActivity.detail)
+      : formatDirectorDisplay(liveActivity.detail))
     : '';
+  const headIconName = hasActiveRunning ? (liveActivity?.icon || 'loader-circle') : 'wrench';
+  const showDiffTrigger = Boolean((liveActivity?.diffLabel || diffEntries.length > 0) && diffEntries.length > 0);
+  const diffTriggerLabel = liveActivity?.diffLabel
+    || (diffEntries.length === 1 ? 'Diff 1 file' : `Diff ${diffEntries.length} files`);
 
   const headlineText = headline
     ? formatDirectorDisplay(headline)
@@ -372,25 +433,60 @@ export default function ExecutionFeed({
       className={`zw-tl-tools zw-xf zw-fold-plain${hasActiveRunning ? ' is-running' : ''}${groupExpanded ? ' is-open' : ''}${errorCount > 0 ? ' has-error' : ''}`}
       data-testid="tool-group-card"
     >
-      <button
-        type="button"
-        className="zw-xf-head zw-xf-wrench-head"
-        aria-expanded={groupExpanded}
-        data-testid="execution-group-origin-toggle"
-        onClick={handleToggleGroup}
-      >
-        {hasActiveRunning ? (
-          <ZwIcon name="loader-circle" size={13} className="zw-spin zw-xf-wrench-ic" />
-        ) : (
-          <ZwIcon name="wrench" size={13} className="zw-xf-wrench-ic" />
+      <div className="zw-xf-head-bar">
+        <button
+          type="button"
+          className="zw-xf-head zw-xf-wrench-head"
+          aria-expanded={groupExpanded}
+          data-testid="execution-group-origin-toggle"
+          onClick={handleToggleGroup}
+        >
+          <ZwIcon
+            name={headIconName}
+            size={13}
+            className={`zw-xf-wrench-ic zw-xf-live-ic${hasActiveRunning && headIconName === 'loader-circle' ? ' zw-spin' : ''}`}
+          />
+          <span className="zw-xf-head-title">{headlineText}</span>
+          {hasActiveRunning && runningDetailText && (
+            <span className="zw-xf-live-detail zw-mono" title={runningDetailText}>
+              {runningDetailText}
+            </span>
+          )}
+          {totalDurLabel && (
+            <span className="zw-xf-turn zw-tabular" data-testid="execution-turn-elapsed">
+              {totalDurLabel}
+            </span>
+          )}
+        </button>
+
+        {showDiffTrigger && (
+          <button
+            type="button"
+            className="zw-xf-diff-link"
+            aria-expanded={diffExpanded}
+            data-testid="execution-diff-toggle"
+            onClick={() => setDiffExpanded((v) => !v)}
+          >
+            {diffTriggerLabel}
+          </button>
         )}
-        <span className="zw-xf-head-title">{headlineText}</span>
-        {totalDurLabel && (
-          <span className="zw-xf-turn zw-tabular" data-testid="execution-turn-elapsed">
-            {totalDurLabel}
-          </span>
-        )}
-      </button>
+      </div>
+
+      {diffExpanded && diffEntries.length > 0 && (
+        <div className="zw-xf-diff-panel" data-testid="execution-diff-panel">
+          {diffEntries.map((entry) => (
+            <div key={entry.path} className="zw-xf-diff-row">
+              <span className="zw-xf-diff-path zw-mono" title={entry.path}>{entry.path}</span>
+              {(entry.added > 0 || entry.removed > 0) && (
+                <span className="zw-xf-diff zw-mono">
+                  {entry.added > 0 && <span className="zw-diff-add">{`+${entry.added}`}</span>}
+                  {entry.removed > 0 && <span className="zw-diff-del">{`-${entry.removed}`}</span>}
+                </span>
+              )}
+            </div>
+          ))}
+        </div>
+      )}
 
       <div className={`zw-fold-grid${groupExpanded ? ' is-open' : ''}`} aria-hidden={!groupExpanded}>
         <div className="zw-fold-grid-inner">
@@ -427,7 +523,9 @@ export default function ExecutionFeed({
               const rawTarget = resolveStepDisplayTarget(st);
               const fallbackLabel = getToolDisplayLabel(st.tool, st.toolLabel);
               const verb = formatToolActionVerb(st, { isEn });
-              const targetDisplay = formatDirectorDisplay(rawTarget || fallbackLabel);
+              const targetDisplay = actionKind === 'command'
+                ? sanitizeCommandForDisplay(rawTarget || fallbackLabel)
+                : formatDirectorDisplay(rawTarget || fallbackLabel);
               const diff = formatDiffStats(st.diffStats);
               const exitCode = (st.exitCode !== undefined && st.exitCode !== null && st.exitCode !== '')
                 ? Number(st.exitCode)

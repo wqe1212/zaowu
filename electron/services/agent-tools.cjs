@@ -20,6 +20,7 @@ const ffmpegFinder = require('./ffmpeg-finder.cjs');
 const mediaGen = require('./media-gen.cjs');
 const ttsEngine = require('./tts-engine.cjs');
 const ffmpegComposer = require('./ffmpeg-composer.cjs');
+const localMediaDelivery = require('./local-media-delivery.cjs');
 const bgmSynth = require('./bgm-synth.cjs');
 const mediaCapabilities = require('../../shared/media-capabilities.cjs');
 const {
@@ -961,32 +962,33 @@ function runShell(command, cwd, optionsOrTimeout = {}) {
 const AGENT_TOOLS_SCHEMA = [
   {
     name: 'ask_user_choices',
-    description: '当创意缺少关键决策（画幅/时长/风格/平台/受众/配音等）时，弹出结构化动态选择题卡片并暂停等待创作者点选或打字答复',
+    description: '当任务确有需创作者拍板的关键决策（如边界取舍、方案选择、多题确认、风格/声音策略等）时，必须调用本工具弹出轻量多问题选项界面并暂停等待答复；严禁仅在正文列编号或方案 A/B 让用户手打回复。普通说明性列举不要调用。',
     parameters: {
       type: 'object',
       properties: {
-        title: { type: 'string', description: '问答卡标题' },
+        title: { type: 'string', description: '确认面板标题' },
         summary: { type: 'string', description: '简短说明为何需要这些决策' },
-        allowCustomText: { type: 'boolean', description: '是否允许创作者在卡片底部补充自由文本，默认 true' },
+        allowCustomText: { type: 'boolean', description: '是否允许逐题及全局自由补充，默认 true' },
         questions: {
           type: 'array',
-          description: '动态问题列表（建议 1~4 题）',
+          description: '结构化问题列表（建议 1~4 题），每题提供候选方案、推荐标识与简短理由',
           items: {
             type: 'object',
             properties: {
               id: { type: 'string' },
               question: { type: 'string' },
-              multiSelect: { type: 'boolean' },
-              allowCustomText: { type: 'boolean' },
+              multiSelect: { type: 'boolean', description: 'true 为兼容多选，false 为互斥单选' },
+              allowCustomText: { type: 'boolean', description: '该题是否允许“其他”自由描述或补充，默认 true' },
+              otherPlaceholder: { type: 'string', description: '该题自由补充占位提示' },
               options: {
                 type: 'array',
                 items: {
                   type: 'object',
                   properties: {
                     id: { type: 'string' },
-                    label: { type: 'string' },
-                    description: { type: 'string' },
-                    recommended: { type: 'boolean' },
+                    label: { type: 'string', description: '简明方案名称' },
+                    description: { type: 'string', description: '简短推荐理由或取舍说明' },
+                    recommended: { type: 'boolean', description: '是否为推荐方案' },
                   },
                   required: ['label'],
                 },
@@ -1570,13 +1572,14 @@ const AGENT_TOOLS_SCHEMA = [
   },
   {
     name: 'infinite_generate_node',
-    description: '触发无限画布节点真实生图或生视频，支持下发生成模式、画幅、清晰度、视频时长、伴音开关及跨服务商模型',
+    description: '触发无限画布节点生成或合成；已有本地成片可用 compose + localVideoPath 验证并直接归档，无需重新生成。',
     parameters: {
       type: 'object',
       properties: {
         boardId: { type: 'string' },
         nodeId: { type: 'string' },
-        mode: { type: 'string', enum: ['image', 'video'] },
+        mode: { type: 'string', enum: ['image', 'video', 'compose'] },
+        localVideoPath: { type: 'string', description: '仅 compose：本会话输出目录内已有成片的准确路径，验证成功并保存后才标记归档完成。' },
         generationMode: {
           type: 'string',
           description: '生图子模式(t2i/i2i_ref/image_edit/multi_ref)或生视频子模式(t2v/i2v_first/i2v_first_last/r2v)',
@@ -1990,6 +1993,7 @@ function normalizeAskChoicesCard(args = {}) {
       question: qText,
       multiSelect: Boolean(item.multiSelect || item.multiple),
       allowCustomText: item.allowCustomText !== false && allowGlobalCustomText,
+      ...(item.otherPlaceholder ? { otherPlaceholder: String(item.otherPlaceholder).trim() } : {}),
       options,
     });
   });
@@ -2481,6 +2485,7 @@ function createAgentToolExecutor({
     args = {},
     sessionId = '',
     chatId = '',
+    chatMode = 'agent',
     sop,
     inputs = {},
     outDir,
@@ -2515,12 +2520,22 @@ function createAgentToolExecutor({
         card,
         abortSignal,
       });
+      const cancelled = Boolean(response?.cancelled);
+      const questionNotes = (response?.questionNotes && typeof response.questionNotes === 'object') ? response.questionNotes : {};
       const answerCount = response?.answers && typeof response.answers === 'object'
         ? Object.keys(response.answers).length
         : 0;
-      const summaryLine = response?.submittedBy === 'free_text'
-        ? `创作者已直接文字答复：${String(response.freeText || '').slice(0, 48)}`
-        : `创作者已提交澄清选择（${answerCount} 题${response?.customText ? ' + 补充说明' : ''}）`;
+      const summaryLine = cancelled
+        ? '创作者已取消本次提问确认'
+        : (response?.submittedBy === 'free_text'
+          ? `创作者已直接文字答复：${String(response.freeText || '').slice(0, 48)}`
+          : `创作者已提交澄清选择（${answerCount} 题${(response?.customText || Object.keys(questionNotes).length > 0) ? ' + 补充说明' : ''}）`);
+      const effMode = normalizeChatMode(chatMode);
+      const instruction = cancelled
+        ? '创作者已取消本次提问确认。请勿擅自替用户拍板关键未决选项，简短说明当前已暂停待命并等待用户下一步指示。'
+        : (effMode === 'plan'
+          ? '创作者已完成澄清答复。请基于这些决策整合完整方案，必要时调用 present_production_plan 展示拍摄制作计划卡供创作者拍板确认。'
+          : '创作者已一次性确认上述决策（含逐题补充）。请直接沿用这些选择推进执行，不要再重复提问或强弹二次计划卡。');
       return {
         summary: summaryLine,
         interactionRecord: {
@@ -2532,15 +2547,17 @@ function createAgentToolExecutor({
         },
         data: {
           ok: true,
+          cancelled,
           interactionId: response?.interactionId || '',
           kind: 'ask_user_choices',
           submittedBy: response?.submittedBy || 'card',
           answers: response?.answers || {},
+          questionNotes,
           selectedLabels: Array.isArray(response?.selectedLabels) ? response.selectedLabels : [],
           customText: String(response?.customText || ''),
           freeText: String(response?.freeText || ''),
           summaryText: String(response?.summaryText || ''),
-          instruction: '创作者已完成澄清答复。请基于这些决策立即整合完整制作方案，并调用 present_production_plan 展示拍摄制作计划卡供创作者拍板确认。',
+          instruction,
         },
       };
     }
@@ -3764,16 +3781,32 @@ function createAgentToolExecutor({
     }
 
     if (toolName === 'run_shell_command') {
+      const before = await localMediaDelivery.snapshotSessionVideos(outDir);
       const res = await runShell(String(args.command || ''), args.cwd || outDir, {
         ffmpegInfo,
         abortSignal,
         timeoutMs: Number(args.timeoutMs) || 60000,
         onProgress,
       });
+      const discovered = res.code === 0 && !res.aborted
+        ? await localMediaDelivery.discoverSessionFilms(outDir, before, { ffmpegInfo, sourceSessionId: effectiveChatId })
+        : { films: [], errors: [] };
+      const mediaArtifact = discovered.films.length > 0 ? {
+        ...(discovered.films.length === 1 ? { mp4Path: discovered.films[0].filePath } : {}),
+        localFilms: discovered.films,
+      } : undefined;
       return {
         summary: res.aborted ? '命令已立即停止' : `命令退出码 ${res.code}`,
         outputTail: Array.isArray(res.outputTail) ? res.outputTail : [],
-        data: res,
+        ...(mediaArtifact ? { mediaArtifact } : {}),
+        data: {
+          ...res,
+          ...(discovered.films.length > 0 ? {
+            localFilms: discovered.films,
+            archiveInstruction: '本地影片已验证，尚未绑定画布归档节点。请用 infinite_generate_node 的 compose + localVideoPath 归档到本会话的明确 boardId/nodeId；多影片须逐一明确选择，不得猜测成片或宣称已质检。',
+          } : {}),
+          ...(discovered.errors.length > 0 ? { mediaVerificationErrors: discovered.errors } : {}),
+        },
       };
     }
 
@@ -4483,6 +4516,7 @@ function createAgentToolExecutor({
           boardId: targetBoardId,
           nodeId: args.nodeId,
           mode: args.mode || '',
+          localVideoPath: args.localVideoPath || '',
           generationMode: args.generationMode || '',
           ratio: args.ratio || '',
           resolution: args.resolution || '',
@@ -4497,6 +4531,8 @@ function createAgentToolExecutor({
         }, {
           source: 'agent',
           sessionId,
+          chatId: effectiveChatId,
+          outDir,
           abortSignal,
           onProgress: (prog) => onProgress?.({
             stage: prog?.stage || 'infinite_gen',
@@ -4552,7 +4588,9 @@ function createAgentToolExecutor({
       emitInfiniteFocus(targetBoardId, args.nodeId, targetTitle, outIsVideo ? '视频片段已回传' : '画面已生成上卡', d?.board?.title || '');
       const { board: _omitBoard, ...compactData } = d;
       return {
-        summary: outIsVideo
+        summary: d.localFilm
+          ? `已有成片已验证并归档：${path.basename(d.videoPath)}`
+          : outIsVideo
           ? `已生成无限画布视频产物：${path.basename(String(d.videoPath || 'clip.mp4'))}`
           : `已在无限画布生成 ${(d.variants || []).length} 版画稿`,
         mediaArtifact: d.videoPath ? { mp4Path: d.videoPath } : (d.variants?.[0]?.path ? { pngPath: d.variants[0].path } : undefined),

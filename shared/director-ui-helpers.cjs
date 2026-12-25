@@ -413,16 +413,41 @@ function parseSlashCommand(rawText = '') {
 function formatAskResolvedSummary(card, response) {
   if (!response) return '';
   if (typeof response === 'string') return response;
+  if (response.cancelled) return String(response.summaryText || '已取消本次提问');
   if (response.summaryText) return String(response.summaryText);
   const parts = [];
   const questions = Array.isArray(card?.questions) ? card.questions : [];
   const answers = response.answers && typeof response.answers === 'object' ? response.answers : null;
+  const questionNotes = (response.questionNotes && typeof response.questionNotes === 'object')
+    ? response.questionNotes
+    : ((response.otherTexts && typeof response.otherTexts === 'object') ? response.otherTexts : null);
+  const seenQ = new Set();
   if (answers) {
     for (const [qId, val] of Object.entries(answers)) {
       const qObj = questions.find((q) => q && (q.id === qId || q.key === qId));
       const qTitle = qObj?.question || qObj?.title || qId;
       const valText = Array.isArray(val) ? val.filter(Boolean).join('、') : String(val || '').trim();
-      if (valText) parts.push(`${qTitle}：${valText}`);
+      const noteText = String(questionNotes?.[qId] || '').trim();
+      if (valText && noteText) {
+        parts.push(`${qTitle}：${valText}（补充：${noteText}）`);
+        seenQ.add(qId);
+      } else if (valText) {
+        parts.push(`${qTitle}：${valText}`);
+        seenQ.add(qId);
+      } else if (noteText) {
+        parts.push(`${qTitle}：${noteText}`);
+        seenQ.add(qId);
+      }
+    }
+  }
+  if (questionNotes) {
+    for (const [qId, rawNote] of Object.entries(questionNotes)) {
+      if (seenQ.has(qId)) continue;
+      const noteText = String(rawNote || '').trim();
+      if (!noteText) continue;
+      const qObj = questions.find((q) => q && (q.id === qId || q.key === qId));
+      const qTitle = qObj?.question || qObj?.title || qId;
+      parts.push(`${qTitle}：${noteText}`);
     }
   }
   const free = String(response.freeText || response.customText || '').trim();
@@ -1064,6 +1089,358 @@ function formatToolGroupSummary(steps = [], opts = {}) {
   return head;
 }
 
+function sanitizeCommandForDisplay(rawCommand = '', opts = {}) {
+  const preserveNewlines = Boolean(opts.preserveNewlines);
+  let out = String(rawCommand || '')
+    .replace(/(Bearer\s+)[A-Za-z0-9._~+/=-]{6,}/gi, '$1***')
+    .replace(/((?:--?(?:api[-_]?key|token|access[-_]?token|secret|password|passwd|auth(?:orization)?))\s*[= ]\s*['"]?)([^\s'"]+)/gi, '$1***')
+    .replace(/\b((?:OPENAI|ANTHROPIC|GEMINI|GOOGLE|DEEPSEEK|API|ACCESS|AUTH)[A-Z0-9_]*(?:KEY|TOKEN|SECRET|PASSWORD)\s*=\s*['"]?)([^\s'"]+)/gi, '$1***')
+    .replace(/\b(sk|pk|rk|ak|ghp|gho|AIza|ya29)[._-]?[A-Za-z0-9_-]{8,}/g, '$1-***');
+  if (preserveNewlines) {
+    return out.replace(/[ \t]+$/gm, '').trim();
+  }
+  return out.replace(/\s+/g, ' ').trim();
+}
+
+function normalizeDisplayPathAgainstRoots(rawPath = '', roots = []) {
+  const clean = String(rawPath || '').trim();
+  if (!clean) return '';
+  if (/^https?:\/\//i.test(clean)) return clean;
+  const normalized = clean.replace(/\\/g, '/');
+  if (!/^(?:[A-Za-z]:\/|\/)/.test(normalized)) {
+    return normalized.replace(/^\.\//, '');
+  }
+  const lowerTarget = normalized.toLowerCase();
+  if (Array.isArray(roots)) {
+    for (const rootRaw of roots) {
+      const rootClean = String(rootRaw || '').trim().replace(/\\/g, '/').replace(/\/+$/, '');
+      if (!rootClean) continue;
+      const lowerRoot = rootClean.toLowerCase();
+      if (lowerTarget === lowerRoot) return '.';
+      if (lowerTarget.startsWith(`${lowerRoot}/`)) {
+        return normalized.slice(rootClean.length + 1);
+      }
+    }
+  }
+  // 回退仅保留最后 3 段路径，避免泄露本机用户根
+  const parts = normalized.split('/').filter(Boolean);
+  if (parts.length > 3) return parts.slice(-3).join('/');
+  return normalized;
+}
+
+function computeSimpleDiffCounts(oldText = '', newText = '') {
+  const aStr = String(oldText || '').replace(/\r\n/g, '\n');
+  const bStr = String(newText || '').replace(/\r\n/g, '\n');
+  if (aStr === bStr) return { added: 0, removed: 0 };
+  const a = aStr === '' ? [] : aStr.split('\n');
+  const b = bStr === '' ? [] : bStr.split('\n');
+  let start = 0;
+  while (start < a.length && start < b.length && a[start] === b[start]) start += 1;
+  let aEnd = a.length - 1;
+  let bEnd = b.length - 1;
+  while (aEnd >= start && bEnd >= start && a[aEnd] === b[bEnd]) {
+    aEnd -= 1;
+    bEnd -= 1;
+  }
+  const removed = Math.max(0, aEnd - start + 1);
+  const added = Math.max(0, bEnd - start + 1);
+  return { added, removed };
+}
+
+function mapAcpKindToDisplayAction(acpKind = '', title = '') {
+  const k = String(acpKind || '').trim().toLowerCase();
+  const t = String(title || '').trim().toLowerCase();
+  if (k === 'execute' || k === 'terminal' || k === 'command' || /^(?:run|exec|bash|sh|cmd|powershell)\b/.test(t)) return 'command';
+  if (k === 'edit' || k === 'write' || k === 'delete' || k === 'move' || /\b(?:edit|write|patch|replace|create_file|save)\b/.test(t)) return 'edit';
+  if (k === 'search' || k === 'grep' || k === 'glob' || /\b(?:search|grep|find|glob|rg)\b/.test(t)) return 'search';
+  if (k === 'read' || /\b(?:read|view|list_dir|ls|cat|inspect)\b/.test(t)) return 'read';
+  if (k === 'fetch') return 'read';
+  if (/\b(?:render|ffmpeg|audio|video|compose|image)\b/.test(t)) return 'generate';
+  return 'other';
+}
+
+function extractAcpRawOutputText(rawOutput) {
+  if (!rawOutput) return '';
+  if (typeof rawOutput === 'string') return rawOutput;
+  if (Array.isArray(rawOutput)) {
+    return rawOutput.map((it) => (typeof it === 'string' ? it : (it?.text || it?.content?.text || ''))).filter(Boolean).join('\n');
+  }
+  if (typeof rawOutput === 'object') {
+    if (typeof rawOutput.text === 'string') return rawOutput.text;
+    if (typeof rawOutput.output === 'string') return rawOutput.output;
+    if (typeof rawOutput.stdout === 'string') return rawOutput.stdout;
+    try { return JSON.stringify(rawOutput); } catch { return ''; }
+  }
+  return String(rawOutput);
+}
+
+function normalizeAcpToolEvent(upd = {}, opts = {}) {
+  if (!upd || typeof upd !== 'object') return null;
+  const roots = Array.isArray(opts.roots) ? opts.roots : [];
+  const prev = opts.prevStep && typeof opts.prevStep === 'object' ? opts.prevStep : null;
+  const now = Number(opts.now) > 0 ? Number(opts.now) : Date.now();
+  const rawId = String(upd.toolCallId || upd.id || prev?.acpToolCallId || '').trim();
+  if (!rawId) return null;
+  const stepId = rawId.startsWith('acp_') ? rawId : `acp_${rawId}`;
+  const rawStatus = String(upd.status || '').trim().toLowerCase();
+  let status = prev?.status || 'running';
+  if (rawStatus === 'completed' || rawStatus === 'done' || rawStatus === 'succeeded') status = 'done';
+  else if (rawStatus === 'failed' || rawStatus === 'error' || rawStatus === 'denied') status = 'error';
+  else if (rawStatus === 'cancelled' || rawStatus === 'canceled' || rawStatus === 'aborted') status = 'cancelled';
+  else if (rawStatus === 'pending' || rawStatus === 'in_progress' || rawStatus === 'running') status = 'running';
+
+  // 防乱序：已终态的步骤不被迟到的 running 覆盖
+  if (prev && ['done', 'error', 'cancelled'].includes(prev.status) && status === 'running') {
+    status = prev.status;
+  }
+
+  const rawInput = (upd.rawInput && typeof upd.rawInput === 'object') ? upd.rawInput : {};
+  const title = String(upd.title || prev?.rawTitle || '').trim();
+  const displayAction = (upd.kind || title)
+    ? mapAcpKindToDisplayAction(upd.kind, title)
+    : (prev?.displayAction || 'other');
+
+  const rawCmd = String(
+    rawInput.command
+    || rawInput.CommandLine
+    || rawInput.cmd
+    || (displayAction === 'command' && /^(?:run_command|execute|bash|powershell|cmd)/i.test(title) ? '' : (displayAction === 'command' ? title : ''))
+    || prev?.command
+    || '',
+  ).trim();
+  const command = rawCmd ? sanitizeCommandForDisplay(rawCmd).slice(0, 220) : '';
+
+  const contentBlocks = Array.isArray(upd.content) ? upd.content : [];
+  const diffFiles = Array.isArray(prev?.diffFiles) ? prev.diffFiles.slice() : [];
+  let addedTotal = Number(prev?.diffStats?.added) || 0;
+  let removedTotal = Number(prev?.diffStats?.removed) || 0;
+  let hasDiffUpdate = false;
+  const outputSnippets = [];
+  for (const blk of contentBlocks) {
+    if (!blk || typeof blk !== 'object') continue;
+    if (blk.type === 'diff' && blk.path) {
+      const relDiffPath = normalizeDisplayPathAgainstRoots(blk.path, roots);
+      const dCount = computeSimpleDiffCounts(blk.oldText, blk.newText);
+      const existing = diffFiles.findIndex((f) => f.path === relDiffPath);
+      if (existing >= 0) {
+        diffFiles[existing] = { path: relDiffPath, added: dCount.added, removed: dCount.removed };
+      } else {
+        diffFiles.push({ path: relDiffPath, added: dCount.added, removed: dCount.removed });
+      }
+      hasDiffUpdate = true;
+    } else if (blk.type === 'content' && blk.content?.text) {
+      outputSnippets.push(sanitizeCommandForDisplay(blk.content.text).slice(0, 200));
+    }
+  }
+  if (hasDiffUpdate) {
+    addedTotal = diffFiles.reduce((acc, f) => acc + (Number(f.added) || 0), 0);
+    removedTotal = diffFiles.reduce((acc, f) => acc + (Number(f.removed) || 0), 0);
+  }
+
+  const locations = Array.isArray(upd.locations) ? upd.locations : [];
+  const firstLocPath = locations.find((l) => l && l.path)?.path || '';
+  const inputPath = String(rawInput.path || rawInput.filePath || rawInput.Path || rawInput.target || firstLocPath || diffFiles[0]?.path || '').trim();
+  const relPath = inputPath ? normalizeDisplayPathAgainstRoots(inputPath, roots) : (prev?.relPath || '');
+  const isDirectory = Boolean(
+    /\b(?:list_dir|list_directory|ls|dir|get-childitem)\b/i.test(title)
+    || (relPath && /\/$/.test(relPath))
+    || prev?.isDirectory,
+  );
+  const queryText = String(rawInput.query || rawInput.pattern || rawInput.Query || '').trim();
+  const displayTarget = command
+    || (queryText ? `${queryText}${relPath ? ` in ${relPath}` : ''}` : '')
+    || relPath
+    || sanitizeCommandForDisplay(title).slice(0, 140)
+    || prev?.displayTarget
+    || '';
+
+  const rawOutText = sanitizeCommandForDisplay(extractAcpRawOutputText(upd.rawOutput));
+  const exitMatch = /exit(?:\s*code)?\s*[:=]?\s*(-?\d+)/i.exec(rawOutText);
+  const exitCode = exitMatch ? Number(exitMatch[1]) : prev?.exitCode;
+
+  const toolNameMap = {
+    command: 'run_shell_command',
+    edit: 'edit_file',
+    read: isDirectory ? 'list_directory' : 'read_file',
+    search: 'search_files',
+    generate: 'render_text_creative_video',
+  };
+  const tool = prev?.tool || toolNameMap[displayAction] || 'acp_native_tool';
+  const labelMap = {
+    command: '运行命令',
+    edit: '编辑文件',
+    read: isDirectory ? '列出目录' : '读取文件',
+    search: '搜索文件',
+    generate: '生成与渲染',
+  };
+  const toolLabel = prev?.toolLabel || labelMap[displayAction] || (title ? sanitizeCommandForDisplay(title).slice(0, 48) : '工具操作');
+
+  const tailLines = [
+    ...(outputSnippets.length > 0 ? outputSnippets : []),
+    ...(rawOutText ? [rawOutText.slice(-260)] : []),
+  ].filter(Boolean);
+  const outputTail = tailLines.length > 0
+    ? tailLines.slice(-4)
+    : (Array.isArray(prev?.outputTail) ? prev.outputTail : []);
+
+  const startedAt = prev?.startedAt || now;
+  const isFinished = status === 'done' || status === 'error' || status === 'cancelled';
+  const endedAt = isFinished ? (prev?.endedAt || now) : null;
+  const durationMs = isFinished && endedAt !== null ? Math.max(0, endedAt - startedAt) : (prev?.durationMs ?? null);
+  const summaryBase = status === 'done'
+    ? (displayTarget ? `已完成 ${displayTarget}` : '执行完成')
+    : (status === 'error' ? (rawOutText ? rawOutText.slice(0, 140) : '执行失败') : (status === 'cancelled' ? '已中止' : (displayTarget || toolLabel)));
+
+  return {
+    ...(prev || {}),
+    id: stepId,
+    acpToolCallId: rawId,
+    source: 'acp_native',
+    tool,
+    toolLabel,
+    rawTitle: title || prev?.rawTitle || '',
+    displayAction: displayAction === 'read' && isDirectory ? 'list' : displayAction,
+    displayTarget,
+    ...(relPath ? { relPath } : {}),
+    command,
+    argsPreview: command ? `$ ${command}` : displayTarget,
+    isDirectory,
+    internalGuard: false,
+    riskLevel: 'safe',
+    status,
+    summary: sanitizeCommandForDisplay(summaryBase).slice(0, 180),
+    thoughtSummary: prev?.thoughtSummary || (displayTarget ? `${toolLabel}：${displayTarget}` : toolLabel),
+    startedAt,
+    endedAt,
+    durationMs,
+    outputTail,
+    ...(diffFiles.length > 0 ? { diffFiles, diffStats: { added: addedTotal, removed: removedTotal } } : (prev?.diffStats ? { diffStats: prev.diffStats } : {})),
+    ...(exitCode !== undefined && Number.isFinite(exitCode) ? { exitCode } : {}),
+  };
+}
+
+function collectChangedFiles(steps = []) {
+  const seen = new Set();
+  const list = Array.isArray(steps) ? steps : [];
+  for (const st of list) {
+    if (!st || typeof st !== 'object' || st.internalGuard) continue;
+    const action = classifyToolAction(st);
+    if (action !== 'edit') continue;
+    if (Array.isArray(st.diffFiles) && st.diffFiles.length > 0) {
+      for (const df of st.diffFiles) {
+        if (df?.path) seen.add(String(df.path).replace(/\\/g, '/'));
+      }
+      continue;
+    }
+    const target = String(st.relPath || st.displayTarget || '').trim().replace(/\\/g, '/');
+    if (target && !target.startsWith('type=')) seen.add(target);
+  }
+  return Array.from(seen);
+}
+
+function formatLiveActivitySummary(steps = [], opts = {}) {
+  const isEn = Boolean(opts.isEn);
+  const list = (Array.isArray(steps) ? steps : []).filter(
+    (st) => st && typeof st === 'object' && !st.synthetic && classifyToolAction(st) !== 'skip',
+  );
+  if (list.length === 0) return null;
+
+  const isActive = (st) => {
+    const s = String(st.effectiveStatus || st.status || '').toLowerCase();
+    return s === 'running' || s === 'waiting_approval';
+  };
+
+  // 优先聚焦当前运行中的步骤；若无，则取最后一个步骤做摘要
+  let focus = null;
+  for (let i = list.length - 1; i >= 0; i -= 1) {
+    if (isActive(list[i])) {
+      focus = list[i];
+      break;
+    }
+  }
+  if (!focus) focus = list[list.length - 1];
+
+  const kind = classifyToolAction(focus);
+  const sameKindSteps = list.filter((st) => classifyToolAction(st) === kind);
+  const activeSameKind = sameKindSteps.filter(isActive);
+
+  // 对标补图一/补图二：
+  // - command: 累计已执行/运行中命令数 + 当前脱敏命令
+  // - edit: 本次正在编辑的文件数 N vs 累计去重变更文件数 M（Diff M files）
+  const changedFiles = collectChangedFiles(list);
+  const totalChangedFiles = Math.max(
+    Number(opts.totalChangedFiles) || 0,
+    changedFiles.length,
+  );
+  const commandCount = Math.max(activeSameKind.length, sameKindSteps.length);
+  const editActiveCount = activeSameKind.length > 0 ? activeSameKind.length : Math.max(1, sameKindSteps.length);
+  const displayTargetRaw = resolveStepDisplayTarget(focus);
+  const detail = kind === 'command'
+    ? sanitizeCommandForDisplay(focus.command || displayTargetRaw)
+    : String(displayTargetRaw || '').trim();
+
+  const iconMap = {
+    command: 'terminal',
+    edit: 'pencil',
+    read: focus.isDirectory || focus.displayAction === 'list' || focus.tool === 'list_directory' ? 'folder' : 'file-text',
+    search: 'search',
+    generate: 'sparkles',
+    canvas: 'layers',
+    other: 'wrench',
+  };
+  const icon = iconMap[kind] || 'wrench';
+
+  let headline = '';
+  let diffLabel = '';
+  let phaseLabel = '';
+  if (kind === 'command') {
+    headline = isEn ? `Running ${commandCount} ${commandCount === 1 ? 'command' : 'commands'}` : `正在运行 ${commandCount} 条命令`;
+    phaseLabel = isEn ? 'Running commands' : '正在执行命令';
+  } else if (kind === 'edit') {
+    headline = isEn ? `Editing ${editActiveCount} ${editActiveCount === 1 ? 'file' : 'files'}` : `正在编辑 ${editActiveCount} 个文件`;
+    if (totalChangedFiles > 0) {
+      diffLabel = totalChangedFiles === 1 ? 'Diff 1 file' : `Diff ${totalChangedFiles} files`;
+    }
+    phaseLabel = isEn ? 'Editing files' : '正在编辑文件';
+  } else if (kind === 'read') {
+    const isDir = focus.isDirectory || focus.displayAction === 'list' || focus.tool === 'list_directory';
+    const cnt = activeSameKind.length > 0 ? activeSameKind.length : sameKindSteps.length;
+    headline = isDir
+      ? (isEn ? `Listing ${cnt} ${cnt === 1 ? 'directory' : 'directories'}` : `正在列出 ${cnt} 个目录`)
+      : (isEn ? `Reading ${cnt} ${cnt === 1 ? 'file' : 'files'}` : `正在读取 ${cnt} 个文件`);
+    phaseLabel = isDir ? (isEn ? 'Listing directory' : '正在列出目录') : (isEn ? 'Reading files' : '正在读取文件');
+  } else if (kind === 'search') {
+    const cnt = activeSameKind.length > 0 ? activeSameKind.length : sameKindSteps.length;
+    headline = isEn ? `Searching ${cnt} ${cnt === 1 ? 'place' : 'places'}` : `正在搜索 ${cnt} 处`;
+    phaseLabel = isEn ? 'Searching workspace' : '正在搜索工作区';
+  } else if (kind === 'generate') {
+    const cnt = activeSameKind.length > 0 ? activeSameKind.length : sameKindSteps.length;
+    headline = isEn ? `Generating ${cnt} ${cnt === 1 ? 'asset' : 'assets'}` : `正在生成 ${cnt} 项素材`;
+    phaseLabel = isEn ? 'Generating assets' : '正在生成与渲染';
+  } else if (kind === 'canvas') {
+    const cnt = activeSameKind.length > 0 ? activeSameKind.length : sameKindSteps.length;
+    headline = isEn ? `Updating ${cnt} canvas ${cnt === 1 ? 'item' : 'items'}` : `正在更新 ${cnt} 项画布`;
+    phaseLabel = isEn ? 'Updating canvas' : '正在更新画布';
+  } else {
+    const cnt = activeSameKind.length > 0 ? activeSameKind.length : sameKindSteps.length;
+    headline = isEn ? `Running ${cnt} ${cnt === 1 ? 'step' : 'steps'}` : `正在执行 ${cnt} 个步骤`;
+    phaseLabel = isEn ? 'Working' : '正在执行操作';
+  }
+
+  return {
+    kind,
+    icon,
+    headline,
+    detail: kind === 'edit' ? '' : detail,
+    rawDetail: detail,
+    diffLabel,
+    activeCount: kind === 'edit' ? editActiveCount : (activeSameKind.length || sameKindSteps.length),
+    totalChangedFiles,
+    changedFiles,
+    phaseLabel,
+  };
+}
+
 module.exports = {
   INFINITE_WRITE_TOOLS,
   cleanErrorStackText,
@@ -1084,6 +1461,10 @@ module.exports = {
   formatToolActionVerb,
   resolveStepDisplayTarget,
   formatToolGroupSummary,
+  sanitizeCommandForDisplay,
+  normalizeAcpToolEvent,
+  collectChangedFiles,
+  formatLiveActivitySummary,
   appendTimelineThinking,
   appendTimelineText,
   appendTimelineUserSteer,

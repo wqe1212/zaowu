@@ -1191,6 +1191,9 @@ async function runInfiniteComposeGen({
     if (validVideos.length === 0) {
       throw new Error('请先在左侧连入至少一张已完成生成的视频卡再合成成片');
     }
+    if (validVideos.length !== videoPaths.length) {
+      throw new Error('部分输入视频不存在或已移动，请先恢复这些已有文件，再重试完整合成。');
+    }
 
     const assetDir = path.join(outDir, 'assets', String(boardId).replace(/[^a-zA-Z0-9_-]/g, '_'));
     fs.mkdirSync(assetDir, { recursive: true });

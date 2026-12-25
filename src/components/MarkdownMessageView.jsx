@@ -12,6 +12,25 @@ import { ZwIcon } from './Icons.jsx';
 
 const EMPTY_ARTIFACTS = Object.freeze({});
 
+function LocalMediaLink({ filePath, label }) {
+  const [error, setError] = useState('');
+  const [opening, setOpening] = useState(false);
+  const open = async () => {
+    if (opening) return;
+    setOpening(true);
+    setError('');
+    try {
+      const result = await window.zaowuAPI?.openLocalMedia?.(filePath);
+      if (!result?.ok) setError(result?.error || '请在造物桌面端打开本地媒体文件。');
+    } catch { setError('本地媒体打开失败，请检查文件或默认播放程序后重试。'); }
+    finally { setOpening(false); }
+  };
+  return <>
+    <button type="button" className="zw-md-link zw-btn ghost sm" onClick={open} disabled={opening} title={filePath}>{label}</button>
+    {error && <span className="u-c2 u-fs12" role="status">{error}</span>}
+  </>;
+}
+
 async function copyPlainText(raw) {
   const value = String(raw ?? '');
   if (!value) return false;
@@ -92,6 +111,9 @@ function renderInlineContent(lineStr, keyPrefix, artifactsByName, onOpenArtifact
         {lineIdx > 0 && <br />}
         {tokens.map((tk, ti) => {
           const tkKey = `${keyPrefix}-${lineIdx}-${ti}`;
+          if (tk.type === 'localMedia') {
+            return <LocalMediaLink key={tkKey} filePath={tk.path} label={tk.label} />;
+          }
           if (tk.type === 'bold') {
             return <strong key={tkKey}>{tk.value}</strong>;
           }
@@ -212,7 +234,7 @@ function renderParsedBlocks(blocks, keyBase, artifactsByName, onOpenArtifact) {
     }
     if (blk.type === 'ol') {
       return (
-        <ol key={k} className="zw-md-list">
+        <ol key={k} className="zw-md-list" start={blk.start > 1 ? blk.start : undefined}>
           {renderListItems(blk.items, `ol-${k}`, artifactsByName, onOpenArtifact)}
         </ol>
       );

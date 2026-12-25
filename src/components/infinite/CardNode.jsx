@@ -820,7 +820,7 @@ function CanvasCardNode({ id, data, selected }) {
             <div className="zw-inf-err-head">
               <ZwIcon name="triangle-alert" size={16} />
               <b className="u-fs12">
-                {isMissingVideoModelErr ? (isEn ? 'No External Video Model Bound' : '尚未绑定外部视频模型') : (isEn ? 'Generation Failed' : '模型生成失败')}
+                {kind === 'compose' ? (isEn ? 'Film needs attention' : '成片处理待恢复') : isMissingVideoModelErr ? (isEn ? 'No External Video Model Bound' : '尚未绑定外部视频模型') : (isEn ? 'Generation Failed' : '模型生成失败')}
               </b>
             </div>
             <div
@@ -878,9 +878,9 @@ function CanvasCardNode({ id, data, selected }) {
               ) : (
                 <>
                   <button type="button" className="zw-btn sm pri" onClick={(e) => { e.stopPropagation(); data.onRunNode?.(id); }}>
-                    {isEn ? 'Retry' : '重试'}
+                    {kind === 'compose' && !Number(data.upstreamVideoCount) ? (isEn ? 'Archive existing film' : '归档已有成片') : (isEn ? 'Retry' : '重试')}
                   </button>
-                  {typeof data.onSwitchModel === 'function' && (
+                  {kind !== 'compose' && typeof data.onSwitchModel === 'function' && (
                     <button type="button" className="zw-btn sm" onClick={(e) => { e.stopPropagation(); data.onSwitchModel(id); }}>
                       {isEn ? 'Switch Model' : '切换模型'}
                     </button>
@@ -1066,11 +1066,11 @@ function CanvasCardNode({ id, data, selected }) {
                     ? (isEn
                       ? `${data.upstreamVideoCount} video clip(s) linked${Number(data.upstreamAudioCount) > 0 ? ` · ${data.upstreamAudioCount} voice clip(s)` : ''}`
                       : `已连入 ${data.upstreamVideoCount} 段视频${Number(data.upstreamAudioCount) > 0 ? ` · ${data.upstreamAudioCount} 段配音` : ''}`)
-                    : (isEn ? 'Final composition · link video and audio cards' : '合成成片 · 连入左侧视频与音频卡')}
+                    : (isEn ? 'Archive an existing film, or link clips to compose' : '可归档已有成片，或连入视频卡合成')}
                 </span>
                 <div className="nodrag u-flex u-g6 u-wrap u-jc">
                   <button type="button" className="zw-btn sm pri" onClick={() => data.onRunNode?.(id)}>
-                    {Number(data.upstreamVideoCount) > 0 ? (isEn ? 'Compose the final film' : '立即合成完整成片') : (isEn ? 'Link video and audio to compose' : '连接视频与音频后合成')}
+                    {Number(data.upstreamVideoCount) > 0 ? (isEn ? 'Compose the final film' : '立即合成完整成片') : (isEn ? 'Archive existing film' : '归档已有成片')}
                   </button>
                 </div>
               </>

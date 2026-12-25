@@ -6,15 +6,22 @@
  */
 
 import { sanitizeProtocolText } from '../../shared/protocol-sanitizer.cjs';
+import { findLocalMediaSpans } from '../../shared/local-media-links.cjs';
 
 const SANDBOX_CODE_PATH_RE = /`(?:[^`\r\n]*?(?:outputs[\\/]+agent-[^`\r\n\\\/]+|deliverables|attachments|[A-Za-z]:\\Users\\[^`\r\n]+)[\\/]+)+([^`\\\r\n/]+\.[a-zA-Z0-9]{1,8})`/gi;
 const RAW_SANDBOX_PATH_RE = /(?:[A-Za-z]:[\\/]+Users[\\/]+[^\r\n`'"<>|，。；！？、（）【】]+?[\\/]+|(?:…|\.\.\.)[\\/]+outputs[\\/]+agent-[^\r\n`'"<>|，。；！？、（）【】]+?[\\/]+)([^\s\\\/`'"<>|，。；！？、（）【】]+\.[a-zA-Z0-9]{1,8})/gi;
 
 export function sanitizeUiText(raw) {
-  let s = sanitizeProtocolText(raw);
-  s = s.replace(SANDBOX_CODE_PATH_RE, '`$1`');
-  s = s.replace(RAW_SANDBOX_PATH_RE, '`$1`');
-  return s.trim();
+  const s = sanitizeProtocolText(raw);
+  const scrub = (value) => value.replace(SANDBOX_CODE_PATH_RE, '`$1`').replace(RAW_SANDBOX_PATH_RE, '`$1`');
+  let result = '';
+  let cursor = 0;
+  for (const span of findLocalMediaSpans(s)) {
+    if (s[span.start] === '`' && /[/\\]outputs[/\\]+agent-/.test(span.path)) continue;
+    result += scrub(s.slice(cursor, span.start)) + s.slice(span.start, span.end);
+    cursor = span.end;
+  }
+  return (result + scrub(s.slice(cursor))).trim();
 }
 
 export function isSafeHttpUrl(rawUrl) {
@@ -29,6 +36,19 @@ export function isSafeHttpUrl(rawUrl) {
 }
 
 export function tokenizeInlineMarkdown(text) {
+  const src = String(text || '');
+  const tokens = [];
+  let cursor = 0;
+  for (const span of findLocalMediaSpans(src)) {
+    tokens.push(...tokenizeInlineNonMedia(src.slice(cursor, span.start)));
+    tokens.push({ type: 'localMedia', path: span.path, label: span.label });
+    cursor = span.end;
+  }
+  tokens.push(...tokenizeInlineNonMedia(src.slice(cursor)));
+  return tokens;
+}
+
+function tokenizeInlineNonMedia(text) {
   const tokens = [];
   const src = String(text || '');
   // 匹配顺序：行内代码 -> 安全链接 -> 加粗 -> 删除线 -> 斜体（避免跨行/误匹配列表星号）
@@ -104,6 +124,7 @@ function matchListItem(line) {
     return {
       listType: 'ol',
       indent: getIndentWidth(olMatch[1]),
+      num: Number(olMatch[2]) || 1,
       text: olMatch[3],
     };
   }
@@ -113,6 +134,8 @@ function matchListItem(line) {
 function parseListBlock(lines, startIdx, baseIndent, listType) {
   const items = [];
   let i = startIdx;
+  let firstNum = 1;
+  let hasFirstNum = false;
 
   while (i < lines.length) {
     const rawLine = lines[i];
@@ -133,6 +156,10 @@ function parseListBlock(lines, startIdx, baseIndent, listType) {
       continue;
     }
     if (hit.listType !== listType) break;
+    if (!hasFirstNum && listType === 'ol') {
+      firstNum = Number(hit.num) || 1;
+      hasFirstNum = true;
+    }
 
     const itemLines = [hit.text];
     i += 1;
@@ -172,7 +199,9 @@ function parseListBlock(lines, startIdx, baseIndent, listType) {
   }
 
   return {
-    block: { type: listType, items },
+    block: listType === 'ol' && firstNum > 1
+      ? { type: listType, start: firstNum, items }
+      : { type: listType, items },
     nextIdx: i,
   };
 }

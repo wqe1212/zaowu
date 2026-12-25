@@ -16,6 +16,7 @@ const EMPTY_STREAM_SNAPSHOT = Object.freeze({
   agentPhase: null,       // 高频运行阶段状态（不再击穿 App.jsx）
   toolProgressById: null, // { [stepId]: { progressText, progressPercent, outputTail } }
   resetSeq: 0,
+  lastActivityAt: 0,      // 最近一次真实文本/思考/工具增量时间戳
   updatedAt: 0,
 });
 
@@ -58,6 +59,7 @@ export function patchChatStreamSnapshot(chatId, patch) {
     && next.agentPhase === cur.agentPhase
     && next.toolProgressById === cur.toolProgressById
     && next.resetSeq === cur.resetSeq
+    && next.lastActivityAt === cur.lastActivityAt
   ) {
     return cur;
   }

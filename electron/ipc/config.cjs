@@ -4,6 +4,7 @@
  */
 const fileExport = require('../services/file-export.cjs');
 const ttsEngine = require('../services/tts-engine.cjs');
+const { verifyLocalMedia } = require('../services/local-media-delivery.cjs');
 
 function registerConfigIpc(ctx) {
   const {
@@ -209,6 +210,18 @@ function registerConfigIpc(ctx) {
     if (!path.isAbsolute(clean) || isExecutable || !fs.existsSync(clean)) return false;
     await shell.openPath(clean);
     return true;
+  });
+
+  ipcMain.handle('app:openLocalMedia', async (_event, filePath) => {
+    try {
+      syncBaseMediaRoots?.();
+      const media = await verifyLocalMedia(filePath, { allowlist: mediaAllowlist, ffmpegInfo: getFfmpegInfo?.() || {} });
+      const error = await shell.openPath(media.filePath);
+      if (error) return { ok: false, code: 'MEDIA_OPEN_FAILED', error: '系统未能打开媒体文件，请检查是否已安装并设置默认播放程序，然后重试。' };
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, code: err.code || 'MEDIA_OPEN_FAILED', error: err.message || '媒体无法打开，请重新选择已有文件。' };
+    }
   });
 
   ipcMain.handle('app:showInFolder', (_event, filePath) => {

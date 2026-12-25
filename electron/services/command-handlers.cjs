@@ -35,6 +35,8 @@ const { createRemoteTaskService } = require('./remote-task-service.cjs');
 const sopHistory = require('./sop-history.cjs');
 const deliveryPackage = require('./delivery-package.cjs');
 const boardCatalog = require('./board-catalog.cjs');
+const localMediaDelivery = require('./local-media-delivery.cjs');
+const { createMediaAllowlist } = require('./output-paths.cjs');
 const { resolveVoiceForShot, normalizeVoiceCast } = require('../../shared/voice-cast.cjs');
 const {
   executeBuildStoryboardTransaction,
@@ -762,6 +764,14 @@ function createM2CommandHandlers({
           ...(patchData && typeof patchData === 'object' ? patchData : {}),
         },
       };
+      if (cur.type === 'compose') {
+        if (nextNode.data.videoPath !== cur.data?.videoPath || nextNode.data.localFilm !== cur.data?.localFilm) {
+          throw localMediaDelivery.failure('ARCHIVE_VERIFICATION_REQUIRED', '已有成片请使用 compose + localVideoPath 验证归档，不能仅修改路径或完成文案。');
+        }
+        if (nextNode.data.status === 'done' && !nextNode.data.videoPath) {
+          throw localMediaDelivery.failure('ARCHIVE_VERIFICATION_REQUIRED', '尚无已验证成片，请提供 localVideoPath 归档已有视频，或连入视频卡合成。');
+        }
+      }
       board.nodes[idx] = nextNode;
       const saved = infiniteBoardRepo.saveBoard(boardsDir, board);
       return { ok: true, boardId: saved.id, node: nextNode, board: saved };
@@ -814,6 +824,7 @@ function createM2CommandHandlers({
       boardId = 'default-board',
       nodeId,
       mode = '',
+      localVideoPath = '',
       generationMode = '',
       route = '',
       prompt = '',
@@ -837,6 +848,23 @@ function createM2CommandHandlers({
       const idx = (board.nodes || []).findIndex((n) => n.id === nodeId);
       if (idx < 0) throw new Error(`未找到目标画布节点 ${nodeId}`);
       const target = board.nodes[idx];
+      if (localVideoPath) {
+        let sourceSessionId = '';
+        let allowlist;
+        if (context.source === 'agent') {
+          sourceSessionId = String(context.chatId || '').trim();
+          if (!sourceSessionId || !context.outDir) throw localMediaDelivery.failure('ARCHIVE_SCOPE_MISSING', '归档缺少原会话与输出目录，请回到原会话重试。');
+          const sourceSession = sessionStore?.loadSession(getSessionsDir(), sourceSessionId);
+          if (!sourceSession || !board.projectId || sourceSession.projectId !== board.projectId) throw localMediaDelivery.failure('PROJECT_MISMATCH', '会话与画布不属于同一项目，已阻止跨项目归档。');
+          allowlist = createMediaAllowlist([context.outDir]);
+        } else {
+          if (context.source !== 'ui' || path.resolve(context.approvedFilePath || '') !== path.resolve(localVideoPath)) throw localMediaDelivery.failure('ARCHIVE_SCOPE_MISSING', '请通过桌面文件选择器选择要归档的本地成片。');
+          allowlist = createMediaAllowlist([context.approvedFilePath]);
+        }
+        const result = await localMediaDelivery.archiveLocalFilm({ boardsDir, boardId: board.id, nodeId, filePath: localVideoPath, projectId: board.projectId || '', sourceSessionId, allowlist, ffmpegInfo: getFfmpegInfo?.() || {}, repo: infiniteBoardRepo });
+        allowMediaPathsFromObject?.(result);
+        return result;
+      }
       const up = findInfiniteUpstream(board, nodeId);
       if (typeof allowMediaPathsFromObject === 'function') {
         try {

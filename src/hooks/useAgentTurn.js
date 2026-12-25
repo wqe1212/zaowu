@@ -80,6 +80,15 @@ function resolveGuidedCardInList(cards = [], { interactionId, kind, source = 'ca
       feedback,
       submittedText: feedback,
     };
+  } else if (response?.cancelled) {
+    list[idx] = {
+      ...existing,
+      status: 'cancelled',
+      source,
+      response,
+      submittedSummary: String(response?.summaryText || '已取消本次确认').trim(),
+      submittedText: '',
+    };
   } else {
     const summary = formatAskResolvedSummary(existing, response)
       || String(response?.freeText || response?.customText || response?.text || '').trim();
@@ -95,13 +104,18 @@ function resolveGuidedCardInList(cards = [], { interactionId, kind, source = 'ca
   return list;
 }
 
-function cancelGuidedCardInList(cards = [], interactionId = '') {
+function cancelGuidedCardInList(cards = [], interactionId = '', reason = '') {
   const list = Array.isArray(cards) ? cards.slice() : [];
+  const nextStatus = reason === 'user_cancelled' ? 'cancelled' : 'aborted';
   return list.map((c) => {
     if (!c) return c;
     if (interactionId && c.interactionId !== interactionId) return c;
     if (c.status && c.status !== 'pending') return c;
-    return { ...c, status: 'aborted' };
+    return {
+      ...c,
+      status: nextStatus,
+      ...(reason === 'user_cancelled' ? { submittedSummary: '已取消本次确认' } : (reason === 'superseded' ? { submittedSummary: '已被新的确认项替代' } : {})),
+    };
   });
 }
 
@@ -121,6 +135,8 @@ function normalizeArchivedGuidedCards(resInteractions, liveCards = []) {
     if (!status || status === 'pending') {
       if (kind === 'present_production_plan') {
         status = response?.approved ? 'approved' : (source === 'free_text' ? 'free_text' : (response ? 'revised' : 'aborted'));
+      } else if (response?.cancelled) {
+        status = 'cancelled';
       } else {
         status = source === 'free_text' ? 'free_text' : (response ? 'submitted' : 'aborted');
       }
@@ -205,14 +221,17 @@ function applyStreamEventToAgentState(cur, ev) {
   }
   if (ev.type === 'agent:tool_start' && ev.step) {
     const curTools = Array.isArray(cur.liveTools) ? cur.liveTools : [];
-    const exists = curTools.some((t) => t.id === ev.step.id);
-    const nextTools = exists
-      ? curTools.map((t) => (t.id === ev.step.id ? ev.step : t))
-      : [...curTools, ev.step];
+    const existing = curTools.find((t) => t.id === ev.step.id);
+    const isTerminal = (st) => ['done', 'error', 'denied', 'cancelled', 'canceled', 'aborted'].includes(String(st?.status || '').toLowerCase());
+    // 乱序保护：已终态步骤不被迟到的 tool_start(running) 覆盖
+    const effectiveStep = existing && isTerminal(existing) && !isTerminal(ev.step) ? existing : ev.step;
+    const nextTools = existing
+      ? curTools.map((t) => (t.id === ev.step.id ? effectiveStep : t))
+      : [...curTools, effectiveStep];
     return {
       ...cur,
       liveTools: nextTools,
-      liveTimeline: upsertTimelineToolStep(cur.liveTimeline, ev.step),
+      liveTimeline: upsertTimelineToolStep(cur.liveTimeline, effectiveStep),
     };
   }
   if (ev.type === 'agent:user_steer') {
@@ -333,6 +352,7 @@ export function useAgentTurn({
       text: fullText,
       thinking: fullThinking,
       thinkingSegments: segList.length > 0 ? segList : null,
+      lastActivityAt: Date.now(),
     });
   };
 
@@ -412,6 +432,17 @@ export function useAgentTurn({
     pool.thinkBuf.reset();
     pool.hasThinkSegment = false;
     pool.rawThinking = buildCombinedThinking(pool.committedThinkSegments, '');
+  };
+
+  const commitActiveTextSegment = (pool) => {
+    if (!pool || !pool.hasTextSegment) return;
+    const flushed = pool.textBuf.flushNow();
+    if (flushed) {
+      pool.committedText = pool.committedText ? `${pool.committedText}${flushed}\n\n` : `${flushed}\n\n`;
+      pool.rawText = pool.committedText;
+    }
+    pool.textBuf.reset();
+    pool.hasTextSegment = false;
   };
 
   const disposeStreamPool = useCallback((chatId) => {
@@ -569,16 +600,16 @@ export function useAgentTurn({
         if (updated !== cur) changedByChat.set(cid, updated);
       }
     }
-    // 显式使用 !== undefined 判断权威池值，彻底杜绝 reset 后空串被 || 回退为旧思考/旧正文复活！
+    // 显式使用 !== undefined 与权威时间线数组判断，彻底杜绝 reset 后被旧思考/旧正文/旧时间线复活
     for (const [cid, data] of flushedPoolData.entries()) {
       const cur = changedByChat.has(cid) ? changedByChat.get(cid) : (baseRef[cid] || EMPTY_AGENT_STATE);
       const nextLiveText = data.liveText !== undefined ? data.liveText : (cur.liveText || '');
       const nextLiveThinking = data.liveThinking !== undefined ? data.liveThinking : (cur.liveThinking || '');
-      const nextLiveTimeline = data.liveTimeline.length > 0 ? data.liveTimeline : (cur.liveTimeline || []);
+      const nextLiveTimeline = Array.isArray(data.liveTimeline) ? data.liveTimeline : (cur.liveTimeline || []);
       if (
         nextLiveText !== cur.liveText
         || nextLiveThinking !== cur.liveThinking
-        || nextLiveTimeline.length !== (cur.liveTimeline?.length || 0)
+        || nextLiveTimeline !== cur.liveTimeline
       ) {
         changedByChat.set(cid, {
           ...cur,
@@ -652,8 +683,11 @@ export function useAgentTurn({
       const eventPool = getOrCreateStreamPool(targetChatId);
       const evTurnId = ev.turnId || ev.sessionId;
       if (eventPool.turnId && eventPool.turnId !== evTurnId) {
+        eventPool.turnId = evTurnId;
         eventPool.lastSeq = 0;
         eventPool.activeSegmentId = '';
+      } else if (!eventPool.turnId && evTurnId) {
+        eventPool.turnId = evTurnId;
       }
       if (typeof ev.seq === 'number' && ev.seq > 0) {
         if (ev.seq <= eventPool.lastSeq) return;
@@ -728,14 +762,16 @@ export function useAgentTurn({
         });
       } else if (ev.type === 'agent:tool_start' && ev.step) {
         const pool = eventPool;
-        // 多轮工具切换前按思考段独立提交并重置 thinkBuf，杜绝多轮思考重复拼接！
+        // 多轮工具切换前按段独立提交文本与思考，杜绝跨工具拼接与重复
+        commitActiveTextSegment(pool);
         commitActiveThinkSegment(pool);
-        pool.hasTextSegment = false;
         pool.rawTimeline = upsertTimelineToolStep(pool.rawTimeline, ev.step);
         patchChatStreamSnapshot(targetChatId, {
           activeToolDelta: null,
+          text: pool.rawText,
           thinking: pool.rawThinking,
           thinkingSegments: pool.committedThinkSegments.length > 0 ? pool.committedThinkSegments.slice() : null,
+          lastActivityAt: Date.now(),
         });
         enqueueStreamEvent(targetChatId, ev);
         if (isForeground && ideLayout.autoSlideCanvas !== false) {
@@ -761,6 +797,7 @@ export function useAgentTurn({
           pool.rawTimeline = upsertTimelineToolStep(pool.rawTimeline, ev.step);
         }
         patchChatToolProgress(targetChatId, targetId, progressPatch);
+        patchChatStreamSnapshot(targetChatId, { lastActivityAt: Date.now() });
       } else if (ev.type === 'agent:tool_done' && ev.step) {
         const pool = streamPoolsRef.current.get(targetChatId);
         if (pool) {
@@ -769,6 +806,18 @@ export function useAgentTurn({
             pool.rawTimeline = upsertTimelineSopEntry(pool.rawTimeline, ev.step.sopEntry);
           }
         }
+        patchChatStreamSnapshot(targetChatId, (cur) => {
+          const prevMap = cur.toolProgressById && typeof cur.toolProgressById === 'object' ? cur.toolProgressById : null;
+          if (!prevMap || !Object.prototype.hasOwnProperty.call(prevMap, ev.step.id)) {
+            return { lastActivityAt: Date.now() };
+          }
+          const nextMap = { ...prevMap };
+          delete nextMap[ev.step.id];
+          return {
+            toolProgressById: Object.keys(nextMap).length > 0 ? nextMap : null,
+            lastActivityAt: Date.now(),
+          };
+        });
         enqueueStreamEvent(targetChatId, ev);
       } else if (ev.type === 'agent-ask-choices') {
         const rawCard = ev.card && typeof ev.card === 'object' ? ev.card : ev;
@@ -780,7 +829,7 @@ export function useAgentTurn({
           chatId: targetChatId,
           status: 'pending',
         };
-        const flushedSnapshot = flushStreamBuffer();
+        const flushedSnapshot = flushStreamBuffer(targetChatId);
         patchChatStreamSnapshot(targetChatId, {
           agentPhase: { phase: 'waiting_user', statusText: '等待你确认创作偏好', estimatedHint: '' },
         });
@@ -803,7 +852,7 @@ export function useAgentTurn({
           chatId: targetChatId,
           status: 'pending',
         };
-        const flushedSnapshot = flushStreamBuffer();
+        const flushedSnapshot = flushStreamBuffer(targetChatId);
         patchChatStreamSnapshot(targetChatId, {
           agentPhase: { phase: 'waiting_user', statusText: '等待你确认拍摄制作计划', estimatedHint: '' },
         });
@@ -835,10 +884,11 @@ export function useAgentTurn({
         }));
       } else if (ev.type === 'agent:interaction_cancelled') {
         if (ev.interactionId) clearInteractionDraft(ev.interactionId);
+        const cancelReason = ev.reason || '';
         updateChatAgentState(targetChatId, (prev) => ({
           ...prev,
           pendingInteraction: prev.pendingInteraction?.interactionId === ev.interactionId ? null : prev.pendingInteraction,
-          liveGuidedCards: cancelGuidedCardInList(prev.liveGuidedCards, ev.interactionId || ''),
+          liveGuidedCards: cancelGuidedCardInList(prev.liveGuidedCards, ev.interactionId || '', cancelReason),
           liveTimeline: cancelTimelineGuidedCards(prev.liveTimeline, ev.interactionId || ''),
         }));
       } else if (ev.type === 'agent:sop_entry' && ev.sopEntry) {
@@ -852,7 +902,7 @@ export function useAgentTurn({
         onSessionChatModeChange?.(targetChatId, normalizeChatMode(ev.chatMode));
       } else if (ev.type === 'agent:error') {
         turnErrorMapRef.current.set(ev.sessionId, ev);
-        patchChatStreamSnapshot(targetChatId, { waitTelemetry: null });
+        patchChatStreamSnapshot(targetChatId, { waitTelemetry: null, agentPhase: null });
         updateChatAgentState(targetChatId, (prev) => ({
           ...prev,
           lastAgentError: ev,
@@ -862,6 +912,8 @@ export function useAgentTurn({
         patchChatStreamSnapshot(targetChatId, {
           waitTelemetry: ev.state === 'done' ? null : {
             state: ev.state || 'waiting',
+            waitTarget: ev.waitTarget || ev.model || '',
+            idleSec: Number(ev.idleSec) || 0,
             payloadKb: ev.payloadKb || 0,
             estimatedTokens: ev.estimatedTokens || 0,
             expectedMaxSec: ev.expectedMaxSec || 45,
@@ -1450,42 +1502,51 @@ export function useAgentTurn({
     const chatId = activeSessionRef.current?.id || 'chat_default';
     const curState = agentStatesRef.current[chatId] || EMPTY_AGENT_STATE;
     const pending = curState.pendingInteraction;
-    if (!pending || (interactionId && pending.interactionId !== interactionId)) return;
+    if (!pending || (interactionId && pending.interactionId !== interactionId)) {
+      return { ok: false, error: '该确认项已失效或已处理' };
+    }
 
     const targetId = pending.interactionId;
     const kind = pending.kind || meta.kind || 'ask_user_choices';
     const source = meta.source || 'card';
-    clearInteractionDraft(targetId);
+    const isCancel = Boolean(payload?.cancelled);
+
+    // 保留回滚快照：仅在主进程确认接收后才清草稿，失败则恢复卡片与草稿
+    const rollbackPending = pending;
+    const rollbackCards = Array.isArray(curState.liveGuidedCards) ? curState.liveGuidedCards : [];
+    const rollbackTimeline = Array.isArray(curState.liveTimeline) ? curState.liveTimeline : [];
 
     patchChatStreamSnapshot(chatId, {
       agentPhase: {
         phase: 'thinking',
-        statusText: kind === 'present_production_plan'
-          ? (payload?.approved ? '已批准开拍，正在推进制作' : '已提交修改意见，正在更新计划')
-          : '已收到选择，正在整理制作方案',
+        statusText: isCancel
+          ? '已取消确认，正在收口当前步骤'
+          : (kind === 'present_production_plan'
+            ? (payload?.approved ? '已批准开拍，正在推进制作' : '已提交修改意见，正在更新计划')
+            : '已收到选择，正在整理制作方案'),
         estimatedHint: '',
       },
     });
     updateChatAgentState(chatId, (prev) => ({
       ...prev,
       pendingInteraction: prev.pendingInteraction?.interactionId === targetId ? null : prev.pendingInteraction,
-      liveGuidedCards: resolveGuidedCardInList(prev.liveGuidedCards, {
-        interactionId: targetId,
-        kind,
-        source,
-        response: payload,
-      }),
-      liveTimeline: resolveTimelineGuidedCard(prev.liveTimeline, {
-        interactionId: targetId,
-        kind,
-        source,
-        response: payload,
-      }),
+      liveGuidedCards: isCancel
+        ? cancelGuidedCardInList(prev.liveGuidedCards, targetId, 'user_cancelled')
+        : resolveGuidedCardInList(prev.liveGuidedCards, {
+            interactionId: targetId,
+            kind,
+            source,
+            response: payload,
+          }),
+      liveTimeline: isCancel
+        ? cancelTimelineGuidedCards(prev.liveTimeline, targetId)
+        : resolveTimelineGuidedCard(prev.liveTimeline, {
+            interactionId: targetId,
+            kind,
+            source,
+            response: payload,
+          }),
     }));
-
-    if (kind === 'present_production_plan' && payload?.approved) {
-      onSessionChatModeChange?.(chatId, 'agent');
-    }
 
     if (hasElectron && window.zaowuAPI?.respondAgentInteraction) {
       try {
@@ -1495,13 +1556,35 @@ export function useAgentTurn({
           interactionId: targetId,
           payload,
         });
-        if (res && res.ok === false && res.error) {
-          showToast?.(res.error, 'warn');
+        if (res && res.ok === false) {
+          const errMsg = res.error || '提交交互确认失败，草稿已保留';
+          updateChatAgentState(chatId, (prev) => ({
+            ...prev,
+            pendingInteraction: rollbackPending,
+            liveGuidedCards: rollbackCards,
+            liveTimeline: rollbackTimeline,
+          }));
+          showToast?.(errMsg, 'warn');
+          return { ok: false, error: errMsg };
         }
       } catch (err) {
-        showToast?.(stripIpcErrorPrefix(err?.message) || '提交交互确认失败', 'err');
+        const errMsg = stripIpcErrorPrefix(err?.message) || '提交交互确认失败，草稿已保留';
+        updateChatAgentState(chatId, (prev) => ({
+          ...prev,
+          pendingInteraction: rollbackPending,
+          liveGuidedCards: rollbackCards,
+          liveTimeline: rollbackTimeline,
+        }));
+        showToast?.(errMsg, 'err');
+        return { ok: false, error: errMsg };
       }
     }
+
+    clearInteractionDraft(targetId);
+    if (kind === 'present_production_plan' && payload?.approved) {
+      onSessionChatModeChange?.(chatId, 'agent');
+    }
+    return { ok: true };
   }, [hasElectron, activeSessionRef, agentStatesRef, updateChatAgentState, onSessionChatModeChange, showToast]);
 
   const handleSteerAgent = useCallback(async (rawText) => {
@@ -1700,7 +1783,14 @@ export function useAgentTurn({
         modeTag: '已手工中止',
         createdAt: new Date().toISOString(),
       };
-      appendMessagesToTargetSession(chatId, [stopMsg]);
+      // 原子交接：先延迟前台写入，待同步清理 assisting 后一并刷新，防停止瞬间闪空
+      appendMessagesToTargetSession(chatId, [stopMsg], null, null, { deferForegroundSet: true })
+        .then((savedSess) => {
+          if (savedSess && activeSessionRef.current?.id === chatId) {
+            setActiveSession(savedSess);
+          }
+        })
+        .catch(() => {});
     }
 
     disposeStreamPool(chatId);

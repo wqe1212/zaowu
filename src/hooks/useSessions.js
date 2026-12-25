@@ -214,6 +214,32 @@ export function useSessions({
       }).catch(() => {});
     }
 
+    // 仅在切入会话后只读校准主进程仍挂起的交互卡（防刷新/切会话丢失待确认问题，不覆盖编辑中草稿）
+    if (window.zaowuAPI?.getPendingAgentInteraction && typeof updateChatAgentStateRef?.current === 'function') {
+      const memState = agentStatesRef.current?.[sessionId];
+      if (!memState?.pendingInteraction) {
+        Promise.resolve(window.zaowuAPI.getPendingAgentInteraction({
+          chatId: sessionId,
+          sessionId: memState?.turnSid || '',
+        })).then((res) => {
+          if (activeSessionRef.current?.id !== sessionId) return;
+          const pending = res?.pending;
+          if (!pending || !pending.interactionId) return;
+          updateChatAgentStateRef.current?.(sessionId, (prev) => {
+            if (prev.pendingInteraction?.interactionId) return prev;
+            const cardObj = { ...pending, chatId: sessionId, status: 'pending' };
+            const prevCards = Array.isArray(prev.liveGuidedCards) ? prev.liveGuidedCards : [];
+            const hasCard = prevCards.some((c) => c && c.interactionId === cardObj.interactionId);
+            return {
+              ...prev,
+              pendingInteraction: cardObj,
+              liveGuidedCards: hasCard ? prevCards : [...prevCards, cardObj],
+            };
+          });
+        }).catch(() => {});
+      }
+    }
+
     return restoredSop;
   }, [
     agentStatesRef,

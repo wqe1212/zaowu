@@ -100,6 +100,12 @@ function registerSessionsIpc(ctx) {
     ok: agentOrchestrator.resolvePermission(requestId, decision),
   }));
 
+  ipcMain.handle('director:getPendingInteraction', (_event, { chatId = '', sessionId = '' } = {}) => (
+    typeof agentOrchestrator.getPendingInteraction === 'function'
+      ? agentOrchestrator.getPendingInteraction(chatId || sessionId)
+      : null
+  ));
+
   ipcMain.handle('sessions:list', () => sessionStore.listSessions(getSessionsDir()));
 
   ipcMain.handle('sessions:load', async (_event, { sessionId } = {}) => {

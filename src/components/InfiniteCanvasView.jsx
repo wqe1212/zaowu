@@ -1360,6 +1360,7 @@ export default function InfiniteCanvasView({
     patchNodeData: ((runBid) => (targetNodeId, patch) => patchNodeDataForBoard(runBid, targetNodeId, patch))(boardMetaRef.current.id || 'default-board'),
     appendSideCards,
     forceLocal: Boolean(opts?.forceLocal),
+    archiveLocal: Boolean(opts?.archiveLocal),
   });
 
   // CV18：从分镜生图环节钻取时，逐张把已产出分镜图建为对应画布卡（不建单张空卡，不填 systemPrompt）

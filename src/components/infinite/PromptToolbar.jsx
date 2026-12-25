@@ -922,14 +922,21 @@ export default function PromptToolbar({
               <span>{t('toolbar.goBindVideo')}</span>
             </button>
           ) : (
+            <>
+            {activeKind === 'compose' && Number(activeNode.data?.upstreamVideoCount) > 0 && (
+              <button type="button" className="zw-btn sm" onClick={() => onRunNode?.(activeNode.id, { archiveLocal: true })}>
+                <span>{t('toolbar.archiveLocalFilm')}</span>
+              </button>
+            )}
             <button type="button" className="zw-btn sm pri" onClick={() => onRunNode?.(activeNode.id)}>
               <ZwIcon name={activeKind === 'compose' ? 'clapperboard' : 'sparkles'} size={12} />
               <span>
                 {activeKind === 'compose'
-                  ? (isDone ? t('toolbar.recompose') : t('toolbar.compose'))
+                  ? (Number(activeNode.data?.upstreamVideoCount) > 0 ? (isDone ? t('toolbar.recompose') : t('toolbar.compose')) : t('toolbar.archiveLocalFilm'))
                   : (isDone ? t('toolbar.regenerate') : t('toolbar.generate'))}
               </span>
             </button>
+            </>
           )}
         </div>
 

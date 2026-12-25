@@ -52,6 +52,9 @@ import {
   detectSlashTrigger,
   filterSlashCommands,
   parseSlashCommand,
+  collectChangedFiles,
+  formatLiveActivitySummary,
+  sanitizeCommandForDisplay,
 } from '../../shared/director-ui-helpers.cjs';
 import { getToolDisplayLabel } from '../../shared/agent-tool-labels.cjs';
 import { partitionTemplateItems } from '../../shared/template-catalog.cjs';
@@ -623,13 +626,25 @@ const ActiveStreamTurn = React.memo(function ActiveStreamTurn({
   onStreamTick,
 }) {
   const streamSnap = useChatStreamSnapshot(chatId);
-  const streamText = streamSnap.text !== '' ? streamSnap.text : (agentState.liveText || '');
-  const streamThink = streamSnap.thinking !== '' ? streamSnap.thinking : (agentState.liveThinking || '');
+  const streamText = (streamSnap.turnId === agentState.turnSid || streamSnap.resetSeq > 0)
+    ? streamSnap.text
+    : (agentState.liveText || '');
+  const streamThink = (streamSnap.turnId === agentState.turnSid || streamSnap.resetSeq > 0)
+    ? streamSnap.thinking
+    : (agentState.liveThinking || '');
   const thinkingSegments = streamSnap.thinkingSegments;
   const activeToolDelta = streamSnap.activeToolDelta;
   const waitTelemetry = streamSnap.waitTelemetry || agentState.waitTelemetry || null;
   const agentPhase = streamSnap.agentPhase || agentState.agentPhase || { phase: 'thinking', statusText: '' };
   const liveMessageId = agentState.messageId || streamSnap.messageId || '';
+  const [idleTick, setIdleTick] = useState(() => Date.now());
+
+  useEffect(() => {
+    const timer = setInterval(() => {
+      setIdleTick(Date.now());
+    }, 1000);
+    return () => clearInterval(timer);
+  }, []);
 
   // 在浏览器 paint 前同步贴底，彻底消灭 1 帧滞后裁切与微跳
   useLayoutEffect(() => {
@@ -667,9 +682,13 @@ const ActiveStreamTurn = React.memo(function ActiveStreamTurn({
     return liveTimeline.map((it, i) => {
       if (i === lastTextIdx && streamSnap.text) {
         const committedPrefix = textPrefixMap.get(i) || '';
+        const normPrefix = committedPrefix.trimStart();
+        const normStream = streamSnap.text.trimStart();
         const segText = committedPrefix && streamSnap.text.startsWith(committedPrefix)
           ? streamSnap.text.slice(committedPrefix.length).replace(/^\n\n/, '')
-          : streamSnap.text;
+          : (normPrefix && normStream.startsWith(normPrefix)
+            ? normStream.slice(normPrefix.length).replace(/^\n\n/, '')
+            : streamSnap.text);
         return segText === it.text ? it : { ...it, text: segText };
       }
       if (it?.kind === 'thinking') {
@@ -700,6 +719,18 @@ const ActiveStreamTurn = React.memo(function ActiveStreamTurn({
 
   const liveHasSopInTimeline = effectiveLiveTimeline.some((item) => item && item.kind === 'sop_entry' && item.sopEntry);
   const activeRunningStep = liveTools.find((st) => st && (st.status === 'running' || st.status === 'waiting_approval'));
+  const turnChangedFiles = useMemo(() => collectChangedFiles(liveTools), [liveTools]);
+  const liveActivitySummary = useMemo(
+    () => (activeRunningStep
+      ? formatLiveActivitySummary(liveTools, { isEn, totalChangedFiles: turnChangedFiles.length })
+      : null),
+    [activeRunningStep, liveTools, isEn, turnChangedFiles.length],
+  );
+  const latestTimelineItem = effectiveLiveTimeline.length > 0
+    ? effectiveLiveTimeline[effectiveLiveTimeline.length - 1]
+    : null;
+  const lastActivityAt = Number(streamSnap.lastActivityAt) || Number(streamSnap.updatedAt) || 0;
+  const silentForMs = lastActivityAt > 0 ? Math.max(0, idleTick - lastActivityAt) : 0;
 
   const toolDeltaHint = activeToolDelta
     ? (() => {
@@ -709,9 +740,25 @@ const ActiveStreamTurn = React.memo(function ActiveStreamTurn({
       })()
     : '';
 
-  const runningToolLabel = activeRunningStep
-    ? (activeRunningStep.thoughtSummary || getToolDisplayLabel(activeRunningStep.tool, activeRunningStep.toolLabel))
-    : '';
+  const runningToolLabel = liveActivitySummary?.phaseLabel
+    || (activeRunningStep
+      ? (activeRunningStep.thoughtSummary || getToolDisplayLabel(activeRunningStep.tool, activeRunningStep.toolLabel))
+      : '');
+
+  const waitTargetText = (() => {
+    if (!waitTelemetry) return '';
+    if (waitTelemetry.state === 'waiting') {
+      const target = waitTelemetry.waitTarget ? (isEn ? ` (${waitTelemetry.waitTarget})` : `（${waitTelemetry.waitTarget}）`) : '';
+      const idleSec = Number(waitTelemetry.idleSec) || 0;
+      const elapsedSec = Number(waitTelemetry.elapsedSec) || 0;
+      const showIdleGap = idleSec > 0 && elapsedSec - idleSec >= 2;
+      const idle = showIdleGap
+        ? (isEn ? ` · ${idleSec}s quiet` : ` · 已静默 ${idleSec}s`)
+        : '';
+      return (isEn ? `Waiting for model${target}` : `等待模型响应${target}`) + idle;
+    }
+    return '';
+  })();
 
   const liveStatusLabel = pendingInteraction
     ? (pendingInteraction.kind === 'present_production_plan' ? t('director.liveWaitPlan') : t('director.liveWaitAsk'))
@@ -721,15 +768,20 @@ const ActiveStreamTurn = React.memo(function ActiveStreamTurn({
           max: waitTelemetry.maxRetries || 10,
           sec: waitTelemetry.remainSec || waitTelemetry.roundTotalSec || 30,
         })
-      : (toolDeltaHint || runningToolLabel || agentPhase.statusText || t('director.liveThinking'));
+      : (toolDeltaHint || runningToolLabel || waitTargetText || agentPhase.statusText || t('director.liveThinking'));
 
-  // 当正文已开始吐字且无活跃工具/重试/工具准备/挂起交互时，淡出底部冗余状态文案，仅留正文末尾呼吸光标
+  // 仅当末尾确实是正文且近 1.5s 内仍在吐字、无活跃工具/等待/挂起交互时才只留光标；
+  // 静默超 1.5s 或已切回工具/等待阶段时立即展示单行活动状态与真实耗时，消灭「孤立呼吸光标」
+  const latestIsText = !latestTimelineItem || latestTimelineItem.kind === 'text';
   const isPureTextFlowing = Boolean(
     streamText.trim().length > 0
+    && latestIsText
+    && silentForMs < 1500
     && !activeRunningStep
     && !activeToolDelta
     && !pendingInteraction
     && !pendingPerm
+    && waitTelemetry?.state !== 'waiting'
     && waitTelemetry?.state !== 'stalled_retrying'
     && agentPhase?.phase !== 'paused',
   );
@@ -754,6 +806,7 @@ const ActiveStreamTurn = React.memo(function ActiveStreamTurn({
           planSteps: livePlan,
           interactiveCardId: pendingInteraction?.interactionId || '',
           isAborted: false,
+          turnChangedFiles,
         })
       ) : (
         <>
@@ -792,6 +845,7 @@ const ActiveStreamTurn = React.memo(function ActiveStreamTurn({
                 chatId={chatId}
                 language={language}
                 steps={liveTools}
+                turnChangedFiles={turnChangedFiles}
                 activeStreaming={true}
                 hideRawNodeIds={true}
                 initialExpanded={getDisclosure('tools:fallback')}
@@ -848,11 +902,15 @@ const ActiveStreamTurn = React.memo(function ActiveStreamTurn({
 
       {pendingPerm && (() => {
         const permToolLabel = getToolDisplayLabel(pendingPerm.toolName, pendingPerm.toolLabel);
-        const permArgsText = pendingPerm.args
+        const rawPermArgs = pendingPerm.args
           ? (typeof pendingPerm.args === 'string'
             ? pendingPerm.args
             : JSON.stringify(pendingPerm.args, null, 2))
           : '';
+        const permArgsText = rawPermArgs ? sanitizeCommandForDisplay(rawPermArgs, { preserveNewlines: true }) : '';
+        const permRiskReason = pendingPerm.risk?.reason
+          ? sanitizeCommandForDisplay(pendingPerm.risk.reason)
+          : t('director.permRiskDefault');
         const hasLongPermArgs = Boolean(
           permArgsText && (permArgsText.length > 160 || permArgsText.split('\n').length > 4),
         );
@@ -865,7 +923,7 @@ const ActiveStreamTurn = React.memo(function ActiveStreamTurn({
             <div className="zw-perm-b">
               <div>{t('director.permTool')}<span className="zw-perm-tool">{permToolLabel}</span></div>
               <div className="u-fs12 u-c3">
-                {t('director.permRisk')}{pendingPerm.risk?.reason || t('director.permRiskDefault')}
+                {t('director.permRisk')}{permRiskReason}
               </div>
               {permArgsText && (
                 <div className="zw-perm-args-wrap">
@@ -901,7 +959,14 @@ const ActiveStreamTurn = React.memo(function ActiveStreamTurn({
 
       {!pendingPerm && !isPureTextFlowing && (
         <div className="zw-live-footer" role="status" aria-live="polite">
-          <span className="zw-live-dot" aria-hidden="true" />
+          {activeRunningStep ? (
+            <>
+              <span className="zw-live-dot zw-sr-only" aria-hidden="true" />
+              <ZwIcon name="loader-circle" size={12} className="zw-spin zw-xf-live-ic" />
+            </>
+          ) : (
+            <span className="zw-live-dot" aria-hidden="true" />
+          )}
           <span className="zw-live-text">{liveStatusLabel}</span>
           <LiveElapsedTimer startedAt={agentState.startedAt} active={true} />
         </div>
@@ -2029,19 +2094,24 @@ export default function DirectorPanel({
   ), [getThoughtInfo, selectLlmModelAndThought, onShowToast, onOpenSettings]);
 
   const handleCardRespond = useCallback(async (card, payload) => {
-    if (!card?.interactionId) return;
+    if (!card?.interactionId) return { ok: false, error: '无效的确认项' };
     if (onRespondInteraction) {
-      await onRespondInteraction(card.interactionId, payload, { kind: card.kind, source: 'card' });
-      return;
+      return await onRespondInteraction(card.interactionId, payload, { kind: card.kind, source: 'card' });
     }
     if (window.zaowuAPI?.respondAgentInteraction) {
-      await window.zaowuAPI.respondAgentInteraction({
-        chatId: activeChatId,
-        sessionId: agentState.turnSid || card.sessionId || '',
-        interactionId: card.interactionId,
-        payload,
-      }).catch(() => {});
+      try {
+        const res = await window.zaowuAPI.respondAgentInteraction({
+          chatId: activeChatId,
+          sessionId: agentState.turnSid || card.sessionId || '',
+          interactionId: card.interactionId,
+          payload,
+        });
+        return res || { ok: true };
+      } catch (err) {
+        return { ok: false, error: String(err?.message || '提交失败') };
+      }
     }
+    return { ok: true };
   }, [onRespondInteraction, activeChatId, agentState.turnSid]);
 
   const handleOpenSopInExpert = useCallback((entry) => {
@@ -2391,6 +2461,7 @@ export default function DirectorPanel({
       planSteps = null,
       interactiveCardId = '',
       isAborted = false,
+      turnChangedFiles = null,
     } = {},
   ) => {
     const safeItems = Array.isArray(items) ? items.filter(Boolean) : [];
@@ -2465,6 +2536,7 @@ export default function DirectorPanel({
                     chatId={tlChatId}
                     language={language}
                     steps={it.steps || []}
+                    turnChangedFiles={turnChangedFiles}
                     activeStreaming={isStreaming}
                     hideRawNodeIds={true}
                     initialExpanded={getDisc(discKey)}
@@ -2507,7 +2579,8 @@ export default function DirectorPanel({
                 const canInteract = Boolean(
                   isStreaming
                   && (card.status || 'pending') === 'pending'
-                  && (!interactiveCardId || card.interactionId === interactiveCardId),
+                  && interactiveCardId
+                  && card.interactionId === interactiveCardId,
                 );
                 if (card.kind === 'present_production_plan') {
                   return (

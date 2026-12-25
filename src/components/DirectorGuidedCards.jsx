@@ -62,6 +62,7 @@ function normalizeQuestion(rawQ, index) {
     question: String(q.question || q.title || q.label || `问题 ${index + 1}`),
     multiSelect: Boolean(q.multiSelect || q.multiple || q.type === 'multi'),
     allowCustomText: q.allowCustomText !== false,
+    otherPlaceholder: String(q.otherPlaceholder || q.notePlaceholder || '').trim(),
     options,
   };
 }
@@ -95,23 +96,31 @@ export function DirectorAskChoicesCard({
 
   const interactionId = card?.interactionId || '';
   const cachedDraft = interactionId ? askDraftCache.get(interactionId) : null;
+  const questionSig = useMemo(
+    () => questions.map((q) => `${q.id}:${q.options.map((o) => o.id).join(',')}`).join('|'),
+    [questions],
+  );
 
   const [selections, setSelections] = useState(
     () => (cachedDraft?.selections ? cachedDraft.selections : buildInitialSelections(questions)),
   );
+  const [questionNotes, setQuestionNotes] = useState(() => (cachedDraft?.questionNotes ? cachedDraft.questionNotes : {}));
   const [customText, setCustomText] = useState(() => cachedDraft?.customText || '');
   const [submitting, setSubmitting] = useState(false);
+  const [submitError, setSubmitError] = useState('');
   const [detailExpanded, setDetailExpanded] = useState(false);
   const [focusedRow, setFocusedRow] = useState({ qIdx: 0, oIdx: -1 });
 
   useEffect(() => {
     const draft = interactionId ? askDraftCache.get(interactionId) : null;
     setSelections(draft?.selections ? draft.selections : buildInitialSelections(questions));
+    setQuestionNotes(draft?.questionNotes ? draft.questionNotes : {});
     setCustomText(draft?.customText || '');
     setSubmitting(false);
+    setSubmitError('');
     setDetailExpanded(false);
     setFocusedRow({ qIdx: 0, oIdx: -1 });
-  }, [interactionId]);
+  }, [interactionId, questionSig]);
 
   useEffect(() => {
     if ((card?.status || 'pending') !== 'pending') {
@@ -121,12 +130,16 @@ export function DirectorAskChoicesCard({
 
   useEffect(() => {
     if (!interactionId || (card?.status || 'pending') !== 'pending') return;
-    setBoundedDraft(askDraftCache, interactionId, { selections, customText });
-  }, [interactionId, card?.status, selections, customText]);
+    setBoundedDraft(askDraftCache, interactionId, { selections, questionNotes, customText });
+  }, [interactionId, card?.status, selections, questionNotes, customText]);
 
   const hasAnySelection = useMemo(
-    () => questions.some((q) => Array.isArray(selections[q.id]) && selections[q.id].length > 0),
-    [questions, selections],
+    () => questions.some((q) => {
+      const selOk = Array.isArray(selections[q.id]) && selections[q.id].length > 0;
+      const noteOk = String(questionNotes[q.id] || '').trim().length > 0;
+      return selOk || noteOk;
+    }),
+    [questions, selections, questionNotes],
   );
 
   if (!card) return null;
@@ -153,11 +166,17 @@ export function DirectorAskChoicesCard({
     });
   };
 
-  const submitWithSelections = async (overrideSelections = selections, overrideNote = customText) => {
+  const submitWithSelections = async (
+    overrideSelections = selections,
+    overrideNotes = questionNotes,
+    overrideNote = customText,
+  ) => {
     if (!isPending || disabled || submitting || !onSubmit) return;
     setSubmitting(true);
+    setSubmitError('');
     try {
       const answers = {};
+      const cleanedQuestionNotes = {};
       const answerLines = [];
       for (const q of questions) {
         const chosenIds = Array.isArray(overrideSelections[q.id]) ? overrideSelections[q.id] : [];
@@ -165,26 +184,61 @@ export function DirectorAskChoicesCard({
           const hit = q.options.find((o) => o.id === oid);
           return hit ? hit.label : oid;
         });
+        const qNote = String(overrideNotes?.[q.id] || '').trim();
+        if (qNote) cleanedQuestionNotes[q.id] = qNote;
         if (q.multiSelect) {
           answers[q.id] = chosenLabels;
         } else {
           answers[q.id] = chosenLabels[0] || '';
         }
-        if (chosenLabels.length > 0) {
+        if (chosenLabels.length > 0 && qNote) {
+          answerLines.push(`${q.question}：${chosenLabels.join('、')}（补充：${qNote}）`);
+        } else if (chosenLabels.length > 0) {
           answerLines.push(`${q.question}：${chosenLabels.join('、')}`);
+        } else if (qNote) {
+          answerLines.push(`${q.question}：${qNote}`);
         }
       }
       const trimmedNote = String(overrideNote || '').trim();
       if (trimmedNote) {
         answerLines.push(`补充说明：${trimmedNote}`);
       }
-      clearInteractionDraft(interactionId);
-      await onSubmit({
+      // 先等待提交结果，成功后再清草稿，失败则保留草稿供重试
+      const res = await onSubmit({
         answers,
+        questionNotes: cleanedQuestionNotes,
         customText: trimmedNote,
         freeText: trimmedNote,
         summaryText: answerLines.join('；'),
       });
+      if (res && res.ok === false) {
+        setSubmitError(res.error || '提交失败，草稿已保留，请重试。');
+        return;
+      }
+      clearInteractionDraft(interactionId);
+    } catch (err) {
+      setSubmitError(String(err?.message || '提交失败，草稿已保留，请重试。'));
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleCancel = async () => {
+    if (!isPending || disabled || submitting || !onSubmit) return;
+    setSubmitting(true);
+    setSubmitError('');
+    try {
+      const res = await onSubmit({
+        cancelled: true,
+        summaryText: '已取消本次确认',
+      });
+      if (res && res.ok === false) {
+        setSubmitError(res.error || '取消失败，请重试。');
+        return;
+      }
+      clearInteractionDraft(interactionId);
+    } catch (err) {
+      setSubmitError(String(err?.message || '取消失败，请重试。'));
     } finally {
       setSubmitting(false);
     }
@@ -194,7 +248,7 @@ export function DirectorAskChoicesCard({
 
   const handleConfirm = async () => {
     if (!canSubmit) return;
-    await submitWithSelections(selections, customText);
+    await submitWithSelections(selections, questionNotes, customText);
   };
 
   const handleSingleClickOrKey = async (q, opt) => {
@@ -205,18 +259,23 @@ export function DirectorAskChoicesCard({
     }
     const nextSel = { ...selections, [q.id]: [opt.id] };
     setSelections(nextSel);
-    // 单题单选无额外补充文字时点击/回车直接秒选提交（对标 Claude Code）
-    if (questions.length === 1 && !customText.trim() && onSubmit) {
-      await submitWithSelections(nextSel, '');
+    const curQNote = String(questionNotes[q.id] || '').trim();
+    // 单题单选无任何补充文字时点击/回车直接秒选提交
+    if (questions.length === 1 && !customText.trim() && !curQNote && onSubmit) {
+      await submitWithSelections(nextSel, questionNotes, '');
     }
   };
 
+  const isCancelled = status === 'cancelled' || status === 'canceled' || status === 'aborted' || Boolean(card.response?.cancelled);
   const resolvedSummary = card.submittedSummary
     || formatAskResolvedSummary(card, card.response)
     || card.submittedText
-    || (status === 'aborted' ? '已中止' : '已提交');
+    || (status === 'aborted' ? '已中止' : (isCancelled ? '已取消确认' : '已提交'));
 
   if (!isPending) {
+    const savedQNotes = (card.response?.questionNotes && typeof card.response.questionNotes === 'object')
+      ? card.response.questionNotes
+      : (card.response?.otherTexts && typeof card.response.otherTexts === 'object' ? card.response.otherTexts : {});
     return (
       <div
         className="zw-ask-inline is-resolved is-compact"
@@ -227,11 +286,11 @@ export function DirectorAskChoicesCard({
         data-interaction-status={status}
       >
         <div className="zw-guide-compact">
-          <span className={`zw-guide-compact-ic${status === 'aborted' ? ' is-aborted' : ' is-ok'}`}>
-            <ZwIcon name={status === 'aborted' ? 'circle-x' : 'check'} size={12} />
+          <span className={`zw-guide-compact-ic${isCancelled ? ' is-aborted' : ' is-ok'}`}>
+            <ZwIcon name={isCancelled ? 'circle-x' : 'check'} size={12} />
           </span>
           <span className="zw-guide-compact-summary">
-            {status === 'aborted' ? resolvedSummary : `已选：${resolvedSummary}`}
+            {isCancelled ? resolvedSummary : `已选：${resolvedSummary}`}
           </span>
           <button
             type="button"
@@ -248,10 +307,13 @@ export function DirectorAskChoicesCard({
             {questions.map((q, qIdx) => {
               const rawAns = card.response?.answers?.[q.id];
               const ansStr = Array.isArray(rawAns) ? rawAns.join('、') : String(rawAns || '');
+              const qNote = String(savedQNotes[q.id] || '').trim();
               return (
                 <div key={q.id} className="zw-guide-detail-row">
                   <b>{questions.length > 1 ? `${qIdx + 1}. ` : ''}{q.question}</b>
-                  <span>{ansStr || '未选项（通过文字/默认推进）'}</span>
+                  <span>
+                    {ansStr && qNote ? `${ansStr}（补充：${qNote}）` : (ansStr || qNote || '未选项（通过文字/默认推进）')}
+                  </span>
                 </div>
               );
             })}
@@ -341,18 +403,41 @@ export function DirectorAskChoicesCard({
                   );
                 })}
               </div>
+              {q.allowCustomText && (
+                <div className="zw-ask-q-note">
+                  <input
+                    type="text"
+                    className="zw-ask-inp-flat zw-ask-q-note-inp"
+                    value={questionNotes[q.id] || ''}
+                    disabled={disabled || submitting}
+                    placeholder={q.otherPlaceholder || '其他自由描述或补充…'}
+                    aria-label={`${q.question} 其他补充`}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setQuestionNotes((prev) => ({ ...prev, [q.id]: val }));
+                    }}
+                    onKeyDown={(e) => {
+                      if (isImeComposingEvent(e)) return;
+                      if (e.key === 'Enter' && !e.shiftKey && canSubmit) {
+                        e.preventDefault();
+                        handleConfirm();
+                      }
+                    }}
+                  />
+                </div>
+              )}
             </div>
           );
         })}
 
-        {allowCustom && (
+        {allowCustom && questions.length > 1 && (
           <div className="zw-ask-custom-flat">
             <input
               type="text"
               className="zw-ask-inp-flat"
               value={customText}
               disabled={disabled || submitting}
-              placeholder="其他想法…"
+              placeholder="整体补充说明（可选）…"
               onChange={(e) => setCustomText(e.target.value)}
               onKeyDown={(e) => {
                 if (isImeComposingEvent(e)) return;
@@ -366,18 +451,30 @@ export function DirectorAskChoicesCard({
         )}
       </div>
 
-      {(questions.length > 1 || questions.some((q) => q.multiSelect) || customText.trim().length > 0) && (
-        <div className="zw-ask-inline-foot">
-          <button
-            type="button"
-            className="zw-btn sm pri"
-            disabled={!canSubmit}
-            onClick={handleConfirm}
-          >
-            <span>{submitting ? '提交中…' : '提交选择'}</span>
-          </button>
+      {submitError && (
+        <div className="zw-ask-error" role="alert">
+          {submitError}
         </div>
       )}
+
+      <div className="zw-ask-inline-foot">
+        <button
+          type="button"
+          className="zw-btn sm pri"
+          disabled={!canSubmit}
+          onClick={handleConfirm}
+        >
+          <span>{submitting ? '提交中…' : '提交选择'}</span>
+        </button>
+        <button
+          type="button"
+          className="zw-btn sm ghost"
+          disabled={disabled || submitting}
+          onClick={handleCancel}
+        >
+          <span>取消</span>
+        </button>
+      </div>
     </div>
   );
 }
