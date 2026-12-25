@@ -1,57 +1,99 @@
 /**
  * 流式增量 Markdown 块切片与尾块语法稳定化工具：
- * 1. splitStableAndTail：将长流式文本按顶层空行（忽略围栏代码块内部）切分为
- *    「已定稿前缀数组」与「唯一活跃尾块」，把流式 Markdown 解析从 O(N²) 降至 O(1)。
- * 2. stabilizeStreamingTail：轻量补齐未闭合的围栏代码块、行内反引号、加粗与残缺表格分隔行，
- *    避免吐字途中闪烁、露裸符号或整段重排跳动。
+ * 1. createIncrementalMarkdownSplitter：真正 O(tail) 增量块切片器，维护已定稿前缀缓存，
+ *    每帧仅扫描未定稿尾块 text.slice(stableOffset)，20,000 字长输出也保持恒定帧耗时；
+ * 2. splitStableAndTail：兼容无状态调用；
+ * 3. stabilizeStreamingTail：轻量补齐未闭合围栏代码块、行内反引号、加粗、斜体、删除线及残缺表格分隔行。
  */
+
+export function createIncrementalMarkdownSplitter() {
+  let prevRaw = '';
+  let stableChunks = [];
+  let stableOffset = 0;
+
+  return {
+    reset() {
+      prevRaw = '';
+      stableChunks = [];
+      stableOffset = 0;
+    },
+    split(rawText) {
+      const src = String(rawText || '').replace(/\r\n/g, '\n');
+      if (!src) {
+        this.reset();
+        return { stableChunks: [], tail: '' };
+      }
+
+      // 仅在追加增长时复用已定稿前缀；发生回退或重置则从头切分
+      if (!src.startsWith(prevRaw.slice(0, stableOffset))) {
+        stableChunks = [];
+        stableOffset = 0;
+      }
+
+      const rest = src.slice(stableOffset);
+      if (!rest) {
+        prevRaw = src;
+        return { stableChunks, tail: '' };
+      }
+
+      const lines = rest.split('\n');
+      let inFence = false;
+      let fenceChar = '';
+      let blockStartLine = 0;
+      let blockStartOffset = stableOffset;
+      let cursorOffset = stableOffset;
+      let appended = false;
+
+      for (let i = 0; i < lines.length; i += 1) {
+        const line = lines[i];
+        const trimmed = line.trim();
+        const fenceMatch = /^(`{3,}|~{3,})/.exec(trimmed);
+
+        if (fenceMatch) {
+          const marker = fenceMatch[1][0];
+          if (!inFence) {
+            inFence = true;
+            fenceChar = marker;
+          } else if (marker === fenceChar && /^(`{3,}|~{3,})\s*$/.test(trimmed)) {
+            inFence = false;
+            fenceChar = '';
+          }
+        }
+
+        const isLastLine = i === lines.length - 1;
+        if (!inFence && trimmed === '' && !isLastLine && i > blockStartLine) {
+          const chunkText = lines.slice(blockStartLine, i).join('\n');
+          if (chunkText.trim()) {
+            if (!appended) {
+              stableChunks = stableChunks.slice();
+              appended = true;
+            }
+            stableChunks.push({
+              key: `blk_${blockStartOffset}`,
+              text: chunkText,
+            });
+          }
+          blockStartLine = i + 1;
+          blockStartOffset = cursorOffset + line.length + 1;
+          stableOffset = blockStartOffset;
+        }
+
+        cursorOffset += line.length + 1;
+      }
+
+      const tail = lines.slice(blockStartLine).join('\n');
+      prevRaw = src;
+      return { stableChunks, tail };
+    },
+  };
+}
 
 export function splitStableAndTail(rawText) {
   const src = String(rawText || '').replace(/\r\n/g, '\n');
   if (!src) return { stableChunks: [], tail: '' };
 
-  const lines = src.split('\n');
-  const stableChunks = [];
-  let inFence = false;
-  let fenceChar = '';
-  let blockStartLine = 0;
-  let blockStartOffset = 0;
-  let cursorOffset = 0;
-
-  for (let i = 0; i < lines.length; i += 1) {
-    const line = lines[i];
-    const trimmed = line.trim();
-    const fenceMatch = /^(`{3,}|~{3,})/.exec(trimmed);
-
-    if (fenceMatch) {
-      const marker = fenceMatch[1][0];
-      if (!inFence) {
-        inFence = true;
-        fenceChar = marker;
-      } else if (marker === fenceChar && /^(`{3,}|~{3,})\s*$/.test(trimmed)) {
-        inFence = false;
-        fenceChar = '';
-      }
-    }
-
-    const isLastLine = i === lines.length - 1;
-    if (!inFence && trimmed === '' && !isLastLine && i > blockStartLine) {
-      const chunkText = lines.slice(blockStartLine, i).join('\n');
-      if (chunkText.trim()) {
-        stableChunks.push({
-          key: `blk_${blockStartOffset}`,
-          text: chunkText,
-        });
-      }
-      blockStartLine = i + 1;
-      blockStartOffset = cursorOffset + line.length + 1;
-    }
-
-    cursorOffset += line.length + 1;
-  }
-
-  const tail = lines.slice(blockStartLine).join('\n');
-  return { stableChunks, tail };
+  const splitter = createIncrementalMarkdownSplitter();
+  return splitter.split(src);
 }
 
 function countTableColumns(rowLine) {
@@ -110,8 +152,8 @@ export function stabilizeStreamingTail(rawTail) {
   const prefix = lastNl >= 0 ? tail.slice(0, lastNl + 1) : '';
   let lastLine = lastNl >= 0 ? tail.slice(lastNl + 1) : tail;
 
-  // 末尾刚出现孤立的 '**' 或 '*'（尚未输入文字）先不暴露裸符号
-  lastLine = lastLine.replace(/(^|\s)\*\*?$/, '$1');
+  // 末尾刚出现孤立的 '**'、'*' 或 '~~'（尚未输入文字）先不暴露裸符号
+  lastLine = lastLine.replace(/(^|\s)(?:\*\*?|~~)$/, '$1');
 
   // 对尚未闭合的 `code`（至少已有 1 个非空字符）做虚拟闭合
   const tickCount = (lastLine.match(/`/g) || []).length;
@@ -119,10 +161,24 @@ export function stabilizeStreamingTail(rawTail) {
     lastLine += '`';
   }
 
-  // 对尚未闭合的 **bold**（至少已有 1 个非空字符）做虚拟闭合
+  // 对尚未闭合的 **bold** 做虚拟闭合
   const boldCount = (lastLine.match(/\*\*/g) || []).length;
   if (boldCount % 2 === 1 && /\*\*[^*\s][^*]*$/.test(lastLine)) {
     lastLine += '**';
+  } else {
+    // 对尚未闭合的 *italic* 做虚拟闭合（忽略 **bold** 与行首列表符号）
+    const withoutBold = lastLine.replace(/\*\*/g, '');
+    const strippedBullet = withoutBold.replace(/^\s*\*\s+/, '');
+    const starCount = (strippedBullet.match(/\*/g) || []).length;
+    if (starCount % 2 === 1 && /(?:^|[\s(（])\*[^*\s][^*]*$/.test(strippedBullet)) {
+      lastLine += '*';
+    }
+  }
+
+  // 对尚未闭合的 ~~strike~~ 做虚拟闭合
+  const strikeCount = (lastLine.match(/~~/g) || []).length;
+  if (strikeCount % 2 === 1 && /~~[^~\s][^~]*$/.test(lastLine)) {
+    lastLine += '~~';
   }
 
   return prefix + lastLine;
