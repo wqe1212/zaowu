@@ -41,9 +41,28 @@ export function useStickyBottomScroll({ sessionKey }) {
     return Math.max(0, el.scrollHeight - el.scrollTop - el.clientHeight);
   };
 
+  const resetToTop = useCallback(() => {
+    const el = scrollerRef.current;
+    if (rafRef.current) {
+      cancelAnimationFrame(rafRef.current);
+      rafRef.current = 0;
+    }
+    smoothUnlockGuardUntilRef.current = 0;
+    pinnedRef.current = true;
+    syncJumpState(false, false);
+    if (!el) return;
+    programmaticScrollRef.current = true;
+    el.scrollTop = 0;
+    lastScrollTopRef.current = 0;
+    queueMicrotask(() => {
+      programmaticScrollRef.current = false;
+    });
+  }, [syncJumpState]);
+
   const applyPinnedScrollInstant = useCallback(() => {
     const el = scrollerRef.current;
-    if (!el || !pinnedRef.current) return;
+    // 空状态仅渲染 Hero（.zw-thread 未挂载）时严禁贴底滚，避免矮视口顶部 Logo 与标题被顶栏截断
+    if (!el || !pinnedRef.current || !contentRef.current) return;
     programmaticScrollRef.current = true;
     el.scrollTop = el.scrollHeight;
     lastScrollTopRef.current = el.scrollTop;
@@ -66,6 +85,7 @@ export function useStickyBottomScroll({ sessionKey }) {
   }, [syncJumpState]);
 
   const scheduleFollowBottom = useCallback(() => {
+    if (!contentRef.current) return;
     if (!pinnedRef.current) {
       const el = scrollerRef.current;
       if (el && getDistanceToBottom(el) > JUMP_BOTTOM_THRESHOLD_PX) {
@@ -82,6 +102,10 @@ export function useStickyBottomScroll({ sessionKey }) {
 
   const scrollToBottom = useCallback((smooth = true) => {
     const el = scrollerRef.current;
+    if (!contentRef.current) {
+      resetToTop();
+      return;
+    }
     pinnedRef.current = true;
     syncJumpState(false, false);
     if (!el) return;
@@ -96,7 +120,7 @@ export function useStickyBottomScroll({ sessionKey }) {
 
     smoothUnlockGuardUntilRef.current = Date.now() + 700;
     el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
-  }, [applyPinnedScrollInstant, syncJumpState]);
+  }, [applyPinnedScrollInstant, resetToTop, syncJumpState]);
 
   const handleScroll = useCallback((e) => {
     const el = e?.currentTarget || scrollerRef.current;
@@ -179,6 +203,7 @@ export function useStickyBottomScroll({ sessionKey }) {
     if (!scrollerEl || typeof ResizeObserver === 'undefined') return undefined;
 
     const ro = new ResizeObserver(() => {
+      if (!contentRef.current) return;
       if (pinnedRef.current) {
         scheduleFollowBottom();
       } else if (getDistanceToBottom(scrollerEl) > JUMP_BOTTOM_THRESHOLD_PX) {
@@ -190,21 +215,25 @@ export function useStickyBottomScroll({ sessionKey }) {
     return () => ro.disconnect();
   }, [scheduleFollowBottom, syncJumpState, sessionKey]);
 
-  // 切换会话：立即置底（双 rAF 稳定异步排版）
+  // 切换会话：非空消息流立即置底，空状态复位至顶部避免矮视口 Hero 被顶栏裁切（双 rAF 稳定异步排版）
   useEffect(() => {
     pinnedRef.current = true;
     smoothUnlockGuardUntilRef.current = 0;
     syncJumpState(false, false);
     let innerId = 0;
+    const syncPos = () => {
+      if (contentRef.current) applyPinnedScrollInstant();
+      else resetToTop();
+    };
     const outerId = requestAnimationFrame(() => {
-      applyPinnedScrollInstant();
-      innerId = requestAnimationFrame(() => applyPinnedScrollInstant());
+      syncPos();
+      innerId = requestAnimationFrame(syncPos);
     });
     return () => {
       cancelAnimationFrame(outerId);
       if (innerId) cancelAnimationFrame(innerId);
     };
-  }, [sessionKey, applyPinnedScrollInstant, syncJumpState]);
+  }, [sessionKey, applyPinnedScrollInstant, resetToTop, syncJumpState]);
 
   useEffect(() => () => {
     if (rafRef.current) cancelAnimationFrame(rafRef.current);
@@ -219,6 +248,7 @@ export function useStickyBottomScroll({ sessionKey }) {
     setShowJumpBottom: (v) => syncJumpState(Boolean(v), unreadRef.current),
     setHasUnreadStream: (v) => syncJumpState(showJumpRef.current, Boolean(v)),
     scrollToBottom,
+    resetToTop,
     handleScroll,
     notifyStreamTick: scheduleFollowBottom,
     markPinned: () => {

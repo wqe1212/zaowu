@@ -902,6 +902,7 @@ export default function DirectorPanel({
     showJumpBottom,
     hasUnreadStream,
     scrollToBottom,
+    resetToTop,
     handleScroll: handleStickyScroll,
     notifyStreamTick,
     markPinned,
@@ -1247,9 +1248,16 @@ export default function DirectorPanel({
   const isRunning = assisting || runState?.status === 'running' || runState?.status === 'waiting_review';
 
   useEffect(() => {
+    if (isEmpty) resetToTop();
+  }, [isEmpty, resetToTop]);
+
+  useEffect(() => {
     if (!registerFocusHandler) return undefined;
-    return registerFocusHandler(() => scrollToBottom(true));
-  }, [registerFocusHandler, scrollToBottom]);
+    return registerFocusHandler(() => {
+      if (isEmpty) resetToTop();
+      else scrollToBottom(true);
+    });
+  }, [registerFocusHandler, scrollToBottom, resetToTop, isEmpty]);
 
   useEffect(() => {
     if (!paramsOpen) return undefined;
