@@ -1439,9 +1439,39 @@ function createDesignStudioService(options = {}) {
         ? `${builtPrompt.userPrompt}\n\n用户附带参考图（${refAttachments.length} 张）：${refAttachments.map((a, idx) => `图${idx + 1}(${a.name || 'ref'})`).join('、')}，请呼应其构图比例与视觉调性。`
         : builtPrompt.userPrompt;
 
+      const DESIGN_STREAM_FLUSH_MS = 40;
       let rawBuffer = '';
       let lastEmitAt = 0;
-      let lastEmitChars = 0;
+      let lastEmittedChars = 0;
+      let flushTimer = null;
+
+      const emitDesignFrame = () => {
+        if (flushTimer) {
+          clearTimeout(flushTimer);
+          flushTimer = null;
+        }
+        if (rawBuffer.length <= lastEmittedChars) return;
+        const deltaChunk = rawBuffer.slice(lastEmittedChars);
+        lastEmittedChars = rawBuffer.length;
+        lastEmitAt = Date.now();
+        const progress = Math.min(92, 22 + Math.round((rawBuffer.length / 6000) * 68));
+        emitStream({
+          requestId,
+          artifactId: id,
+          stage: 'streaming',
+          label: '正在实时绘制界面…',
+          progress,
+          charCount: rawBuffer.length,
+          htmlDelta: deltaChunk,
+          deltaChunk,
+          partialSnippet: rawBuffer.slice(-600),
+          previewHtml: buildStreamingPreviewHtml(rawBuffer, tokens, 'AI 正在实时绘制界面…'),
+          usedLlm: true,
+          mode: 'llm-stream',
+          model: llmCfg.model || '',
+        });
+      };
+
       try {
         const llmRes = await llmClient.callChatCompletion(buildLlmCallParams(llmCfg, {
           systemPrompt,
@@ -1454,26 +1484,16 @@ function createDesignStudioService(options = {}) {
             if (!ev || ev.type !== 'text' || !ev.delta) return;
             rawBuffer += ev.delta;
             const nowMs = Date.now();
-            if ((rawBuffer.length - lastEmitChars) >= 400 || (nowMs - lastEmitAt) >= 300) {
-              lastEmitAt = nowMs;
-              lastEmitChars = rawBuffer.length;
-              const progress = Math.min(92, 22 + Math.round((rawBuffer.length / 6000) * 68));
-              emitStream({
-                requestId,
-                artifactId: id,
-                stage: 'streaming',
-                label: '正在实时绘制界面…',
-                progress,
-                charCount: rawBuffer.length,
-                partialSnippet: rawBuffer.slice(-600),
-                previewHtml: buildStreamingPreviewHtml(rawBuffer, tokens, 'AI 正在实时绘制界面…'),
-                usedLlm: true,
-                mode: 'llm-stream',
-                model: llmCfg.model || '',
-              });
+            // 首包 0ms 直推，后续按约 40ms 低延迟微合批推送，消除 400字/300ms 一卡一蹦。
+            if (lastEmittedChars === 0 || (nowMs - lastEmitAt) >= DESIGN_STREAM_FLUSH_MS) {
+              emitDesignFrame();
+            } else if (!flushTimer) {
+              flushTimer = setTimeout(emitDesignFrame, DESIGN_STREAM_FLUSH_MS);
+              if (flushTimer && typeof flushTimer.unref === 'function') flushTimer.unref();
             }
           },
         }));
+        emitDesignFrame();
         const finalRaw = llmRes?.content || llmRes?.cleanText || llmRes?.text || rawBuffer;
         const finalized = finalizeLlmHtml(finalRaw, { title, tokens, designSystem: system });
         if (!finalized) {
@@ -1521,6 +1541,11 @@ function createDesignStudioService(options = {}) {
           requestId,
           urlContextWarnings,
         };
+      } finally {
+        if (flushTimer) {
+          clearTimeout(flushTimer);
+          flushTimer = null;
+        }
       }
     }
 

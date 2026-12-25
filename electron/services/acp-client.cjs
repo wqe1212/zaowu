@@ -703,14 +703,22 @@ async function runAcpPrompt({
   const onAbort = () => {
     aborted = true;
     shouldEvictFromPool = true;
+    // 中止瞬间立即从连接池摘除，彻底消除 150~300ms 窗口内新请求复用待死连接的竞态。
+    if (usePool) {
+      const key = getPoolKey({ binaryPath, args, cwd });
+      if (connectionPool.get(key) === conn) connectionPool.delete(key);
+    }
     if (sessionId) {
       conn.notify('session/cancel', { sessionId });
     }
-    setTimeout(() => conn.close(), 300).unref?.();
+    setTimeout(() => conn.close(), 150).unref?.();
   };
   if (abortSignal) {
     if (abortSignal.aborted) {
-      throw new Error('已由用户中止当前 ACP 执行。');
+      const abortErr = new Error('已由用户中止当前 ACP 执行。');
+      abortErr.name = 'AbortError';
+      abortErr.aborted = true;
+      throw abortErr;
     }
     abortSignal.addEventListener('abort', onAbort, { once: true });
   }
@@ -944,7 +952,10 @@ async function runAcpPrompt({
     });
 
     if (aborted) {
-      throw new Error('已由用户中止当前 ACP 执行。');
+      const abortErr = new Error('已由用户中止当前 ACP 执行。');
+      abortErr.name = 'AbortError';
+      abortErr.aborted = true;
+      throw abortErr;
     }
 
     return {
@@ -964,7 +975,12 @@ async function runAcpPrompt({
     };
   } catch (err) {
     shouldEvictFromPool = true;
-    const finalErr = aborted ? new Error('已由用户中止当前 ACP 执行。') : err;
+    let finalErr = err;
+    if (aborted) {
+      finalErr = new Error('已由用户中止当前 ACP 执行。');
+      finalErr.name = 'AbortError';
+      finalErr.aborted = true;
+    }
     if (finalErr && typeof finalErr === 'object') {
       finalErr.executedMcpTools = executedMcpTools;
       finalErr.partialContent = accText.trim();

@@ -20,6 +20,62 @@ const {
   applyGatewayHeaders,
 } = require('../../shared/gateway-headers.cjs');
 const { sanitizeProtocolText } = require('../../shared/protocol-sanitizer.cjs');
+const { createStreamTagSplitter } = require('../../shared/stream-tag-splitter.cjs');
+
+function createAbortError(message = '已由用户中止当前模型请求。') {
+  const err = new Error(message);
+  err.name = 'AbortError';
+  err.aborted = true;
+  return err;
+}
+
+function isAbortErrorLike(err) {
+  return Boolean(err && (err.name === 'AbortError' || err.aborted === true || err.code === 'ABORT_ERR'));
+}
+
+function abortableSleep(ms, abortSignal = null) {
+  const delay = Math.max(0, Number(ms) || 0);
+  if (!delay) return Promise.resolve();
+  if (abortSignal?.aborted) return Promise.reject(createAbortError('已取消本次模型执行。'));
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const onAbort = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      reject(createAbortError('已取消本次模型执行。'));
+    };
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      if (abortSignal) abortSignal.removeEventListener('abort', onAbort);
+      resolve();
+    }, delay);
+    if (abortSignal) {
+      abortSignal.addEventListener('abort', onAbort, { once: true });
+    }
+  });
+}
+
+function extractSseEventError(evt) {
+  if (!evt || typeof evt !== 'object') return '';
+  if (evt.type === 'error' && evt.error) {
+    return typeof evt.error === 'string'
+      ? evt.error
+      : (evt.error?.message || JSON.stringify(evt.error));
+  }
+  if (evt.error && !evt.choices && !evt.content && !evt.candidates && !evt.output && !evt.delta) {
+    return typeof evt.error === 'string'
+      ? evt.error
+      : (evt.error?.message || JSON.stringify(evt.error));
+  }
+  return '';
+}
+
+function isStreamOptionsRejection(status, errText = '') {
+  if (status !== 400 && status !== 422) return false;
+  return /stream_options|include_usage|unknown field|unrecognized|extra inputs are not permitted|unsupported.*param/i.test(String(errText || ''));
+}
 
 const PROTOCOL_LABELS = {
   acp: 'ACP 标准助手协议 (stdio + MCP)',
@@ -614,7 +670,7 @@ function parseSseResponseText(protocol, rawSse) {
     if (parsed.usage) {
       usage = {
         inputTokens: Math.max(usage?.inputTokens || 0, parsed.usage.inputTokens || 0),
-        outputTokens: (usage?.outputTokens || 0) + (parsed.usage.outputTokens || 0),
+        outputTokens: Math.max(usage?.outputTokens || 0, parsed.usage.outputTokens || 0),
       };
     }
     if (Array.isArray(parsed.toolDeltas)) {
@@ -643,170 +699,205 @@ function parseSseResponseText(protocol, rawSse) {
   };
 }
 
+/**
+ * 向后兼容导出：改用 O(1) 状态机分流器，彻底根治 <｜/JSON 代码块/普通 "{" 吞字与 O(N^2) 正则退化。
+ * 流式热路径 consumeStreamingBody 不再调用本函数，而是直接持有单一 splitter 实例。
+ */
 function sanitizeAgentStreamChunk(accRaw) {
-  const cleaned = stripProtocolMarkers(accRaw, { trim: false });
-  const pendingIdx = cleaned.search(/<[|｜]\s*(?:D(?:S(?:M(?:L)?)?)?)?|<｜DSML｜|<tool_result|<\/?(?:tool_call|invoke|parameter)|```(?:json)?\s*\{\s*"(?:tool|thoughtSummary|finalReply)"|\n?\{\s*"(?:thoughtSummary|tool|action|finalReply)"/i);
-  return pendingIdx >= 0 ? cleaned.slice(0, pendingIdx) : cleaned;
+  const input = String(accRaw || '');
+  if (!input) return '';
+  const splitter = createStreamTagSplitter({ suppressLegacyProtocolTags: true });
+  let out = '';
+  splitter.push(input, (ev) => {
+    if (ev.type === 'text' && ev.delta) out += ev.delta;
+  });
+  return out;
 }
 
 async function consumeStreamingBody(protocol, res, onStreamDelta, {
   sanitizeAgentStream = false,
+  suppressLegacyProtocolTags = false,
   streamIdleTimeoutMs = 45000,
   abortSignal = null,
   onActivity = null,
 } = {}) {
+  const useLegacyProtoSuppress = Boolean(suppressLegacyProtocolTags);
+  const splitter = createStreamTagSplitter({ suppressLegacyProtocolTags: useLegacyProtoSuppress });
+
+  let accContent = '';
+  let accReasoning = '';
+  const emitSplitterEvent = (ev) => {
+    if (!ev || !ev.delta) return;
+    if (ev.type === 'thinking') {
+      accReasoning += ev.delta;
+      onStreamDelta?.({ type: 'thinking', delta: ev.delta });
+    } else if (ev.type === 'text') {
+      accContent += ev.delta;
+      onStreamDelta?.({ type: 'text', delta: ev.delta });
+    }
+  };
+
   if (!res.body || typeof res.body.getReader !== 'function') {
     const txt = await res.text();
     const parsed = parseSseResponseText(protocol, txt);
-    if (parsed.reasoning) onStreamDelta?.({ type: 'thinking', delta: parsed.reasoning });
-    const vis = sanitizeAgentStream ? sanitizeAgentStreamChunk(parsed.content) : parsed.content;
-    if (vis) onStreamDelta?.({ type: 'text', delta: vis });
-    return { ...parsed, rawText: txt };
+    if (parsed.reasoning) {
+      accReasoning += parsed.reasoning;
+      onStreamDelta?.({ type: 'thinking', delta: parsed.reasoning });
+    }
+    if (parsed.content) {
+      splitter.push(parsed.content, emitSplitterEvent);
+      splitter.flush(emitSplitterEvent);
+    }
+    return {
+      ...parsed,
+      content: (accContent || parsed.content || '').trim(),
+      reasoning: (accReasoning || parsed.reasoning || '').trim(),
+      rawText: txt,
+    };
   }
 
   const reader = res.body.getReader();
   const decoder = new TextDecoder('utf-8');
   let buffer = '';
   let rawAll = '';
-  let accContent = '';
-  let accReasoning = '';
-  let emittedCleanLen = 0;
   const toolMap = new Map();
   let modelUsed = '';
   let usage = null;
-  let insideThinkTag = false;
+  let streamFatalErr = null;
   const sseState = { hasReceivedDelta: false, hasTextDelta: false, hasFallbackText: false };
-
-  const emitVisibleFromAcc = () => {
-    if (!onStreamDelta) return;
-    const vis = sanitizeAgentStream ? sanitizeAgentStreamChunk(accContent) : accContent;
-    if (vis.length > emittedCleanLen) {
-      const delta = vis.slice(emittedCleanLen);
-      emittedCleanLen = vis.length;
-      onStreamDelta({ type: 'text', delta });
-    }
-  };
 
   const processLine = (rawLine) => {
     const line = rawLine.trim();
     if (!line || !line.startsWith('data:')) return;
     const dataStr = line.slice(5).trim();
     if (!dataStr || dataStr === '[DONE]') return;
+    let evt;
     try {
-      const evt = JSON.parse(dataStr);
-      const piece = parseSingleSseEvent(protocol, evt, sseState);
-      if (piece.modelUsed) modelUsed = piece.modelUsed;
-      if (piece.usage) {
-        usage = {
-          inputTokens: Math.max(usage?.inputTokens || 0, piece.usage.inputTokens || 0),
-          outputTokens: Math.max(usage?.outputTokens || 0, piece.usage.outputTokens || 0),
-        };
-      }
-      if (piece.reasoning) {
-        accReasoning += piece.reasoning;
-        onStreamDelta?.({ type: 'thinking', delta: piece.reasoning });
-      }
-      if (Array.isArray(piece.toolDeltas)) {
-        for (const td of piece.toolDeltas) {
-          const cur = toolMap.get(td.index) || { id: '', name: '', rawArgs: '' };
-          if (td.id) cur.id = td.id;
-          if (td.name) cur.name = td.name;
-          if (td.argumentsDelta) cur.rawArgs = td.replaceArgs ? td.argumentsDelta : (cur.rawArgs + td.argumentsDelta);
-          toolMap.set(td.index, cur);
-        }
-      }
-      if (piece.content) {
-        let txt = piece.content;
-        while (txt.length > 0) {
-          if (!insideThinkTag) {
-            const openIdx = txt.indexOf('<think>');
-            if (openIdx >= 0) {
-              const before = txt.slice(0, openIdx);
-              if (before) {
-                accContent += before;
-                emitVisibleFromAcc();
-              }
-              insideThinkTag = true;
-              txt = txt.slice(openIdx + 7);
-            } else {
-              accContent += txt;
-              emitVisibleFromAcc();
-              txt = '';
-            }
+      evt = JSON.parse(dataStr);
+    } catch {
+      return;
+    }
+    const sseErrMsg = extractSseEventError(evt);
+    if (sseErrMsg) {
+      const err = new Error(`模型流式网关返回错误：${String(sseErrMsg).slice(0, 240)}`);
+      err.isSseError = true;
+      err.errorCode = 'SSE_ERROR';
+      streamFatalErr = err;
+      throw err;
+    }
+    const piece = parseSingleSseEvent(protocol, evt, sseState);
+    if (piece.modelUsed) modelUsed = piece.modelUsed;
+    if (piece.usage) {
+      usage = {
+        inputTokens: Math.max(usage?.inputTokens || 0, piece.usage.inputTokens || 0),
+        outputTokens: Math.max(usage?.outputTokens || 0, piece.usage.outputTokens || 0),
+      };
+    }
+    if (piece.reasoning) {
+      accReasoning += piece.reasoning;
+      onStreamDelta?.({ type: 'thinking', delta: piece.reasoning });
+    }
+    if (Array.isArray(piece.toolDeltas) && piece.toolDeltas.length > 0) {
+      for (const td of piece.toolDeltas) {
+        const cur = toolMap.get(td.index) || { id: '', name: '', rawArgs: '', argsBytes: 0 };
+        if (td.id) cur.id = td.id;
+        if (td.name) cur.name = td.name;
+        const deltaStr = typeof td.argumentsDelta === 'string' ? td.argumentsDelta : '';
+        if (deltaStr) {
+          if (td.replaceArgs) {
+            cur.rawArgs = deltaStr;
+            cur.argsBytes = Buffer.byteLength(deltaStr, 'utf8');
           } else {
-            const closeIdx = txt.indexOf('</think>');
-            if (closeIdx >= 0) {
-              const thPart = txt.slice(0, closeIdx);
-              if (thPart) {
-                accReasoning += thPart;
-                onStreamDelta?.({ type: 'thinking', delta: thPart });
-              }
-              insideThinkTag = false;
-              txt = txt.slice(closeIdx + 8);
-            } else {
-              accReasoning += txt;
-              onStreamDelta?.({ type: 'thinking', delta: txt });
-              txt = '';
-            }
+            cur.rawArgs += deltaStr;
+            cur.argsBytes += Buffer.byteLength(deltaStr, 'utf8');
           }
         }
+        toolMap.set(td.index, cur);
+        onStreamDelta?.({
+          type: 'tool_delta',
+          toolCallIndex: td.index,
+          index: td.index,
+          toolCallId: cur.id || `call_${td.index + 1}`,
+          id: cur.id || `call_${td.index + 1}`,
+          toolName: cur.name || '',
+          name: cur.name || '',
+          argsBytes: cur.argsBytes,
+          delta: deltaStr,
+        });
       }
-    } catch {}
+    }
+    if (piece.content) {
+      splitter.push(piece.content, emitSplitterEvent);
+    }
   };
 
   const idleLimit = Math.max(1500, Number(streamIdleTimeoutMs) || 45000);
-  while (true) {
-    if (abortSignal?.aborted) {
-      try { await reader.cancel(); } catch {}
-      const abortErr = new Error('已由用户中止当前模型请求。');
-      abortErr.name = 'AbortError';
-      throw abortErr;
+  try {
+    while (true) {
+      if (abortSignal?.aborted) {
+        const abortErr = createAbortError('已由用户中止当前模型请求。');
+        try { await reader.cancel(abortErr); } catch {}
+        throw abortErr;
+      }
+      let idleTimer = null;
+      let onOuterAbort = null;
+      const readWithIdle = Promise.race([
+        reader.read(),
+        new Promise((_, reject) => {
+          idleTimer = setTimeout(() => {
+            const stallErr = new Error(`模型流式响应连续 ${Math.round(idleLimit / 1000)} 秒未输出新内容，确认连接已卡住（Stall）`);
+            stallErr.name = 'TimeoutError';
+            stallErr.isStalled = true;
+            try { reader.cancel(stallErr); } catch {}
+            reject(stallErr);
+          }, idleLimit);
+          if (abortSignal) {
+            onOuterAbort = () => {
+              const abortErr = createAbortError('已由用户中止当前模型请求。');
+              try { reader.cancel(abortErr); } catch {}
+              reject(abortErr);
+            };
+            abortSignal.addEventListener('abort', onOuterAbort, { once: true });
+          }
+        }),
+      ]);
+      let value;
+      let done;
+      try {
+        ({ value, done } = await readWithIdle);
+      } finally {
+        if (idleTimer) clearTimeout(idleTimer);
+        if (abortSignal && onOuterAbort) abortSignal.removeEventListener('abort', onOuterAbort);
+      }
+      if (done) break;
+      onActivity?.();
+      const chunkStr = decoder.decode(value, { stream: true });
+      rawAll += chunkStr;
+      buffer += chunkStr;
+      let nlIdx;
+      while ((nlIdx = buffer.indexOf('\n')) >= 0) {
+        const line = buffer.slice(0, nlIdx);
+        buffer = buffer.slice(nlIdx + 1);
+        processLine(line);
+      }
     }
-    let idleTimer = null;
-    let onOuterAbort = null;
-    const readWithIdle = Promise.race([
-      reader.read(),
-      new Promise((_, reject) => {
-        idleTimer = setTimeout(() => {
-          const stallErr = new Error(`模型流式响应连续 ${Math.round(idleLimit / 1000)} 秒未输出新内容，确认连接已卡住（Stall）`);
-          stallErr.name = 'TimeoutError';
-          stallErr.isStalled = true;
-          try { reader.cancel(stallErr); } catch {}
-          reject(stallErr);
-        }, idleLimit);
-        if (abortSignal) {
-          onOuterAbort = () => {
-            const abortErr = new Error('已由用户中止当前模型请求。');
-            abortErr.name = 'AbortError';
-            try { reader.cancel(abortErr); } catch {}
-            reject(abortErr);
-          };
-          abortSignal.addEventListener('abort', onOuterAbort, { once: true });
-        }
-      }),
-    ]);
-    let value;
-    let done;
-    try {
-      ({ value, done } = await readWithIdle);
-    } finally {
-      if (idleTimer) clearTimeout(idleTimer);
-      if (abortSignal && onOuterAbort) abortSignal.removeEventListener('abort', onOuterAbort);
+    const decodedTail = decoder.decode();
+    if (decodedTail) {
+      rawAll += decodedTail;
+      buffer += decodedTail;
     }
-    if (done) break;
-    onActivity?.();
-    const chunkStr = decoder.decode(value, { stream: true });
-    rawAll += chunkStr;
-    buffer += chunkStr;
-    let nlIdx;
-    while ((nlIdx = buffer.indexOf('\n')) >= 0) {
-      const line = buffer.slice(0, nlIdx);
-      buffer = buffer.slice(nlIdx + 1);
-      processLine(line);
-    }
+    if (buffer.trim()) processLine(buffer);
+    // 流结束必 flush 尾部缓冲，彻底杜绝最后一个字符/未闭合标签前缀永久丢失。
+    splitter.flush(emitSplitterEvent);
+  } catch (err) {
+    try { await reader.cancel(err); } catch {}
+    if (streamFatalErr) throw streamFatalErr;
+    throw err;
+  } finally {
+    try { reader.releaseLock(); } catch {}
   }
-  if (buffer.trim()) processLine(buffer);
 
+  // 兼容：若关闭旧协议抑制导致 accContent 含有完整的 DSML 文本，仍按原生优先、DSML 兜底解析工具调用。
   const nativeCalls = finalizeSseToolCalls(toolMap);
   const dsmlCalls = nativeCalls.length === 0 ? parseDsmlToolCalls(accContent) : [];
 
@@ -1057,16 +1148,17 @@ function buildProtocolPayloads({
   };
   const chatPlainNoTools = { model, messages: chatMessages };
   const chatWithTemp = isReasoningModel ? chatBase : { ...chatBase, temperature: 0.7 };
+  const streamOptions = { include_usage: true };
   if (hasTools) {
-    return orderVariants([chatWithTemp, chatBase, chatPlainNoTools], { ...chatWithTemp, stream: true });
+    return orderVariants([chatWithTemp, chatBase, chatPlainNoTools], { ...chatWithTemp, stream: true, stream_options: streamOptions });
   }
   if (expectJson && !isReasoningModel) {
     return orderVariants(
       [{ ...chatWithTemp, response_format: { type: 'json_object' } }, chatWithTemp, chatBase],
-      { ...chatBase, stream: true },
+      { ...chatBase, stream: true, stream_options: streamOptions },
     );
   }
-  return orderVariants([chatWithTemp, chatBase], { ...chatBase, stream: true });
+  return orderVariants([chatWithTemp, chatBase], { ...chatBase, stream: true, stream_options: streamOptions });
 }
 
 function extractReadableApiError(rawText = '') {
@@ -1117,23 +1209,29 @@ function formatAttemptDiagnostics(attemptErrors) {
 async function fetchWithTransientRetry(fetchImpl, url, options, { abortSignal = null, maxRetries = 2 } = {}) {
   let lastErr = null;
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
-    if (abortSignal?.aborted) throw new Error('已取消本次模型执行。');
+    if (abortSignal?.aborted) throw createAbortError('已取消本次模型执行。');
     try {
       const res = await fetchImpl(url, options);
       const isTransientStatus = res && (res.status === 429 || res.status === 502 || res.status === 503 || res.status === 504);
       if (isTransientStatus && attempt < maxRetries) {
-        await new Promise((r) => setTimeout(r, 1200 * (attempt + 1)));
+        await abortableSleep(1200 * (attempt + 1), abortSignal);
         continue;
       }
       return res;
     } catch (err) {
       lastErr = err;
-      if (abortSignal?.aborted || err?.name === 'AbortError') throw err;
+      if (abortSignal?.aborted || isAbortErrorLike(err)) {
+        if (isAbortErrorLike(err)) {
+          if (err && typeof err === 'object' && err.aborted !== true) err.aborted = true;
+          throw err;
+        }
+        throw createAbortError('已取消本次模型执行。');
+      }
       const errMsg = String(err?.message || err?.code || '');
       const isTransientNet = err?.name === 'TimeoutError'
         || /fetch failed|ECONNRESET|ETIMEDOUT|EAI_AGAIN|UND_ERR_|socket hang up|network/i.test(errMsg);
       if (isTransientNet && attempt < maxRetries) {
-        await new Promise((r) => setTimeout(r, 1200 * (attempt + 1)));
+        await abortableSleep(1200 * (attempt + 1), abortSignal);
         continue;
       }
       throw err;
@@ -1384,7 +1482,7 @@ async function callChatCompletion({
     });
 
     for (let t = 0; t < payloads.length; t++) {
-      if (abortSignal?.aborted) throw new Error('已取消本次模型执行。');
+      if (abortSignal?.aborted) throw createAbortError('已取消本次模型执行。');
       let payload = { ...payloads[t] };
       const isGeminiStream = Boolean(payload.__geminiStream);
       delete payload.__geminiStream;
@@ -1418,11 +1516,11 @@ async function callChatCompletion({
         tErr.isStalled = true;
         reqCtrl.abort(tErr);
       }, Math.max(1000, firstByteTimeoutMs));
-      const onOuterAbort = () => { reqCtrl.abort(abortSignal.reason || new Error('已由用户中止当前模型请求。')); };
+      const onOuterAbort = () => { reqCtrl.abort(abortSignal.reason || createAbortError('已由用户中止当前模型请求。')); };
       if (abortSignal) {
         if (abortSignal.aborted) {
           clearTimeout(headerTimer);
-          throw new Error('已由用户中止当前模型请求。');
+          throw createAbortError('已由用户中止当前模型请求。');
         }
         abortSignal.addEventListener('abort', onOuterAbort, { once: true });
       }
@@ -1456,6 +1554,23 @@ async function callChatCompletion({
             payload = stripThinkingFieldsFromPayload(protocol, payload);
             bodyStr = JSON.stringify(payload);
             onThoughtUnsupported?.({ providerId, model, reason: errSnippet.slice(0, 160) });
+            res = await fetchWithTransientRetry(fetchImpl, url, {
+              method: 'POST',
+              headers: buildHeaders(opencodeAutoInjected),
+              body: bodyStr,
+              signal: reqCtrl.signal,
+            }, { abortSignal, maxRetries: 0 });
+          }
+        }
+
+        // 若网关拒绝 OpenAI stream_options，静默剥离后立即重试一次。
+        if ((res.status === 400 || res.status === 422) && payload.stream_options) {
+          const errSnippet = await res.clone().text().catch(() => '');
+          if (isStreamOptionsRejection(res.status, errSnippet)) {
+            const stripped = { ...payload };
+            delete stripped.stream_options;
+            payload = stripped;
+            bodyStr = JSON.stringify(payload);
             res = await fetchWithTransientRetry(fetchImpl, url, {
               method: 'POST',
               headers: buildHeaders(opencodeAutoInjected),
@@ -1552,8 +1667,11 @@ async function callChatCompletion({
 
         if (isStreamingReq || ctype.includes('text/event-stream')) {
           let notifiedStreaming = false;
+          const hasNativeTools = Array.isArray(tools) && tools.length > 0;
           const sse = await consumeStreamingBody(protocol, res, onStreamDelta, {
             sanitizeAgentStream,
+            // 原生 Function Calling 通道强制关闭旧协议标签抑制，避免误伤普通正文。
+            suppressLegacyProtocolTags: Boolean(sanitizeAgentStream && !hasNativeTools),
             streamIdleTimeoutMs: Number(streamIdleTimeoutMs) || 45000,
             abortSignal,
             onActivity: () => {
@@ -1601,6 +1719,7 @@ async function callChatCompletion({
             if (fallbackText || allTools.length > 0) {
               if (fallbackReason) onStreamDelta?.({ type: 'thinking', delta: fallbackReason });
               const cleanFb = stripReasoningTags(fallbackText);
+              if (cleanFb) onStreamDelta?.({ type: 'text', delta: cleanFb });
               recordLlmUsageSafe({
                 userDataDir,
                 providerId,
@@ -1641,6 +1760,7 @@ async function callChatCompletion({
           if ((sse.content && sse.content.trim()) || hasToolCalls) {
             if (sse.reasoning) onStreamDelta?.({ type: 'thinking', delta: sse.reasoning });
             const cleanSse = stripReasoningTags(sse.content);
+            if (cleanSse) onStreamDelta?.({ type: 'text', delta: cleanSse });
             recordLlmUsageSafe({
               userDataDir,
               providerId,
@@ -1715,6 +1835,7 @@ async function callChatCompletion({
         }
 
         if (reasoningText) onStreamDelta?.({ type: 'thinking', delta: reasoningText });
+        if (content) onStreamDelta?.({ type: 'text', delta: String(content) });
         recordLlmUsageSafe({
           userDataDir,
           providerId,
@@ -1736,10 +1857,14 @@ async function callChatCompletion({
           thoughtUnsupported: thoughtStripped,
         };
       } catch (err) {
-        if (abortSignal?.aborted && !headerTimedOut) {
-          throw new Error('已由用户中止当前模型请求。');
+        if ((abortSignal?.aborted && !headerTimedOut) || isAbortErrorLike(err)) {
+          if (isAbortErrorLike(err)) {
+            if (err && typeof err === 'object' && err.aborted !== true) err.aborted = true;
+            throw err;
+          }
+          throw createAbortError('已由用户中止当前模型请求。');
         }
-        if (err && (err.isHardAbort || /鉴权或权限失败/.test(err.message))) throw err;
+        if (err && (err.isHardAbort || err.isSseError || /鉴权或权限失败/.test(err.message))) throw err;
         const isTimeoutOrStall = headerTimedOut || err?.name === 'TimeoutError' || Boolean(err?.isStalled) || /超时|Stall|卡住|ETIMEDOUT|fetch failed|ECONNRESET|socket hang up/i.test(String(err?.message || ''));
         const msg = headerTimedOut
           ? `模型首包响应超时（>${Math.round(firstByteTimeoutMs / 1000)} 秒无响应 @ ${url}）`

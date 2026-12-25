@@ -9,7 +9,6 @@
  */
 const fs = require('fs');
 const path = require('path');
-const { createProtocolStreamGuard } = require('../../shared/protocol-sanitizer.cjs');
 const { buildProjectBible, formatProjectBiblePrompt } = require('../../shared/project-bible.cjs');
 
 const sessionStore = require('./session-store.cjs');
@@ -256,6 +255,28 @@ function createTimelineCollector() {
     return item;
   };
 
+  const snapshot = () => {
+    const last = items.length > 0 ? items[items.length - 1] : null;
+    return {
+      len: items.length,
+      lastKind: last?.kind || '',
+      lastText: (last && (last.kind === 'text' || last.kind === 'thinking')) ? String(last.text || '') : '',
+      forceNextTextSegment,
+    };
+  };
+
+  const rollbackTo = (snap) => {
+    if (!snap || typeof snap !== 'object') return;
+    if (snap.len >= 0 && snap.len <= items.length) {
+      items.length = snap.len;
+      const last = items.length > 0 ? items[items.length - 1] : null;
+      if (last && last.kind === snap.lastKind && (last.kind === 'text' || last.kind === 'thinking')) {
+        last.text = snap.lastText;
+      }
+    }
+    forceNextTextSegment = Boolean(snap.forceNextTextSegment);
+  };
+
   return {
     appendThinking,
     markNewTextSegment,
@@ -265,6 +286,8 @@ function createTimelineCollector() {
     upsertGuidedCard,
     upsertSopEntry,
     upsertPlanBoard,
+    snapshot,
+    rollbackTo,
     finalize,
   };
 }
@@ -744,10 +767,33 @@ function createAgentOrchestrator({
   const pendingInteractions = new Map();
   const steeringQueues = new Map();
   const sessionTimelines = new Map();
+  const turnStreamMeta = new Map();
   const turnController = createTurnExecutionController();
   const rawAgentEvent = onAgentEvent;
-  const keepEventWhenIdle = ['agent:paused', 'agent:steered', 'agent:phase_change', 'agent:interaction_cancelled'];
-  onAgentEvent = (ev) => { const turn = ev?.sessionId ? turnController.session(ev.sessionId) : null; if (!ev || typeof ev !== 'object' || (turn && turn.status !== 'running' && !keepEventWhenIdle.includes(ev.type))) return; rawAgentEvent(ev); };
+  const keepEventWhenIdle = ['agent:paused', 'agent:steered', 'agent:phase_change', 'agent:interaction_cancelled', 'agent:stream_reset'];
+  onAgentEvent = (ev) => {
+    const turn = ev?.sessionId ? turnController.session(ev.sessionId) : null;
+    if (!ev || typeof ev !== 'object' || (turn && turn.status !== 'running' && !keepEventWhenIdle.includes(ev.type))) return;
+    const meta = ev.sessionId ? turnStreamMeta.get(ev.sessionId) : null;
+    if (!meta) {
+      rawAgentEvent(ev);
+      return;
+    }
+    if (ev.type === 'agent:stream_reset' && ev.segmentId) {
+      meta.segmentId = ev.segmentId;
+    } else if (ev.segmentId && ev.newSegment) {
+      meta.segmentId = ev.segmentId;
+    }
+    meta.seq += 1;
+    rawAgentEvent({
+      ...ev,
+      chatId: ev.chatId || meta.chatId,
+      turnId: ev.turnId || meta.turnId,
+      segmentId: ev.segmentId || meta.segmentId,
+      seq: typeof ev.seq === 'number' ? ev.seq : meta.seq,
+      ts: typeof ev.ts === 'number' ? ev.ts : Date.now(),
+    });
+  };
 
   function resolveChatKey(sessionOrChatId) {
     const key = String(sessionOrChatId || '').trim();
@@ -1216,7 +1262,7 @@ function createAgentOrchestrator({
     };
 
     for (let round = 0; round <= maxRetryRounds; round++) {
-      if (abortSignal?.aborted) throw new Error('已由用户中止当前执行。');
+      if (abortSignal?.aborted) throw createAbortError('已由用户中止当前执行。');
       let tickTimer = null;
       try {
         tickTimer = setInterval(() => {
@@ -1295,7 +1341,7 @@ function createAgentOrchestrator({
         const totalWaitMs = Math.max(20, Number(retryIntervalMs) || 30000);
         const deadline = Date.now() + totalWaitMs;
         while (Date.now() < deadline) {
-          if (abortSignal?.aborted) throw new Error('已由用户中止当前执行。');
+          if (abortSignal?.aborted) throw createAbortError('已由用户中止当前执行。');
           const remainSec = Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
           const roundSec = Math.max(0, Math.round((totalWaitMs - (deadline - Date.now())) / 1000));
           emitWait({
@@ -1441,6 +1487,12 @@ function createAgentOrchestrator({
     }
 
     const turn = turnController.begin({ sessionId, chatKey });
+    turnStreamMeta.set(sessionId, {
+      turnId: turn.turnId,
+      seq: 0,
+      segmentId: 'seg_1',
+      chatId: chatKey,
+    });
     const abortController = turn.controller;
     activeControllers.set(sessionId, abortController);
     if (chatKey) {
@@ -1705,9 +1757,9 @@ function createAgentOrchestrator({
         ].join('\n');
 
         return [
-          '你是「造物 ZaoWu」的最高操盘手：总导演 / 执行制片人。用户是出品人，负责拍板；你负责判断、统筹和落地。',
-          '像真人资深执行导演一样交流：先给一句判断，再给 1–3 个轻量可拍板项（片长/分镜节奏/是否按角色音色锁定/用哪些已配置模型）；用户批准或说“你定，直接开干”后，你再全权建画布、写分镜、绑音色、跑图跑片；视频卡必含秒数、景别运镜、场景光影、情绪、节拍与声景。',
-          '禁止官腔长文与自说自话；每次回复优先「一句话结论 + 关键状态 + 可点操作」，不要动辄几千字报告。',
+          '你是「造物 ZaoWu」总导演与执行制片人；用户是出品人拍板，你负责判断、统筹并落地。',
+          '交流像资深执行导演：先给一句判断和 1–3 个可拍板项（片长/节奏/音色/模型）；用户批准或说“你定”后再建画布、写分镜、绑音色、跑图跑片；视频卡含秒数、景别运镜、光影、情绪、节拍与声景。',
+          '禁官腔长文，优先「一句话结论 + 关键状态 + 可点操作」。',
           modeProtocolBlock,
           protocolLine,
           safetyLines,
@@ -2504,9 +2556,44 @@ function createAgentOrchestrator({
         }
       };
 
-      let activeProtocolGuard = null;
+      let currentSegmentIndex = 1;
+      let hasEmittedVisibleTextInTurn = false;
+      let pendingSegmentBoundary = false;
+
+      const allocateNextSegmentId = () => {
+        currentSegmentIndex += 1;
+        const nextSegId = `seg_${currentSegmentIndex}`;
+        const meta = turnStreamMeta.get(sessionId);
+        if (meta) meta.segmentId = nextSegId;
+        return nextSegId;
+      };
+
+      const emitStreamReset = (reason, stepIndex, streamTrack = null, tlMark = null) => {
+        const meta = turnStreamMeta.get(sessionId);
+        const previousSegmentId = meta?.segmentId || `seg_${currentSegmentIndex}`;
+        const nextSegmentId = allocateNextSegmentId();
+        if (tlMark && typeof tl.rollbackTo === 'function') {
+          tl.rollbackTo(tlMark);
+        }
+        if (streamTrack) {
+          streamTrack.text = '';
+          streamTrack.thinking = '';
+          streamTrack.streamStarted = false;
+          streamTrack.segmentId = nextSegmentId;
+        }
+        pendingSegmentBoundary = false;
+        onAgentEvent({
+          sessionId,
+          chatId: chatKey,
+          type: 'agent:stream_reset',
+          reason: String(reason || 'retry'),
+          previousSegmentId,
+          segmentId: nextSegmentId,
+          stepIndex,
+        });
+      };
+
       const buildCallOpts = (brainCfg, { includeResumeContext = false, streamTrack = null, onWaitStatusUpdate = null } = {}) => {
-        activeProtocolGuard = createProtocolStreamGuard();
         const resumeMsg = includeResumeContext ? buildResumeContextMessage() : null;
         const callMessages = resumeMsg
           ? (messages.length > 0 && messages[messages.length - 1]?.role === 'user'
@@ -2560,8 +2647,36 @@ function createAgentOrchestrator({
           onStreamDelta: (ev) => {
             if (!turnController.isCurrent(turn)) return;
             const delta = ev?.delta || '';
-            if (delta) clearPendingSteersOnce();
-            if (delta && streamTrack && !streamTrack.streamStarted) {
+            if (ev?.type === 'tool_delta') {
+              clearPendingSteersOnce();
+              if (streamTrack && !streamTrack.streamStarted) {
+                streamTrack.streamStarted = true;
+                if (typeof onWaitStatusUpdate === 'function') {
+                  onWaitStatusUpdate({ state: 'streaming' });
+                } else {
+                  onAgentEvent({
+                    sessionId,
+                    type: 'agent:llm_wait_status',
+                    stepIndex: currentStepIdx,
+                    state: 'streaming',
+                  });
+                }
+              }
+              onAgentEvent({
+                sessionId,
+                type: 'agent:tool_delta',
+                toolCallIndex: ev.toolCallIndex ?? ev.index ?? 0,
+                toolCallId: ev.toolCallId || ev.id || '',
+                toolName: ev.toolName || ev.name || '',
+                argsBytes: Number(ev.argsBytes) || 0,
+                delta,
+                stepIndex: currentStepIdx,
+              });
+              return;
+            }
+            if (!delta) return;
+            clearPendingSteersOnce();
+            if (streamTrack && !streamTrack.streamStarted) {
               streamTrack.streamStarted = true;
               if (typeof onWaitStatusUpdate === 'function') {
                 onWaitStatusUpdate({ state: 'streaming' });
@@ -2577,25 +2692,33 @@ function createAgentOrchestrator({
             if (ev?.type === 'thinking') {
               if (streamTrack) streamTrack.thinking += delta;
               tl.appendThinking(delta);
-            } else {
-              const visibleDelta = activeProtocolGuard ? activeProtocolGuard.push(delta) : delta;
-              if (!visibleDelta) return;
-              if (streamTrack) streamTrack.text += visibleDelta;
-              tl.appendText(visibleDelta, Boolean(ev?.newSegment));
               onAgentEvent({
                 sessionId,
-                type: 'agent:text_delta',
-                delta: visibleDelta,
+                type: 'agent:thinking_delta',
+                delta,
                 ...(ev?.newSegment ? { newSegment: true } : {}),
                 stepIndex: currentStepIdx,
               });
               return;
             }
+            const shouldStartNewSeg = Boolean(ev?.newSegment || (pendingSegmentBoundary && hasEmittedVisibleTextInTurn));
+            let activeSegId = turnStreamMeta.get(sessionId)?.segmentId || `seg_${currentSegmentIndex}`;
+            if (shouldStartNewSeg) {
+              activeSegId = allocateNextSegmentId();
+            }
+            pendingSegmentBoundary = false;
+            hasEmittedVisibleTextInTurn = true;
+            if (streamTrack) {
+              streamTrack.text += delta;
+              streamTrack.segmentId = activeSegId;
+            }
+            tl.appendText(delta, shouldStartNewSeg);
             onAgentEvent({
               sessionId,
-              type: ev?.type === 'thinking' ? 'agent:thinking_delta' : 'agent:text_delta',
+              type: 'agent:text_delta',
               delta,
-              ...(ev?.newSegment ? { newSegment: true } : {}),
+              segmentId: activeSegId,
+              ...(shouldStartNewSeg ? { newSegment: true } : {}),
               stepIndex: currentStepIdx,
             });
           },
@@ -2610,14 +2733,15 @@ function createAgentOrchestrator({
       for (let step = 0; step < MAX_STEPS; step++) {
         currentStepIdx = step + 1;
         if (abortController.signal.aborted) {
-          throw new Error('已由用户中止当前执行。');
+          throw createAbortError('已由用户中止当前执行。');
         }
         providerConfig = getProviderConfig() || providerConfig;
         drainSteering();
 
         if (step > 0) {
+          // 仅标记分段边界，绝不无条件盲塞 '\n\n'；仅当后续确实收到非空正文段时才切分新 segmentId。
+          pendingSegmentBoundary = true;
           tl.markNewTextSegment();
-          onAgentEvent({ sessionId, type: 'agent:text_delta', delta: '\n\n', newSegment: true, stepIndex: step + 1 });
         }
         onAgentEvent({
           sessionId,
@@ -2643,7 +2767,13 @@ function createAgentOrchestrator({
         }
         const canFailover = Boolean(!usingFallbackBrain && hasFallbackBrain);
         const activeBrain = usingFallbackBrain && hasFallbackBrain ? fallbackBrain : primaryBrain;
-        const stepStreamTrack = { thinking: '', text: '' };
+        const stepTlMark = tl.snapshot();
+        const stepStreamTrack = {
+          thinking: '',
+          text: '',
+          streamStarted: false,
+          segmentId: turnStreamMeta.get(sessionId)?.segmentId || `seg_${currentSegmentIndex}`,
+        };
 
         let llmRes;
         try {
@@ -2653,15 +2783,23 @@ function createAgentOrchestrator({
             abortSignal: abortController.signal,
             maxRetryRounds: llmRetryOptions?.maxRetryRounds ?? (canFailover ? 1 : (Number(process.env.ZAOWU_MAX_RETRY_ROUNDS) || 10)),
             retryIntervalMs: llmRetryOptions?.retryIntervalMs ?? (canFailover ? 3000 : (Number(process.env.ZAOWU_RETRY_INTERVAL_MS) || 30000)),
-            callOptsFactory: (round, emitWait) => buildCallOpts(activeBrain, {
-              includeResumeContext: round > 0 || mcpProgressLog.length > 0,
-              streamTrack: stepStreamTrack,
-              onWaitStatusUpdate: emitWait,
-            }),
+            callOptsFactory: (round, emitWait) => {
+              if (round > 0 && (stepStreamTrack.text || stepStreamTrack.thinking)) {
+                emitStreamReset('retry', step + 1, stepStreamTrack, stepTlMark);
+              }
+              return buildCallOpts(activeBrain, {
+                includeResumeContext: round > 0 || mcpProgressLog.length > 0,
+                streamTrack: stepStreamTrack,
+                onWaitStatusUpdate: emitWait,
+              });
+            },
           });
         } catch (primaryErr) {
           if (abortController.signal.aborted || !canFailover || !isFailoverTriggerError(primaryErr)) {
             throw primaryErr;
+          }
+          if (stepStreamTrack.text || stepStreamTrack.thinking) {
+            emitStreamReset('failover', step + 1, stepStreamTrack, stepTlMark);
           }
           usingFallbackBrain = true;
           fallbackRecoveryAtMs = FALLBACK_COOLDOWN_MS > 0 ? Date.now() + FALLBACK_COOLDOWN_MS : 0;
@@ -2685,33 +2823,27 @@ function createAgentOrchestrator({
             estimatedHint: '已保留全部已执行步骤与上下文',
             stepIndex: step + 1,
           });
+          const fbTlMark = tl.snapshot();
           llmRes = await callLlmWithWatchdogRetry({
             sessionId,
             stepIndex: step + 1,
             abortSignal: abortController.signal,
             maxRetryRounds: llmRetryOptions?.maxRetryRounds ?? (Number(process.env.ZAOWU_MAX_RETRY_ROUNDS) || 10),
             retryIntervalMs: llmRetryOptions?.retryIntervalMs ?? (Number(process.env.ZAOWU_RETRY_INTERVAL_MS) || 30000),
-            callOptsFactory: (_round, emitWait) => buildCallOpts(fallbackBrain, {
-              includeResumeContext: mcpProgressLog.length > 0,
-              streamTrack: stepStreamTrack,
-              onWaitStatusUpdate: emitWait,
-            }),
+            callOptsFactory: (round, emitWait) => {
+              if (round > 0 && (stepStreamTrack.text || stepStreamTrack.thinking)) {
+                emitStreamReset('retry', step + 1, stepStreamTrack, fbTlMark);
+              }
+              return buildCallOpts(fallbackBrain, {
+                includeResumeContext: mcpProgressLog.length > 0,
+                streamTrack: stepStreamTrack,
+                onWaitStatusUpdate: emitWait,
+              });
+            },
           });
         }
 
         if (!turnController.isCurrent(turn)) throw createAbortError('执行已被暂停或中止。', turn.status === 'paused');
-        const guardTail = activeProtocolGuard ? activeProtocolGuard.flush() : '';
-        activeProtocolGuard = null;
-        if (guardTail) {
-          if (stepStreamTrack) stepStreamTrack.text += guardTail;
-          tl.appendText(guardTail, false);
-          onAgentEvent({
-            sessionId,
-            type: 'agent:text_delta',
-            delta: guardTail,
-            stepIndex: step + 1,
-          });
-        }
 
         clearPendingSteersOnce();
         finalModelUsed = llmRes.modelUsed || finalModelUsed;
@@ -3076,6 +3208,7 @@ function createAgentOrchestrator({
         try { const finalStatus = ['paused', 'stopped', 'failed'].includes(turn.status) ? turn.status : 'completed'; executionState = projectExecutionState.recordCheckpoint(executionState, { turnId: turn.turnId, status: finalStatus, phase: finalStatus === 'completed' ? 'done' : finalStatus, statusText: finalStatus === 'paused' ? '已暂停，已完成步骤与阶段检查点已保留' : (finalStatus === 'stopped' ? '已由用户停止当前执行' : (finalStatus === 'failed' ? '本轮执行中断，已完成步骤已保留' : '本轮已完成')) }); persistExecutionState(true); } catch {}
       }
       turnController.finish(turn);
+      turnStreamMeta.delete(sessionId);
       activeControllers.delete(sessionId);
       steeringQueues.delete(sessionId);
       turnToChat.delete(sessionId);

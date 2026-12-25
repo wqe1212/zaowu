@@ -2630,7 +2630,10 @@ function wrapFastStopFetch(fetchImpl) {
       if (netErr && typeof netErr === 'object') {
         const msg = String(netErr.message || netErr.code || '');
         const code = String(netErr.code || '');
-        if (/ENOTFOUND|ECONNREFUSED|EHOSTUNREACH|ENETUNREACH|ERR_INTERNET_DISCONNECTED|getaddrinfo|ECONNRESET|ETIMEDOUT|fetch failed/i.test(`${code} ${msg}`)) {
+        const isAbort = netErr.name === 'AbortError' || netErr.aborted === true || netErr.code === 'ABORT_ERR';
+        // 仅对确定性 DNS/不可达/无网硬故障做快速止损；ECONNRESET/ETIMEDOUT/普通 fetch failed 属于瞬时网络抖动，禁止误标硬中止。
+        const isHardNetDown = /ENOTFOUND|ECONNREFUSED|EHOSTUNREACH|ENETUNREACH|ERR_INTERNET_DISCONNECTED|getaddrinfo/i.test(`${code} ${msg}`);
+        if (!isAbort && isHardNetDown) {
           netErr.isHardAbort = true;
         }
       }

@@ -768,23 +768,13 @@ export function DirectorProductionPlanCard({
       data-interaction-status={status}
     >
       <div className="zw-guide-h">
-        <span className="zw-guide-ic is-acc">
-          <ZwIcon name="clapperboard" size={15} />
-        </span>
         <div className="u-minw0 u-f1">
           <b>{card.title || card.filmTitle || tr('拍摄制作计划', 'Production Plan')}</b>
           <div className="zw-guide-sub">
             {card.summary || card.notes || tr('请核对片名、定位、风格、分镜与引擎方案，确认后立即开拍', 'Review title, style, shots, and engines before starting production')}
           </div>
         </div>
-        <div className="u-flex u-ac u-g6 u-wrap">
-          <span className={`zw-badge ${zeroCost ? 'ok' : 'warn'}`}>
-            {zeroCost ? tr('零成本 · 本机出片', 'Zero-cost local') : tr('将动用外接模型', 'External models')}
-          </span>
-          <span className={`zw-badge${statusBadge.cls ? ` ${statusBadge.cls}` : ''}`}>
-            {statusBadge.label}
-          </span>
-        </div>
+        <span className="zw-guide-status-txt">{statusBadge.label}</span>
       </div>
 
       {renderPlanBody()}
@@ -843,41 +833,39 @@ export function DirectorSopEntryCard({
     ? sopEntry.nodeCount
     : (Array.isArray(sopObj?.nodes) ? sopObj.nodes.length : 0);
 
+  const metaParts = [
+    sopEntry.category || '',
+    nodeCount > 0 ? `${nodeCount} 个节点` : '',
+    `${inputCount} 个表单项`,
+  ].filter(Boolean);
+  const fieldNames = inputs
+    .slice(0, 4)
+    .map((f) => `${f.label || f.key}${f.required ? '*' : ''}`)
+    .join('、');
+
   return (
-    <div className="zw-guide-card zw-sop-entry zw-msg-enter" role="region" aria-label="SOP 直达入口卡">
+    <div className="zw-guide-card zw-sop-entry" role="region" aria-label="SOP 直达入口卡">
       <div className="zw-guide-h">
-        <span className="zw-guide-ic is-ok">
-          <ZwIcon name="workflow" size={15} />
-        </span>
         <div className="u-minw0 u-f1">
           <b>{sopName}</b>
           <div className="zw-guide-sub">
-            {description || '已保存为明文 .sop.json 团队标准流程，支持一线员工直接填单出片或前往专家画布编排微调'}
+            {metaParts.join(' · ')}
+            {description ? ` — ${description}` : ''}
           </div>
-        </div>
-        <div className="u-flex u-ac u-g6 u-wrap">
-          {sopEntry.category && <span className="zw-badge">{sopEntry.category}</span>}
-          {nodeCount > 0 && <span className="zw-badge">{nodeCount} 节点</span>}
-          <span className="zw-badge acc">{inputCount} 个表单项</span>
         </div>
       </div>
 
-      {inputs.length > 0 && (
+      {fieldNames && (
         <div className="zw-sop-entry-fields">
-          {inputs.slice(0, 6).map((f, idx) => (
-            <span key={f.key || idx} className="zw-chip">
-              <span>{f.label || f.key}</span>
-              {f.required && <span className="u-cerr">*</span>}
-            </span>
-          ))}
-          {inputs.length > 6 && <span className="zw-chip">+{inputs.length - 6} 项</span>}
+          <span className="zw-sop-fields-line">
+            {`表单项：${fieldNames}${inputs.length > 4 ? ` 等 ${inputs.length} 项` : ''}`}
+          </span>
         </div>
       )}
 
       <div className="zw-guide-f">
         <span className="zw-guide-tip">
-          <ZwIcon name="circle-check" size={12} />
-          <span>已同步到左侧 SOP 工作流库，随时可复用</span>
+          <span>已同步到 SOP 工作流库</span>
         </span>
         <div className="u-flex u-ac u-g8 u-wrap">
           {sopObj && onPreviewBlueprint && (
@@ -886,7 +874,6 @@ export function DirectorSopEntryCard({
               className="zw-btn sm ghost"
               onClick={() => onPreviewBlueprint(sopEntry)}
             >
-              <ZwIcon name="eye" size={13} />
               <span>预览节点</span>
             </button>
           )}
@@ -895,7 +882,6 @@ export function DirectorSopEntryCard({
             className="zw-btn sm"
             onClick={() => onOpenExpertCanvas?.(sopEntry)}
           >
-            <ZwIcon name="zw-expert" size={13} />
             <span>去专家画布</span>
           </button>
           <button
@@ -903,7 +889,6 @@ export function DirectorSopEntryCard({
             className="zw-btn sm pri"
             onClick={() => onOpenSopForm?.(sopEntry)}
           >
-            <ZwIcon name="clipboard-check" size={13} />
             <span>打开 SOP 表单</span>
           </button>
         </div>
@@ -984,24 +969,14 @@ export function DirectorFallbackNoticeCard({
 }) {
   if (!notice) return null;
   return (
-    <div className="zw-guide-card zw-fallback-notice zw-msg-enter" role="status" aria-label="离线基础模式提示">
-      <div className="zw-guide-h">
-        <span className="zw-guide-ic is-warn">
-          <ZwIcon name="info" size={15} />
-        </span>
-        <div className="u-minw0 u-f1">
-          <b>{notice.title || '当前处于离线基础模式'}</b>
-          <div className="zw-guide-sub">
-            {notice.detail || '暂未配置可用大模型，已由本机离线基础引擎响应。配置模型后可解锁完整自然引导对话成片与智能编排。'}
-          </div>
-        </div>
-        {onOpenModelHub && (
-          <button type="button" className="zw-btn sm" onClick={onOpenModelHub}>
-            <ZwIcon name="cpu" size={13} />
-            <span>去模型中心</span>
-          </button>
-        )}
-      </div>
+    <div className="zw-fallback-inline" role="status" aria-label="离线基础模式提示">
+      <ZwIcon name="info" size={13} />
+      <span>{notice.title || '当前为离线基础模式'}</span>
+      {onOpenModelHub && (
+        <button type="button" className="zw-inline-link-btn" onClick={onOpenModelHub}>
+          前往模型中心
+        </button>
+      )}
     </div>
   );
 }
@@ -1018,12 +993,14 @@ export function DirectorErrorGuideCard({
   onFallbackOffline,
 }) {
   const [switching, setSwitching] = useState(false);
+  const [diagOpen, setDiagOpen] = useState(false);
   const diagnosed = useMemo(
     () => classifyDirectorError(errorText, errorInfo),
     [errorText, errorInfo],
   );
   const firstBackup = Array.isArray(backupModels) && backupModels.length > 0 ? backupModels[0] : null;
   const solutionSteps = Array.isArray(diagnosed.solutionSteps) ? diagnosed.solutionSteps : [];
+  const hasDiag = Boolean(solutionSteps.length > 0 || diagnosed.detail);
 
   const handleBackupClick = async () => {
     if (!firstBackup || !onSelectBackupModel || switching) return;
@@ -1036,41 +1013,22 @@ export function DirectorErrorGuideCard({
   };
 
   return (
-    <div className="zw-err-card zw-net-err zw-msg-enter" role="alert" aria-label="模型与连接异常引导卡">
+    <div className="zw-err-card zw-net-err" role="alert" aria-label="模型与连接异常引导卡">
       <div className="zw-err-card-h">
         <span className="zw-err-ic">
           <ZwIcon
             name={diagnosed.category === 'network' ? 'wifi' : diagnosed.category === 'auth' ? 'key' : 'triangle-alert'}
-            size={15}
+            size={14}
           />
         </span>
         <div className="u-minw0 u-f1">
-          <div className="u-flex u-ac u-g8 u-wrap">
+          <div className="zw-err-title-row">
             <b>{diagnosed.title}</b>
-            {diagnosed.code && <span className="zw-badge err zw-mono">{diagnosed.code}</span>}
+            {diagnosed.code && <span className="zw-err-code zw-mono">{diagnosed.code}</span>}
           </div>
-          <div className="u-fs12 u-c2 u-mt4 u-lh155">
-            {diagnosed.reason}
-          </div>
+          <div className="zw-err-reason">{diagnosed.reason}</div>
         </div>
       </div>
-
-      {solutionSteps.length > 0 && (
-        <div className="zw-err-steps" aria-label="解决建议">
-          {solutionSteps.map((stepTxt, sIdx) => (
-            <div key={sIdx} className="zw-err-step-item">
-              <span className="zw-err-step-no zw-num">{sIdx + 1}.</span>
-              <span>{stepTxt}</span>
-            </div>
-          ))}
-        </div>
-      )}
-
-      {diagnosed.detail && (
-        <div className="zw-net-err-note u-fs11 u-c3">
-          原始诊断：{diagnosed.detail}
-        </div>
-      )}
 
       <div className="zw-err-acts">
         {firstBackup && onSelectBackupModel ? (
@@ -1080,12 +1038,30 @@ export function DirectorErrorGuideCard({
             disabled={switching}
             onClick={handleBackupClick}
           >
-            <ZwIcon name="refresh-cw" size={13} className={switching ? 'zw-spin' : ''} />
+            <ZwIcon name="refresh-cw" size={12} className={switching ? 'zw-spin' : ''} />
             <span>
               {switching
                 ? `正在切换至 ${firstBackup.id}…`
-                : (failedPrompt ? `切换至 ${firstBackup.id} 并继续` : `切备用模型（${firstBackup.id}）`)}
+                : (failedPrompt ? `切备用并继续 (${firstBackup.id})` : `切备用 (${firstBackup.id})`)}
             </span>
+          </button>
+        ) : diagnosed.canResume && onRetryPrompt ? (
+          <button
+            type="button"
+            className="zw-btn sm pri"
+            onClick={() => onRetryPrompt(failedPrompt || '继续未完成节点：保留已完成画布与产物，只推进剩余节点，不要重跑已完成部分。')}
+          >
+            <ZwIcon name="play" size={12} />
+            <span>继续未完成节点</span>
+          </button>
+        ) : failedPrompt && onRetryPrompt ? (
+          <button
+            type="button"
+            className="zw-btn sm pri"
+            onClick={() => onRetryPrompt(failedPrompt)}
+          >
+            <ZwIcon name="rotate-cw" size={12} />
+            <span>重试本轮</span>
           </button>
         ) : (
           <button
@@ -1093,53 +1069,58 @@ export function DirectorErrorGuideCard({
             className="zw-btn sm pri"
             onClick={(e) => (onOpenModelMenu ? onOpenModelMenu(e) : onOpenModelHub?.())}
           >
-            <ZwIcon name="refresh-cw" size={13} />
+            <ZwIcon name="refresh-cw" size={12} />
             <span>切备用模型</span>
           </button>
         )}
 
-        {diagnosed.canResume && onRetryPrompt && (
-          <button
-            type="button"
-            className="zw-btn sm pri"
-            onClick={() => onRetryPrompt(failedPrompt || '继续未完成节点：保留已完成画布与产物，只推进剩余节点，不要重跑已完成部分。')}
-          >
-            <ZwIcon name="play" size={13} />
-            <span>继续未完成节点</span>
-          </button>
-        )}
-
-        <button
-          type="button"
-          className="zw-btn sm"
-          onClick={() => onOpenModelHub?.()}
-        >
-          <ZwIcon name="cpu" size={13} />
-          <span>去模型中心</span>
+        <button type="button" className="zw-inline-link-btn" onClick={() => onOpenModelHub?.()}>
+          模型中心
         </button>
 
-        {failedPrompt && onRetryPrompt && (
-          <button
-            type="button"
-            className="zw-btn sm ghost"
-            onClick={() => onRetryPrompt(failedPrompt)}
-          >
-            <ZwIcon name="rotate-cw" size={13} />
-            <span>重试本轮</span>
+        {firstBackup && failedPrompt && onRetryPrompt && (
+          <button type="button" className="zw-inline-link-btn" onClick={() => onRetryPrompt(failedPrompt)}>
+            重试
           </button>
         )}
 
         {failedPrompt && onFallbackOffline && (
+          <button type="button" className="zw-inline-link-btn" onClick={() => onFallbackOffline(failedPrompt)}>
+            离线响应
+          </button>
+        )}
+
+        {hasDiag && (
           <button
             type="button"
-            className="zw-btn sm ghost"
-            onClick={() => onFallbackOffline(failedPrompt)}
+            className="zw-inline-link-btn"
+            aria-expanded={diagOpen}
+            onClick={() => setDiagOpen((v) => !v)}
           >
-            <ZwIcon name="sparkles" size={13} />
-            <span>离线基础模式响应</span>
+            {diagOpen ? '收起诊断' : '查看诊断'}
           </button>
         )}
       </div>
+
+      {diagOpen && hasDiag && (
+        <div className="zw-err-diag-drawer">
+          {solutionSteps.length > 0 && (
+            <div className="zw-err-steps" aria-label="解决建议">
+              {solutionSteps.map((stepTxt, sIdx) => (
+                <div key={sIdx} className="zw-err-step-item">
+                  <span className="zw-err-step-no zw-num">{sIdx + 1}.</span>
+                  <span>{stepTxt}</span>
+                </div>
+              ))}
+            </div>
+          )}
+          {diagnosed.detail && (
+            <div className="zw-net-err-note u-fs11 u-c3">
+              原始诊断：{diagnosed.detail}
+            </div>
+          )}
+        </div>
+      )}
     </div>
   );
 }
@@ -1242,52 +1223,18 @@ export function VerticalSkillLaunchpad({
       className="zw-skill-launchpad"
       data-testid="vertical-skill-launchpad"
       aria-label={isEn ? 'Vertical Director Skills' : '标杆垂直导演场景'}
-      style={{
-        width: '100%',
-        maxWidth: 780,
-        marginTop: 20,
-        boxSizing: 'border-box',
-        textAlign: 'left',
-      }}
     >
-      <div
-        style={{
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          gap: 8,
-          marginBottom: 10,
-          padding: '0 2px',
-          flexWrap: 'wrap',
-        }}
-      >
-        <span
-          style={{
-            fontSize: 'var(--fs-12, 12px)',
-            fontWeight: 600,
-            color: 'var(--text-2)',
-            display: 'inline-flex',
-            alignItems: 'center',
-            gap: 6,
-          }}
-        >
+      <div className="zw-skill-launchpad-head">
+        <span className="zw-skill-launchpad-title">
           <ZwIcon name="layers" size={13} />
           <span>{isEn ? 'Guided vertical workflows' : '垂直场景步进引导'}</span>
         </span>
-        <span style={{ fontSize: 'var(--fs-11, 11px)', color: 'var(--text-3)' }}>
+        <span className="zw-skill-launchpad-sub">
           {isEn ? 'Select a skill to launch structured direction' : '选择一条标杆场景，自动带入结构化导演流程'}
         </span>
       </div>
 
-      <div
-        style={{
-          display: 'grid',
-          gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))',
-          gap: 10,
-          width: '100%',
-          boxSizing: 'border-box',
-        }}
-      >
+      <div className="zw-skill-launchpad-grid">
         {list.map((skill) => {
           const title = isEn ? (skill.titleEn || skill.title) : skill.title;
           const badge = isEn ? (skill.badgeEn || skill.badge) : skill.badge;
@@ -1303,118 +1250,33 @@ export function VerticalSkillLaunchpad({
               disabled={disabled}
               data-skill-id={skill.id}
               data-testid={`vertical-skill-card-${skill.id}`}
+              className="zw-skill-launchpad-card"
               onClick={() => onSelectSkill?.(skill)}
-              style={{
-                display: 'flex',
-                flexDirection: 'column',
-                alignItems: 'stretch',
-                gap: 8,
-                padding: '12px 13px',
-                minWidth: 0,
-                width: '100%',
-                boxSizing: 'border-box',
-                textAlign: 'left',
-                borderRadius: 'var(--r-md, 10px)',
-                border: '1px solid var(--line)',
-                background: 'var(--surface)',
-                color: 'var(--text)',
-                cursor: disabled ? 'not-allowed' : 'pointer',
-                opacity: disabled ? 0.6 : 1,
-                transition: 'border-color 0.16s ease, transform 0.16s ease, background 0.16s ease',
-              }}
             >
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
-                <span
-                  className="zw-guide-ic is-acc"
-                  style={{ width: 26, height: 26, borderRadius: 7, flexShrink: 0 }}
-                >
+              <div className="zw-skill-card-head">
+                <span className="zw-guide-ic is-acc zw-skill-card-ic">
                   <ZwIcon name={skill.icon || 'clapperboard'} size={14} />
                 </span>
-                <div style={{ minWidth: 0, flex: 1 }}>
-                  <div
-                    style={{
-                      fontSize: 'var(--fs-13, 13px)',
-                      fontWeight: 600,
-                      color: 'var(--text)',
-                      whiteSpace: 'nowrap',
-                      overflow: 'hidden',
-                      textOverflow: 'ellipsis',
-                    }}
-                  >
-                    {title}
-                  </div>
+                <div className="zw-skill-card-title-wrap">
+                  <div className="zw-skill-card-title">{title}</div>
                 </div>
-                {badge && (
-                  <span className="zw-badge acc" style={{ flexShrink: 0 }}>
-                    {badge}
-                  </span>
-                )}
+                {badge && <span className="zw-badge acc zw-skill-card-badge">{badge}</span>}
               </div>
 
-              <div
-                style={{
-                  fontSize: 'var(--fs-12, 12px)',
-                  lineHeight: 1.45,
-                  color: 'var(--text-3)',
-                  display: '-webkit-box',
-                  WebkitLineClamp: 2,
-                  WebkitBoxOrient: 'vertical',
-                  overflow: 'hidden',
-                }}
-              >
-                {summary}
-              </div>
+              <div className="zw-skill-card-summary">{summary}</div>
 
               {stepList.length > 0 && (
-                <div
-                  style={{
-                    display: 'flex',
-                    flexWrap: 'wrap',
-                    alignItems: 'center',
-                    gap: '4px 5px',
-                    fontSize: 'var(--fs-11, 11px)',
-                    color: 'var(--text-2)',
-                    lineHeight: 1.4,
-                    marginTop: 2,
-                  }}
-                >
+                <div className="zw-skill-card-steps">
                   {stepList.map((st, idx) => (
                     <React.Fragment key={`${skill.id}_st_${idx}`}>
-                      <span
-                        style={{
-                          padding: '1px 6px',
-                          borderRadius: 5,
-                          background: 'var(--surface-2, var(--surface))',
-                          border: '1px solid var(--line)',
-                          whiteSpace: 'nowrap',
-                          maxWidth: '100%',
-                          overflow: 'hidden',
-                          textOverflow: 'ellipsis',
-                        }}
-                      >
-                        {`${idx + 1}.${st}`}
-                      </span>
-                      {idx < stepList.length - 1 && (
-                        <ZwIcon name="chevron-right" size={10} />
-                      )}
+                      <span className="zw-skill-step-pill">{`${idx + 1}.${st}`}</span>
+                      {idx < stepList.length - 1 && <ZwIcon name="chevron-right" size={10} />}
                     </React.Fragment>
                   ))}
                 </div>
               )}
 
-              <div
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  marginTop: 'auto',
-                  paddingTop: 6,
-                  borderTop: '1px solid var(--line)',
-                  fontSize: 'var(--fs-11, 11px)',
-                  color: 'var(--accent, var(--text-2))',
-                  fontWeight: 500,
-                }}
-              >
+              <div className="zw-skill-card-foot">
                 <span>{isEn ? 'Launch guided flow' : '一键带入并启动引导'}</span>
                 <ZwIcon name="arrow-right" size={12} />
               </div>
@@ -1542,24 +1404,10 @@ export function Grid9PrevisApprovalCard({
     <div className="zw-guide-b">
       {lockTags.length > 0 && (
         <div
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            flexWrap: 'wrap',
-            gap: 6,
-            marginBottom: 10,
-          }}
+          className="zw-grid9-locks"
           aria-label={isEn ? 'Locked characters and anchors' : '角色与场景锁角标签'}
         >
-          <span
-            style={{
-              fontSize: 'var(--fs-11, 11px)',
-              color: 'var(--text-3)',
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: 4,
-            }}
-          >
+          <span className="zw-grid9-locks-label">
             <ZwIcon name="lock" size={11} />
             <span>{isEn ? 'Locked:' : '锁角锚点：'}</span>
           </span>
@@ -1571,99 +1419,35 @@ export function Grid9PrevisApprovalCard({
         </div>
       )}
 
-      <div
-        className="zw-grid9-matrix"
-        data-testid="grid9-previs-matrix"
-        style={{
-          display: 'grid',
-          gridTemplateColumns: 'repeat(3, minmax(0, 1fr))',
-          gap: 8,
-          width: '100%',
-          boxSizing: 'border-box',
-        }}
-      >
+      <div className="zw-grid9-matrix" data-testid="grid9-previs-matrix">
         {cells.map((cell) => {
           const mediaSrc = cell.imageUrl || (cell.imagePath ? toMediaUrl(cell.imagePath) : '');
           return (
-            <div
-              key={`g9_${cell.index}`}
-              style={{
-                display: 'flex',
-                flexDirection: 'column',
-                justifyContent: 'space-between',
-                gap: 4,
-                minHeight: 74,
-                padding: 7,
-                minWidth: 0,
-                borderRadius: 8,
-                border: '1px solid var(--line)',
-                background: 'var(--surface-2, var(--surface))',
-                overflow: 'hidden',
-                boxSizing: 'border-box',
-              }}
-            >
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 4 }}>
-                <span className="zw-mono" style={{ fontSize: 10, color: 'var(--text-3)' }}>
+            <div key={`g9_${cell.index}`} className="zw-grid9-cell">
+              <div className="zw-grid9-cell-head">
+                <span className="zw-mono zw-grid9-cell-idx">
                   {String(cell.index).padStart(2, '0')}
                 </span>
-                <span
-                  style={{
-                    fontSize: 10,
-                    fontWeight: 600,
-                    color: 'var(--text-2)',
-                    whiteSpace: 'nowrap',
-                    overflow: 'hidden',
-                    textOverflow: 'ellipsis',
-                  }}
-                >
-                  {cell.shotType}
-                </span>
+                <span className="zw-grid9-cell-type">{cell.shotType}</span>
               </div>
               {mediaSrc ? (
                 <img
                   src={mediaSrc}
                   alt={`${cell.index} ${cell.shotType}`}
-                  style={{
-                    width: '100%',
-                    height: 54,
-                    objectFit: 'cover',
-                    borderRadius: 5,
-                    display: 'block',
-                  }}
+                  className="zw-grid9-cell-img"
                 />
               ) : (
-                <div
-                  style={{
-                    flex: 1,
-                    display: 'flex',
-                    alignItems: 'center',
-                    fontSize: 11,
-                    lineHeight: 1.35,
-                    color: 'var(--text-2)',
-                  }}
-                >
+                <div className="zw-grid9-cell-label">
                   {cell.label || (isEn ? 'Framing preview' : '构图占位')}
                 </div>
               )}
-              {cell.camera && (
-                <div
-                  style={{
-                    fontSize: 10,
-                    color: 'var(--text-3)',
-                    whiteSpace: 'nowrap',
-                    overflow: 'hidden',
-                    textOverflow: 'ellipsis',
-                  }}
-                >
-                  {cell.camera}
-                </div>
-              )}
+              {cell.camera && <div className="zw-grid9-cell-cam">{cell.camera}</div>}
             </div>
           );
         })}
       </div>
 
-      <div className="zw-plan-cost-note is-zero" style={{ marginTop: 10 }}>
+      <div className="zw-plan-cost-note is-zero zw-grid9-cost-note">
         <ZwIcon name="shield-check" size={14} />
         <span>
           {card.costNotice

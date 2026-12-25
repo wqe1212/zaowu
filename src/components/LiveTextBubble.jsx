@@ -4,15 +4,19 @@ import { sanitizeUiText } from '../utils/markdown-sanitize.js';
 
 /**
  * 流式正文独立渲染组件：与历史消息树物理隔离。
- * 父级 useAgentTurn 已按 requestAnimationFrame 合帧提交 liveText；
- * 这里再做 memo，避免历史消息重渲染时连带重绘流式正文。
+ * 通过 streaming 启用块级增量 Markdown 解析与未闭合语法防抖。
  */
-function LiveTextBubble({ text }) {
+function LiveTextBubble({ text, streaming = true, artifactsByName, onOpenArtifact }) {
   const clean = sanitizeUiText(text || '');
   if (!clean.trim()) return null;
   return (
     <div className="zw-reply zw-live-reply">
-      <MarkdownMessageView text={clean} />
+      <MarkdownMessageView
+        text={clean}
+        streaming={streaming}
+        artifactsByName={artifactsByName}
+        onOpenArtifact={onOpenArtifact}
+      />
     </div>
   );
 }

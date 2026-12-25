@@ -80,53 +80,35 @@ function endsWithPartialOpener(buffer) {
   return PARTIAL_SUFFIXES.some((suffix) => lower.endsWith(suffix));
 }
 
+const { createStreamTagSplitter } = require('./stream-tag-splitter.cjs');
+
+/**
+ * 摊还 O(1) 的流式协议守卫：
+ * 底层复用 stream-tag-splitter 状态机，保持既有 { push, flush } 同步返回字符串契约，
+ * 避免对累积全文反复执行全局正则导致的 O(N^2) 性能退化。
+ */
 function createProtocolStreamGuard() {
-  let buffer = '';
+  const splitter = createStreamTagSplitter({ suppressLegacyProtocolTags: true });
   let flushed = false;
 
   function push(chunk) {
     if (flushed) return '';
     const incoming = String(chunk || '');
     if (!incoming) return '';
-    buffer += incoming;
-    buffer = removeCompleteProtocolBlocks(buffer);
-
-    const openerIdx = findUnclosedOpener(buffer);
-    if (openerIdx >= 0) {
-      const visible = sanitizeProtocolText(buffer.slice(0, openerIdx));
-      buffer = buffer.slice(openerIdx);
-      return visible;
-    }
-
-    if (endsWithPartialOpener(buffer)) {
-      // 把末尾可能是协议标签前缀的部分留在缓冲区，等下一个 chunk 拼完整。
-      let cut = buffer.length;
-      const normalizedBuffer = normalizeForMatch(buffer);
-      for (const suffix of PARTIAL_SUFFIXES) {
-        if (normalizedBuffer.endsWith(suffix)) {
-          cut = Math.min(cut, buffer.length - suffix.length);
-        }
-      }
-      const visible = sanitizeProtocolText(buffer.slice(0, cut));
-      buffer = buffer.slice(cut);
-      return visible;
-    }
-
-    const visible = sanitizeProtocolText(buffer);
-    buffer = '';
+    let visible = '';
+    splitter.push(incoming, (ev) => {
+      if (ev.type === 'text' && ev.delta) visible += ev.delta;
+    });
     return visible;
   }
 
   function flush() {
     if (flushed) return '';
     flushed = true;
-    // 未闭合的协议块一律丢弃，不把内部参数漏给用户。
-    if (findUnclosedOpener(buffer) >= 0) {
-      buffer = '';
-      return '';
-    }
-    const visible = sanitizeProtocolText(buffer);
-    buffer = '';
+    let visible = '';
+    splitter.flush((ev) => {
+      if (ev.type === 'text' && ev.delta) visible += ev.delta;
+    });
     return visible;
   }
 

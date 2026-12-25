@@ -47,6 +47,7 @@ const { createRunHistoryStore } = require('./services/run-history-store.cjs');
 const { createCommandBus } = require('./services/command-bus.cjs');
 const { createM2CommandHandlers } = require('./services/command-handlers.cjs');
 const { createAgentOrchestrator, getAgentToolsCatalog } = require('./services/agent-orchestrator.cjs');
+const { createIpcStreamCoalescer } = require('./services/ipc-stream-coalescer.cjs');
 const { createLanHostManager, discoverLanRooms } = require('./services/collab-host.cjs');
 const { createCollabClient } = require('./services/collab-client.cjs');
 const outputPaths = require('./services/output-paths.cjs');
@@ -88,6 +89,11 @@ if (customDataArg) {
 }
 
 const activeRuns = new Map();
+const agentStreamCoalescer = createIpcStreamCoalescer((ev) => {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('agent:event', ev);
+  }
+});
 const batchManager = createBatchManager();
 let updateService = null;
 const mediaAllowlist = outputPaths.createMediaAllowlist();
@@ -816,9 +822,7 @@ function registerIpc() {
       } catch {}
     },
     onAgentEvent: (ev) => {
-      if (mainWindow && !mainWindow.isDestroyed()) {
-        mainWindow.webContents.send('agent:event', ev);
-      }
+      agentStreamCoalescer.push(ev);
     },
   });
 
@@ -1562,6 +1566,7 @@ app.whenReady().then(() => {
 
 let sessionFlushPending = false;
 app.on('before-quit', (event) => {
+  try { agentStreamCoalescer?.dispose?.(); } catch {}
   try { localTranslatorEngine?.dispose?.(); } catch {}
   try { ffmpegInstaller?.dispose?.(); } catch {}
   try { externalHandoffService?.dispose?.(); } catch {}
@@ -1581,6 +1586,7 @@ app.on('before-quit', (event) => {
 app.on('window-all-closed', async () => {
   // 退出前先停掉仍在跑的工作流（否则 FFmpeg 和模型请求会在后台继续跑）；收尾最多等 2 秒，任何一步出错都不能挡住退出
   try {
+    agentStreamCoalescer?.dispose?.();
     localTranslatorEngine?.dispose?.();
     ffmpegInstaller?.dispose?.();
     for (const session of activeRuns.values()) session.cancel();

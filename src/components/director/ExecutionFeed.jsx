@@ -1,10 +1,12 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { ZwIcon } from '../Icons.jsx';
 import { getToolDisplayLabel } from '../../../shared/agent-tool-labels.cjs';
 
 /**
- * 执行流同类分组：按连续同阶段合并步骤，默认只展示中文阶段摘要与进度，
- * 技术 ID、参数、原始摘要与输出尾部统一收进「原文」按需展开。
+ * 极简渐进披露执行流（对标 Claude / Codex）：
+ * - 无三层套娃边框、无双层横向穿梭进度条、无常驻蓝色「技术详情」按钮、无重复秒表；
+ * - 默认折叠为单行低对比度摘要；一次点击整行展开左侧 1px 细竖线导引的简洁步骤；
+ *   二次点击单步才展开原始参数/结果/输出尾部抽屉。
  */
 const STAGE_DEFS = [
   {
@@ -171,12 +173,6 @@ function fallbackT(key, vars) {
   return key;
 }
 
-/**
- * 统一耗时口径格式化：消除同一视图内 ms / s / 空白混杂的问题
- * - < 1000ms 统一显示 `<1秒`
- * - < 60s 统一显示 `XX.X秒`
- * - >= 60s 统一显示 `X分XX秒`
- */
 export function formatDurationUnified(ms, { isEn = false } = {}) {
   if (ms === null || ms === undefined || ms === '') return '';
   const n = Number(ms);
@@ -215,10 +211,6 @@ const NODE_SUFFIX_LABELS = {
   export: '导出环节',
 };
 
-/**
- * 面向导演的执行流文本净化器：隐藏裸节点 ID、内部卡片/画布/运行标识与 tool_call 标记，
- * 替换为友好的中文阶段描述，避免程序员视角的调试噪音。
- */
 export function sanitizeDirectorText(text) {
   if (text === null || text === undefined) return '';
   let out = String(text);
@@ -338,26 +330,6 @@ function resolveStageInfo(step, isEn) {
   return { key: `tool:${label}`, label };
 }
 
-function buildStepGroups(steps, isEn) {
-  const groups = [];
-  let current = null;
-  steps.forEach((st, idx) => {
-    const info = resolveStageInfo(st, isEn);
-    if (current && current.stageKey === info.key) {
-      current.steps.push(st);
-      return;
-    }
-    current = {
-      key: `${info.key}::${st.id || idx}`,
-      stageKey: info.key,
-      label: info.label,
-      steps: [st],
-    };
-    groups.push(current);
-  });
-  return groups;
-}
-
 function getProgressPercent(step) {
   const raw = step?.progressPercent;
   if (raw === null || raw === undefined || raw === '') return null;
@@ -366,12 +338,10 @@ function getProgressPercent(step) {
   return Math.max(0, Math.min(100, Math.round(n)));
 }
 
-function resolveTurnTiming(steps, turnStartedAt, activeStreaming) {
+function resolveTotalDurationMs(steps, turnStartedAt) {
   const explicitStart = toEpochMs(turnStartedAt);
   const stepStarts = steps.map((st) => toEpochMs(st.startedAt)).filter((v) => v > 0);
   const start = explicitStart > 0 ? explicitStart : (stepStarts.length > 0 ? Math.min(...stepStarts) : 0);
-  if (start <= 0) return null;
-  if (activeStreaming) return { start, end: 0, active: true };
   const stepEnds = steps.map((st) => {
     const ended = toEpochMs(st.endedAt);
     if (ended > 0) return ended;
@@ -379,36 +349,11 @@ function resolveTurnTiming(steps, turnStartedAt, activeStreaming) {
     const dur = resolveStepDurationMs(st);
     return started > 0 && dur > 0 ? started + dur : 0;
   }).filter((v) => v > 0);
-  if (stepEnds.length > 0) {
+  if (start > 0 && stepEnds.length > 0) {
     const end = Math.max(...stepEnds);
-    if (end >= start) return { start, end, active: false };
+    if (end >= start) return end - start;
   }
-  const totalDur = steps.reduce((acc, st) => acc + (resolveStepDurationMs(st) || 0), 0);
-  if (totalDur > 0) return { start, end: start + totalDur, active: false };
-  return { start, end: start, active: false };
-}
-
-function formatFallbackHeadline({ total, finished, errorCount, abortedCount, hasActiveRunning, t }) {
-  if (hasActiveRunning) return `${t('tools.running')} (${finished}/${total})`;
-  if (errorCount > 0) return `${total} · ${errorCount} ${t('tools.error')}`;
-  if (abortedCount > 0) return t('tools.summaryAborted', { total, aborted: abortedCount });
-  return `${total} ${t('tools.done')}`;
-}
-
-function buildHeadSummary(runningStep, groups, isEn, errorCount, abortedCount, t) {
-  if (runningStep) {
-    const stage = resolveStageInfo(runningStep, isEn);
-    const progress = String(runningStep.progressText || '').trim();
-    const pct = getProgressPercent(runningStep);
-    const parts = [stage.label];
-    if (progress) parts.push(progress);
-    if (pct !== null) parts.push(`${pct}%`);
-    return parts.join(' · ');
-  }
-  const lastGroup = groups[groups.length - 1];
-  if (!lastGroup) return '';
-  const tail = errorCount > 0 ? t('tools.error') : (abortedCount > 0 ? t('tools.aborted') : t('tools.done'));
-  return `${lastGroup.label} · ${tail}`;
+  return steps.reduce((acc, st) => acc + (resolveStepDurationMs(st) || 0), 0);
 }
 
 function cleanOriginSummary(raw) {
@@ -416,35 +361,6 @@ function cleanOriginSummary(raw) {
     .replace(/Error invoking remote method '[^']+':\s*(?:Error:\s*)?/gi, '')
     .replace(/^Error:\s*/i, '')
     .trim();
-}
-
-/** 独立秒级计时子组件，避免执行流整卡每秒重渲染。 */
-function RunningSeconds({ startedAt, label = '', isEn = false }) {
-  const safeStart = toEpochMs(startedAt);
-  const [seconds, setSeconds] = useState(() => (
-    safeStart > 0 ? Math.max(0, Math.floor((Date.now() - safeStart) / 1000)) : 0
-  ));
-
-  useEffect(() => {
-    if (!safeStart) return undefined;
-    const update = () => setSeconds(Math.max(0, Math.floor((Date.now() - safeStart) / 1000)));
-    update();
-    const timer = setInterval(update, 1000);
-    return () => clearInterval(timer);
-  }, [safeStart]);
-
-  const formatted = seconds < 1
-    ? (isEn ? '<1s' : '<1秒')
-    : formatDurationUnified(seconds * 1000, { isEn });
-  return <>{`${label ? `${label} ` : ''}${formatted}`}</>;
-}
-
-function TurnElapsedText({ startedAt, endedAt, active, isEn = false }) {
-  const start = toEpochMs(startedAt);
-  const end = toEpochMs(endedAt);
-  if (active && start > 0) return <RunningSeconds startedAt={start} isEn={isEn} />;
-  if (start > 0 && end > start) return <>{formatDurationUnified(end - start, { isEn })}</>;
-  return null;
 }
 
 function StepOriginDetail({ step, isEn }) {
@@ -494,15 +410,26 @@ export default function ExecutionFeed({
   hideRawNodeIds = true,
   onOpenDesignStudio = null,
 }) {
-  const [groupToggles, setGroupToggles] = useState({});
-  const [groupOrigins, setGroupOrigins] = useState({});
+  const [groupExpanded, setGroupExpanded] = useState(false);
   const [stepOrigins, setStepOrigins] = useState({});
-  const [showAllGroups, setShowAllGroups] = useState({});
+  const [showAllSteps, setShowAllSteps] = useState(false);
   const t = typeof tProp === 'function' ? tProp : fallbackT;
   const isEn = isEnglish(language);
   const normalizedSteps = useMemo(() => normalizeFeedSteps(steps, activeStreaming), [steps, activeStreaming]);
-  const groups = useMemo(() => buildStepGroups(normalizedSteps, isEn), [normalizedSteps, isEn]);
   const liveArtifact = useMemo(() => detectLiveArtifactFromSteps(normalizedSteps), [normalizedSteps]);
+
+  const stageSummaryList = useMemo(() => {
+    const seen = new Set();
+    const labels = [];
+    normalizedSteps.forEach((st) => {
+      const info = resolveStageInfo(st, isEn);
+      if (!seen.has(info.label)) {
+        seen.add(info.label);
+        labels.push(info.label);
+      }
+    });
+    return labels;
+  }, [normalizedSteps, isEn]);
 
   if (normalizedSteps.length === 0) return null;
 
@@ -513,279 +440,148 @@ export default function ExecutionFeed({
   const errorCount = finishedSteps.filter((st) => statusIsError(st.effectiveStatus)).length;
   const abortedCount = finishedSteps.filter((st) => st.effectiveStatus === 'aborted').length;
   const hasActiveRunning = Boolean(activeStreaming && runningStep);
-  const headlineText = formatDirectorDisplay(headline || formatFallbackHeadline({
-    total: normalizedSteps.length,
-    finished: finishedSteps.length,
-    errorCount,
-    abortedCount,
-    hasActiveRunning,
-    t,
-  }));
-  const headSummary = formatDirectorDisplay(buildHeadSummary(runningStep, groups, isEn, errorCount, abortedCount, t));
-  const timing = resolveTurnTiming(normalizedSteps, turnStartedAt, activeStreaming);
-  const headIcon = errorCount > 0 ? 'triangle-alert' : (abortedCount > 0 ? 'circle-x' : 'terminal');
+  const totalDurationMs = !hasActiveRunning ? resolveTotalDurationMs(normalizedSteps, turnStartedAt) : 0;
+  const totalDurLabel = totalDurationMs > 0 ? formatDurationUnified(totalDurationMs, { isEn }) : '';
 
-  const toggleGroup = (key, open) => {
-    setGroupToggles((prev) => ({ ...prev, [key]: !open }));
-  };
+  const stageBrief = stageSummaryList.slice(0, 2).join(isEn ? ', ' : '、');
+  const headlineText = formatDirectorDisplay(headline || (
+    hasActiveRunning
+      ? (isEn
+        ? `Running ${runningStep ? resolveStageInfo(runningStep, true).label : ''}`
+        : `正在 ${runningStep ? resolveStageInfo(runningStep, false).label : '执行'}`)
+      : errorCount > 0
+        ? (isEn ? `Ran ${normalizedSteps.length} steps · ${errorCount} failed` : `已执行 ${normalizedSteps.length} 步 · ${errorCount} 项失败`)
+        : abortedCount > 0
+          ? t('tools.summaryAborted', { total: normalizedSteps.length, aborted: abortedCount })
+          : (isEn
+            ? `Ran ${normalizedSteps.length} steps${stageBrief ? ` · ${stageBrief}` : ''}`
+            : `已执行 ${normalizedSteps.length} 步${stageBrief ? ` · ${stageBrief}` : ''}`)
+  ));
 
-  const toggleGroupOrigin = (key, open) => {
-    setGroupOrigins((prev) => ({ ...prev, [key]: !prev[key] }));
-    if (!open) setGroupToggles((prev) => ({ ...prev, [key]: true }));
-  };
+  const runningDetail = hasActiveRunning
+    ? formatDirectorDisplay(String(runningStep.progressText || '').trim())
+    : '';
+  const headIcon = errorCount > 0 ? 'triangle-alert' : (abortedCount > 0 ? 'circle-x' : '');
 
-  const toggleStepOrigin = (groupKey, originKey, groupOriginOpen) => {
-    if (groupOriginOpen) {
-      setGroupOrigins((prev) => ({ ...prev, [groupKey]: false }));
-      return;
-    }
-    setStepOrigins((prev) => ({ ...prev, [originKey]: !prev[originKey] }));
-  };
+  const compactMiddle = !hasActiveRunning && normalizedSteps.length > 8 && !showAllSteps;
+  const visibleSteps = compactMiddle ? normalizedSteps.slice(-6) : normalizedSteps;
+  const hiddenCount = compactMiddle ? Math.max(0, normalizedSteps.length - visibleSteps.length) : 0;
 
   return (
-    <div className="zw-tl-tools zw-xf" data-testid="tool-group-card">
-      <div className="zw-tl-tools-head zw-xf-head">
-        <ZwIcon name={headIcon} size={13} className={hasActiveRunning ? 'zw-spin' : undefined} />
-        <b className="zw-xf-head-title">{headlineText}</b>
-        {headSummary && <span className="zw-xf-head-summary">{headSummary}</span>}
-        {timing && (
-          <span className="zw-xf-turn zw-mono" data-testid="execution-turn-elapsed">
-            <span className="zw-xf-turn-label">{isEn ? 'Group' : '本组'}</span>
-            <TurnElapsedText startedAt={timing.start} endedAt={timing.end} active={timing.active} isEn={isEn} />
+    <div className={`zw-tl-tools zw-xf zw-fold-plain${hasActiveRunning ? ' is-running' : ''}`} data-testid="tool-group-card">
+      <button
+        type="button"
+        className="zw-xf-head zw-fold-line"
+        aria-expanded={groupExpanded}
+        data-testid="execution-group-origin-toggle"
+        onClick={() => setGroupExpanded((v) => !v)}
+      >
+        <span className={`zw-chev${groupExpanded ? ' is-open' : ''}`}>
+          <ZwIcon name="chevron-right" size={12} />
+        </span>
+        {hasActiveRunning && (
+          <ZwIcon name="loader-circle" size={12} className="zw-spin zw-xf-run-ic" />
+        )}
+        {!hasActiveRunning && headIcon && (
+          <span className={`zw-xf-head-status${errorCount > 0 || abortedCount > 0 ? ' is-err' : ''}`}>
+            <ZwIcon name={headIcon} size={12} />
           </span>
         )}
-      </div>
+        <span className="zw-xf-head-title">{headlineText}</span>
+        {runningDetail && <span className="zw-xf-head-summary">{runningDetail}</span>}
+        {totalDurLabel && (
+          <span className="zw-xf-turn" data-testid="execution-turn-elapsed">
+            {totalDurLabel}
+          </span>
+        )}
+      </button>
 
-      <div className="zw-xf-groups">
-        {groups.map((group) => {
-          const groupRunningStep = group.steps.find((st) => statusIsActive(st.effectiveStatus)) || null;
-          const groupHasActive = Boolean(activeStreaming && groupRunningStep);
-          const groupErrors = group.steps.filter((st) => statusIsError(st.effectiveStatus)).length;
-          const groupAborts = group.steps.filter((st) => st.effectiveStatus === 'aborted').length;
-          const groupDone = group.steps.filter((st) => !statusIsActive(st.effectiveStatus)).length;
-          const groupPct = groupRunningStep ? getProgressPercent(groupRunningStep) : null;
-          const groupOpen = Object.prototype.hasOwnProperty.call(groupToggles, group.key)
-            ? Boolean(groupToggles[group.key])
-            : groupHasActive;
-          const groupOriginOpen = Boolean(groupOrigins[group.key]);
-          const groupDuration = group.steps.reduce((acc, st) => acc + (resolveStepDurationMs(st) || 0), 0);
-          const compactMiddle = !groupHasActive && group.steps.length > 5 && !showAllGroups[group.key];
-          const visibleSteps = compactMiddle ? [group.steps[group.steps.length - 1]] : group.steps;
-          const hiddenCount = compactMiddle ? Math.max(0, group.steps.length - visibleSteps.length) : 0;
-          const groupIconName = groupErrors > 0 ? 'triangle-alert' : (groupAborts > 0 ? 'circle-x' : 'circle-check');
-          const groupStatusClass = (groupErrors > 0 || groupAborts > 0)
-            ? 'is-err'
-            : (groupHasActive ? 'is-running' : 'is-done');
-          const runningProgressText = groupRunningStep
-            ? formatDirectorDisplay(
-              String(groupRunningStep.progressText || '').trim()
-              || getToolDisplayLabel(groupRunningStep.tool, groupRunningStep.toolLabel),
-            )
-            : '';
-          const groupStatusText = groupHasActive
-            ? `${groupDone}/${group.steps.length}`
-            : groupErrors > 0
-              ? `${group.steps.length} · ${groupErrors} ${t('tools.error')}`
-              : groupAborts > 0
-                ? t('tools.summaryAborted', { total: group.steps.length, aborted: groupAborts })
-                : `${group.steps.length} ${t('tools.done')}`;
-          const originLabel = hideRawNodeIds
-            ? (groupOriginOpen ? (isEn ? 'Hide technical details' : '收起技术详情') : (isEn ? 'Technical details' : '技术详情'))
-            : (groupOriginOpen ? (isEn ? 'Hide source' : '收起原文') : (isEn ? 'Source' : '原文'));
+      {groupExpanded && (
+        <div className="zw-xf-steps zw-fold-branch">
+          {compactMiddle && hiddenCount > 0 && (
+            <button
+              type="button"
+              className="zw-xf-more-btn"
+              onClick={() => setShowAllSteps(true)}
+            >
+              {t('tools.expandAll', { count: hiddenCount })}
+            </button>
+          )}
+          {visibleSteps.map((st, vi) => {
+            const stepKey = st.id || `step_${vi}`;
+            const status = st.effectiveStatus || 'done';
+            const running = status === 'running';
+            const active = statusIsActive(status);
+            const pct = getProgressPercent(st);
+            const statusClass = status === 'aborted'
+              ? 'is-aborted'
+              : (statusIsError(status) ? 'is-err' : 'is-done');
+            const iconName = typeof iconFor === 'function'
+              ? iconFor(st)
+              : (st.effectiveStatus === 'aborted' || statusIsError(status) ? 'circle-x' : 'check');
+            const toolTitle = formatDirectorDisplay(getToolDisplayLabel(st.tool, st.toolLabel));
+            const progressText = formatDirectorDisplay(String(st.progressText || '').trim());
+            const durationMs = resolveStepDurationMs(st);
+            const durationText = durationMs > 0 ? formatDurationUnified(durationMs, { isEn }) : '';
+            const originVisible = Boolean(stepOrigins[stepKey]);
+            const statusLabel = status === 'waiting_approval'
+              ? t('tools.waitingApproval')
+              : status === 'running'
+                ? t('tools.running')
+                : status === 'aborted'
+                  ? t('tools.aborted')
+                  : statusIsError(status)
+                    ? t('tools.error')
+                    : '';
 
-          return (
-            <div key={group.key} className={`zw-xf-group${groupHasActive ? ' is-running' : ''}`}>
-              <div className="zw-xf-group-head">
+            return (
+              <div
+                key={`${stepKey}_${vi}`}
+                className={`zw-xf-step ${statusClass}`}
+                data-testid={running ? 'tool-step-live' : 'tool-step-row'}
+              >
                 <button
                   type="button"
-                  className="zw-xf-group-toggle"
-                  aria-expanded={groupOpen}
-                  onClick={() => toggleGroup(group.key, groupOpen)}
+                  className="zw-xf-step-btn"
+                  aria-expanded={originVisible}
+                  data-testid="tool-step-origin-toggle"
+                  onClick={() => setStepOrigins((prev) => ({ ...prev, [stepKey]: !prev[stepKey] }))}
                 >
-                  <span className={`zw-chev${groupOpen ? ' is-open' : ''}`}>
-                    <ZwIcon name="chevron-right" size={13} />
+                  <span className={`zw-xf-step-ic ${statusClass}`}>
+                    {running ? (
+                      <ZwIcon name="loader-circle" size={11} className="zw-spin" />
+                    ) : (
+                      <ZwIcon name={iconName} size={11} />
+                    )}
                   </span>
-                  <span className={`zw-xf-group-ic ${groupStatusClass}`}>
-                    <ZwIcon
-                      name={groupHasActive ? 'loader-circle' : groupIconName}
-                      size={13}
-                      className={groupHasActive ? 'zw-spin' : undefined}
-                    />
-                  </span>
-                  <b>{group.label}</b>
-                  <span className="zw-xf-group-count">{groupStatusText}</span>
-                  {groupHasActive && runningProgressText && (
-                    <span className="zw-xf-group-live">
-                      {runningProgressText}
-                      {groupPct !== null ? ` · ${groupPct}%` : ''}
-                    </span>
+                  <span className="zw-xf-step-title">{toolTitle}</span>
+                  {progressText && (
+                    <span className="zw-xf-step-prog">{progressText}</span>
                   )}
-                  {!groupHasActive && groupDuration > 0 && (
-                    <span className="zw-xf-group-dur">
-                      {isEn ? 'Step' : '步骤'}
-                      {' '}
-                      {formatDurationUnified(groupDuration, { isEn })}
-                    </span>
+                  {running && pct !== null && (
+                    <span className="zw-xf-pct zw-mono" data-testid="tool-step-progress">{pct}%</span>
+                  )}
+                  {statusLabel && <span className="zw-xf-step-status">{statusLabel}</span>}
+                  {!active && durationText && (
+                    <span className="zw-xf-step-dur">{durationText}</span>
                   )}
                 </button>
-                <button
-                  type="button"
-                  className={`zw-xf-origin-toggle${groupOriginOpen ? ' is-open' : ''}`}
-                  aria-expanded={groupOriginOpen}
-                  data-testid="execution-group-origin-toggle"
-                  onClick={() => toggleGroupOrigin(group.key, groupOpen)}
-                >
-                  <ZwIcon name={groupOriginOpen ? 'chevron-up' : 'chevron-down'} size={11} />
-                  <span>{originLabel}</span>
-                </button>
+
+                {originVisible && <StepOriginDetail step={st} isEn={isEn} />}
               </div>
-
-              {groupHasActive && (
-                groupPct !== null ? (
-                  <div
-                    className="zw-tl-tool-bar zw-xf-group-bar"
-                    role="progressbar"
-                    aria-valuenow={groupPct}
-                    aria-valuemin={0}
-                    aria-valuemax={100}
-                  >
-                    <div className="zw-tl-tool-bar-fill" style={{ width: `${groupPct}%` }} />
-                  </div>
-                ) : (
-                  <div className="zw-tl-tool-bar is-indeterminate zw-xf-group-bar">
-                    <div className="zw-tl-tool-bar-fill" />
-                  </div>
-                )
-              )}
-
-              {groupOpen && (
-                <div className="zw-tl-tools-list zw-xf-group-steps">
-                  {visibleSteps.map((st, vi) => {
-                    const stepKey = st.id || `step_${vi}`;
-                    const originKey = `${group.key}::${stepKey}`;
-                    const status = st.effectiveStatus || 'done';
-                    const running = status === 'running';
-                    const active = statusIsActive(status);
-                    const pct = getProgressPercent(st);
-                    const statusClass = status === 'aborted'
-                      ? 'is-aborted'
-                      : (statusIsError(status) ? 'is-err' : 'is-done');
-                    const iconName = typeof iconFor === 'function'
-                      ? iconFor(st)
-                      : (statusIsError(status) || status === 'aborted' ? 'circle-x' : 'circle-check');
-                    const toolTitle = formatDirectorDisplay(getToolDisplayLabel(st.tool, st.toolLabel));
-                    const progressText = formatDirectorDisplay(String(st.progressText || '').trim());
-                    const stepStartMs = toEpochMs(st.startedAt);
-                    const durationMs = resolveStepDurationMs(st);
-                    const durationText = durationMs > 0 ? formatDurationUnified(durationMs, { isEn }) : '';
-                    const originVisible = groupOriginOpen || Boolean(stepOrigins[originKey]);
-                    const statusLabel = status === 'waiting_approval'
-                      ? t('tools.waitingApproval')
-                      : status === 'running'
-                        ? t('tools.running')
-                        : status === 'aborted'
-                          ? t('tools.aborted')
-                          : statusIsError(status)
-                            ? t('tools.error')
-                            : t('tools.done');
-
-                    return (
-                      <div
-                        key={`${stepKey}_${vi}`}
-                        className={`zw-tl-tool-row zw-xf-step ${statusClass}`}
-                        data-testid={running ? 'tool-step-live' : 'tool-step-row'}
-                      >
-                        <div className="zw-xf-step-main">
-                          {running ? (
-                            <ZwIcon name="loader-circle" size={13} className="zw-spin" />
-                          ) : (
-                            <span className={`zw-tl-tool-ic ${statusClass}`}>
-                              <ZwIcon name={iconName} size={13} />
-                            </span>
-                          )}
-                          <span className="zw-xf-step-title">{toolTitle}</span>
-                          {running && pct !== null && <span className="zw-xf-pct zw-mono">{pct}%</span>}
-                          <span className="zw-xf-step-meta zw-mono">
-                            <span>{statusLabel}</span>
-                            {running && stepStartMs > 0 && (
-                              <>
-                                <span> · </span>
-                                <RunningSeconds startedAt={stepStartMs} label={isEn ? 'Step' : '步骤'} isEn={isEn} />
-                              </>
-                            )}
-                            {!running && durationText && (
-                              <span>{` · ${isEn ? 'Step' : '步骤'} ${durationText}`}</span>
-                            )}
-                          </span>
-                          <button
-                            type="button"
-                            className="zw-xf-origin-toggle zw-xf-step-origin-btn"
-                            aria-expanded={originVisible}
-                            data-testid="tool-step-origin-toggle"
-                            onClick={() => toggleStepOrigin(group.key, originKey, groupOriginOpen)}
-                          >
-                            <ZwIcon name={originVisible ? 'chevron-up' : 'chevron-down'} size={11} />
-                            <span>
-                              {hideRawNodeIds
-                                ? (originVisible ? (isEn ? 'Hide technical details' : '收起技术详情') : (isEn ? 'Technical details' : '技术详情'))
-                                : (originVisible ? (isEn ? 'Hide source' : '收起原文') : (isEn ? 'Source' : '原文'))}
-                            </span>
-                          </button>
-                        </div>
-
-                        {progressText && <div className="zw-xf-step-prog">{progressText}</div>}
-
-                        {active && (
-                          <div className="zw-xf-step-progress" data-testid="tool-step-progress">
-                            {pct !== null ? (
-                              <div
-                                className="zw-tl-tool-bar"
-                                role="progressbar"
-                                aria-valuenow={pct}
-                                aria-valuemin={0}
-                                aria-valuemax={100}
-                              >
-                                <div className="zw-tl-tool-bar-fill" style={{ width: `${pct}%` }} />
-                              </div>
-                            ) : (
-                              <div className="zw-tl-tool-bar is-indeterminate">
-                                <div className="zw-tl-tool-bar-fill" />
-                              </div>
-                            )}
-                          </div>
-                        )}
-
-                        {originVisible && <StepOriginDetail step={st} isEn={isEn} />}
-                      </div>
-                    );
-                  })}
-
-                  {compactMiddle && hiddenCount > 0 && (
-                    <button
-                      type="button"
-                      className="zw-tl-tools-more"
-                      onClick={() => setShowAllGroups((prev) => ({ ...prev, [group.key]: true }))}
-                    >
-                      <ZwIcon name="chevron-down" size={12} />
-                      <span>{t('tools.expandAll', { count: hiddenCount })}</span>
-                    </button>
-                  )}
-                  {!groupHasActive && group.steps.length > 5 && showAllGroups[group.key] && (
-                    <button
-                      type="button"
-                      className="zw-tl-tools-more"
-                      onClick={() => setShowAllGroups((prev) => ({ ...prev, [group.key]: false }))}
-                    >
-                      <ZwIcon name="chevron-up" size={12} />
-                      <span>{t('tools.collapseExtra')}</span>
-                    </button>
-                  )}
-                </div>
-              )}
-            </div>
-          );
-        })}
-      </div>
+            );
+          })}
+          {!hasActiveRunning && normalizedSteps.length > 8 && showAllSteps && (
+            <button
+              type="button"
+              className="zw-xf-more-btn"
+              onClick={() => setShowAllSteps(false)}
+            >
+              {t('tools.collapseExtra')}
+            </button>
+          )}
+        </div>
+      )}
 
       {liveArtifact && typeof onOpenDesignStudio === 'function' && (
         <div
@@ -794,19 +590,18 @@ export default function ExecutionFeed({
           data-artifact-id={liveArtifact.artifactId || ''}
         >
           <span className="zw-xf-artifact-cta-label">
-            <ZwIcon name="palette" size={13} />
-            <span>{isEn ? 'Live design artifact ready for refinement' : '检测到设计活产物，可前往工作室继续精修'}</span>
+            <ZwIcon name="palette" size={12} />
+            <span>{isEn ? 'Live design artifact ready' : '设计活产物已就绪'}</span>
           </span>
           <button
             type="button"
-            className="zw-btn sm pri"
+            className="zw-xf-artifact-btn"
             onClick={() => onOpenDesignStudio({
               ...liveArtifact,
               artifactId: liveArtifact.artifactId || liveArtifact.id || '',
             })}
           >
-            <ZwIcon name="external-link" size={12} />
-            <span>{isEn ? 'Refine in Design Studio' : '在设计工作室精修'}</span>
+            <span>{isEn ? 'Open in Design Studio' : '去设计工作室精修'}</span>
           </button>
         </div>
       )}

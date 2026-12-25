@@ -1,6 +1,7 @@
 @import './fonts.css';
 @import './tokens.css';
 @import './v3.css';
+@import './director-chat.css';
 @import './stage3d.css';
 @import './design-studio.css';
 
@@ -125,7 +126,7 @@ html, body, #root {
   font-weight: 500;
   white-space: nowrap;
   cursor: pointer;
-  transition: background var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out);
+  transition: background var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out);
 }
 
 .zw-top-canvas-btn:hover {
@@ -164,7 +165,7 @@ html, body, #root {
   font-weight: 500;
   cursor: pointer;
   white-space: nowrap;
-  transition: background var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out), box-shadow var(--dur-fast) var(--ease-out);
+  transition: background var(--dur-fast) var(--ease-out), box-shadow var(--dur-fast) var(--ease-out);
 }
 
 .zw-flow-tab:hover {
@@ -297,84 +298,6 @@ html, body, #root {
   color: var(--text-3);
 }
 
-/* 极简净化首页 Hero（对标 LibTV 桌面端：居中标题 + 一句副标 + 4 枚轻盈灵感胶囊） */
-.zw-hero.zw-hero-clean {
-  position: absolute;
-  inset: 0;
-  padding: 40px 28px 186px;
-  gap: 0;
-  overflow-y: auto;
-  justify-content: center;
-  align-items: center;
-  text-align: center;
-}
-
-.zw-hero-lead {
-  flex: none;
-  margin: 8px 0 26px;
-  font-size: var(--fs-14);
-  line-height: 1.6;
-  color: var(--text-3);
-  max-width: 520px;
-}
-
-.zw-hero.zw-hero-clean h1 {
-  flex: none;
-  margin: 18px 0 4px;
-  font-size: 30px;
-  font-weight: 600;
-  letter-spacing: -0.02em;
-  color: var(--text);
-}
-
-.zw-inspire-row {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 10px;
-  max-width: 560px;
-  width: 100%;
-}
-@media (max-width: 960px) {
-  .zw-inspire-row {
-    grid-template-columns: minmax(0, 1fr);
-    max-width: 340px;
-  }
-}
-
-.zw-inspire-pill {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  height: 38px;
-  padding: 0 12px;
-  border-radius: var(--r-md);
-  border: 1px solid var(--line);
-  background: var(--surface);
-  color: var(--text-2);
-  font-size: var(--fs-12);
-  font-weight: 500;
-  cursor: pointer;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  box-shadow: var(--shadow-xs, 0 1px 2px transparent);
-  transition: transform var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out), background var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out), box-shadow var(--dur-fast) var(--ease-out);
-}
-
-.zw-inspire-pill:hover {
-  transform: translateY(-1px);
-  border-color: color-mix(in srgb, var(--accent) 48%, var(--line));
-  background: var(--accent-soft);
-  color: var(--text);
-  box-shadow: var(--shadow-sm);
-}
-
-.zw-inspire-pill > svg {
-  color: var(--accent);
-  flex: none;
-}
-
 .zw-att.is-voice-cast {
   display: inline-flex;
   align-items: center;
@@ -392,113 +315,6 @@ html, body, #root {
 .zw-att.is-voice-cast:hover {
   border-color: var(--line-strong);
   color: var(--text);
-}
-
-.zw-start-grid {
-  width: 100%;
-  max-width: 760px;
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 14px;
-}
-
-@container (max-width: 680px) {
-  .zw-start-grid {
-    grid-template-columns: 1fr;
-    max-width: 440px;
-  }
-}
-
-.zw-start-card {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 8px;
-  padding: 18px 18px 16px;
-  border: 1px solid var(--line);
-  border-radius: var(--r-lg);
-  background: var(--surface);
-  color: var(--text);
-  text-align: left;
-  cursor: pointer;
-  transition: transform var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out), box-shadow var(--dur-fast) var(--ease-out);
-}
-
-.zw-start-card:hover {
-  transform: translateY(-2px);
-  border-color: var(--accent);
-  box-shadow: var(--shadow-md);
-}
-
-.zw-start-card.is-primary {
-  border-color: color-mix(in srgb, var(--accent) 42%, var(--line));
-  background: linear-gradient(160deg, color-mix(in srgb, var(--accent) 8%, var(--surface)) 0%, var(--surface) 72%);
-}
-
-.zw-start-ic {
-  width: 38px;
-  height: 38px;
-  border-radius: var(--r-md);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  background: var(--surface-2);
-  color: var(--text);
-}
-
-.zw-start-card.is-primary .zw-start-ic {
-  background: var(--accent-soft);
-  color: var(--accent);
-}
-
-.zw-start-tag {
-  font-size: var(--fs-11);
-  font-weight: 500;
-  color: var(--text-3);
-}
-
-.zw-start-card.is-primary .zw-start-tag {
-  color: var(--accent);
-}
-
-.zw-start-card b {
-  font-size: var(--fs-15);
-  font-weight: 600;
-  color: var(--text);
-}
-
-.zw-start-card small {
-  font-size: var(--fs-12);
-  line-height: 1.5;
-  color: var(--text-3);
-}
-
-.zw-hero-links {
-  margin-top: 20px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  flex-wrap: wrap;
-  gap: 8px 18px;
-}
-
-.zw-hero-link {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 5px 8px;
-  border: 0;
-  border-radius: var(--r-md);
-  background: transparent;
-  color: var(--text-3);
-  font-size: var(--fs-12);
-  cursor: pointer;
-  transition: color var(--dur-fast) var(--ease-out), background var(--dur-fast) var(--ease-out);
-}
-
-.zw-hero-link:hover {
-  color: var(--text);
-  background: var(--surface-2);
 }
 
 .zw-hero-more-row {

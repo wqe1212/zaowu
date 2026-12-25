@@ -6,7 +6,7 @@ export function DirectorPlanBoard({
   activeStreaming = false,
   isAborted = false,
   t,
-  defaultCollapsed = false,
+  defaultCollapsed = true,
 }) {
   const [expanded, setExpanded] = useState(!defaultCollapsed);
 
@@ -53,6 +53,7 @@ export function DirectorPlanBoard({
   const doneCount = normalizedSteps.filter((s) => s.visualStatus === 'done').length;
   const hasRunning = normalizedSteps.some((s) => s.visualStatus === 'running');
   const hasAborted = normalizedSteps.some((s) => s.visualStatus === 'aborted') || Boolean(plan?.aborted || isAborted);
+  const currentStep = normalizedSteps.find((s) => s.visualStatus === 'running') || null;
 
   const renderMark = (status) => {
     if (status === 'done') return <ZwIcon name="check" size={12} />;
@@ -70,30 +71,32 @@ export function DirectorPlanBoard({
 
   return (
     <div
-      className={`zw-plan-board ${hasRunning ? 'is-running' : (hasAborted ? 'is-aborted' : (doneCount === normalizedSteps.length ? 'is-done' : ''))}`}
+      className={`zw-plan-board zw-fold-plain${hasRunning ? ' is-running' : (hasAborted ? ' is-aborted' : (doneCount === normalizedSteps.length ? ' is-done' : ''))}`}
       data-testid="director-plan-board"
     >
       <button
         type="button"
-        className="zw-plan-board-head"
+        className="zw-plan-board-head zw-fold-line"
         onClick={() => setExpanded((prev) => !prev)}
         aria-expanded={expanded}
         title={expanded ? translateFn('planBoard.collapse') : translateFn('planBoard.expand')}
       >
+        <span className={`zw-chev${expanded ? ' is-open' : ''}`}>
+          <ZwIcon name="chevron-right" size={12} />
+        </span>
         <span className="zw-plan-board-title">
-          <ZwIcon name="list-checks" size={13} />
           <span>{plan?.title || translateFn('planBoard.defaultTitle')}</span>
         </span>
-        <span className="zw-plan-board-meta">
-          <span className="zw-plan-board-count">
-            {translateFn('planBoard.progress', { done: doneCount, total: normalizedSteps.length })}
-          </span>
-          <ZwIcon name={expanded ? 'chevron-down' : 'chevron-right'} size={13} />
+        <span className="zw-plan-board-count">
+          {`${doneCount}/${normalizedSteps.length}`}
         </span>
+        {currentStep && !expanded && (
+          <span className="zw-plan-board-current">{currentStep.text}</span>
+        )}
       </button>
 
       {expanded && (
-        <div className="zw-plan-board-list">
+        <div className="zw-plan-board-list zw-fold-branch">
           {normalizedSteps.map((step, idx) => (
             <div key={step.id} className={`zw-plan-board-row is-${step.visualStatus}`}>
               <span className={`zw-plan-mark is-${step.visualStatus}`}>

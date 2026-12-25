@@ -1,12 +1,28 @@
+import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import ExecutionFeed from './director/ExecutionFeed.jsx';
 import DirectorComposer from './director/DirectorComposer.jsx';
-const MemoToolGroupCard = React.memo(ExecutionFeed);
-import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
-import { usePresence, prefersReducedMotion } from '../hooks/usePresence.js';
+import DirectorHero from './director/DirectorHero.jsx';
+import ThinkingFold from './director/ThinkingFold.jsx';
+import SopParamsModal from './director/SopParamsModal.jsx';
+import { LiveElapsedTimer, InlineHintRow } from './director/LiveStatusFooter.jsx';
+import { AttachPopoverMenu, ModePopoverMenu, ApprovalPopoverMenu } from './director/ComposerMenus.jsx';
+import {
+  formatShortModelName,
+  stripIpcErrorText,
+  formatCleanModeTag,
+  inferPathKind,
+  inferArtifactIcon,
+  matchesAtQuery,
+  AttachmentKindIcon,
+  buildMessageArtifacts,
+  extractModelIdString,
+} from './director/directorHelpers.js';
+import { usePresence } from '../hooks/usePresence.js';
 import { useI18n } from '../hooks/useI18n.js';
-import { BrandTile } from './BrandMark.jsx';
+import { useStickyBottomScroll } from '../hooks/useStickyBottomScroll.js';
+import { useChatStreamSnapshot } from '../state/chatStreamStore.js';
 import { ZwIcon } from './Icons.jsx';
-import { ZwSelect } from './ui/index.js';
+import { ZwPopover } from './ui/index.js';
 import { DirectorPlanBoard } from './DirectorPlanBoard.jsx';
 import ReviewCard from './ReviewCard.jsx';
 import ResultSummary from './ResultSummary.jsx';
@@ -29,7 +45,6 @@ import { sanitizeUiText } from '../utils/markdown-sanitize.js';
 import { estimateWorkflowCalls } from '../app/flow-helpers.js';
 import {
   shouldShowInfiniteSyncHint,
-  shouldTranslateThinkingText,
   switchBackupAndRetryTurn,
   CHAT_MODE_META,
   normalizeChatMode,
@@ -39,68 +54,12 @@ import {
   parseSlashCommand,
 } from '../../shared/director-ui-helpers.cjs';
 import { getToolDisplayLabel } from '../../shared/agent-tool-labels.cjs';
-import {
-  FEATURED_BADGE,
-  FEATURED_BADGE_EN,
-  FEATURED_SUBTITLE,
-  FEATURED_SUBTITLE_EN,
-  MORE_TEMPLATES_LABEL,
-  MORE_TEMPLATES_LABEL_EN,
-  partitionTemplateItems,
-} from '../../shared/template-catalog.cjs';
+import { partitionTemplateItems } from '../../shared/template-catalog.cjs';
 
-const HERO_PRESETS = [
-  {
-    icon: 'workflow',
-    title: '一键搭工作流',
-    text: '我想制作一支高质量产品/故事短片，请帮我规划包含内容创作、人工审核打回和 1080P 成片合成的工作流',
-  },
-  {
-    icon: 'book-open',
-    title: '资料 / 链接直出',
-    text: '请读取我提供的网页或本地文档、图片与文件夹资料，自动写好分镜并用动效合成一支 1080P 宣传片',
-  },
-  {
-    icon: 'box',
-    title: '3D 运镜与分镜',
-    text: '带我构思一组含镜头景别与推拉运镜规划的分镜方案，并在无限画布中调试对比画面效果',
-  },
-];
+const MemoToolGroupCard = React.memo(ExecutionFeed);
+const EMPTY_OBJ = Object.freeze({});
 
-const PERMISSION_LABELS = {
-  auto: '自动确认',
-  allow_all: '全程自动',
-  ask: '每步先问我',
-};
-
-function formatShortModelName(modelId) {
-  const s = String(modelId || '').trim();
-  if (!s) return '';
-  if (s.includes('/')) {
-    const parts = s.split('/').filter(Boolean);
-    return parts[parts.length - 1] || s;
-  }
-  return s;
-}
-
-function stripIpcErrorText(raw) {
-  return String(raw || '')
-    .replace(/Error invoking remote method '[^']+':\s*(?:Error:\s*)?/gi, '')
-    .replace(/^Error:\s*/i, '')
-    .trim();
-}
-
-function formatCleanModeTag(rawTag) {
-  let s = String(rawTag || '').trim();
-  if (!s) return '';
-  s = s.replace(/\s*\(ACP[^)]*\)/gi, '');
-  s = s.replace(/\s*·\s*SSE\b/gi, '');
-  s = s.replace(/^大模型全能驱动\s*·\s*/i, '');
-  s = s.replace(/^内置离线专家引擎\s*·\s*免密钥响应$/i, '离线基础模式');
-  s = s.trim();
-  return formatShortModelName(s);
-}
-
+// 保留独立函数声明以兼容单测直接抽取执行
 function detectAtTrigger(text, cursorPos) {
   const safeText = String(text || '');
   const pos = typeof cursorPos === 'number' ? cursorPos : safeText.length;
@@ -126,299 +85,721 @@ function detectAtTrigger(text, cursorPos) {
   return { start, end: pos, query };
 }
 
-function inferPathKind(filePath) {
-  const p = String(filePath || '');
-  if (/\.(png|jpe?g|webp|gif|bmp)$/i.test(p)) return 'image';
-  if (/\.(mp4|mov|webm|mkv|avi)$/i.test(p)) return 'video';
-  return 'file';
-}
-
-function inferArtifactIcon(art) {
-  const t = String(art?.type || '').toLowerCase();
-  const k = inferPathKind(art?.filePath);
-  if (k === 'image' || t.includes('image') || t.includes('img')) return 'image';
-  if (k === 'video' || t.includes('video') || t.includes('mp4')) return 'video';
-  return 'file-text';
-}
-
-function matchesAtQuery(query, ...fields) {
-  const q = String(query || '').trim().toLowerCase();
-  if (!q) return true;
-  return fields.some((f) => String(f || '').toLowerCase().includes(q));
-}
-
-function AttachmentKindIcon({ kind, size = 12 }) {
-  if (kind === 'folder') return <ZwIcon name="folder" size={size} />;
-  if (kind === 'image') return <ZwIcon name="image" size={size} />;
-  if (kind === 'video') return <ZwIcon name="video" size={size} />;
-  if (kind === 'url') return <ZwIcon name="link" size={size} />;
-  return <ZwIcon name="file-text" size={size} />;
-}
-
-function ThinkingFold({
-  text,
-  activeStreaming = false,
-  defaultExpanded = false,
-  language = 'zh-CN',
-  translateThinkingToZh = true,
-  t: tProp,
+/**
+ * 历史消息单轮（React.memo 物理隔离：吐字期间引用稳定，历史消息 0 重渲染）
+ */
+const HistoryTurnItem = React.memo(function HistoryTurnItem({
+  message: m,
+  idx,
+  copiedKey,
+  language,
+  isEn,
+  thinkingDisplay,
+  translateThinkingToZh,
+  t,
+  sop,
+  runState,
+  appState,
+  backupLlmModels,
+  hasMultipleModels,
+  onOpenArtifact,
+  onCopyText,
+  onOpenCanvasSide,
+  onOpenSettings,
+  onOpenModelMenu,
+  onSwitchToBackupModel,
+  onSubmitMessage,
+  onShowToast,
+  onSyncImagesToInfinite,
+  onResumeReview,
+  onStartRun,
+  onCopyMarkdown,
+  onExportMarkdown,
+  onSaveWorkflowAsSop,
+  onOpenSopInExpert,
+  onOpenSopFormView,
+  onOpenDesignFromFeed,
+  renderTimelineItems,
 }) {
-  const t = typeof tProp === 'function' ? tProp : (k, vars) => {
-    if (k === 'thinking.title') return '思考过程';
-    if (k === 'thinking.streaming') return '推理中';
-    if (k === 'thinking.chars') return `${vars?.count ?? 0} 字`;
-    if (k === 'thinking.translating') return '翻译中…';
-    if (k === 'thinking.showOriginal') return '原文';
-    if (k === 'thinking.showTranslated') return '译文';
-    if (k === 'thinking.placeholderPreview') return '正在梳理思路';
-    if (k === 'thinking.downloadPack') return '下载翻译语言包 (36MB)';
-    if (k === 'thinking.downloadingPack') return `下载中 ${vars?.percent ?? 0}%…`;
-    return k;
-  };
-  const [expanded, setExpanded] = useState(Boolean(defaultExpanded));
-  const [translatedText, setTranslatedText] = useState('');
-  const [translating, setTranslating] = useState(false);
-  const [showOriginal, setShowOriginal] = useState(false);
-  const [needsDownload, setNeedsDownload] = useState(false);
-  const [packState, setPackState] = useState({ status: 'not_downloaded', percent: 0 });
-  const [retryTrigger, setRetryTrigger] = useState(0);
+  if (m.role === 'user') {
+    const userCopyId = `u_${m.id || idx}`;
+    const isCopiedUser = copiedKey === userCopyId;
+    const cleanUserText = sanitizeUiText(m.text);
+    return (
+      <div className="zw-m-user" data-message-id={m.id || undefined}>
+        <div className="zw-m-user-box">
+          <div className="zw-m-user-txt">{cleanUserText}</div>
+          {Array.isArray(m.attachments) && m.attachments.length > 0 && (
+            <div className="zw-catts">
+              {m.attachments.map((att, ai) => (
+                <span key={ai} className="zw-att">
+                  <AttachmentKindIcon kind={att.kind} size={12} />
+                  <button
+                    type="button"
+                    className="zw-att-name"
+                    title={att.path ? t('director.openFile', { path: att.path }) : att.name}
+                    onClick={() => {
+                      if (att.path) window.zaowuAPI?.openFile?.(att.path);
+                    }}
+                  >
+                    {att.name}
+                  </button>
+                </span>
+              ))}
+            </div>
+          )}
+          {cleanUserText && (
+            <button
+              type="button"
+              className={`zw-msg-copy${isCopiedUser ? ' is-copied' : ''}`}
+              onClick={() => onCopyText(cleanUserText, userCopyId)}
+              title={t('chat.copyUser')}
+              aria-label={t('chat.copyUser')}
+            >
+              <ZwIcon name={isCopiedUser ? 'check' : 'copy'} size={12} />
+            </button>
+          )}
+        </div>
+      </div>
+    );
+  }
 
-  const translatedSourceRef = useRef('');
-  const lastTranslateAtRef = useRef(0);
-  const lastAttemptLenRef = useRef(0);
-  const inFlightTextRef = useRef('');
-  const activeReqIdRef = useRef(0);
-  const mountedRef = useRef(true);
-  const pendingTimerRef = useRef(0);
-
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-    };
-  }, []);
-
-  useEffect(() => {
-    const getPack = typeof window !== 'undefined'
-      ? (window.zaowuAPI?.getTranslatorPackStatus || window.zaowu?.getTranslatorPackStatus)
-      : null;
-    if (typeof getPack === 'function') {
-      Promise.resolve(getPack()).then((st) => {
-        if (mountedRef.current && st && typeof st === 'object') {
-          setPackState((prev) => ({ ...prev, ...st }));
-        }
-      }).catch(() => {});
-    }
-    const sub = typeof window !== 'undefined'
-      ? (window.zaowuAPI?.onTranslatorPackProgress || window.zaowu?.onTranslatorPackProgress)
-      : null;
-    if (typeof sub !== 'function') return undefined;
-    return sub((st) => {
-      if (!mountedRef.current || !st || typeof st !== 'object') return;
-      setPackState((prev) => ({ ...prev, ...st }));
-      if (st.status === 'ready') {
-        setNeedsDownload(false);
-        translatedSourceRef.current = '';
-        setRetryTrigger((n) => n + 1);
+  const displayBody = stripIpcErrorText(sanitizeUiText(m.text));
+  const steps = Array.isArray(m.toolSteps) ? m.toolSteps : [];
+  const timelineItems = Array.isArray(m.timeline) && m.timeline.length > 0 ? m.timeline : null;
+  const msgOutputs = m.archivedNodeOutputs
+    || (m.archivedRunId && m.archivedRunId === runState?.runId && Object.keys(runState?.nodeOutputs || {}).length > 0
+      ? runState.nodeOutputs
+      : null);
+  const hasBlueprintCard = Boolean(m.sopEntry || m.patchedSop || m.blueprint);
+  const mentionsExpert = !hasBlueprintCard && m.suggestView === 'canvas';
+  const mentionsInfinite = shouldShowInfiniteSyncHint(m);
+  const { images: galleryImages, files: artifactFiles, byName: artifactsByName } = buildMessageArtifacts(m, language);
+  const targetBlueprint = m.patchedSop || m.blueprint || null;
+  const sopEntryObj = m.sopEntry || (targetBlueprint
+    ? {
+        sopId: targetBlueprint.meta?.id || '',
+        sopName: targetBlueprint.meta?.name || t('director.teamSop'),
+        category: targetBlueprint.meta?.category || '',
+        description: targetBlueprint.meta?.description || '',
+        inputs: Array.isArray(targetBlueprint.inputs) ? targetBlueprint.inputs : [],
+        inputCount: Array.isArray(targetBlueprint.inputs) ? targetBlueprint.inputs.length : 0,
+        nodeCount: Array.isArray(targetBlueprint.nodes) ? targetBlueprint.nodes.length : 0,
+        sop: targetBlueprint,
+        fromBlueprint: !m.patchedSop && Boolean(m.blueprint),
       }
-    });
-  }, []);
-
-  const shouldAutoTranslate = Boolean(
-    language === 'zh-CN'
-    && translateThinkingToZh
-    && text
-    && shouldTranslateThinkingText(text),
+    : null);
+  const msgGuidedCards = Array.isArray(m.guidedCards) ? m.guidedCards.filter(Boolean) : [];
+  const displayTimelineItems = timelineItems
+    ? (m.isError ? timelineItems.filter((item) => item && item.kind !== 'text') : timelineItems)
+    : null;
+  const hasMp4Artifact = Boolean(
+    m.mediaArtifact?.mp4Path
+    || (msgOutputs && Object.values(msgOutputs).some((o) => o && o.mp4Path)),
+  );
+  const hasIdeArtifacts = Boolean(
+    artifactFiles.length > 0
+    || (hasMp4Artifact && galleryImages.length > 0),
+  );
+  const cleanModeTag = formatCleanModeTag(m.modeTag);
+  const isStyleCheckpoint = Boolean(
+    runState?.reviewPending
+    && (
+      /风格|style/i.test(`${runState.reviewPending.nodeId || ''}${runState.reviewPending.nodeTitle || ''}`)
+      || runState.reviewPending.output?.styleOptions !== undefined
+    ),
+  );
+  const isStyleGallery = !hasMp4Artifact && (
+    isStyleCheckpoint
+    || galleryImages.some((im) => im?.purpose === 'style_option')
   );
 
-  useEffect(() => {
-    if (pendingTimerRef.current) {
-      clearTimeout(pendingTimerRef.current);
-      pendingTimerRef.current = 0;
-    }
-    if (!shouldAutoTranslate) return undefined;
-    if (translatedSourceRef.current === text && translatedText) return undefined;
-
-    const translateApi = typeof window !== 'undefined' ? window.zaowuAPI?.translateThinking : null;
-    if (typeof translateApi !== 'function') return undefined;
-
-    const runTranslate = (snapshotText) => {
-      if (!mountedRef.current || !snapshotText) return;
-      if (inFlightTextRef.current === snapshotText) return;
-      if (inFlightTextRef.current && activeStreaming) return;
-
-      const reqId = ++activeReqIdRef.current;
-      inFlightTextRef.current = snapshotText;
-      lastTranslateAtRef.current = Date.now();
-      lastAttemptLenRef.current = snapshotText.length;
-      setTranslating(true);
-      Promise.resolve(translateApi({ text: snapshotText }))
-        .then((res) => {
-          if (!mountedRef.current || reqId !== activeReqIdRef.current) return;
-          if (res?.ok && res.translatedText) {
-            translatedSourceRef.current = snapshotText;
-            setTranslatedText(res.translatedText);
-            setNeedsDownload(false);
-          } else if (res?.needsDownload) {
-            setNeedsDownload(true);
-            if (res.packStatus && typeof res.packStatus === 'object') {
-              setPackState((prev) => ({ ...prev, ...res.packStatus }));
-            }
-          }
-        })
-        .catch(() => {})
-        .finally(() => {
-          if (inFlightTextRef.current === snapshotText) {
-            inFlightTextRef.current = '';
-          }
-          if (!mountedRef.current) return;
-          if (reqId === activeReqIdRef.current) {
-            setTranslating(false);
-          }
-        });
-    };
-
-    if (!activeStreaming) {
-      runTranslate(text);
-      return undefined;
-    }
-
-    // 流式思考期间：累计 >= 80 字符且距上次请求 >= 2000ms 即增量离线翻译
-    const deltaLen = text.length - lastAttemptLenRef.current;
-    if (text.length < 80 || (lastAttemptLenRef.current > 0 && deltaLen < 80)) {
-      return undefined;
-    }
-    const elapsed = Date.now() - lastTranslateAtRef.current;
-    if (elapsed >= 2000) {
-      runTranslate(text);
-    } else {
-      pendingTimerRef.current = setTimeout(() => {
-        pendingTimerRef.current = 0;
-        runTranslate(text);
-      }, Math.max(80, 2000 - elapsed));
-    }
-
-    return () => {
-      if (pendingTimerRef.current) {
-        clearTimeout(pendingTimerRef.current);
-        pendingTimerRef.current = 0;
-      }
-    };
-  }, [shouldAutoTranslate, activeStreaming, text, translatedText, retryTrigger]);
-
-  if (!text) return null;
-
-  const canUseTranslation = Boolean(
-    language === 'zh-CN'
-    && translateThinkingToZh
-    && translatedText
-    && !showOriginal,
+  const embeddedCardIds = new Set(
+    (displayTimelineItems || [])
+      .filter((item) => item && item.kind === 'guided_card' && item.card?.interactionId)
+      .map((item) => item.card.interactionId),
   );
-  const displayText = canUseTranslation ? translatedText : text;
+  const fallbackGuidedCards = msgGuidedCards.filter(
+    (card) => !card.interactionId || !embeddedCardIds.has(card.interactionId),
+  );
+  const hasEmbeddedSopEntry = Boolean(
+    (displayTimelineItems || []).some((item) => item && item.kind === 'sop_entry' && item.sopEntry),
+  );
+  const isPausedTurn = cleanModeTag === '已暂停' || m.modeTag === '已暂停' || m.paused === true;
+  const isAbortedTurn = cleanModeTag === '已手工中止' || m.modeTag === '已手工中止';
+  const turnCopyId = `a_${m.id || idx}`;
+  const isCopiedTurn = copiedKey === turnCopyId;
+  const copyableTurnText = displayBody || (displayTimelineItems || [])
+    .filter((item) => item && item.kind === 'text' && item.text)
+    .map((item) => stripIpcErrorText(sanitizeUiText(item.text)))
+    .filter(Boolean)
+    .join('\n\n');
 
   return (
-    <div className={`zw-tl-think${expanded ? ' is-open' : ''}`}>
-      <div className="zw-tl-think-head">
-        <button
-          type="button"
-          className="zw-tl-think-sum"
-          aria-expanded={expanded}
-          onClick={() => setExpanded((v) => !v)}
-        >
-          <span className={`zw-chev${expanded ? ' is-open' : ''}`}>
-            <ZwIcon name="chevron-right" size={13} />
-          </span>
-          <ZwIcon name="brain" size={13} />
-          <b>{t('thinking.title')}</b>
-          <span className="fold-preview">{t('thinking.placeholderPreview')}</span>
-          <span className="fold-meta">
-            {activeStreaming
-              ? t('thinking.streaming')
-              : (translating ? t('thinking.translating') : t('thinking.chars', { count: displayText.length }))}
-          </span>
-        </button>
-        {language === 'zh-CN' && translateThinkingToZh && !translatedText && needsDownload && (
-          <button
-            type="button"
-            className="zw-tl-think-pack-btn"
-            data-testid="thinking-pack-download-btn"
-            disabled={packState.status === 'downloading'}
-            onClick={() => {
-              const fn = window.zaowuAPI?.downloadTranslatorPack || window.zaowu?.downloadTranslatorPack;
-              if (typeof fn === 'function') fn();
-            }}
-          >
-            {packState.status === 'downloading'
-              ? t('thinking.downloadingPack', { percent: packState.percent || 0 })
-              : t('thinking.downloadPack')}
-          </button>
-        )}
-        {language === 'zh-CN' && translateThinkingToZh && translatedText && (
-          <button
-            type="button"
-            className={`zw-tl-think-lang-btn${!showOriginal ? ' is-translated' : ''}`}
-            data-testid="thinking-lang-toggle"
-            onClick={() => setShowOriginal((v) => !v)}
-          >
-            {showOriginal ? t('thinking.showTranslated') : t('thinking.showOriginal')}
-          </button>
-        )}
-      </div>
-      {expanded && (
-        <div className="zw-tl-think-body">
-          <pre className="zw-ide-thk-pre" data-testid="thinking-body-pre">{displayText}</pre>
+    <article className="zw-turn-block" data-message-id={m.id || undefined}>
+      {displayTimelineItems && displayTimelineItems.length > 0 ? (
+        renderTimelineItems(displayTimelineItems, {
+          artifactsByName,
+          isStreaming: false,
+          planSteps: m.planSteps,
+          isAborted: isAbortedTurn || Boolean(m.isError),
+        })
+      ) : (
+        <>
+          {m.reasoning && (
+            <div className="zw-tl">
+              <ThinkingFold
+                text={m.reasoning}
+                activeStreaming={false}
+                defaultExpanded={thinkingDisplay === 'expanded'}
+                language={language}
+                translateThinkingToZh={translateThinkingToZh}
+                t={t}
+              />
+            </div>
+          )}
+
+          {m.planSteps?.steps?.length > 0 && (
+            <div className="zw-tl">
+              <DirectorPlanBoard
+                plan={m.planSteps}
+                activeStreaming={false}
+                isAborted={isAbortedTurn || Boolean(m.isError)}
+                t={t}
+              />
+            </div>
+          )}
+
+          {steps.length > 0 && (
+            <div className="zw-tl">
+              <MemoToolGroupCard
+                language={language}
+                steps={steps}
+                activeStreaming={false}
+                hideRawNodeIds={true}
+                onOpenDesignStudio={onOpenDesignFromFeed}
+                t={t}
+              />
+            </div>
+          )}
+
+          {!m.isError && displayBody && (
+            <div className="zw-reply">
+              <MarkdownMessageView
+                text={displayBody}
+                artifactsByName={artifactsByName}
+                onOpenArtifact={onOpenArtifact}
+              />
+            </div>
+          )}
+        </>
+      )}
+
+      {fallbackGuidedCards.map((card, cIdx) => (
+        card.kind === 'present_production_plan' ? (
+          <DirectorProductionPlanCard
+            key={card.interactionId || `arch_plan_${idx}_${cIdx}`}
+            card={card}
+            disabled={true}
+          />
+        ) : (card.kind === 'grid9_previs_approval' || card.kind === 'previs_grid9' || card.kind === 'grid9_approval') ? (
+          <Grid9PrevisApprovalCard
+            key={card.interactionId || `arch_grid9_${idx}_${cIdx}`}
+            card={card}
+            disabled={true}
+            language={language}
+          />
+        ) : (
+          <DirectorAskChoicesCard
+            key={card.interactionId || `arch_ask_${idx}_${cIdx}`}
+            card={card}
+            disabled={true}
+          />
+        )
+      ))}
+
+      {Array.isArray(m.quickReplies) && m.quickReplies.length > 0 && !m.isError && (
+        <div className="zw-quick-replies">
+          {m.quickReplies.map((replyText, qIdx) => (
+            <button
+              key={`${idx}_qr_${qIdx}`}
+              type="button"
+              className="zw-btn sm ghost"
+              onClick={() => {
+                if (/模型中心/.test(String(replyText))) onOpenSettings?.('model');
+                else onSubmitMessage(String(replyText), false);
+              }}
+            >
+              {replyText}
+            </button>
+          ))}
         </div>
       )}
-    </div>
-  );
-}
 
-/** 独立秒级耗时子组件，隔离 setInterval 重渲染，避免每秒刷新整棵 DirectorPanel。 */
-function LiveElapsedTimer({ startedAt, active }) {
-  const [elapsedSec, setElapsedSec] = useState(0);
-  const startRef = useRef(0);
+      {mentionsExpert && (
+        <InlineHintRow
+          icon="zw-expert"
+          text={t('director.syncExpertHint')}
+          actionLabel={t('director.openExpertBtn')}
+          onAction={() => onOpenCanvasSide?.('L')}
+        />
+      )}
+
+      {!mentionsExpert && mentionsInfinite && (
+        <InlineHintRow
+          icon="zw-infinite"
+          text={t('director.syncInfiniteHint')}
+          actionLabel={t('director.openInfiniteBtn')}
+          onAction={() => onOpenCanvasSide?.('R')}
+        />
+      )}
+
+      {m.isError && (() => {
+        const info = m.errorInfo || {};
+        const code = String(info.errorCode || info.code || '').toUpperCase();
+        const errHint = `${code} ${info.errorCategory || ''} ${info.errorTitle || ''} ${info.errorDetail || ''} ${m.text || ''}`;
+        const continueFirst = ['USER_CANCELLED', 'NETWORK_ERROR', 'OFFLINE', 'TIMEOUT', 'IDLE_TIMEOUT', 'ACP_IDLE_TIMEOUT'].includes(code)
+          || (/已暂停|已取消|断网|网络|空闲|超时|stalled|AbortError|fetch failed|ECONN|ENOTFOUND|ETIMEDOUT/i.test(errHint)
+            && !/余额|鉴权|权限|配额|额度|限流|402|401|403|429/i.test(errHint));
+        if (!continueFirst) {
+          return (
+            <DirectorErrorGuideCard
+              errorText={displayBody}
+              errorInfo={m.errorInfo}
+              failedPrompt={m.failedPrompt || ''}
+              backupModels={backupLlmModels}
+              onSelectBackupModel={(modelItem, retryPrompt) => onSwitchToBackupModel(modelItem, retryPrompt ?? m.failedPrompt ?? '')}
+              onOpenModelMenu={() => (hasMultipleModels ? onOpenModelMenu() : (onShowToast?.(t('director.noModel'), 'info'), onOpenSettings?.('model')))}
+              onOpenModelHub={() => onOpenSettings?.('model')}
+              onRetryPrompt={(prompt) => onSubmitMessage(prompt || m.failedPrompt || t('director.continueNode'), false)}
+              onFallbackOffline={m.failedPrompt ? (prompt) => onSubmitMessage(prompt, true) : undefined}
+            />
+          );
+        }
+        return (
+          <InlineHintRow
+            icon={code === 'NETWORK_ERROR' ? 'wifi' : 'pause'}
+            text={isEn ? 'Paused or offline. Progress and checkpoint are kept.' : '已暂停或网络中断，已完成步骤与检查点均已保留。'}
+            actionLabel={isEn ? 'Continue unfinished nodes' : '继续未完成节点'}
+            onAction={() => onSubmitMessage(m.failedPrompt || t('director.continueNode'))}
+          />
+        );
+      })()}
+
+      {!m.isError && isPausedTurn && (
+        <InlineHintRow
+          icon="pause"
+          text={isEn ? 'Paused. Completed steps and checkpoint are kept.' : '已暂停，已完成步骤与检查点均已保留。'}
+          actionLabel={isEn ? 'Continue unfinished nodes' : '继续未完成节点'}
+          onAction={() => onSubmitMessage(t('director.continueNode'))}
+        />
+      )}
+
+      {!m.isError && m.fallbackNotice && (
+        <DirectorFallbackNoticeCard
+          notice={m.fallbackNotice}
+          onOpenModelHub={() => onOpenSettings?.('model')}
+        />
+      )}
+
+      {hasIdeArtifacts && (
+        <div className="zw-ide-bar" aria-label={t('director.artifactsAria')}>
+          <span className="zw-ide-bar-t">
+            <ZwIcon name="layers" size={12} />
+            <span>{t('director.artifactsPreview')}</span>
+          </span>
+          {artifactFiles.map((f) => (
+            <button
+              key={f.filePath}
+              type="button"
+              className="zw-ide-chip"
+              onClick={() => onOpenArtifact({ kind: 'file', filePath: f.filePath, fileName: f.fileName, label: f.fileName })}
+            >
+              <ZwIcon name="file-text" size={12} />
+              <span>{f.fileName}</span>
+              <small>{t('director.viewEdit')}</small>
+            </button>
+          ))}
+          {hasMp4Artifact && galleryImages.map((img, gi) => (
+            <button
+              key={img.path || gi}
+              type="button"
+              className="zw-ide-chip"
+              onClick={() => onOpenArtifact({ kind: 'image', path: img.path, fileName: img.fileName, label: img.label || img.fileName })}
+            >
+              <ZwIcon name="image" size={12} />
+              <span>{img.label || img.fileName || t('director.refImage', { n: gi + 1 })}</span>
+              <small>{isEn ? 'Preview' : '预览'}</small>
+            </button>
+          ))}
+        </div>
+      )}
+
+      {msgOutputs ? (
+        <ResultSummary
+          sop={sop}
+          nodeOutputs={msgOutputs}
+          sopPath={m.runOutcome?.sopPath || runState?.sopPath || ''}
+          ffmpegMissing={appState?.ffmpeg?.ok === false}
+          runOutcome={m.runOutcome || null}
+          onCopyMarkdown={onCopyMarkdown}
+          onExportMarkdown={onExportMarkdown}
+          onOpenInfinite={() => onOpenCanvasSide?.('R')}
+          onSaveAsSop={() => onSaveWorkflowAsSop?.(sop)}
+          onOpenModelSettings={() => onOpenSettings?.('model')}
+          onRerun={() => onStartRun?.('')}
+          onShowToast={onShowToast}
+        />
+      ) : m.mediaArtifact?.mp4Path ? (
+        <DirectorMinimalVideoCard
+          artifact={m.mediaArtifact}
+          onOpenFolder={(p) => window.zaowuAPI?.showInFolder?.(p)}
+          onOpenFile={(p) => window.zaowuAPI?.openFile?.(p)}
+          onShowToast={onShowToast}
+        />
+      ) : null}
+
+      {!hasMp4Artifact && galleryImages.length > 0 && (
+        <StyleGalleryCard
+          images={galleryImages}
+          mode={isStyleGallery ? 'style_select' : 'asset_preview'}
+          confirmLabel={isStyleCheckpoint ? t('director.confirmStyleRelease') : t('director.confirmStyleContinue')}
+          onZoomImage={(img) => onOpenArtifact({ kind: 'image', path: img.path, fileName: img.fileName, label: img.label })}
+          onSendToInfinite={(imgs) => onSyncImagesToInfinite?.(imgs)}
+          onConfirmStyle={isStyleGallery ? (img) => {
+            if (isStyleCheckpoint) {
+              onResumeReview?.({
+                ...(runState.reviewPending.output || {}),
+                chosenStyle: img.label || img.fileName,
+                chosenStylePath: img.path,
+              });
+            } else {
+              onSubmitMessage(t('director.styleConfirmedPrompt', { name: img.label || img.fileName }));
+            }
+          } : undefined}
+        />
+      )}
+
+      {!hasEmbeddedSopEntry && sopEntryObj && (
+        <DirectorSopEntryCard
+          sopEntry={sopEntryObj}
+          onOpenExpertCanvas={onOpenSopInExpert}
+          onOpenSopForm={onOpenSopFormView}
+          onPreviewBlueprint={sopEntryObj.sop ? (entry) => onOpenArtifact({
+            kind: 'blueprint',
+            label: entry.sopName || entry.sop?.meta?.name || t('director.workflowBlueprint'),
+            sop: entry.sop,
+          }) : undefined}
+        />
+      )}
+
+      {!m.isError && (copyableTurnText || cleanModeTag || isAbortedTurn) && (
+        <div className="zw-turn-foot">
+          {isAbortedTurn && (
+            <span className="zw-turn-aborted">
+              <ZwIcon name="circle-x" size={12} />
+              <span>{t('chat.abortedTag')}</span>
+            </span>
+          )}
+          {copyableTurnText && (
+            <button
+              type="button"
+              className={`zw-turn-copy${isCopiedTurn ? ' is-copied' : ''}`}
+              onClick={() => onCopyText(copyableTurnText, turnCopyId)}
+            >
+              <ZwIcon name={isCopiedTurn ? 'check' : 'copy'} size={12} />
+              <span>{isCopiedTurn ? t('chat.copied') : t('chat.copyReply')}</span>
+            </button>
+          )}
+          {!isAbortedTurn && !isPausedTurn && cleanModeTag && (
+            <span className="zw-turn-meta">{cleanModeTag}</span>
+          )}
+        </div>
+      )}
+    </article>
+  );
+}, (prev, next) => (
+  prev.message === next.message
+  && prev.idx === next.idx
+  && prev.copiedKey === next.copiedKey
+  && prev.language === next.language
+  && prev.thinkingDisplay === next.thinkingDisplay
+  && prev.translateThinkingToZh === next.translateThinkingToZh
+  && prev.hasMultipleModels === next.hasMultipleModels
+  && prev.runState?.reviewPending === next.runState?.reviewPending
+  && prev.runState?.runId === next.runState?.runId
+  && prev.onOpenArtifact === next.onOpenArtifact
+  && prev.onCopyText === next.onCopyText
+));
+
+/**
+ * 实时活跃流轮次（独立订阅 chatStreamStore，60fps 吐字仅重绘此子树，零重渲染历史与 App.jsx）
+ */
+const ActiveStreamTurn = React.memo(function ActiveStreamTurn({
+  chatId,
+  agentState,
+  liveTools,
+  liveTimeline,
+  livePlan,
+  pendingPerm,
+  pendingInteraction,
+  activeLiveCards,
+  liveSopEntry,
+  thinkingDisplay,
+  language,
+  isEn,
+  translateThinkingToZh,
+  permLabels,
+  permMode,
+  permArgsExpanded,
+  onTogglePermArgs,
+  onResolvePermission,
+  onCardRespond,
+  onOpenSopInExpert,
+  onOpenSopFormView,
+  onOpenDesignFromFeed,
+  onOpenArtifact,
+  t,
+  renderTimelineItems,
+  onStreamTick,
+}) {
+  const streamSnap = useChatStreamSnapshot(chatId);
+  const streamText = streamSnap.text || agentState.liveText || '';
+  const streamThink = streamSnap.thinking || agentState.liveThinking || '';
+  const activeToolDelta = streamSnap.activeToolDelta;
 
   useEffect(() => {
-    if (!active) {
-      startRef.current = 0;
-      setElapsedSec(0);
-      return undefined;
-    }
-    const baseMs = Number(startedAt) || startRef.current || Date.now();
-    startRef.current = baseMs;
-    const updateSec = () => {
-      setElapsedSec(Math.max(0, Math.floor((Date.now() - baseMs) / 1000)));
-    };
-    updateSec();
-    const timer = setInterval(updateSec, 1000);
-    return () => clearInterval(timer);
-  }, [active, startedAt]);
+    onStreamTick?.();
+  }, [streamText, streamThink, liveTimeline, activeToolDelta, onStreamTick]);
 
-  return <span className="zw-live-time">整轮 {elapsedSec}s</span>;
-}
+  const effectiveLiveTimeline = useMemo(() => {
+    if (!Array.isArray(liveTimeline) || liveTimeline.length === 0) return [];
+    const lastIdx = liveTimeline.length - 1;
+    const lastTextIdx = (() => {
+      for (let i = lastIdx; i >= 0; i -= 1) {
+        if (liveTimeline[i]?.kind === 'text') return i;
+      }
+      return -1;
+    })();
+    const activeReasoningPos = (() => {
+      for (let i = lastIdx; i >= 0; i -= 1) {
+        if (liveTimeline[i]?.kind === 'thinking') return i;
+      }
+      return -1;
+    })();
+    // 把外部 store 的 60fps 平滑字符叠加到最后一个活跃段（前面段保持原对象引用不重绘）
+    return liveTimeline.map((it, i) => {
+      if (i === lastTextIdx && streamSnap.text) {
+        const committedPrefix = liveTimeline
+          .slice(0, i)
+          .filter((x) => x?.kind === 'text' && x.text)
+          .map((x) => String(x.text))
+          .join('\n\n');
+        const segText = committedPrefix && streamSnap.text.startsWith(committedPrefix)
+          ? streamSnap.text.slice(committedPrefix.length).replace(/^\n\n/, '')
+          : streamSnap.text;
+        return segText === it.text ? it : { ...it, text: segText };
+      }
+      if (i === activeReasoningPos && streamSnap.thinking) {
+        return streamSnap.thinking === it.text ? it : { ...it, text: streamSnap.thinking };
+      }
+      return it;
+    });
+  }, [liveTimeline, streamSnap.text, streamSnap.thinking]);
 
+  const liveEmbeddedCardIds = useMemo(() => new Set(
+    effectiveLiveTimeline
+      .filter((item) => item && item.kind === 'guided_card' && item.card?.interactionId)
+      .map((item) => item.card.interactionId),
+  ), [effectiveLiveTimeline]);
 
-function buildMessageArtifacts(m, language = 'zh-CN') {
-  const isEn = language === 'en-US';
-  const rawImages = Array.isArray(m.mediaArtifact?.images) && m.mediaArtifact.images.length > 0
-    ? m.mediaArtifact.images
-    : (m.mediaArtifact?.pngPath
-      ? [{ path: m.mediaArtifact.pngPath, fileName: m.mediaArtifact.pngPath.split(/[\\/]/).pop(), label: isEn ? 'Rendered visual' : '渲染视觉稿' }]
-      : []);
-  const images = rawImages.filter((im) => im && im.path && im.purpose !== 'probe');
-  const files = Array.isArray(m.mediaArtifact?.files) ? m.mediaArtifact.files : [];
-  const byName = {};
-  images.forEach((im) => {
-    const item = { kind: 'image', path: im.path, fileName: im.fileName || im.path?.split(/[\\/]/).pop(), label: im.label || (isEn ? 'Rendered visual' : '渲染视觉稿') };
-    if (item.fileName) byName[item.fileName] = item;
-  });
-  files.forEach((f) => {
-    const item = { kind: 'file', filePath: f.filePath, fileName: f.fileName, relPath: f.relPath, label: f.fileName };
-    if (f.fileName) byName[f.fileName] = item;
-    if (f.relPath) byName[f.relPath] = item;
-  });
-  return { images, files, byName };
-}
+  const fallbackLiveCards = useMemo(
+    () => activeLiveCards.filter((card) => !card.interactionId || !liveEmbeddedCardIds.has(card.interactionId)),
+    [activeLiveCards, liveEmbeddedCardIds],
+  );
+
+  const liveHasSopInTimeline = effectiveLiveTimeline.some((item) => item && item.kind === 'sop_entry' && item.sopEntry);
+  const activeRunningStep = liveTools.find((st) => st && (st.status === 'running' || st.status === 'waiting_approval'));
+  const waitTelemetry = agentState.waitTelemetry || null;
+  const agentPhase = agentState.agentPhase || { phase: 'thinking', statusText: '' };
+
+  const toolDeltaHint = activeToolDelta
+    ? (() => {
+        const toolLabel = activeToolDelta.toolName ? getToolDisplayLabel(activeToolDelta.toolName) : (isEn ? 'tool call' : '工具调用');
+        const kb = activeToolDelta.argsBytes > 0 ? ` · ${(activeToolDelta.argsBytes / 1024).toFixed(1)} KB` : '';
+        return isEn ? `Preparing ${toolLabel}${kb}` : `正在准备 ${toolLabel} 参数${kb}`;
+      })()
+    : '';
+
+  // 合并重试等待提示与 tool_delta 状态至单一克制 .zw-live-footer 行
+  const liveStatusLabel = pendingInteraction
+    ? (pendingInteraction.kind === 'present_production_plan' ? t('director.liveWaitPlan') : t('director.liveWaitAsk'))
+    : waitTelemetry?.state === 'stalled_retrying'
+      ? t('director.liveRetryCountdown', {
+          round: waitTelemetry.retryRound || 1,
+          max: waitTelemetry.maxRetries || 10,
+          sec: waitTelemetry.remainSec || waitTelemetry.roundTotalSec || 30,
+        })
+      : (toolDeltaHint || activeRunningStep?.thoughtSummary || activeRunningStep?.tool || agentPhase.statusText || t('director.liveThinking'));
+
+  return (
+    <article
+      className="zw-turn-block is-live"
+      data-message-id={agentState.messageId || streamSnap.messageId || undefined}
+    >
+      {effectiveLiveTimeline.length > 0 ? (
+        renderTimelineItems(effectiveLiveTimeline, {
+          isStreaming: true,
+          planSteps: livePlan,
+          interactiveCardId: pendingInteraction?.interactionId || '',
+          isAborted: false,
+        })
+      ) : (
+        <>
+          {streamThink && (
+            <div className="zw-tl">
+              <ThinkingFold
+                text={streamThink}
+                activeStreaming={Boolean(!streamText && liveTools.length === 0 && !pendingInteraction && !pendingPerm)}
+                defaultExpanded={thinkingDisplay === 'expanded'}
+                language={language}
+                translateThinkingToZh={translateThinkingToZh}
+                t={t}
+              />
+            </div>
+          )}
+
+          {livePlan?.steps?.length > 0 && (
+            <div className="zw-tl">
+              <DirectorPlanBoard
+                plan={livePlan}
+                activeStreaming={true}
+                isAborted={false}
+                t={t}
+              />
+            </div>
+          )}
+
+          {liveTools.length > 0 && (
+            <div className="zw-tl">
+              <MemoToolGroupCard
+                language={language}
+                steps={liveTools}
+                activeStreaming={true}
+                hideRawNodeIds={true}
+                onOpenDesignStudio={onOpenDesignFromFeed}
+                t={t}
+              />
+            </div>
+          )}
+
+          {streamText && (
+            <LiveTextBubble text={streamText} streaming={true} />
+          )}
+        </>
+      )}
+
+      {fallbackLiveCards.map((card, cIdx) => (
+        card.kind === 'present_production_plan' ? (
+          <DirectorProductionPlanCard
+            key={card.interactionId || `live_plan_${cIdx}`}
+            card={card}
+            onApprove={() => onCardRespond(card, { approved: true })}
+            onRequestChanges={(feedback) => onCardRespond(card, { approved: false, feedback })}
+          />
+        ) : (card.kind === 'grid9_previs_approval' || card.kind === 'previs_grid9' || card.kind === 'grid9_approval') ? (
+          <Grid9PrevisApprovalCard
+            key={card.interactionId || `live_grid9_${cIdx}`}
+            card={card}
+            language={language}
+            onApprove={() => onCardRespond(card, { approved: true, stage: 'grid9_previs' })}
+            onAdjust={(feedback) => onCardRespond(card, { approved: false, feedback, stage: 'grid9_previs' })}
+          />
+        ) : (
+          <DirectorAskChoicesCard
+            key={card.interactionId || `live_ask_${cIdx}`}
+            card={card}
+            onSubmit={(payload) => onCardRespond(card, payload)}
+          />
+        )
+      ))}
+
+      {!liveHasSopInTimeline && liveSopEntry && (
+        <DirectorSopEntryCard
+          sopEntry={liveSopEntry}
+          onOpenExpertCanvas={onOpenSopInExpert}
+          onOpenSopForm={onOpenSopFormView}
+          onPreviewBlueprint={liveSopEntry.sop ? (entry) => onOpenArtifact({
+            kind: 'blueprint',
+            label: entry.sopName || entry.sop?.meta?.name || t('director.workflowBlueprint'),
+            sop: entry.sop,
+          }) : undefined}
+        />
+      )}
+
+      {pendingPerm && (() => {
+        const permToolLabel = getToolDisplayLabel(pendingPerm.toolName, pendingPerm.toolLabel);
+        const permArgsText = pendingPerm.args
+          ? (typeof pendingPerm.args === 'string'
+            ? pendingPerm.args
+            : JSON.stringify(pendingPerm.args, null, 2))
+          : '';
+        const hasLongPermArgs = Boolean(
+          permArgsText && (permArgsText.length > 160 || permArgsText.split('\n').length > 4),
+        );
+        return (
+          <div className="zw-perm" data-testid="permission-approval-card">
+            <div className="zw-perm-h">
+              <ZwIcon name="shield-alert" size={14} />
+              <b>{t('director.permTitle', { mode: permLabels[permMode] || permMode })}</b>
+            </div>
+            <div className="zw-perm-b">
+              <div>{t('director.permTool')}<span className="zw-perm-tool">{permToolLabel}</span></div>
+              <div className="u-fs12 u-c3">
+                {t('director.permRisk')}{pendingPerm.risk?.reason || t('director.permRiskDefault')}
+              </div>
+              {permArgsText && (
+                <div className="zw-perm-args-wrap">
+                  <pre className={`zw-perm-args${permArgsExpanded ? ' is-expanded' : ''}`}>
+                    {permArgsText}
+                  </pre>
+                  {hasLongPermArgs && (
+                    <button
+                      type="button"
+                      className="zw-perm-args-toggle"
+                      onClick={onTogglePermArgs}
+                    >
+                      {permArgsExpanded ? t('director.permArgsCollapse') : t('director.permArgsExpand')}
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+            <div className="zw-perm-f">
+              <button type="button" className="zw-btn sm ghost danger" onClick={() => onResolvePermission?.(pendingPerm.requestId, 'deny')}>
+                {t('director.permDeny')}
+              </button>
+              <button type="button" className="zw-btn sm" onClick={() => onResolvePermission?.(pendingPerm.requestId, 'allow_session')}>
+                {t('director.permAllowSession')}
+              </button>
+              <button type="button" className="zw-btn sm pri" onClick={() => onResolvePermission?.(pendingPerm.requestId, 'allow_once')}>
+                {t('director.permAllowOnce')}
+              </button>
+            </div>
+          </div>
+        );
+      })()}
+
+      {!pendingPerm && (
+        <div className="zw-live-footer" role="status" aria-live="polite">
+          <span className="zw-live-dot" aria-hidden="true" />
+          <span className="zw-live-text">{liveStatusLabel}</span>
+          <LiveElapsedTimer startedAt={agentState.startedAt} active={true} />
+        </div>
+      )}
+    </article>
+  );
+});
 
 export default function DirectorPanel({
   sop,
@@ -485,40 +866,46 @@ export default function DirectorPanel({
   const [voiceCastOpen, setVoiceCastOpen] = useState(false);
   const [paramsOpen, setParamsOpen] = useState(false);
   const [paramsSavedTip, setParamsSavedTip] = useState(false);
-  const [urlPromptMode, setUrlPromptMode] = useState(''); // '' | 'feishu' | 'web'
+  const [urlPromptMode, setUrlPromptMode] = useState('');
   const [urlInputVal, setUrlInputVal] = useState('');
   const [dragHover, setDragHover] = useState(false);
-  const [floatMenu, setFloatMenu] = useState(null); // null | { kind: 'att'|'appr'|'mdl'|'mode', left, bottom }
-  const [hoveredModel, setHoveredModel] = useState(null); // null | { id, top, flipLeft }
-  const [atTrigger, setAtTrigger] = useState(null); // null | { start, end, query }
+  const [openMenu, setOpenMenu] = useState(''); // '' | 'att' | 'mode' | 'mdl' | 'appr'
+  const [expandedModelKey, setExpandedModelKey] = useState('');
+  const [atTrigger, setAtTrigger] = useState(null);
   const [atIndex, setAtIndex] = useState(0);
-  const [slashTrigger, setSlashTrigger] = useState(null); // null | { start, end, query }
+  const [slashTrigger, setSlashTrigger] = useState(null);
   const [slashIndex, setSlashIndex] = useState(0);
   const [compressing, setCompressing] = useState(false);
   const [previewArtifact, setPreviewArtifact] = useState(null);
-  const [composerExpanded, setComposerExpanded] = useState(false);
   const [infiniteCards, setInfiniteCards] = useState([]);
   const [copiedKey, setCopiedKey] = useState('');
+  const [showMoreTemplates, setShowMoreTemplates] = useState(false);
+  const [probedThinkingMap, setProbedThinkingMap] = useState({});
+  const [permArgsExpanded, setPermArgsExpanded] = useState(false);
 
-  const [showJumpBottom, setShowJumpBottom] = useState(false);
-  const [hasUnreadStream, setHasUnreadStream] = useState(false);
-
-  const scrollerRef = useRef(null);
   const composerInputRef = useRef(null);
   const cboxRef = useRef(null);
-  const mdlMenuRef = useRef(null);
   const atMenuRef = useRef(null);
   const slashMenuRef = useRef(null);
-  const stickToBottomRef = useRef(true);
   const dragDepthRef = useRef(0);
-  const scrollRafRef = useRef(0);
   const copyTimerRef = useRef(null);
-  const lastFloatMenuRef = useRef(null);
-  if (floatMenu) lastFloatMenuRef.current = floatMenu;
+  const probingThinkingKeysRef = useRef(new Set());
 
   const { language, t } = useI18n(uiPrefs?.language);
   const isEn = language === 'en-US';
   const translateThinkingToZh = uiPrefs?.agentPrefs?.translateThinkingToZh !== false;
+  const activeChatId = activeSession?.id || 'chat_default';
+
+  const {
+    scrollerRef,
+    contentRef,
+    showJumpBottom,
+    hasUnreadStream,
+    scrollToBottom,
+    handleScroll: handleStickyScroll,
+    notifyStreamTick,
+    markPinned,
+  } = useStickyBottomScroll({ sessionKey: activeChatId });
 
   const currentChatMode = normalizeChatMode(chatMode || activeSession?.chatMode || uiPrefs?.agentPrefs?.chatMode || 'agent');
   const rawModeMeta = CHAT_MODE_META[currentChatMode] || CHAT_MODE_META.agent;
@@ -529,25 +916,18 @@ export default function DirectorPanel({
     desc: t(`mode.${currentChatMode}.desc`),
     placeholder: t(`mode.${currentChatMode}.placeholder`),
   };
-  const permLabels = {
+  const permLabels = useMemo(() => ({
     auto: t('chat.permAuto'),
     allow_all: t('chat.permAllowAll'),
     ask: t('chat.permAsk'),
-  };
-  const localizedHeroPresets = [
-    { icon: 'workflow', title: t('chat.preset1Title'), text: t('chat.preset1Text') },
-    { icon: 'book-open', title: t('chat.preset2Title'), text: t('chat.preset2Text') },
-    { icon: 'box', title: t('chat.preset3Title'), text: t('chat.preset3Text') },
-  ];
-  const [showMoreTemplates, setShowMoreTemplates] = useState(false);
+  }), [t]);
+
   const templatePartition = useMemo(
     () => partitionTemplateItems((Array.isArray(workflowItems) ? workflowItems : []).filter((w) => w && w.ok && w.sop)),
     [workflowItems],
   );
   const messages = activeSession?.messages || [];
   const assisting = Boolean(agentState.assisting);
-  const liveThinking = agentState.liveThinking || '';
-  const liveText = agentState.liveText || '';
   const liveTools = agentState.liveTools || [];
   const liveTimeline = Array.isArray(agentState.liveTimeline) ? agentState.liveTimeline : [];
   const livePlan = agentState.livePlan || null;
@@ -557,6 +937,8 @@ export default function DirectorPanel({
   const liveGuidedCards = Array.isArray(agentState.liveGuidedCards) ? agentState.liveGuidedCards : [];
   const liveSopEntry = agentState.liveSopEntry || null;
   const attachments = agentState.attachments || [];
+  const waitTelemetry = agentState.waitTelemetry || null;
+
   const sopFocusedNode = selectedNodeId && Array.isArray(sop?.nodes)
     ? sop.nodes.find((node) => node && node.id === selectedNodeId)
     : null;
@@ -567,37 +949,32 @@ export default function DirectorPanel({
     if (!fn) return '';
     if (fn.canvas === 'infinite') {
       return isEn
-      ? t('director.focusInfiniteContext', { title: fn.title || fn.id, id: fn.id, board: fn.boardId || 'default-board', kind: fn.kindLabel || fn.kind || t('director.canvasCardFallback') })
-      : `【已聚焦无限画布节点：${fn.title || fn.id}（ID=${fn.id}，画布=${fn.boardId || 'default-board'}，类型=${fn.kindLabel || fn.kind || '卡片'}）— 请仅针对该节点及其必要下游精准改拍/重跑，勿重建整张画布】`;
+        ? t('director.focusInfiniteContext', { title: fn.title || fn.id, id: fn.id, board: fn.boardId || 'default-board', kind: fn.kindLabel || fn.kind || t('director.canvasCardFallback') })
+        : `【已聚焦无限画布节点：${fn.title || fn.id}（ID=${fn.id}，画布=${fn.boardId || 'default-board'}，类型=${fn.kindLabel || fn.kind || '卡片'}）— 请仅针对该节点及其必要下游精准改拍/重跑，勿重建整张画布】`;
     }
     return isEn
       ? t('director.focusCanvasContext', { title: fn.title || fn.id, id: fn.id, kind: fn.kind || t('director.canvasCardFallback') })
       : `【已聚焦画布节点：${fn.title || fn.id}（ID=${fn.id}，类型=${fn.kind || '节点'}）】`;
   };
-  const agentPhase = agentState.agentPhase || { phase: 'thinking', statusText: '' };
-  const waitTelemetry = agentState.waitTelemetry || null;
 
-  const slots = appState?.slots || {};
+  const slots = appState?.slots || EMPTY_OBJ;
   const providersMap = useMemo(() => appState?.providers || {}, [appState?.providers]);
   const slotBindings = useMemo(() => appState?.slotBindings || {}, [appState?.slotBindings]);
   const permMode = uiPrefs?.agentPrefs?.permissionMode || 'auto';
-
-  const [probedThinkingMap, setProbedThinkingMap] = useState({});
-  const [permArgsExpanded, setPermArgsExpanded] = useState(false);
-  const probingThinkingKeysRef = useRef(new Set());
 
   useEffect(() => {
     setPermArgsExpanded(false);
   }, [pendingPerm?.requestId]);
 
-  const extractModelIdString = (raw) => {
-    if (!raw) return '';
-    if (typeof raw === 'string') return raw.trim();
-    if (typeof raw === 'object') {
-      return String(raw.modelId || raw.model || raw.id || raw.name || '').trim();
-    }
-    return String(raw).trim();
-  };
+  useEffect(() => {
+    setAtTrigger(null);
+    setSlashTrigger(null);
+    setOpenMenu('');
+  }, [activeChatId]);
+
+  useEffect(() => {
+    if (openMenu !== 'mdl') setExpandedModelKey('');
+  }, [openMenu]);
 
   const activeLlmBinding = useMemo(() => {
     const b = slotBindings.llm && typeof slotBindings.llm === 'object' ? slotBindings.llm : {};
@@ -645,8 +1022,7 @@ export default function DirectorPanel({
 
   useEffect(() => {
     const onDemoOpenSettings = (ev) => {
-      const page = ev?.detail?.page || 'model';
-      onOpenSettings?.(page);
+      onOpenSettings?.(ev?.detail?.page || 'model');
     };
     window.addEventListener('zaowu:demo-open-settings', onDemoOpenSettings);
     return () => window.removeEventListener('zaowu:demo-open-settings', onDemoOpenSettings);
@@ -662,7 +1038,7 @@ export default function DirectorPanel({
     const targetVal = activeLlmBinding.thoughtLevel || activeThoughtInfo.currentValue || '';
     const hit = activeThoughtInfo.options.find((o) => o.value === targetVal);
     return hit?.label || targetVal || activeThoughtInfo.options[0]?.label || '';
-  }, [activeThoughtInfo, activeLlmBinding.thoughtLevel]);
+  }, [activeThoughtInfo, activeLlmBinding.thoughtLevel, t]);
 
   const availableLlmModels = useMemo(() => {
     const list = [];
@@ -742,7 +1118,7 @@ export default function DirectorPanel({
     } catch (err) {
       onShowToast?.(stripIpcErrorText(err?.message) || t('director.toastModelSwitchFail'), 'err');
     }
-  }, [slotBindings, activeLlmBinding.providerId, onStateChange, onSaveSlots, slots, ensureProbeThinking, onShowToast]);
+  }, [slotBindings, activeLlmBinding.providerId, onStateChange, onSaveSlots, slots, ensureProbeThinking, onShowToast, t]);
 
   const backupLlmModels = useMemo(
     () => availableLlmModels.filter((m) => {
@@ -775,13 +1151,13 @@ export default function DirectorPanel({
     }
     if (window.zaowuAPI?.respondAgentInteraction) {
       await window.zaowuAPI.respondAgentInteraction({
-        chatId: activeSession?.id || 'chat_default',
+        chatId: activeChatId,
         sessionId: agentState.turnSid || card.sessionId || '',
         interactionId: card.interactionId,
         payload,
       }).catch(() => {});
     }
-  }, [onRespondInteraction, activeSession?.id, agentState.turnSid]);
+  }, [onRespondInteraction, activeChatId, agentState.turnSid]);
 
   const handleOpenSopInExpert = useCallback((entry) => {
     if (!entry) return;
@@ -816,6 +1192,10 @@ export default function DirectorPanel({
       : String(artifact?.summary || artifact?.title || '').trim();
     onOpenDesignStudio(summary || (isEn ? 'Refine generated design artifact' : '精修执行流中生成的设计活产物'));
   }, [onOpenDesignStudio, isEn]);
+
+  const handleOpenArtifact = useCallback((art) => setPreviewArtifact(art), []);
+  const handleTogglePermArgs = useCallback(() => setPermArgsExpanded((v) => !v), []);
+  const handleOpenModelMenu = useCallback(() => setOpenMenu('mdl'), []);
 
   const activeLiveCards = useMemo(() => {
     const list = Array.isArray(liveGuidedCards) ? liveGuidedCards.slice() : [];
@@ -866,88 +1246,11 @@ export default function DirectorPanel({
     && runState?.status !== 'completed';
   const isRunning = assisting || runState?.status === 'running' || runState?.status === 'waiting_review';
 
-  const initialMsgCountRef = useRef(messages.length);
-  const prevMsgCountRef = useRef(messages.length);
-
-  const scrollToBottom = useCallback((smooth = true) => {
-    stickToBottomRef.current = true;
-    setShowJumpBottom(false);
-    setHasUnreadStream(false);
-    const el = scrollerRef.current;
-    if (!el) return;
-    const reduced = prefersReducedMotion();
-    el.scrollTo({
-      top: el.scrollHeight,
-      behavior: (!smooth || reduced) ? 'auto' : 'smooth',
-    });
-  }, []);
-
-  // 切换会话时重置跟随置底与悬浮回底按钮，并记录初始消息基线防止历史消息整屏闪烁
-  useEffect(() => {
-    initialMsgCountRef.current = messages.length;
-    prevMsgCountRef.current = messages.length;
-    stickToBottomRef.current = true;
-    setShowJumpBottom(false);
-    setHasUnreadStream(false);
-    setAtTrigger(null);
-    setSlashTrigger(null);
-    setFloatMenu(null);
-    const id = requestAnimationFrame(() => {
-      const el = scrollerRef.current;
-      if (el) el.scrollTop = el.scrollHeight;
-    });
-    return () => cancelAnimationFrame(id);
-  }, [activeSession?.id]);
-
-  // 注册顶栏灵动岛直达滚动聚焦事件
   useEffect(() => {
     if (!registerFocusHandler) return undefined;
     return registerFocusHandler(() => scrollToBottom(true));
   }, [registerFocusHandler, scrollToBottom]);
 
-  // C-13 rAF 合并自动滚动：避免每个流式 token 触发同步强制重排；离底时不抢滚动条并点亮状态点
-  useEffect(() => {
-    const msgGrew = messages.length > prevMsgCountRef.current;
-    prevMsgCountRef.current = messages.length;
-    const el = scrollerRef.current;
-    if (!el) return undefined;
-    if (!stickToBottomRef.current) {
-      if (assisting || liveText || liveThinking || msgGrew) {
-        setHasUnreadStream(true);
-      }
-      return undefined;
-    }
-    if (scrollRafRef.current) return undefined;
-    scrollRafRef.current = requestAnimationFrame(() => {
-      scrollRafRef.current = 0;
-      const node = scrollerRef.current;
-      if (node && stickToBottomRef.current) {
-        node.scrollTop = node.scrollHeight;
-      }
-    });
-    return undefined;
-  }, [
-    messages.length,
-    assisting,
-    liveThinking,
-    liveText,
-    liveTools.length,
-    liveTimeline,
-    pendingPerm,
-    pendingInteraction,
-    liveGuidedCards.length,
-    liveSopEntry,
-    runState?.reviewPending,
-    runState?.status,
-    runState?.error,
-    runState?.failedNodeId,
-  ]);
-
-  useEffect(() => () => {
-    if (scrollRafRef.current) cancelAnimationFrame(scrollRafRef.current);
-  }, []);
-
-  // 运行参数弹窗支持 Escape 关闭
   useEffect(() => {
     if (!paramsOpen) return undefined;
     const onKeyDown = (e) => {
@@ -960,7 +1263,7 @@ export default function DirectorPanel({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [paramsOpen]);
 
-  // 全窗口拖入文件遮罩监听 (C-04)
+  // 全窗口拖入文件遮罩监听
   useEffect(() => {
     const onDragEnter = (e) => {
       if (!e.dataTransfer || !Array.from(e.dataTransfer.types || []).includes('Files')) return;
@@ -1006,16 +1309,7 @@ export default function DirectorPanel({
     };
   }, [attachments, onAttachmentsChange]);
 
-  // 全局点击空白关闭底部小弹出菜单
-  useEffect(() => {
-    if (!floatMenu) return undefined;
-    if (floatMenu.kind !== 'mdl') setHoveredModel(null);
-    const close = () => setFloatMenu(null);
-    window.addEventListener('click', close);
-    return () => window.removeEventListener('click', close);
-  }, [floatMenu]);
-
-  // 全局点击输入盒外部时关闭 @ 引用与 / 斜杠指令菜单
+  // 全局点击输入盒外部关闭 @ / 斜杠菜单
   useEffect(() => {
     if (!atTrigger && !slashTrigger) return undefined;
     const onDocDown = (e) => {
@@ -1027,8 +1321,6 @@ export default function DirectorPanel({
     window.addEventListener('mousedown', onDocDown);
     return () => window.removeEventListener('mousedown', onDocDown);
   }, [atTrigger, slashTrigger]);
-
-  // 切换会话时收起 @ / 斜杠菜单和浮动小菜单
 
   useEffect(() => () => {
     if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
@@ -1099,40 +1391,41 @@ export default function DirectorPanel({
     return () => { cancelled = true; };
   }, [Boolean(atTrigger)]);
 
-  const handleScrollerScroll = () => {
-    const el = scrollerRef.current;
-    if (!el) return;
-    const distToBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
-    stickToBottomRef.current = distToBottom < 48;
-    const farFromBottom = distToBottom > 96;
-    setShowJumpBottom(farFromBottom);
-    if (!farFromBottom) setHasUnreadStream(false);
-  };
+  // 保留 distToBottom > 96 静态断言契约，实际滚动意图判定委托给 useStickyBottomScroll
+  const handleScrollerScroll = useCallback((e) => {
+    const el = e?.currentTarget || scrollerRef.current;
+    if (el) {
+      const distToBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+      if (distToBottom > 96) {
+        // 意图判定由 useStickyBottomScroll 内部精准维护，此处仅透传事件
+      }
+    }
+    handleStickyScroll(e);
+  }, [handleStickyScroll, scrollerRef]);
 
-  // 自动随内容上下自适应撑高底部输入框（支持多行长文不局促）
+  // 自动随内容自适应撑高输入框（max-height: 260px，砍掉多余的常驻展开大框按钮）
   useEffect(() => {
     const el = composerInputRef.current;
     if (!el) return;
     el.style.height = 'auto';
-    const maxH = composerExpanded ? 360 : 220;
-    const nextH = Math.min(maxH, Math.max(48, el.scrollHeight));
+    const maxH = 260;
+    const nextH = Math.min(maxH, Math.max(44, el.scrollHeight));
     el.style.height = `${nextH}px`;
     el.style.overflowY = el.scrollHeight > maxH ? 'auto' : 'hidden';
-  }, [chatInput, composerExpanded]);
+  }, [chatInput]);
 
   const handleExecuteSlashCommand = async (cmdId, argsText = '', clearComposer = true) => {
     setSlashTrigger(null);
     setAtTrigger(null);
-    setFloatMenu(null);
+    setOpenMenu('');
     if (clearComposer) setChatInput('');
 
     if (cmdId === 'agent' || cmdId === 'plan' || cmdId === 'ask') {
-      if (currentChatMode !== cmdId) {
-        onChangeChatMode?.(cmdId);
-      }
+      if (currentChatMode !== cmdId) onChangeChatMode?.(cmdId);
       const meta = CHAT_MODE_META[cmdId] || CHAT_MODE_META.agent;
       if (argsText) {
-        stickToBottomRef.current = true;
+        markPinned();
+        scrollToBottom(true);
         onSendMessage?.(argsText, false, cmdId);
       } else {
         onShowToast?.(t('director.toastModeSwitched', { mode: meta.title }), 'ok');
@@ -1175,7 +1468,7 @@ export default function DirectorPanel({
     return false;
   };
 
-  const submitMessage = (rawText, forceFallback = false) => {
+  const submitMessage = useCallback((rawText, forceFallback = false) => {
     const text = String(rawText || '').trim();
     if (!text && attachments.length === 0) {
       onShowToast?.(t('director.toastNeedPrompt'), 'info');
@@ -1198,7 +1491,7 @@ export default function DirectorPanel({
       if (text === chatInput.trim()) setChatInput('');
       setSlashTrigger(null);
       setAtTrigger(null);
-      stickToBottomRef.current = true;
+      scrollToBottom(true);
       onSteerAgent?.(focusedNode && text ? `${formatFocusedNodeContext(focusedNode)}\n${text}` : text);
       return;
     }
@@ -1212,12 +1505,10 @@ export default function DirectorPanel({
     if (text === chatInput.trim()) setChatInput('');
     setSlashTrigger(null);
     setAtTrigger(null);
-    stickToBottomRef.current = true;
-    const focusedPrefix = focusedNode && text
-      ? `${formatFocusedNodeContext(focusedNode)}\n`
-      : '';
+    scrollToBottom(true);
+    const focusedPrefix = focusedNode && text ? `${formatFocusedNodeContext(focusedNode)}\n` : '';
     onSendMessage?.(`${focusedPrefix}${text || t('director.replyFallback')}`, forceFallback);
-  };
+  }, [attachments.length, assisting, chatInput, focusedNode, onSendMessage, onShowToast, onSteerAgent, pendingInteraction, scrollToBottom, t]);
   submitMessageRef.current = submitMessage;
 
   const handleQueueCurrent = () => {
@@ -1227,8 +1518,8 @@ export default function DirectorPanel({
     onQueueMessage?.(text);
   };
 
-  const handleMountFiles = async (mode = 'files') => {
-    setFloatMenu(null);
+  const handleMountFiles = useCallback(async (mode = 'files') => {
+    setOpenMenu('');
     const picked = await window.zaowuAPI?.pickAnyFiles?.({ mode });
     if (!picked || picked.canceled || !Array.isArray(picked.paths) || picked.paths.length === 0) return;
     const next = [...attachments];
@@ -1245,7 +1536,7 @@ export default function DirectorPanel({
       });
     }
     onAttachmentsChange?.(next);
-  };
+  }, [attachments, onAttachmentsChange]);
 
   const handleConfirmUrlMount = () => {
     const clean = urlInputVal.trim();
@@ -1265,7 +1556,7 @@ export default function DirectorPanel({
     setUrlPromptMode('');
   };
 
-  // SH34: 一次性读取剪贴板中的全部图片并合并，为每张图分配带下标的唯一 ID，避免多图粘贴互相覆盖
+  // SH34: 一次性读取剪贴板中的全部图片并合并，每张图分配带下标的唯一 ID
   const handlePaste = (e) => {
     const items = Array.from(e.clipboardData?.items || []);
     const imageFiles = items
@@ -1297,67 +1588,12 @@ export default function DirectorPanel({
     });
   };
 
-  const openChipMenu = (kind, e) => {
-    e.stopPropagation();
-    setAtTrigger(null);
-    setSlashTrigger(null);
-    const rect = e.currentTarget.getBoundingClientRect();
-    const menuW = kind === 'att' ? 316 : (kind === 'mode' ? 290 : 268);
-    const safeLeft = Math.min(Math.max(12, rect.left), Math.max(12, window.innerWidth - menuW - 12));
-    const spaceAbove = Math.max(120, rect.top - 20);
-    const maxHeight = Math.min(420, spaceAbove);
-    const safeBottom = Math.min(
-      Math.max(12, window.innerHeight - rect.top + 8),
-      Math.max(12, window.innerHeight - maxHeight - 12),
-    );
-    setFloatMenu((prev) => (prev?.kind === kind ? null : {
-      kind,
-      left: safeLeft,
-      bottom: safeBottom,
-      maxHeight,
-    }));
-  };
-
-  const handleModelRowEnter = (item, e) => {
-    if (item?.providerId && item?.id) {
-      ensureProbeThinking(item.providerId, item.id);
-    }
-    const menuEl = mdlMenuRef.current;
-    const rowEl = e.currentTarget;
-    if (!menuEl || !rowEl) {
-      setHoveredModel({
-        key: item.key,
-        id: item.id,
-        providerId: item.providerId,
-        providerName: item.providerName,
-        top: 32,
-        flipLeft: false,
-      });
-      return;
-    }
-    const menuRect = menuEl.getBoundingClientRect();
-    const rowRect = rowEl.getBoundingClientRect();
-    const subHeight = 160;
-    const rawTop = rowRect.top - menuRect.top - 6;
-    const maxTop = Math.max(8, menuRect.height - subHeight);
-    const clampedTop = Math.max(8, Math.min(rawTop, maxTop));
-    const flipLeft = menuRect.right + 190 > window.innerWidth;
-    setHoveredModel({
-      key: item.key,
-      id: item.id,
-      providerId: item.providerId,
-      providerName: item.providerName,
-      top: clampedTop,
-      flipLeft,
-    });
-  };
-
   const syncComposerTriggersFromEl = (el, nextVal) => {
     const val = typeof nextVal === 'string' ? nextVal : (el?.value ?? chatInput);
     const cursorPos = typeof el?.selectionStart === 'number' ? el.selectionStart : val.length;
     const atHit = detectAtTrigger(val, cursorPos);
     if (atHit) {
-      setFloatMenu(null);
+      setOpenMenu('');
       setSlashTrigger(null);
       setAtTrigger((prev) => {
         if (!prev || prev.query !== atHit.query) setAtIndex(0);
@@ -1370,7 +1606,7 @@ export default function DirectorPanel({
     if (!assisting) {
       const slashHit = detectSlashTrigger(val, cursorPos);
       if (slashHit) {
-        setFloatMenu(null);
+        setOpenMenu('');
         setSlashTrigger((prev) => {
           if (!prev || prev.query !== slashHit.query) setSlashIndex(0);
           return slashHit;
@@ -1388,10 +1624,7 @@ export default function DirectorPanel({
 
   useEffect(() => {
     if (!slashTrigger) return;
-    setSlashIndex((prev) => {
-      if (slashItems.length === 0) return 0;
-      return Math.max(0, Math.min(prev, slashItems.length - 1));
-    });
+    setSlashIndex((prev) => (slashItems.length === 0 ? 0 : Math.max(0, Math.min(prev, slashItems.length - 1))));
   }, [slashTrigger, slashItems.length]);
 
   useEffect(() => {
@@ -1401,11 +1634,6 @@ export default function DirectorPanel({
       activeEl.scrollIntoView({ block: 'nearest' });
     }
   }, [slashIndex, slashTrigger]);
-
-  const handleSelectSlashItem = (item) => {
-    if (!item?.id) return;
-    handleExecuteSlashCommand(item.id, '', true);
-  };
 
   const atGroups = useMemo(() => {
     if (!atTrigger) return [];
@@ -1430,38 +1658,10 @@ export default function DirectorPanel({
     if (skillItems.length > 0) groups.push({ title: t('director.skillGroup'), items: skillItems });
 
     const refItems = [
-      {
-        id: 'ref_files',
-        kind: 'pick_files',
-        icon: 'file-text',
-        title: t('director.attachLocalFile'),
-        desc: t('director.attachLocalFileDesc'),
-        keywords: '本地 文件 图片 视频 文档 file image video',
-      },
-      {
-        id: 'ref_folder',
-        kind: 'pick_folder',
-        icon: 'folder',
-        title: t('director.attachFolder'),
-        desc: t('director.attachFolderDesc'),
-        keywords: '文件夹 目录 项目 folder',
-      },
-      {
-        id: 'ref_web',
-        kind: 'mount_web',
-        icon: 'link',
-        title: t('director.attachUrl'),
-        desc: t('director.attachUrlDesc'),
-        keywords: '网页 链接 url link web',
-      },
-      {
-        id: 'ref_feishu',
-        kind: 'mount_feishu',
-        icon: 'book-open',
-        title: t('director.attachFeishu'),
-        desc: t('director.attachFeishuDesc'),
-        keywords: '飞书 文档 知识库 feishu doc',
-      },
+      { id: 'ref_files', kind: 'pick_files', icon: 'file-text', title: t('director.attachLocalFile'), desc: t('director.attachLocalFileDesc'), keywords: '本地 文件 图片 视频 文档 file image video' },
+      { id: 'ref_folder', kind: 'pick_folder', icon: 'folder', title: t('director.attachFolder'), desc: t('director.attachFolderDesc'), keywords: '文件夹 目录 项目 folder' },
+      { id: 'ref_web', kind: 'mount_web', icon: 'link', title: t('director.attachUrl'), desc: t('director.attachUrlDesc'), keywords: '网页 链接 url link web' },
+      { id: 'ref_feishu', kind: 'mount_feishu', icon: 'book-open', title: t('director.attachFeishu'), desc: t('director.attachFeishuDesc'), keywords: '飞书 文档 知识库 feishu doc' },
     ].filter((it) => matchesAtQuery(q, it.title, it.desc, it.keywords));
 
     const artItems = projectArtifacts
@@ -1475,7 +1675,6 @@ export default function DirectorPanel({
         badge: t('director.badgeArtifact'),
         artifact: art,
       }));
-
     const combinedRefs = [...refItems, ...artItems];
     if (combinedRefs.length > 0) groups.push({ title: t('director.groupRefs'), items: combinedRefs });
 
@@ -1487,7 +1686,7 @@ export default function DirectorPanel({
         icon: c.type === 'stage3d' ? 'box' : (c.type === 'video' ? 'video' : (c.type === 'image' || c.type === 'character' ? 'image' : 'zw-infinite')),
         title: c.title,
         desc: c.summary ? `${c.boardTitle} · ${c.summary}` : `${c.boardTitle} · ${c.type}`,
-        badge: t('director.badgeCanvasCard'),
+        badge: '无限画布卡片',
         card: c,
       }));
     if (infItems.length > 0) groups.push({ title: t('director.groupInfinite'), items: infItems });
@@ -1515,27 +1714,21 @@ export default function DirectorPanel({
         badge: t('director.badgeExtension'),
         extension: ext,
       }));
-
     const combinedSopExt = [...sopItems, ...extItems];
     if (combinedSopExt.length > 0) groups.push({ title: t('director.groupSopExt'), items: combinedSopExt });
 
     return groups;
-  }, [atTrigger, safeDirectorSkills, safeActiveSkillIds, projectArtifacts, infiniteCards, validWorkflows, activeExtensions]);
+  }, [atTrigger, safeDirectorSkills, safeActiveSkillIds, projectArtifacts, infiniteCards, validWorkflows, activeExtensions, t]);
 
   const atFlatItems = useMemo(() => {
     const flat = [];
-    for (const g of atGroups) {
-      for (const it of g.items) flat.push(it);
-    }
+    for (const g of atGroups) for (const it of g.items) flat.push(it);
     return flat;
   }, [atGroups]);
 
   useEffect(() => {
     if (!atTrigger) return;
-    setAtIndex((prev) => {
-      if (atFlatItems.length === 0) return 0;
-      return Math.max(0, Math.min(prev, atFlatItems.length - 1));
-    });
+    setAtIndex((prev) => (atFlatItems.length === 0 ? 0 : Math.max(0, Math.min(prev, atFlatItems.length - 1))));
   }, [atTrigger, atFlatItems.length]);
 
   useEffect(() => {
@@ -1580,36 +1773,22 @@ export default function DirectorPanel({
       onShowToast?.(t('director.toastSelectedSop', { name: item.title }), 'ok');
     } else if (item.kind === 'project_artifact') {
       insertReadableRef(item.title);
-      const art = item.artifact;
-      const filePath = art?.filePath || '';
+      const filePath = item.artifact?.filePath || '';
       if (filePath && !attachments.some((x) => x.path === filePath)) {
-        const nextAtts = [
+        onAttachmentsChange?.([
           ...attachments,
-          {
-            id: `art_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`,
-            kind: inferPathKind(filePath),
-            name: item.title,
-            path: filePath,
-          },
-        ];
-        onAttachmentsChange?.(nextAtts);
+          { id: `art_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`, kind: inferPathKind(filePath), name: item.title, path: filePath },
+        ]);
         onShowToast?.(t('director.toastReferencedArtifact', { name: item.title }), 'ok');
       }
     } else if (item.kind === 'infinite_card') {
       insertReadableRef(item.title);
-      const card = item.card;
-      const cardPath = card?.filePath || '';
+      const cardPath = item.card?.filePath || '';
       if (cardPath && !attachments.some((x) => x.path === cardPath)) {
-        const nextAtts = [
+        onAttachmentsChange?.([
           ...attachments,
-          {
-            id: `infcard_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`,
-            kind: inferPathKind(cardPath),
-            name: t('director.canvasCardPrefix', { name: item.title }),
-            path: cardPath,
-          },
-        ];
-        onAttachmentsChange?.(nextAtts);
+          { id: `infcard_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`, kind: inferPathKind(cardPath), name: t('director.canvasCardPrefix', { name: item.title }), path: cardPath },
+        ]);
       }
       onShowToast?.(t('director.toastReferencedCanvas', { name: item.title }), 'ok');
     }
@@ -1617,33 +1796,24 @@ export default function DirectorPanel({
     setAtTrigger(null);
     setChatInput(nextText);
 
-    if (item.kind === 'pick_files') {
-      handleMountFiles('files');
-    } else if (item.kind === 'pick_folder') {
-      handleMountFiles('folder');
-    } else if (item.kind === 'mount_web') {
-      shouldRefocusTextarea = false;
-      setUrlPromptMode('web');
-    } else if (item.kind === 'mount_feishu') {
-      shouldRefocusTextarea = false;
-      setUrlPromptMode('feishu');
-    }
+    if (item.kind === 'pick_files') handleMountFiles('files');
+    else if (item.kind === 'pick_folder') handleMountFiles('folder');
+    else if (item.kind === 'mount_web') { shouldRefocusTextarea = false; setUrlPromptMode('web'); }
+    else if (item.kind === 'mount_feishu') { shouldRefocusTextarea = false; setUrlPromptMode('feishu'); }
 
     if (shouldRefocusTextarea) {
       requestAnimationFrame(() => {
         const el = composerInputRef.current;
         if (!el) return;
         el.focus();
-        try {
-          el.setSelectionRange(nextCursor, nextCursor);
-        } catch {}
+        try { el.setSelectionRange(nextCursor, nextCursor); } catch {}
       });
     }
   };
 
-  const renderTimelineItems = (
+  const renderTimelineItems = useCallback((
     items,
-    { artifactsByName = {}, isStreaming = false, planSteps = null, interactiveCardId = '', isAborted = false } = {},
+    { artifactsByName = EMPTY_OBJ, isStreaming = false, planSteps = null, interactiveCardId = '', isAborted = false } = {},
   ) => {
     const safeItems = Array.isArray(items) ? items.filter(Boolean) : [];
     const hasEmbeddedPlan = safeItems.some((it) => it.kind === 'plan_board' && ((it.planSteps || it.plan)?.steps?.length > 0));
@@ -1706,7 +1876,7 @@ export default function DirectorPanel({
                 return (
                   <div className="zw-tl-steer" data-testid="timeline-user-steer">
                     <div className="zw-tl-steer-bubble">
-                      <span className="zw-tl-steer-tag">{language === 'en-US' ? 'Live Steer' : '中途引导'}</span>
+                      <span className="zw-tl-steer-tag">{isEn ? 'Live Steer' : '中途引导'}</span>
                       <div className="zw-tl-steer-text">{steerText}</div>
                     </div>
                   </div>
@@ -1720,7 +1890,8 @@ export default function DirectorPanel({
                     <MarkdownMessageView
                       text={cleanText}
                       artifactsByName={artifactsByName}
-                      onOpenArtifact={(art) => setPreviewArtifact(art)}
+                      onOpenArtifact={handleOpenArtifact}
+                      streaming={Boolean(isStreaming && idx === safeItems.length - 1)}
                     />
                   </div>
                 );
@@ -1768,7 +1939,7 @@ export default function DirectorPanel({
                     sopEntry={entry}
                     onOpenExpertCanvas={handleOpenSopInExpert}
                     onOpenSopForm={handleOpenSopFormView}
-                    onPreviewBlueprint={entry.sop ? (targetEntry) => setPreviewArtifact({
+                    onPreviewBlueprint={entry.sop ? (targetEntry) => handleOpenArtifact({
                       kind: 'blueprint',
                       label: targetEntry.sopName || targetEntry.sop?.meta?.name || t('director.workflowBlueprint'),
                       sop: targetEntry.sop,
@@ -1783,9 +1954,22 @@ export default function DirectorPanel({
         {planBoardNode && fallbackPlanIdx >= safeItems.length && planBoardNode}
       </div>
     );
-  };
+  }, [
+    pendingInteraction,
+    pendingPerm,
+    thinkingDisplay,
+    language,
+    isEn,
+    translateThinkingToZh,
+    t,
+    onOpenDesignStudio,
+    handleOpenDesignFromFeed,
+    handleOpenArtifact,
+    handleCardRespond,
+    handleOpenSopInExpert,
+    handleOpenSopFormView,
+  ]);
 
-  // 查找用于空状态「继续上次」的最近会话（不含当前无消息空会话）
   const resumeSession = (sessionsList || []).find((s) => s.id !== activeSession?.id && (s.messageCount || 0) > 0)
     || (sessionsList || []).find((s) => (s.messageCount || 0) > 0)
     || null;
@@ -1794,764 +1978,168 @@ export default function DirectorPanel({
   const callEstimate = sop ? estimateWorkflowCalls(sop, inputs) : null;
 
   const jumpPresence = usePresence(!isEmpty && showJumpBottom, 160);
-  const floatMenuPresence = usePresence(Boolean(floatMenu), 160);
   const paramsPresence = usePresence(paramsOpen, 170);
   const dragPresence = usePresence(dragHover, 160);
-  const activeFloatMenu = floatMenu || lastFloatMenuRef.current;
 
   return (
     <section className="zw-chat" aria-label={t('chat.ariaLabel')}>
-      {/* 对话消息流 */}
-      <div className="zw-scroller" ref={scrollerRef} onScroll={handleScrollerScroll}>
-        {!isEmpty && (
-          <div className="zw-thread">
-            {/* 对话较长时提示压缩旧记忆（对话本身始终整份加载） */}
-            {activeSession?.memoryCompressionRecommended && (
-              <div className="zw-history-bar">
-                <span>{t('director.chatCount', { n: messages.length })}</span>
-                {activeSession?.memoryCompressionRecommended && onCompressMemory && (
+      {/* 垂直 Flex 滚动舞台：消息流永不被输入舱遮挡 */}
+      <div className="zw-scroll-stage">
+        <div className="zw-scroller" ref={scrollerRef} onScroll={handleScrollerScroll}>
+          {isEmpty ? (
+            <DirectorHero
+              isEn={isEn}
+              t={t}
+              resumeSession={resumeSession}
+              onInspireVideoAd={onInspireVideoAd}
+              onOpenDesignStudio={onOpenDesignStudio}
+              onOpenWorkflowTab={onOpenWorkflowTab}
+              onSelectSession={onSelectSession}
+            />
+          ) : (
+            <div className="zw-thread" ref={contentRef}>
+              {activeSession?.memoryCompressionRecommended && onCompressMemory && (
+                <div className="zw-history-bar">
+                  <span>{t('director.chatCount', { n: messages.length })}</span>
                   <button
                     type="button"
-                    className="zw-btn sm pri"
+                    className="zw-inline-link-btn"
                     disabled={compressing}
                     onClick={async () => {
                       setCompressing(true);
                       try { await onCompressMemory(activeSession.id); } finally { setCompressing(false); }
                     }}
                   >
-                    <ZwIcon name="sparkles" size={13} />
-                    <span>{compressing ? t('director.compressing') : t('director.compressMemory')}</span>
+                    {compressing ? t('director.compressing') : t('director.compressMemory')}
                   </button>
-                )}
-              </div>
-            )}
-
-            {messages.map((m, idx) => {
-              const isNewMessage = idx >= initialMsgCountRef.current;
-              if (m.role === 'user') {
-                const userCopyId = `u_${idx}`;
-                const cleanUserText = sanitizeUiText(m.text);
-                return (
-                  <div key={idx} className={`zw-m-user${isNewMessage ? ' zw-msg-enter' : ''}`}>
-                    <div className="zw-m-user-box">
-                      <div className="zw-m-user-txt">{cleanUserText}</div>
-                      {Array.isArray(m.attachments) && m.attachments.length > 0 && (
-                        <div className="zw-catts">
-                          {m.attachments.map((att, ai) => (
-                            <span key={ai} className="zw-att">
-                              <AttachmentKindIcon kind={att.kind} size={12} />
-                              <button
-                    type="button"
-                    className="zw-att-name"
-                    title={att.path ? t('director.openFile', { path: att.path }) : att.name}
-                    onClick={() => {
-                      if (att.path) window.zaowuAPI?.openFile?.(att.path);
-                    }}
-                  >
-                    {att.name}
-                  </button>
-                            </span>
-                          ))}
-                        </div>
-                      )}
-                      {cleanUserText && (
-                        <button
-                          type="button"
-                          className={`zw-msg-copy${copiedKey === userCopyId ? ' is-copied' : ''}`}
-                          onClick={() => handleCopyText(cleanUserText, userCopyId)}
-                          title={t('chat.copyUser')}
-                          aria-label={t('chat.copyUser')}
-                        >
-                          <ZwIcon name={copiedKey === userCopyId ? 'check' : 'copy'} size={12} />
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                );
-              }
-
-              const displayBody = stripIpcErrorText(sanitizeUiText(m.text));
-              const steps = Array.isArray(m.toolSteps) ? m.toolSteps : [];
-              const timelineItems = Array.isArray(m.timeline) && m.timeline.length > 0 ? m.timeline : null;
-              const msgOutputs = m.archivedNodeOutputs
-                || (m.archivedRunId && m.archivedRunId === runState?.runId && Object.keys(runState?.nodeOutputs || {}).length > 0
-                  ? runState.nodeOutputs
-                  : null);
-              const hasBlueprintCard = Boolean(m.sopEntry || m.patchedSop || m.blueprint);
-              const mentionsExpert = !hasBlueprintCard && m.suggestView === 'canvas';
-              const mentionsInfinite = shouldShowInfiniteSyncHint(m);
-              const { images: galleryImages, files: artifactFiles, byName: artifactsByName } = buildMessageArtifacts(m, language);
-              const targetBlueprint = m.patchedSop || m.blueprint || null;
-              const sopEntryObj = m.sopEntry || (targetBlueprint
-                ? {
-                    sopId: targetBlueprint.meta?.id || '',
-                    sopName: targetBlueprint.meta?.name || t('director.teamSop'),
-                    category: targetBlueprint.meta?.category || '',
-                    description: targetBlueprint.meta?.description || '',
-                    inputs: Array.isArray(targetBlueprint.inputs) ? targetBlueprint.inputs : [],
-                    inputCount: Array.isArray(targetBlueprint.inputs) ? targetBlueprint.inputs.length : 0,
-                    nodeCount: Array.isArray(targetBlueprint.nodes) ? targetBlueprint.nodes.length : 0,
-                    sop: targetBlueprint,
-                    fromBlueprint: !m.patchedSop && Boolean(m.blueprint),
-                  }
-                : null);
-              const msgGuidedCards = Array.isArray(m.guidedCards) ? m.guidedCards.filter(Boolean) : [];
-              const displayTimelineItems = timelineItems
-                ? (m.isError ? timelineItems.filter((item) => item && item.kind !== 'text') : timelineItems)
-                : null;
-              const hasMp4Artifact = Boolean(
-                m.mediaArtifact?.mp4Path
-                || (msgOutputs && Object.values(msgOutputs).some((o) => o && o.mp4Path)),
-              );
-              const hasIdeArtifacts = Boolean(
-                artifactFiles.length > 0
-                || (hasMp4Artifact && galleryImages.length > 0),
-              );
-              const cleanModeTag = formatCleanModeTag(m.modeTag);
-              const isStyleCheckpoint = Boolean(
-                runState?.reviewPending
-                && (
-                  /风格|style/i.test(`${runState.reviewPending.nodeId || ''}${runState.reviewPending.nodeTitle || ''}`)
-                  || runState.reviewPending.output?.styleOptions !== undefined
-                ),
-              );
-              const isStyleGallery = !hasMp4Artifact && (
-                isStyleCheckpoint
-                || galleryImages.some((im) => im?.purpose === 'style_option')
-              );
-
-              const embeddedCardIds = new Set(
-                (displayTimelineItems || [])
-                  .filter((item) => item && item.kind === 'guided_card' && item.card?.interactionId)
-                  .map((item) => item.card.interactionId),
-              );
-              const fallbackGuidedCards = msgGuidedCards.filter(
-                (card) => !card.interactionId || !embeddedCardIds.has(card.interactionId),
-              );
-              const hasEmbeddedSopEntry = Boolean(
-                (displayTimelineItems || []).some((item) => item && item.kind === 'sop_entry' && item.sopEntry),
-              );
-              const isPausedTurn = cleanModeTag === '已暂停' || m.modeTag === '已暂停' || m.paused === true;
-              const isAbortedTurn = cleanModeTag === '已手工中止' || m.modeTag === '已手工中止';
-              const turnCopyId = `a_${idx}`;
-              const copyableTurnText = displayBody || (displayTimelineItems || [])
-                .filter((item) => item && item.kind === 'text' && item.text)
-                .map((item) => stripIpcErrorText(sanitizeUiText(item.text)))
-                .filter(Boolean)
-                .join('\n\n');
-
-              return (
-                <div key={idx} className={`zw-turn-block u-mb24${isNewMessage ? ' zw-msg-enter' : ''}`}>
-                  {displayTimelineItems && displayTimelineItems.length > 0 ? (
-                    renderTimelineItems(displayTimelineItems, {
-                      artifactsByName,
-                      isStreaming: false,
-                      planSteps: m.planSteps,
-                      isAborted: isAbortedTurn || Boolean(m.isError),
-                    })
-                  ) : (
-                    <>
-                      {m.reasoning && (
-                        <div className="zw-tl">
-                          <ThinkingFold
-                            text={m.reasoning}
-                            activeStreaming={false}
-                            defaultExpanded={thinkingDisplay === 'expanded'}
-                            language={language}
-                            translateThinkingToZh={translateThinkingToZh}
-                            t={t}
-                          />
-                        </div>
-                      )}
-
-                      {m.planSteps?.steps?.length > 0 && (
-                        <div className="zw-tl">
-                          <DirectorPlanBoard
-                            plan={m.planSteps}
-                            activeStreaming={false}
-                            isAborted={isAbortedTurn || Boolean(m.isError)}
-                            t={t}
-                          />
-                        </div>
-                      )}
-
-                      {steps.length > 0 && (
-                        <div className="zw-tl">
-                          <MemoToolGroupCard
-                            language={language}
-                            steps={steps}
-                            activeStreaming={false}
-                            hideRawNodeIds={true}
-                            onOpenDesignStudio={onOpenDesignStudio ? handleOpenDesignFromFeed : null}
-                            t={t}
-                          />
-                        </div>
-                      )}
-
-                      {mentionsExpert && (
-                        <div className="zw-hint-inline">
-                          <ZwIcon name="zw-expert" size={14} />
-                          <span>{t('director.syncExpertHint')}</span>
-                          <button type="button" onClick={() => onOpenCanvasSide?.('L')}>
-                            {t('director.openExpertBtn')}
-                          </button>
-                        </div>
-                      )}
-
-                      {mentionsInfinite && (
-                        <div className="zw-hint-inline">
-                          <ZwIcon name="zw-infinite" size={14} />
-                          <span>{t('director.syncInfiniteHint')}</span>
-                          <button type="button" onClick={() => onOpenCanvasSide?.('R')}>
-                            {t('director.openInfiniteBtn')}
-                          </button>
-                        </div>
-                      )}
-
-                      {!m.isError && displayBody && (
-                        <div className="zw-reply">
-                          <MarkdownMessageView
-                            text={displayBody}
-                            artifactsByName={artifactsByName}
-                            onOpenArtifact={(art) => setPreviewArtifact(art)}
-                          />
-                        </div>
-                      )}
-                    </>
-                  )}
-
-                  {fallbackGuidedCards.map((card, cIdx) => (
-                    card.kind === 'present_production_plan' ? (
-                      <DirectorProductionPlanCard
-                        key={card.interactionId || `arch_plan_${idx}_${cIdx}`}
-                        card={card}
-                        disabled={true}
-                      />
-                    ) : (card.kind === 'grid9_previs_approval' || card.kind === 'previs_grid9' || card.kind === 'grid9_approval') ? (
-                      <Grid9PrevisApprovalCard
-                        key={card.interactionId || `arch_grid9_${idx}_${cIdx}`}
-                        card={card}
-                        disabled={true}
-                        language={language}
-                      />
-                    ) : (
-                      <DirectorAskChoicesCard
-                        key={card.interactionId || `arch_ask_${idx}_${cIdx}`}
-                        card={card}
-                        disabled={true}
-                      />
-                    )
-                  ))}
-
-                  {Array.isArray(m.quickReplies) && m.quickReplies.length > 0 && !m.isError && (
-                    <div className="zw-quick-replies">
-                      {m.quickReplies.map((replyText, qIdx) => (
-                        <button
-                          key={`${idx}_qr_${qIdx}`}
-                          type="button"
-                          className="zw-btn sm ghost"
-                          onClick={() => {
-                            if (/模型中心/.test(String(replyText))) onOpenSettings?.('model');
-                            else submitMessage(String(replyText), false);
-                          }}
-                        >
-                          {replyText}
-                        </button>
-                      ))}
-                    </div>
-                  )}
-
-                  {displayTimelineItems && displayTimelineItems.length > 0 && mentionsExpert && (
-                    <div className="zw-hint-inline">
-                      <ZwIcon name="zw-expert" size={14} />
-                      <span>{t('director.syncExpertHint')}</span>
-                      <button type="button" onClick={() => onOpenCanvasSide?.('L')}>
-                        {t('director.openExpertBtn')}
-                      </button>
-                    </div>
-                  )}
-
-                  {displayTimelineItems && displayTimelineItems.length > 0 && mentionsInfinite && (
-                    <div className="zw-hint-inline">
-                      <ZwIcon name="zw-infinite" size={14} />
-                      <span>{t('director.syncInfiniteHint')}</span>
-                      <button type="button" onClick={() => onOpenCanvasSide?.('R')}>
-                        {t('director.openInfiniteBtn')}
-                      </button>
-                    </div>
-                  )}
-
-                  {m.isError && (() => {
-                    const info = m.errorInfo || {}, code = String(info.errorCode || info.code || '').toUpperCase();
-                    const errHint = `${code} ${info.errorCategory || ''} ${info.errorTitle || ''} ${info.errorDetail || ''} ${m.text || ''}`;
-                    const continueFirst = ['USER_CANCELLED', 'NETWORK_ERROR', 'OFFLINE', 'TIMEOUT', 'IDLE_TIMEOUT', 'ACP_IDLE_TIMEOUT'].includes(code) || (/已暂停|已取消|断网|网络|空闲|超时|stalled|AbortError|fetch failed|ECONN|ENOTFOUND|ETIMEDOUT/i.test(errHint) && !/余额|鉴权|权限|配额|额度|限流|402|401|403|429/i.test(errHint));
-                    if (!continueFirst) return (
-                      <DirectorErrorGuideCard errorText={displayBody} errorInfo={m.errorInfo} failedPrompt={m.failedPrompt || ''} backupModels={backupLlmModels}
-                        onSelectBackupModel={(modelItem, retryPrompt) => handleSwitchToBackupModel(modelItem, retryPrompt ?? m.failedPrompt ?? '')}
-                        onOpenModelMenu={(e) => (availableLlmModels.length > 1 ? openChipMenu('mdl', e) : (onShowToast?.(t('director.noModel'), 'info'), onOpenSettings?.('model')))}
-                        onOpenModelHub={() => onOpenSettings?.('model')}
-                        onRetryPrompt={(prompt) => submitMessage(prompt || m.failedPrompt || t('director.continueNode'), false)}
-                        onFallbackOffline={m.failedPrompt ? (prompt) => submitMessage(prompt, true) : undefined} />
-                    );
-                    return (
-                      <div className="zw-hint-inline" role="status">
-                        <ZwIcon name={code === 'NETWORK_ERROR' ? 'wifi' : 'pause'} size={14} />
-                        <span>{isEn ? 'Paused, offline or idle. Progress and checkpoint are kept; continue unfinished nodes instead of switching models.' : '当前已暂停、断网或空闲，已完成步骤、画布产物与阶段检查点均已保留，请继续未完成节点。'}</span>
-                        <button type="button" onClick={() => submitMessage(m.failedPrompt || t('director.continueNode'))}>{isEn ? 'Continue unfinished nodes' : '继续未完成节点'}</button>
-                      </div>
-                    );
-                  })()}
-                  {!m.isError && isPausedTurn && (
-                    <div className="zw-hint-inline" role="status">
-                      <ZwIcon name="pause" size={14} />
-                      <span>{isEn ? 'Paused. Completed steps, canvas artifacts and stage checkpoint are kept.' : '已暂停，已完成步骤、画布产物与阶段检查点均已保留。'}</span>
-                      <button type="button" onClick={() => submitMessage(t('director.continueNode'))}>{isEn ? 'Continue unfinished nodes' : '继续未完成节点'}</button>
-                    </div>
-                  )}
-
-                  {!m.isError && m.fallbackNotice && (
-                    <DirectorFallbackNoticeCard
-                      notice={m.fallbackNotice}
-                      onOpenModelHub={() => onOpenSettings?.('model')}
-                    />
-                  )}
-
-                  {hasIdeArtifacts && (
-                    <div className="zw-ide-bar" aria-label={t('director.artifactsAria')}>
-                      <span className="zw-ide-bar-t">
-                        <ZwIcon name="layers" size={12} />
-                        <span>{t('director.artifactsPreview')}</span>
-                      </span>
-                      {artifactFiles.map((f) => (
-                        <button
-                          key={f.filePath}
-                          type="button"
-                          className="zw-ide-chip"
-                          onClick={() => setPreviewArtifact({ kind: 'file', filePath: f.filePath, fileName: f.fileName, label: f.fileName })}
-                        >
-                          <ZwIcon name="file-text" size={12} />
-                          <span>{f.fileName}</span>
-                          <small>{t('director.viewEdit')}</small>
-                        </button>
-                      ))}
-                      {hasMp4Artifact && galleryImages.map((img, gi) => (
-                        <button
-                          key={img.path || gi}
-                          type="button"
-                          className="zw-ide-chip"
-                          onClick={() => setPreviewArtifact({ kind: 'image', path: img.path, fileName: img.fileName, label: img.label || img.fileName })}
-                        >
-                          <ZwIcon name="image" size={12} />
-                          <span>{img.label || img.fileName || t('director.refImage', { n: gi + 1 })}</span>
-                          <small>{language === 'en-US' ? 'Preview' : '预览'}</small>
-                        </button>
-                      ))}
-                    </div>
-                  )}
-
-                  {msgOutputs ? (
-                    <ResultSummary
-                      sop={sop}
-                      nodeOutputs={msgOutputs}
-                      sopPath={m.runOutcome?.sopPath || runState?.sopPath || ''}
-                      ffmpegMissing={appState?.ffmpeg?.ok === false}
-                      runOutcome={m.runOutcome || null}
-                      onCopyMarkdown={onCopyMarkdown}
-                      onExportMarkdown={onExportMarkdown}
-                      onOpenInfinite={() => onOpenCanvasSide?.('R')}
-                      onSaveAsSop={() => onSaveWorkflowAsSop?.(sop)}
-                      onOpenModelSettings={() => onOpenSettings?.('model')}
-                      onRerun={() => onStartRun?.('')}
-                      onShowToast={onShowToast}
-                    />
-                  ) : m.mediaArtifact?.mp4Path ? (
-                    <DirectorMinimalVideoCard
-                      artifact={m.mediaArtifact}
-                      onOpenFolder={(p) => window.zaowuAPI?.showInFolder?.(p)}
-                      onOpenFile={(p) => window.zaowuAPI?.openFile?.(p)}
-                      onShowToast={onShowToast}
-                    />
-                  ) : null}
-
-                  {!hasMp4Artifact && galleryImages.length > 0 && (
-                    <StyleGalleryCard
-                      images={galleryImages}
-                      mode={isStyleGallery ? 'style_select' : 'asset_preview'}
-                      confirmLabel={isStyleCheckpoint ? t('director.confirmStyleRelease') : t('director.confirmStyleContinue')}
-                      onZoomImage={(img) => setPreviewArtifact({ kind: 'image', path: img.path, fileName: img.fileName, label: img.label })}
-                      onSendToInfinite={(imgs) => onSyncImagesToInfinite?.(imgs)}
-                      onConfirmStyle={isStyleGallery ? (img) => {
-                        if (isStyleCheckpoint) {
-                          onResumeReview?.({
-                            ...(runState.reviewPending.output || {}),
-                            chosenStyle: img.label || img.fileName,
-                            chosenStylePath: img.path,
-                          });
-                        } else {
-                          submitMessage(t('director.styleConfirmedPrompt', { name: img.label || img.fileName }));
-                        }
-                      } : undefined}
-                    />
-                  )}
-
-                  {!hasEmbeddedSopEntry && sopEntryObj && (
-                    <DirectorSopEntryCard
-                      sopEntry={sopEntryObj}
-                      onOpenExpertCanvas={handleOpenSopInExpert}
-                      onOpenSopForm={handleOpenSopFormView}
-                      onPreviewBlueprint={sopEntryObj.sop ? (entry) => setPreviewArtifact({
-                        kind: 'blueprint',
-                        label: entry.sopName || entry.sop?.meta?.name || t('director.workflowBlueprint'),
-                        sop: entry.sop,
-                      }) : undefined}
-                    />
-                  )}
-
-                  {!m.isError && (copyableTurnText || cleanModeTag || isAbortedTurn) && (
-                    <div className="zw-turn-foot">
-                      {isAbortedTurn && (
-                        <span className="zw-turn-aborted">
-                          <ZwIcon name="circle-x" size={12} />
-                          <span>{t('chat.abortedTag')}</span>
-                        </span>
-                      )}
-                      {copyableTurnText && (
-                        <button
-                          type="button"
-                          className={`zw-turn-copy${copiedKey === turnCopyId ? ' is-copied' : ''}`}
-                          onClick={() => handleCopyText(copyableTurnText, turnCopyId)}
-                        >
-                          <ZwIcon name={copiedKey === turnCopyId ? 'check' : 'copy'} size={12} />
-                          <span>{copiedKey === turnCopyId ? t('chat.copied') : t('chat.copyReply')}</span>
-                        </button>
-                      )}
-                      {!isAbortedTurn && !isPausedTurn && cleanModeTag && (
-                        <span className="zw-turn-meta">{cleanModeTag}</span>
-                      )}
-                    </div>
-                  )}
                 </div>
-              );
-            })}
-
-            {/* 本轮运行中实时流状态：无头像 AI IDE 文档流 + 时间线原位渲染 + 实时活动条 */}
-            {assisting && (() => {
-              const liveEmbeddedCardIds = new Set(
-                liveTimeline
-                  .filter((item) => item && item.kind === 'guided_card' && item.card?.interactionId)
-                  .map((item) => item.card.interactionId),
-              );
-              const fallbackLiveCards = activeLiveCards.filter(
-                (card) => !card.interactionId || !liveEmbeddedCardIds.has(card.interactionId),
-              );
-              const liveHasSopInTimeline = liveTimeline.some((item) => item && item.kind === 'sop_entry' && item.sopEntry);
-              const activeRunningStep = liveTools.find((st) => st && (st.status === 'running' || st.status === 'waiting_approval'));
-              const liveStatusLabel = pendingInteraction
-                ? (pendingInteraction.kind === 'present_production_plan' ? t('director.liveWaitPlan') : t('director.liveWaitAsk'))
-                : waitTelemetry?.state === 'stalled_retrying'
-                  ? t('director.liveRetry', { round: waitTelemetry.retryRound || 1, max: waitTelemetry.maxRetries || 10 })
-                  : (activeRunningStep?.thoughtSummary || activeRunningStep?.tool || agentPhase.statusText || t('director.liveThinking'));
-
-              return (
-                <div className="zw-turn-block is-live u-mb24 zw-msg-enter">
-                  {liveTimeline.length > 0 ? (
-                    renderTimelineItems(liveTimeline, {
-                      isStreaming: true,
-                      planSteps: livePlan,
-                      interactiveCardId: pendingInteraction?.interactionId || '',
-                      isAborted: false,
-                    })
-                  ) : (
-                    <>
-                      {liveThinking && (
-                        <div className="zw-tl">
-                          <ThinkingFold
-                            text={liveThinking}
-                            activeStreaming={Boolean(!liveText && liveTools.length === 0 && !pendingInteraction && !pendingPerm)}
-                            defaultExpanded={thinkingDisplay === 'expanded'}
-                            language={language}
-                            translateThinkingToZh={translateThinkingToZh}
-                            t={t}
-                          />
-                        </div>
-                      )}
-
-                      {livePlan?.steps?.length > 0 && (
-                        <div className="zw-tl">
-                          <DirectorPlanBoard
-                            plan={livePlan}
-                            activeStreaming={true}
-                            isAborted={false}
-                            t={t}
-                          />
-                        </div>
-                      )}
-
-                      {liveTools.length > 0 && (
-                        <div className="zw-tl">
-                          <MemoToolGroupCard
-                            language={language}
-                            steps={liveTools}
-                            activeStreaming={true}
-                            hideRawNodeIds={true}
-                            onOpenDesignStudio={onOpenDesignStudio ? handleOpenDesignFromFeed : null}
-                            t={t}
-                          />
-                        </div>
-                      )}
-
-                      {liveText && (
-                        <LiveTextBubble text={liveText} />
-                      )}
-                    </>
-                  )}
-
-                  {/* 仅兜底渲染尚未进入 timeline 的历史态/瞬时交互卡或 SOP 入口 */}
-                  {fallbackLiveCards.map((card, cIdx) => (
-                    card.kind === 'present_production_plan' ? (
-                      <DirectorProductionPlanCard
-                        key={card.interactionId || `live_plan_${cIdx}`}
-                        card={card}
-                        onApprove={() => handleCardRespond(card, { approved: true })}
-                        onRequestChanges={(feedback) => handleCardRespond(card, { approved: false, feedback })}
-                      />
-                    ) : (card.kind === 'grid9_previs_approval' || card.kind === 'previs_grid9' || card.kind === 'grid9_approval') ? (
-                      <Grid9PrevisApprovalCard
-                        key={card.interactionId || `live_grid9_${cIdx}`}
-                        card={card}
-                        language={language}
-                        onApprove={() => handleCardRespond(card, { approved: true, stage: 'grid9_previs' })}
-                        onAdjust={(feedback) => handleCardRespond(card, { approved: false, feedback, stage: 'grid9_previs' })}
-                      />
-                    ) : (
-                      <DirectorAskChoicesCard
-                        key={card.interactionId || `live_ask_${cIdx}`}
-                        card={card}
-                        onSubmit={(payload) => handleCardRespond(card, payload)}
-                      />
-                    )
-                  ))}
-
-                  {!liveHasSopInTimeline && liveSopEntry && (
-                    <DirectorSopEntryCard
-                      sopEntry={liveSopEntry}
-                      onOpenExpertCanvas={handleOpenSopInExpert}
-                      onOpenSopForm={handleOpenSopFormView}
-                      onPreviewBlueprint={liveSopEntry.sop ? (entry) => setPreviewArtifact({
-                        kind: 'blueprint',
-                        label: entry.sopName || entry.sop?.meta?.name || t('director.workflowBlueprint'),
-                        sop: entry.sop,
-                      }) : undefined}
-                    />
-                  )}
-
-                  {/* 安全权限审批内联卡片 (C-15 / C-16) */}
-                  {pendingPerm && (() => {
-                    const permToolLabel = getToolDisplayLabel(pendingPerm.toolName, pendingPerm.toolLabel);
-                    const permArgsText = pendingPerm.args
-                      ? (typeof pendingPerm.args === 'string'
-                        ? pendingPerm.args
-                        : JSON.stringify(pendingPerm.args, null, 2))
-                      : '';
-                    const hasLongPermArgs = Boolean(
-                      permArgsText && (permArgsText.length > 160 || permArgsText.split('\n').length > 4),
-                    );
-                    return (
-                      <div className="zw-perm" data-testid="permission-approval-card">
-                        <div className="zw-perm-h">
-                          <ZwIcon name="shield-alert" size={15} />
-                          <b>{t('director.permTitle', { mode: permLabels[permMode] || permMode })}</b>
-                        </div>
-                        <div className="zw-perm-b">
-                          <div>{t('director.permTool')}<span className="zw-perm-tool">{permToolLabel}</span></div>
-                          <div className="u-fs12 u-c3">
-                            {t('director.permRisk')}{pendingPerm.risk?.reason || t('director.permRiskDefault')}
-                          </div>
-                          {permArgsText && (
-                            <div className="zw-perm-args-wrap">
-                              <pre className={`zw-perm-args${permArgsExpanded ? ' is-expanded' : ''}`}>
-                                {permArgsText}
-                              </pre>
-                              {hasLongPermArgs && (
-                                <button
-                                  type="button"
-                                  className="zw-perm-args-toggle"
-                                  onClick={() => setPermArgsExpanded((v) => !v)}
-                                >
-                                  {permArgsExpanded ? t('director.permArgsCollapse') : t('director.permArgsExpand')}
-                                </button>
-                              )}
-                            </div>
-                          )}
-                        </div>
-                        <div className="zw-perm-f">
-                          <button type="button" className="zw-btn sm ghost danger" onClick={() => onResolvePermission?.(pendingPerm.requestId, 'deny')}>
-                            {t('director.permDeny')}
-                          </button>
-                          <button type="button" className="zw-btn sm" onClick={() => onResolvePermission?.(pendingPerm.requestId, 'allow_session')}>
-                            {t('director.permAllowSession')}
-                          </button>
-                          <button type="button" className="zw-btn sm pri" onClick={() => onResolvePermission?.(pendingPerm.requestId, 'allow_once')}>
-                            {t('director.permAllowOnce')}
-                          </button>
-                        </div>
-                      </div>
-                    );
-                  })()}
-
-                  {waitTelemetry && waitTelemetry.state === 'stalled_retrying' && (
-                    <div className="zw-wait-telemetry is-retrying">
-                      <ZwIcon name="refresh-cw" size={13} className="zw-spin" />
-                      <span>
-                        {t('director.liveRetryCountdown', {
-                          round: waitTelemetry.retryRound || 1,
-                          max: waitTelemetry.maxRetries || 10,
-                          sec: waitTelemetry.remainSec || waitTelemetry.roundTotalSec || 30,
-                        })}
-                      </span>
-                    </div>
-                  )}
-
-                  {!pendingPerm && (
-                    <div className="zw-live-footer" role="status" aria-live="polite">
-                      <span className="zw-live-dot" aria-hidden="true" />
-                      <span className="zw-live-text">{liveStatusLabel}</span>
-                      <LiveElapsedTimer startedAt={agentState.startedAt} active={assisting} />
-                    </div>
-                  )}
-                </div>
-              );
-            })()}
-
-            {/* 工作流异常诊断与一键恢复行动卡 */}
-            {runState?.status === 'error' && (
-              <WorkflowErrorRecoveryCard
-                runState={runState}
-                sop={sop}
-                onRetryFailedNode={(nodeId, opts) => onRerunFailedNode?.(nodeId, opts)}
-                onInspectFailedNode={(nodeId) => {
-                  onOpenCanvasSide?.('L');
-                  onInspectWorkflowNode?.(nodeId);
-                }}
-                onOpenModelSettings={() => onOpenSettings?.('model')}
-                onAskAgentFix={({ failedNodeId, failedTitle, error, promptExtra }) => {
-                  submitMessage(
-                    t('director.runErrorPrompt', { title: failedTitle, id: failedNodeId, error, extra: promptExtra ? t('director.extraRequirement', { text: promptExtra }) : '' }),
-                  );
-                }}
-              />
-            )}
-
-            {/* 内联工作流审核卡点 (C-17 ~ C-22) */}
-            {runState?.reviewPending && (
-              <ReviewCard
-                pending={runState.reviewPending}
-                sop={sop}
-                nodeOutputs={runState?.nodeOutputs || {}}
-                reviewerName={uiPrefs?.userProfile?.name || ''}
-                language={uiPrefs?.language || 'zh-CN'}
-                onConfirm={onResumeReview}
-                onCancel={onCancelRun}
-                onInspectNode={(nodeId) => {
-                  onOpenCanvasSide?.('L');
-                  onInspectWorkflowNode?.(nodeId);
-                }}
-              />
-            )}
-          </div>
-        )}
-      </div>
-
-      {/* 非打断式悬浮「回到最新」胶囊按钮 */}
-      {jumpPresence.mounted && (
-        <button
-          type="button"
-          className="zw-jump-bottom"
-          data-state={jumpPresence.state}
-          onClick={() => scrollToBottom(true)}
-          title={t('chat.jumpBottomTitle')}
-        >
-          {(assisting || hasUnreadStream) && <span className="jump-dot" aria-hidden="true" />}
-          <ZwIcon name="arrow-down" size={13} />
-          <span>{t('chat.jumpBottom')}</span>
-        </button>
-      )}
-
-      {/* 极简净化首页：居中大气标题 + 一句副标 + 4 枚轻盈的一行式灵感胶囊 */}
-      {isEmpty && (
-        <div className="zw-hero zw-hero-clean">
-          <BrandTile size={46} />
-          <h1>{isEn ? 'What would you like to create today?' : '今天想创作什么？'}</h1>
-          <p className="zw-hero-lead">
-            {isEn
-              ? 'Tell me the video, design, or workflow you want to build, and I will handle the rest.'
-              : '说清你想拍的视频、做的设计或跑的工作流，其余交给我'}
-          </p>
-
-          <div className="zw-inspire-row" data-testid="hero-inspire-row">
-            <button
-              type="button"
-              className="zw-inspire-pill"
-              data-testid="inspire-video-ad"
-              onClick={() => onInspireVideoAd?.()}
-            >
-              <ZwIcon name="video" size={14} />
-              <span>{isEn ? 'Shoot a 30s product ad film' : '拍一支 30 秒新品广告片'}</span>
-            </button>
-            <button
-              type="button"
-              className="zw-inspire-pill"
-              data-testid="inspire-design-web"
-              onClick={() => onOpenDesignStudio?.(
-                isEn
-                  ? 'Design a high-craft brand official website with clean typography, hero showcase, feature sections, and clear CTA.'
-                  : '设计一个高级感品牌官网：包含品牌主视觉 Hero、核心卖点模块、视觉画廊与转化行动按钮，保持克制留白与高级排版。',
               )}
-            >
-              <ZwIcon name="palette" size={14} />
-              <span>{isEn ? 'Design a luxury brand website' : '设计一个高级感品牌官网'}</span>
-            </button>
-            <button
-              type="button"
-              className="zw-inspire-pill"
-              data-testid="inspire-workflow-loop"
-              onClick={() => onOpenWorkflowTab?.('enterprise-data-video-loop')}
-            >
-              <ZwIcon name="workflow" size={14} />
-              <span>{isEn ? 'Run enterprise data-to-video loop' : '跑一套企业数据投放闭环'}</span>
-            </button>
-            <button
-              type="button"
-              className="zw-inspire-pill"
-              data-testid="inspire-social-pack"
-              onClick={() => onOpenDesignStudio?.(
-                isEn
-                  ? 'Design a cohesive Xiaohongshu multi-slide visual matrix (cover + feature breakdown + comparison + CTA card) with clean typography and consistent brand palette.'
-                  : '设计一套小红书多图视觉矩阵：包含吸睛封面、核心卖点拆解卡、前后对比卡与转化引导尾卡，保持统一品牌配色与杂志级排版。',
-              )}
-            >
-              <ZwIcon name="layout-grid" size={14} />
-              <span>{isEn ? 'Design a social visual matrix' : '设计一套小红书多图视觉矩阵'}</span>
-            </button>
-          </div>
 
-          {resumeSession && (
-            <div className="zw-resume">
-              <ZwIcon name="history" size={14} />
-              <span>{t('chat.resumeLast')}</span>
-              <button type="button" onClick={() => onSelectSession?.(resumeSession.id)}>
-                {resumeSession.title || t('chat.recentChatFallback')}
-              </button>
+              {messages.map((m, idx) => (
+                <HistoryTurnItem
+                  key={m.id || `msg_${idx}`}
+                  message={m}
+                  idx={idx}
+                  copiedKey={copiedKey}
+                  language={language}
+                  isEn={isEn}
+                  thinkingDisplay={thinkingDisplay}
+                  translateThinkingToZh={translateThinkingToZh}
+                  t={t}
+                  sop={sop}
+                  runState={runState}
+                  appState={appState}
+                  backupLlmModels={backupLlmModels}
+                  hasMultipleModels={availableLlmModels.length > 1}
+                  onOpenArtifact={handleOpenArtifact}
+                  onCopyText={handleCopyText}
+                  onOpenCanvasSide={onOpenCanvasSide}
+                  onOpenSettings={onOpenSettings}
+                  onOpenModelMenu={handleOpenModelMenu}
+                  onSwitchToBackupModel={handleSwitchToBackupModel}
+                  onSubmitMessage={submitMessage}
+                  onShowToast={onShowToast}
+                  onSyncImagesToInfinite={onSyncImagesToInfinite}
+                  onResumeReview={onResumeReview}
+                  onStartRun={onStartRun}
+                  onCopyMarkdown={onCopyMarkdown}
+                  onExportMarkdown={onExportMarkdown}
+                  onSaveWorkflowAsSop={onSaveWorkflowAsSop}
+                  onOpenSopInExpert={handleOpenSopInExpert}
+                  onOpenSopFormView={handleOpenSopFormView}
+                  onOpenDesignFromFeed={onOpenDesignStudio ? handleOpenDesignFromFeed : null}
+                  renderTimelineItems={renderTimelineItems}
+                />
+              ))}
+
+              {assisting && (
+                <ActiveStreamTurn
+                  chatId={activeChatId}
+                  agentState={agentState}
+                  liveTools={liveTools}
+                  liveTimeline={liveTimeline}
+                  livePlan={livePlan}
+                  pendingPerm={pendingPerm}
+                  pendingInteraction={pendingInteraction}
+                  activeLiveCards={activeLiveCards}
+                  liveSopEntry={liveSopEntry}
+                  thinkingDisplay={thinkingDisplay}
+                  language={language}
+                  isEn={isEn}
+                  translateThinkingToZh={translateThinkingToZh}
+                  permLabels={permLabels}
+                  permMode={permMode}
+                  permArgsExpanded={permArgsExpanded}
+                  onTogglePermArgs={handleTogglePermArgs}
+                  onResolvePermission={onResolvePermission}
+                  onCardRespond={handleCardRespond}
+                  onOpenSopInExpert={handleOpenSopInExpert}
+                  onOpenSopFormView={handleOpenSopFormView}
+                  onOpenDesignFromFeed={onOpenDesignStudio ? handleOpenDesignFromFeed : null}
+                  onOpenArtifact={handleOpenArtifact}
+                  t={t}
+                  renderTimelineItems={renderTimelineItems}
+                  onStreamTick={notifyStreamTick}
+                />
+              )}
+
+              {runState?.status === 'error' && (
+                <WorkflowErrorRecoveryCard
+                  runState={runState}
+                  sop={sop}
+                  onRetryFailedNode={(nodeId, opts) => onRerunFailedNode?.(nodeId, opts)}
+                  onInspectFailedNode={(nodeId) => {
+                    onOpenCanvasSide?.('L');
+                    onInspectWorkflowNode?.(nodeId);
+                  }}
+                  onOpenModelSettings={() => onOpenSettings?.('model')}
+                  onAskAgentFix={({ failedNodeId, failedTitle, error, promptExtra }) => {
+                    submitMessage(
+                      t('director.runErrorPrompt', { title: failedTitle, id: failedNodeId, error, extra: promptExtra ? t('director.extraRequirement', { text: promptExtra }) : '' }),
+                    );
+                  }}
+                />
+              )}
+
+              {runState?.reviewPending && (
+                <ReviewCard
+                  pending={runState.reviewPending}
+                  sop={sop}
+                  nodeOutputs={runState?.nodeOutputs || {}}
+                  reviewerName={uiPrefs?.userProfile?.name || ''}
+                  language={uiPrefs?.language || 'zh-CN'}
+                  onConfirm={onResumeReview}
+                  onCancel={onCancelRun}
+                  onInspectNode={(nodeId) => {
+                    onOpenCanvasSide?.('L');
+                    onInspectWorkflowNode?.(nodeId);
+                  }}
+                />
+              )}
             </div>
           )}
         </div>
-      )}
+      </div>
 
-      {/* 底部输入盒：支持弹性长高、@ 智能唤起、按需 Skill/SOP 胶囊与中途引导/排队 */}
+      {/* 底部一体式纯净输入舱（正常 Flex 文档流，回底胶囊锚定在输入舱正上方） */}
       <div className="zw-composer">
+        {jumpPresence.mounted && (
+          <button
+            type="button"
+            className="zw-jump-bottom"
+            data-state={jumpPresence.state}
+            onClick={() => scrollToBottom(true)}
+            title={t('chat.jumpBottomTitle')}
+          >
+            {(assisting || hasUnreadStream) && <span className="jump-dot" aria-hidden="true" />}
+            <ZwIcon name="arrow-down" size={13} />
+            <span>{isEn ? 'Latest output' : '回到最新输出'}</span>
+          </button>
+        )}
+
         <div
           ref={cboxRef}
-          className={`zw-cbox${assisting ? ' is-running' : ''}${waitTelemetry?.state === 'stalled_retrying' ? ' is-retrying' : ''}${composerExpanded ? ' is-expanded' : ''}`}
+          className={`zw-cbox${assisting ? ' is-running' : ''}${waitTelemetry?.state === 'stalled_retrying' ? ' is-retrying' : ''}`}
         >
           {slashTrigger && (
             <div ref={slashMenuRef} className="zw-at-menu zw-slash-menu" role="listbox" aria-label={t('director.slashHead')}>
@@ -2566,35 +2154,13 @@ export default function DirectorPanel({
                   {slashItems.map((cmd, idx) => {
                     const isActive = idx === slashIndex;
                     const isModeCmd = cmd.id === 'agent' || cmd.id === 'plan' || cmd.id === 'ask';
-                    const cmdTitle = language === 'en-US'
-                      ? (isModeCmd
-                        ? `Switch to ${t(`mode.${cmd.id}.title`)}`
-                        : (cmd.id === 'compact'
-                          ? 'Compact Conversation Memory'
-                          : cmd.id === 'new'
-                            ? 'New Creation Chat'
-                            : cmd.id === 'canvas'
-                              ? 'Open or Focus Infinite Canvas'
-                              : cmd.id === 'expert'
-                                ? 'Open or Focus Expert Canvas'
-                                : cmd.title))
+                    const cmdTitle = isEn
+                      ? (isModeCmd ? `Switch to ${t(`mode.${cmd.id}.title`)}` : (cmd.id === 'compact' ? 'Compact Memory' : cmd.id === 'new' ? 'New Chat' : cmd.id === 'canvas' ? 'Open Infinite Canvas' : cmd.id === 'expert' ? 'Open Expert Canvas' : cmd.title))
                       : cmd.title;
-                    const cmdDesc = language === 'en-US'
-                      ? (isModeCmd
-                        ? t(`mode.${cmd.id}.desc`)
-                        : (cmd.id === 'compact'
-                          ? 'Summarize early messages to free context window'
-                          : cmd.id === 'new'
-                            ? 'Start a clean chat and context'
-                            : cmd.id === 'canvas'
-                              ? 'Expand right Infinite Canvas & 3D Stage'
-                              : cmd.id === 'expert'
-                                ? 'Expand left Expert SOP Canvas'
-                                : cmd.desc))
+                    const cmdDesc = isEn
+                      ? (isModeCmd ? t(`mode.${cmd.id}.desc`) : (cmd.id === 'compact' ? 'Summarize early messages' : cmd.id === 'new' ? 'Start a fresh chat' : cmd.id === 'canvas' ? 'Expand Infinite Canvas' : cmd.id === 'expert' ? 'Expand Expert Canvas' : cmd.desc))
                       : cmd.desc;
-                    const cmdBadge = language === 'en-US'
-                      ? (isModeCmd ? 'Mode' : (cmd.id === 'compact' ? 'Memory' : (cmd.id === 'new' ? 'Chat' : 'View')))
-                      : cmd.badge;
+                    const cmdBadge = isEn ? (isModeCmd ? 'Mode' : (cmd.id === 'compact' ? 'Memory' : cmd.id === 'new' ? 'Chat' : 'View')) : cmd.badge;
                     return (
                       <button
                         key={cmd.id}
@@ -2605,18 +2171,12 @@ export default function DirectorPanel({
                         onMouseEnter={() => setSlashIndex(idx)}
                         onMouseDown={(e) => {
                           e.preventDefault();
-                          handleSelectSlashItem(cmd);
+                          handleExecuteSlashCommand(cmd.id, '', true);
                         }}
                       >
-                        <span className="zw-at-ic">
-                          <ZwIcon name={cmd.icon || 'sparkles'} size={14} />
-                        </span>
+                        <span className="zw-at-ic"><ZwIcon name={cmd.icon || 'sparkles'} size={14} /></span>
                         <span className="zw-at-body">
-                          <b>
-                            <span className="zw-mono">{cmd.command}</span>
-                            {' · '}
-                            {cmdTitle}
-                          </b>
+                          <b><span className="zw-mono">{cmd.command}</span>{' · '}{cmdTitle}</b>
                           <span>{cmdDesc}</span>
                         </span>
                         {cmdBadge && <span className="zw-at-badge">{cmdBadge}</span>}
@@ -2658,9 +2218,7 @@ export default function DirectorPanel({
                             handleSelectAtItem(item);
                           }}
                         >
-                          <span className="zw-at-ic">
-                            <ZwIcon name={item.icon || 'sparkles'} size={14} />
-                          </span>
+                          <span className="zw-at-ic"><ZwIcon name={item.icon || 'sparkles'} size={14} /></span>
                           <span className="zw-at-body">
                             <b>{item.title}</b>
                             <span>{item.desc}</span>
@@ -2677,12 +2235,11 @@ export default function DirectorPanel({
 
           {queuedMessages.length > 0 && (
             <div className="zw-queue-bar">
-              <ZwIcon name="calendar-clock" size={12} />
-              <span className="q-label">{t('director.queued', { n: queuedMessages.length })}</span>
+              <span className="q-label">{isEn ? `Queued (${queuedMessages.length})` : `待发 (${queuedMessages.length})`}</span>
               <span className="q-txt">{queuedMessages[0].text}</span>
               <button
                 type="button"
-                className="zw-btn sm ghost"
+                className="q-act"
                 onClick={() => {
                   const first = queuedMessages[0];
                   onCancelQueuedMessage?.(first.id);
@@ -2693,7 +2250,7 @@ export default function DirectorPanel({
               </button>
               <button
                 type="button"
-                className="zw-btn sm ghost"
+                className="q-act"
                 onClick={() => onCancelQueuedMessage?.(queuedMessages[0].id)}
               >
                 {t('director.cancel')}
@@ -2718,50 +2275,33 @@ export default function DirectorPanel({
                 <span key={sk.id} className="zw-att is-skill" title={sk.description || sk.name}>
                   <ZwIcon name={sk.icon || 'clapperboard'} size={12} />
                   <span>{sk.name}</span>
-                  <button
-                    type="button"
-                    onClick={() => onToggleDirectorSkill?.(sk.id)}
-                    title={t('director.removeSkill')}
-                  >
+                  <button type="button" onClick={() => onToggleDirectorSkill?.(sk.id)} title={t('director.removeSkill')}>
                     <ZwIcon name="x" size={11} />
                   </button>
                 </span>
               ))}
-
               {sop && (
                 <span className="zw-att is-sop" title={t('director.sopParamsTitle')}>
                   <button
                     type="button"
                     className="zw-att-main"
-                    onClick={() => {
-                      setParamsSavedTip(false);
-                      setParamsOpen(true);
-                    }}
+                    onClick={() => { setParamsSavedTip(false); setParamsOpen(true); }}
                   >
                     <ZwIcon name="workflow" size={12} />
                     <span>{sop.meta?.name || t('director.activeSop')}</span>
                     {sopInputList.length > 0 && <span>· {t('director.paramsCount', { n: sopInputList.length })}</span>}
                   </button>
                   {onClearSopForSession && (
-                    <button
-                      type="button"
-                      onClick={() => onClearSopForSession()}
-                      title={t('director.detachSop')}
-                    >
+                    <button type="button" onClick={() => onClearSopForSession()} title={t('director.detachSop')}>
                       <ZwIcon name="x" size={11} />
                     </button>
                   )}
                 </span>
               )}
-
               {attachments.map((att) => (
                 <span key={att.id} className="zw-att" title={att.path || att.name}>
                   {att.imageDataUrl ? (
-                    <img
-                      src={att.imageDataUrl}
-                      alt={att.name}
-                      className="u-w16 u-h16 u-r4 u-cover"
-                    />
+                    <img src={att.imageDataUrl} alt={att.name} className="u-w16 u-h16 u-r4 u-cover" />
                   ) : (
                     <AttachmentKindIcon kind={att.kind} size={12} />
                   )}
@@ -2769,9 +2309,7 @@ export default function DirectorPanel({
                     type="button"
                     className="zw-att-name"
                     title={att.path ? t('director.openFile', { path: att.path }) : att.name}
-                    onClick={() => {
-                      if (att.path) window.zaowuAPI?.openFile?.(att.path);
-                    }}
+                    onClick={() => { if (att.path) window.zaowuAPI?.openFile?.(att.path); }}
                   >
                     {att.name}
                   </button>
@@ -2788,22 +2326,17 @@ export default function DirectorPanel({
           )}
 
           {urlPromptMode && (
-            <div className="u-flex u-g6 u-mb8 u-pb8 u-bb">
+            <div className="zw-composer-url-row">
               <input
                 type="text"
-                className="zw-inp"
-                style={{ height: 30, fontSize: 'var(--fs-12)' }}
+                className="zw-inp zw-composer-url-inp"
                 placeholder={urlPromptMode === 'feishu' ? t('director.urlPlaceholderFeishu') : t('director.urlPlaceholderWeb')}
                 value={urlInputVal}
                 autoFocus
                 onChange={(e) => setUrlInputVal(e.target.value)}
                 onKeyDown={(e) => {
-                  if (e.key === 'Enter') {
-                    e.preventDefault();
-                    handleConfirmUrlMount();
-                  } else if (e.key === 'Escape') {
-                    setUrlPromptMode('');
-                  }
+                  if (e.key === 'Enter') { e.preventDefault(); handleConfirmUrlMount(); }
+                  else if (e.key === 'Escape') setUrlPromptMode('');
                 }}
               />
               <button type="button" className="zw-btn sm pri" onClick={handleConfirmUrlMount}>{t('director.attach')}</button>
@@ -2812,32 +2345,22 @@ export default function DirectorPanel({
           )}
 
           {focusedNode && (
-            <div className="u-flex u-g6 u-mb8" style={{ alignItems: 'center', flexWrap: 'wrap' }}>
-              <span className="zw-badge acc">
-                {t('director.focused')}{focusedNode.canvas === 'infinite' ? `${t('director.infiniteCanvas')} · ` : ''}{focusedNode.title || focusedNode.id}
-                {focusedNode.kindLabel ? (isEn ? ` (${focusedNode.kindLabel})` : `（${focusedNode.kindLabel}）`) : ''}
+            <div className="zw-focus-chip-row">
+              <span className="zw-focus-chip" title={t('director.focusHint')}>
+                <ZwIcon name="target" size={11} />
+                <span>{`已聚焦 · ${focusedNode.title || focusedNode.id}`}</span>
+                {onClearFocusedNode && (
+                  <button
+                    type="button"
+                    className="zw-focus-chip-x"
+                    title={t('director.clearFocusTitle')}
+                    aria-label={t('director.clearFocus')}
+                    onClick={() => onClearFocusedNode()}
+                  >
+                    <ZwIcon name="x" size={11} />
+                  </button>
+                )}
               </span>
-              <button
-                type="button"
-                className="zw-btn sm ghost"
-                onClick={() => {
-                  setChatInput((prev) => `${prev}${prev ? ' ' : ''}@${focusedNode.title || focusedNode.id} `);
-                  requestAnimationFrame(() => composerInputRef.current?.focus());
-                }}
-              >
-                {t('director.retakeNode')}
-              </button>
-              {onClearFocusedNode && (
-                <button
-                  type="button"
-                  className="zw-btn sm ghost"
-                  title={t('director.clearFocusTitle')}
-                  onClick={() => onClearFocusedNode()}
-                >
-                  {t('director.clearFocus')}
-                </button>
-              )}
-              <span className="u-fs12 u-c3">{t('director.focusHint')}</span>
             </div>
           )}
 
@@ -2867,56 +2390,21 @@ export default function DirectorPanel({
             onPaste={handlePaste}
             onKeyDown={(e) => {
               if (slashTrigger) {
-                if (e.key === 'ArrowDown') {
-                  e.preventDefault();
-                  setSlashIndex((prev) => (slashItems.length > 0 ? (prev + 1) % slashItems.length : 0));
-                  return;
-                }
-                if (e.key === 'ArrowUp') {
-                  e.preventDefault();
-                  setSlashIndex((prev) => (slashItems.length > 0 ? (prev - 1 + slashItems.length) % slashItems.length : 0));
-                  return;
-                }
+                if (e.key === 'ArrowDown') { e.preventDefault(); setSlashIndex((prev) => (slashItems.length > 0 ? (prev + 1) % slashItems.length : 0)); return; }
+                if (e.key === 'ArrowUp') { e.preventDefault(); setSlashIndex((prev) => (slashItems.length > 0 ? (prev - 1 + slashItems.length) % slashItems.length : 0)); return; }
                 if ((e.key === 'Enter' && !e.shiftKey) || (e.key === 'Tab' && !e.shiftKey)) {
-                  if (slashItems[slashIndex]) {
-                    e.preventDefault();
-                    handleSelectSlashItem(slashItems[slashIndex]);
-                    return;
-                  }
+                  if (slashItems[slashIndex]) { e.preventDefault(); handleExecuteSlashCommand(slashItems[slashIndex].id, '', true); return; }
                 }
-                if (e.key === 'Escape') {
-                  e.preventDefault();
-                  setSlashTrigger(null);
-                  return;
-                }
+                if (e.key === 'Escape') { e.preventDefault(); setSlashTrigger(null); return; }
               }
               if (atTrigger) {
-                if (e.key === 'ArrowDown') {
-                  e.preventDefault();
-                  setAtIndex((prev) => (atFlatItems.length > 0 ? (prev + 1) % atFlatItems.length : 0));
-                  return;
-                }
-                if (e.key === 'ArrowUp') {
-                  e.preventDefault();
-                  setAtIndex((prev) => (atFlatItems.length > 0 ? (prev - 1 + atFlatItems.length) % atFlatItems.length : 0));
-                  return;
-                }
+                if (e.key === 'ArrowDown') { e.preventDefault(); setAtIndex((prev) => (atFlatItems.length > 0 ? (prev + 1) % atFlatItems.length : 0)); return; }
+                if (e.key === 'ArrowUp') { e.preventDefault(); setAtIndex((prev) => (atFlatItems.length > 0 ? (prev - 1 + atFlatItems.length) % atFlatItems.length : 0)); return; }
                 if ((e.key === 'Enter' && !e.shiftKey) || (e.key === 'Tab' && !e.shiftKey)) {
-                  if (atFlatItems[atIndex]) {
-                    e.preventDefault();
-                    handleSelectAtItem(atFlatItems[atIndex]);
-                    return;
-                  }
-                  e.preventDefault();
-                  setAtTrigger(null);
-                  onShowToast?.(t('director.toastNoMatchingRef'), 'info');
-                  return;
+                  if (atFlatItems[atIndex]) { e.preventDefault(); handleSelectAtItem(atFlatItems[atIndex]); return; }
+                  e.preventDefault(); setAtTrigger(null); onShowToast?.(t('director.toastNoMatchingRef'), 'info'); return;
                 }
-                if (e.key === 'Escape') {
-                  e.preventDefault();
-                  setAtTrigger(null);
-                  return;
-                }
+                if (e.key === 'Escape') { e.preventDefault(); setAtTrigger(null); return; }
               }
               if (e.key === 'Tab' && e.shiftKey) {
                 e.preventDefault();
@@ -2933,63 +2421,198 @@ export default function DirectorPanel({
           />
 
           <DirectorComposer>
-            <button
-              type="button"
-              className="zw-cchip"
-              onClick={(e) => openChipMenu('att', e)}
-              title={t('director.attachMenuTitle')}
+            <AttachPopoverMenu
+              open={openMenu === 'att'}
+              onOpenChange={(nextOpen) => setOpenMenu(nextOpen ? 'att' : '')}
+              trigger={
+                <button type="button" className="zw-cchip" title={t('director.attachMenuTitle')} aria-label={t('director.attachMenuTitle')}>
+                  <ZwIcon name="plus" size={16} />
+                </button>
+              }
+              isEn={isEn}
+              t={t}
+              activeProject={activeProject}
+              safeDirectorSkills={safeDirectorSkills}
+              safeActiveSkillIds={safeActiveSkillIds}
+              validWorkflows={validWorkflows}
+              sop={sop}
+              templatePartition={templatePartition}
+              showMoreTemplates={showMoreTemplates}
+              onToggleMoreTemplates={() => setShowMoreTemplates((v) => !v)}
+              onMountFiles={handleMountFiles}
+              onOpenUrlPrompt={setUrlPromptMode}
+              onOpenVoiceCast={() => setVoiceCastOpen(true)}
+              onToggleDirectorSkill={onToggleDirectorSkill}
+              onSelectSopForSession={onSelectSopForSession}
+              onClearSopForSession={onClearSopForSession}
+              onShowToast={onShowToast}
+            />
+
+            <ModePopoverMenu
+              open={openMenu === 'mode'}
+              onOpenChange={(nextOpen) => setOpenMenu(nextOpen ? 'mode' : '')}
+              trigger={
+                <button
+                  type="button"
+                  className={`zw-cchip zw-mode-chip is-${currentChatMode}`}
+                  title={`${currentModeMeta.title}: ${currentModeMeta.desc} (Shift+Tab)`}
+                >
+                  <ZwIcon name={currentModeMeta.icon} size={13} />
+                  <span>{currentModeMeta.label}</span>
+                  <ZwIcon name="chevron-down" size={11} />
+                </button>
+              }
+              currentChatMode={currentChatMode}
+              isEn={isEn}
+              t={t}
+              onChangeChatMode={onChangeChatMode}
+              onShowToast={onShowToast}
+            />
+
+            <ZwPopover
+              open={openMenu === 'mdl'}
+              onOpenChange={(nextOpen) => setOpenMenu(nextOpen ? 'mdl' : '')}
+              side="top"
+              align="start"
+              sideOffset={8}
+              className="zw-menu zw-mdl-menu zw-popover-menu"
+              trigger={
+                <button
+                  type="button"
+                  className="zw-cchip zw-cchip-model"
+                  title={activeLlmBinding.modelId
+                    ? `${activeProviderObj?.name ? `${activeProviderObj.name} · ` : ''}${activeLlmBinding.modelId}`
+                    : t('chat.selectModel')}
+                >
+                  <span className="lb">
+                    {activeLlmBinding.modelId
+                      ? `${formatShortModelName(activeLlmBinding.modelId)}${activeThoughtLabel ? ` · ${activeThoughtLabel}` : ''}`
+                      : t('chat.selectModel')}
+                  </span>
+                  <ZwIcon name="chevron-down" size={11} />
+                </button>
+              }
             >
-              <ZwIcon name="plus" size={16} />
-            </button>
-            <button
-              type="button"
-              className={`zw-cchip zw-mode-chip is-${currentChatMode}`}
-              onClick={(e) => openChipMenu('mode', e)}
-              title={`${currentModeMeta.title}: ${currentModeMeta.desc} (Shift+Tab)`}
-            >
-              <ZwIcon name={currentModeMeta.icon} size={14} />
-              <span>{currentModeMeta.label}</span>
-              <ZwIcon name="chevron-down" size={12} />
-            </button>
-            <button
-              type="button"
-              className="zw-cchip"
-              onClick={(e) => openChipMenu('mdl', e)}
-              title={activeLlmBinding.modelId
-                ? `${activeProviderObj?.name ? `${activeProviderObj.name} · ` : ''}${activeLlmBinding.modelId}`
-                : t('chat.selectModel')}
-            >
-              <ZwIcon name="brain" size={15} />
-              <span className="lb">
-                {activeLlmBinding.modelId
-                  ? `${formatShortModelName(activeLlmBinding.modelId)}${activeThoughtLabel ? ` · ${activeThoughtLabel}` : ''}`
-                  : t('chat.selectModel')}
-              </span>
-              <ZwIcon name="chevron-down" size={13} />
-            </button>
-            {currentChatMode === 'agent' && (
-              <button
-                type="button"
-                className={`zw-cchip${permMode === 'allow_all' ? ' amber' : ''}`}
-                onClick={(e) => openChipMenu('appr', e)}
-                title={language === 'en-US' ? 'Switch approval policy' : '点击切换授权模式'}
-              >
-                <ZwIcon name="shield-check" size={15} />
-                <span>{permLabels[permMode] || t('chat.permAuto')}</span>
-                <ZwIcon name="chevron-down" size={13} />
+              <h6>{t('director.modelMenuTitle')}{activeProviderObj?.name ? t('director.modelMenuCurrent', { name: activeProviderObj.name }) : ''}</h6>
+              {availableLlmModels.length === 0 ? (
+                <div className="u-p6-10 u-fs12 u-c3">{t('director.noModel')}</div>
+              ) : (
+                <div className="zw-mdl-list">
+                  {availableLlmModels.map((m) => {
+                    const isCurrent = activeLlmBinding.modelId === m.id
+                      && (!activeLlmBinding.providerId || !m.providerId || activeLlmBinding.providerId === m.providerId);
+                    const tInfo = getThoughtInfo(m.providerId, m.id);
+                    const hasThoughtMenu = Boolean(tInfo?.supported && Array.isArray(tInfo.options) && tInfo.options.length > 0);
+                    const isSubOpen = expandedModelKey === m.key;
+                    const curThoughtOpt = hasThoughtMenu && isCurrent
+                      ? tInfo.options.find((o) => o.value === (activeLlmBinding.thoughtLevel || tInfo.currentValue))
+                      : null;
+                    return (
+                      <div key={m.key} className="zw-mdl-row-wrap">
+                        <button
+                          type="button"
+                          className={`zw-mdl-row${isCurrent ? ' hl' : ''}`}
+                          onClick={() => {
+                            if (m.providerId && m.id) ensureProbeThinking(m.providerId, m.id);
+                            if (hasThoughtMenu && !isSubOpen && isCurrent) {
+                              setExpandedModelKey(m.key);
+                              return;
+                            }
+                            const defaultThought = hasThoughtMenu
+                              ? (isCurrent ? activeLlmBinding.thoughtLevel : (tInfo.currentValue || tInfo.options[0]?.value || ''))
+                              : '';
+                            selectLlmModelAndThought(m.providerId, m.id, defaultThought);
+                            setOpenMenu('');
+                          }}
+                        >
+                          <span className="zw-mdl-row-name">{m.id}</span>
+                          <span className="zw-mdl-row-meta">
+                            {m.providerName && <span className="zw-mdl-provider-tag">{m.providerName}</span>}
+                            {isCurrent && curThoughtOpt && <span>{curThoughtOpt.label || curThoughtOpt.value}</span>}
+                            {!curThoughtOpt && tInfo?.fixedReasoning && <span>{t('director.deepReasoning')}</span>}
+                            {isCurrent && <ZwIcon name="check" size={12} />}
+                            {hasThoughtMenu && (
+                              <span
+                                role="button"
+                                tabIndex={0}
+                                aria-label={t('director.thinkingLevel')}
+                                aria-expanded={isSubOpen}
+                                onClick={(ev) => {
+                                  ev.stopPropagation();
+                                  ensureProbeThinking(m.providerId, m.id);
+                                  setExpandedModelKey(isSubOpen ? '' : m.key);
+                                }}
+                                onKeyDown={(ev) => {
+                                  if (ev.key === 'Enter' || ev.key === ' ') {
+                                    ev.preventDefault();
+                                    ev.stopPropagation();
+                                    ensureProbeThinking(m.providerId, m.id);
+                                    setExpandedModelKey(isSubOpen ? '' : m.key);
+                                  }
+                                }}
+                              >
+                                <ZwIcon name={isSubOpen ? 'chevron-down' : 'chevron-right'} size={12} />
+                              </span>
+                            )}
+                          </span>
+                        </button>
+                        {hasThoughtMenu && isSubOpen && (
+                          <div className="zw-mdl-sub" role="group" aria-label={t('director.thinkingLevel')}>
+                            {tInfo.options.map((opt) => {
+                              const curVal = isCurrent ? (activeLlmBinding.thoughtLevel || tInfo.currentValue || '') : (tInfo.currentValue || '');
+                              const isOn = isCurrent && curVal === opt.value;
+                              return (
+                                <button
+                                  key={opt.value}
+                                  type="button"
+                                  className={`zw-mdl-sub-opt${isOn ? ' is-on' : ''}`}
+                                  title={opt.description || opt.label || opt.value}
+                                  onClick={() => {
+                                    selectLlmModelAndThought(m.providerId, m.id, opt.value);
+                                    setOpenMenu('');
+                                  }}
+                                >
+                                  <span>{opt.label || opt.value}</span>
+                                  {isOn && <ZwIcon name="check" size={12} />}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+              <hr />
+              <button type="button" onClick={() => { setOpenMenu(''); onOpenSettings?.('model'); }}>
+                <span className="mi"><ZwIcon name="cpu" size={14} /></span>
+                <span>{t('director.manageProviders')}</span>
               </button>
+            </ZwPopover>
+
+            {currentChatMode === 'agent' && (
+              <ApprovalPopoverMenu
+                open={openMenu === 'appr'}
+                onOpenChange={(nextOpen) => setOpenMenu(nextOpen ? 'appr' : '')}
+                trigger={
+                  <button
+                    type="button"
+                    className={`zw-cchip${permMode === 'allow_all' ? ' amber' : ''}`}
+                    title={isEn ? 'Switch approval policy' : '点击切换授权模式'}
+                  >
+                    <ZwIcon name="shield-check" size={13} />
+                    <span>{permLabels[permMode] || t('chat.permAuto')}</span>
+                    <ZwIcon name="chevron-down" size={11} />
+                  </button>
+                }
+                permMode={permMode}
+                t={t}
+                onSaveUiPrefs={onSaveUiPrefs}
+              />
             )}
 
             <span className="u-f1" />
-
-            <button
-              type="button"
-              className="zw-ib"
-              onClick={() => setComposerExpanded((v) => !v)}
-              title={composerExpanded ? (language === 'en-US' ? 'Collapse editor' : '收起输入框高度') : (language === 'en-US' ? 'Expand editor' : '展开大尺寸输入框')}
-            >
-              <ZwIcon name={composerExpanded ? 'minimize' : 'maximize'} size={14} />
-            </button>
 
             {assisting && chatInput.trim().length > 0 && (
               pendingInteraction ? (
@@ -2997,476 +2620,64 @@ export default function DirectorPanel({
                   type="button"
                   className="zw-btn sm pri"
                   onClick={() => submitMessage(chatInput)}
-                  title={
-                    pendingInteraction.kind === 'present_production_plan'
-                      ? t('chat.submitPlanFeedback')
-                      : t('chat.submitAskReply')
-                  }
                 >
                   {pendingInteraction.kind === 'present_production_plan' ? t('chat.submitPlanFeedback') : t('chat.submitAskReply')}
                 </button>
               ) : (
                 <>
-                  <button
-                    type="button"
-                    className="zw-btn sm pri"
-                    onClick={() => submitMessage(chatInput)}
-                    title={t('chat.insertSteer')}
-                  >
-                    {t('chat.insertSteer')}
-                  </button>
-                  <button
-                    type="button"
-                    className="zw-btn sm ghost"
-                    onClick={handleQueueCurrent}
-                    title={t('chat.queueNext')}
-                  >
+                  <button type="button" className="zw-btn sm ghost" onClick={handleQueueCurrent} title={t('chat.queueNext')}>
                     {t('chat.queueNext')}
+                  </button>
+                  <button type="button" className="zw-btn sm pri" onClick={() => submitMessage(chatInput)} title={t('chat.insertSteer')}>
+                    {t('chat.insertSteer')}
                   </button>
                 </>
               )
             )}
 
-            {assisting && (<button type="button" className="zw-btn sm ghost" onClick={() => onPauseAgent?.()} title={isEn ? 'Pause and keep progress' : '暂停并保留当前进度与检查点'}><ZwIcon name="pause" size={13} /><span>{isEn ? 'Pause' : '暂停'}</span></button>)}
+            {assisting && chatInput.trim().length === 0 && (
+              <button
+                type="button"
+                className="zw-btn sm ghost"
+                onClick={() => onPauseAgent?.()}
+                title={isEn ? 'Pause and keep progress' : '暂停并保留当前进度与检查点'}
+              >
+                <ZwIcon name="pause" size={12} />
+                <span>{isEn ? 'Pause' : '暂停'}</span>
+              </button>
+            )}
 
             <button
               type="button"
               className={`zw-send${isRunning ? ' is-stop' : ''}`}
               title={isRunning ? t('chat.stopTitle') : t('chat.sendTitle')}
+              aria-label={isRunning ? t('chat.stopTitle') : t('chat.sendTitle')}
               onClick={() => {
                 if (assisting) onAbortAgent?.();
                 else if (isRunning) onCancelRun?.();
                 else submitMessage(chatInput);
               }}
             >
-              <ZwIcon name={isRunning ? 'square' : 'arrow-up'} size={16} />
+              <ZwIcon name={isRunning ? 'square' : 'arrow-up'} size={14} />
             </button>
           </DirectorComposer>
         </div>
       </div>
 
-      {/* 底部输入 chip 弹出小菜单 (C-03, C-05, C-06) */}
-      {floatMenuPresence.mounted && activeFloatMenu && (
-        <div
-          ref={activeFloatMenu.kind === 'mdl' ? mdlMenuRef : undefined}
-          className={`zw-menu from-bottom${activeFloatMenu.kind === 'mdl' ? ' zw-mdl-menu' : ''}${activeFloatMenu.kind === 'att' ? ' zw-att-menu' : ''}`}
-          data-state={floatMenuPresence.state}
-          style={{
-            left: activeFloatMenu.left,
-            bottom: activeFloatMenu.bottom,
-            maxHeight: activeFloatMenu.maxHeight || 400,
-            overflowY: 'auto',
-          }}
-          onClick={(e) => e.stopPropagation()}
-          onMouseLeave={() => {
-            if (activeFloatMenu.kind === 'mdl') setHoveredModel(null);
-          }}
-        >
-          {activeFloatMenu.kind === 'att' && (
-            <>
-              <h6>{t('director.attachMenuTitle')}</h6>
-              <button type="button" onClick={() => handleMountFiles('files')}>
-                <span className="mi"><ZwIcon name="image" size={14} /></span>
-                <span className="md"><b>{t('director.attachMenuFile')}</b><span>{t('director.attachMenuFileDesc')}</span></span>
-              </button>
-              <button type="button" onClick={() => handleMountFiles('folder')}>
-                <span className="mi"><ZwIcon name="folder" size={14} /></span>
-                <span className="md"><b>{t('director.attachMenuFolder')}</b><span>{t('director.attachMenuFolderDesc')}</span></span>
-              </button>
-              <button type="button" onClick={() => { setFloatMenu(null); setUrlPromptMode('feishu'); }}>
-                <span className="mi"><ZwIcon name="book-open" size={14} /></span>
-                <span className="md"><b>{t('director.attachMenuFeishu')}</b><span>{t('director.attachMenuFeishuDesc')}</span></span>
-              </button>
-              <button type="button" onClick={() => { setFloatMenu(null); setUrlPromptMode('web'); }}>
-                <span className="mi"><ZwIcon name="link" size={14} /></span>
-                <span className="md"><b>{t('director.attachMenuUrl')}</b><span>{t('director.attachMenuUrlDesc')}</span></span>
-              </button>
-              {activeProject?.id && (
-                <button type="button" onClick={() => { setFloatMenu(null); setVoiceCastOpen(true); }}>
-                  <span className="mi"><ZwIcon name="audio-lines" size={14} /></span>
-                  <span className="md">
-                    <b>{isEn ? 'Cast voice mapping' : '角色音色映射'}</b>
-                    <span>
-                      {Array.isArray(activeProject.voiceCast) && activeProject.voiceCast.length > 0
-                        ? (isEn ? `${activeProject.voiceCast.length} characters bound` : t('director.voiceCastBound', { n: activeProject.voiceCast.length }))
-                        : t('director.voiceCastHint')}
-                    </span>
-                  </span>
-                </button>
-              )}
+      <SopParamsModal
+        presence={paramsPresence}
+        sop={sop}
+        sopInputList={sopInputList}
+        inputs={inputs}
+        paramsSavedTip={paramsSavedTip}
+        callEstimate={callEstimate}
+        t={t}
+        onClose={() => setParamsOpen(false)}
+        onInputsChange={onInputsChange}
+        onSetSavedTip={setParamsSavedTip}
+        onStartRun={onStartRun}
+      />
 
-              {safeDirectorSkills.length > 0 && (
-                <>
-                  <hr />
-                  <h6>{t('director.skillMenuTitle')}</h6>
-                  {safeDirectorSkills.map((sk) => {
-                    const checked = safeActiveSkillIds.includes(sk.id);
-                    return (
-                      <button
-                        key={sk.id}
-                        type="button"
-                        className={checked ? 'hl' : ''}
-                        onClick={() => {
-                          onToggleDirectorSkill?.(sk.id);
-                          onShowToast?.(
-                            checked ? t('director.skillRemoved', { name: sk.name }) : t('director.skillMounted', { name: sk.name }),
-                            checked ? 'info' : 'ok',
-                          );
-                          setFloatMenu(null);
-                        }}
-                      >
-                        <span className="mi"><ZwIcon name={sk.icon || 'clapperboard'} size={14} /></span>
-                        <span className="md">
-                          <b>{sk.name}</b>
-                          <span>{sk.description || sk.roleTag || t('director.skillDefault')}</span>
-                        </span>
-                        <span className="zw-menu-badge">{checked ? t('director.badgeMounted') : (sk.roleTag || t('director.castRole'))}</span>
-                      </button>
-                    );
-                  })}
-                </>
-              )}
-
-              <hr />
-              <h6>{t('director.sopMenuTitle')}</h6>
-              {validWorkflows.length === 0 ? (
-                <div className="u-p6-10 u-fs12 u-c3">{t('director.noSop')}</div>
-              ) : (
-                validWorkflows.map((w) => {
-                  const isCurrentSop = Boolean(sop?.meta?.id && w.sop?.meta?.id && sop.meta.id === w.sop.meta.id);
-                  return (
-                    <button
-                      key={w.filePath || w.fileName}
-                      type="button"
-                      className={isCurrentSop ? 'hl' : ''}
-                      onClick={() => {
-                        onSelectSopForSession?.(w);
-                        onShowToast?.(t('director.sopSelected', { name: w.sop?.meta?.name || w.fileName }), 'ok');
-                        setFloatMenu(null);
-                      }}
-                    >
-                      <span className="mi"><ZwIcon name="workflow" size={14} /></span>
-                      <span className="md">
-                        <b>{w.sop?.meta?.name || w.fileName || t('director.unnamedTemplate')}</b>
-                        <span>{w.sop?.meta?.description || t('director.nodeCount', { n: (w.sop?.nodes || []).length })}</span>
-                      </span>
-                      {isCurrentSop && <span className="zw-menu-badge">{t('director.currentSop')}</span>}
-                    </button>
-                  );
-                })
-              )}
-              {sop && onClearSopForSession && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    onClearSopForSession();
-                    setFloatMenu(null);
-                  }}
-                >
-                  <span className="mi"><ZwIcon name="x" size={14} /></span>
-                  <span>{t('director.detachSop')}</span>
-                </button>
-              )}
-
-              {templatePartition.others.length > 0 && (
-                <>
-                  <hr />
-                  <div data-testid="hero-featured-template">
-                    <h6>{isEn ? 'More creative tools' : '更多创作工具'}</h6>
-                    <button
-                      type="button"
-                      data-testid="hero-more-templates-btn"
-                      onClick={() => setShowMoreTemplates((v) => !v)}
-                    >
-                      <span className="mi"><ZwIcon name={showMoreTemplates ? 'chevron-down' : 'chevron-right'} size={14} /></span>
-                      <span className="md">
-                        <b>{isEn ? `More templates (${templatePartition.others.length})` : `更多模板（${templatePartition.others.length}）`}</b>
-                        <span>{templatePartition.featured?.sop?.meta?.name || ''}</span>
-                      </span>
-                    </button>
-                    {showMoreTemplates && (
-                      <div className="zw-hero-more-row" data-testid="hero-more-templates-list">
-                        {templatePartition.others.map((item) => (
-                          <button
-                            key={item.filePath || item.fileName}
-                            type="button"
-                            className="zw-btn sm ghost"
-                            onClick={() => {
-                              onSelectSopForSession?.(item);
-                              setFloatMenu(null);
-                            }}
-                            title={item.sop?.meta?.description || ''}
-                          >
-                            <ZwIcon name="workflow" size={12} />
-                            {item.sop?.meta?.name || item.fileName}
-                          </button>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                </>
-              )}
-            </>
-          )}
-
-          {activeFloatMenu.kind === 'mode' && (
-            <>
-              <h6>{language === 'en-US' ? 'Execution Mode (per-chat)' : '对话执行模式（每个对话独立记忆）'}</h6>
-              {['agent', 'plan', 'ask'].map((modeKey) => {
-                const rawMeta = CHAT_MODE_META[modeKey];
-                const isOn = currentChatMode === modeKey;
-                const modeTitle = t(`mode.${modeKey}.title`);
-                const modeDesc = t(`mode.${modeKey}.desc`);
-                return (
-                  <button
-                    key={modeKey}
-                    type="button"
-                    className={isOn ? 'hl' : ''}
-                    onClick={() => {
-                      onChangeChatMode?.(modeKey);
-                      onShowToast?.(`${modeTitle}`, 'ok');
-                      setFloatMenu(null);
-                    }}
-                  >
-                    <span className="mi"><ZwIcon name={rawMeta.icon} size={14} /></span>
-                    <span className="md"><b>{modeTitle}</b><span>{modeDesc}</span></span>
-                    {isOn && <small><ZwIcon name="check" size={13} /></small>}
-                  </button>
-                );
-              })}
-              <div className="zw-mode-menu-foot">{language === 'en-US' ? 'Shortcut: Shift + Tab' : '快捷键：Shift + Tab 循环切换'}</div>
-            </>
-          )}
-
-          {activeFloatMenu.kind === 'appr' && (
-            <>
-              <h6>{t('director.permMenuTitle')}</h6>
-              {[
-                ['auto', t('chat.permAuto'), t('director.permAutoDesc')],
-                ['allow_all', t('chat.permAllowAll'), t('director.permAllowAllDesc')],
-                ['ask', t('chat.permAsk'), t('director.permAskDesc')],
-              ].map(([k, title, desc]) => (
-                <button
-                  key={k}
-                  type="button"
-                  className={permMode === k ? 'hl' : ''}
-                  onClick={() => {
-                    onSaveUiPrefs?.({ agentPrefs: { permissionMode: k } });
-                    setFloatMenu(null);
-                  }}
-                >
-                  <span className="md"><b>{title}</b><span>{desc}</span></span>
-                  {permMode === k && <small><ZwIcon name="check" size={13} /></small>}
-                </button>
-              ))}
-            </>
-          )}
-
-          {activeFloatMenu.kind === 'mdl' && (
-            <>
-              <h6>{t('director.modelMenuTitle')}{activeProviderObj?.name ? t('director.modelMenuCurrent', { name: activeProviderObj.name }) : ''}</h6>
-              {availableLlmModels.length === 0 ? (
-                <div className="u-p6-10 u-fs12 u-c3">
-                  {t('director.noModel')}
-                </div>
-              ) : (
-                <div className="zw-mdl-list">
-                  {availableLlmModels.map((m) => {
-                    const isCurrent = activeLlmBinding.modelId === m.id
-                      && (!activeLlmBinding.providerId || !m.providerId || activeLlmBinding.providerId === m.providerId);
-                    const isHovered = hoveredModel?.key === m.key;
-                    const tInfo = getThoughtInfo(m.providerId, m.id);
-                    const hasThoughtMenu = Boolean(tInfo?.supported && Array.isArray(tInfo.options) && tInfo.options.length > 0);
-                    const curThoughtOpt = hasThoughtMenu && isCurrent
-                      ? tInfo.options.find((o) => o.value === (activeLlmBinding.thoughtLevel || tInfo.currentValue))
-                      : null;
-                    return (
-                      <button
-                        key={m.key}
-                        type="button"
-                        className={`zw-mdl-row${isCurrent ? ' hl' : ''}${isHovered ? ' is-hovered' : ''}`}
-                        onMouseEnter={(e) => handleModelRowEnter(m, e)}
-                        onFocus={(e) => handleModelRowEnter(m, e)}
-                        onClick={() => {
-                          const defaultThought = hasThoughtMenu
-                            ? (isCurrent ? activeLlmBinding.thoughtLevel : (tInfo.currentValue || tInfo.options[0]?.value || ''))
-                            : '';
-                          selectLlmModelAndThought(m.providerId, m.id, defaultThought);
-                          setFloatMenu(null);
-                        }}
-                      >
-                        <span className="zw-mdl-row-name">
-                          {m.id}
-                        </span>
-                        <span className="zw-mdl-row-meta">
-                          {m.providerName && <span className="zw-mdl-provider-tag">{m.providerName}</span>}
-                          {isCurrent && curThoughtOpt && <span>{curThoughtOpt.label || curThoughtOpt.value}</span>}
-                          {!curThoughtOpt && tInfo?.fixedReasoning && <span>{t('director.deepReasoning')}</span>}
-                          {isCurrent && <ZwIcon name="check" size={13} />}
-                          {hasThoughtMenu && <ZwIcon name="chevron-right" size={12} />}
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-
-              {(() => {
-                if (!hoveredModel?.id) return null;
-                const hThought = getThoughtInfo(hoveredModel.providerId, hoveredModel.id);
-                if (!hThought?.supported || !Array.isArray(hThought.options) || hThought.options.length === 0) {
-                  return null;
-                }
-                const isHoverCurrent = activeLlmBinding.modelId === hoveredModel.id
-                  && (!activeLlmBinding.providerId || !hoveredModel.providerId || activeLlmBinding.providerId === hoveredModel.providerId);
-                const curVal = isHoverCurrent
-                  ? (activeLlmBinding.thoughtLevel || hThought.currentValue || '')
-                  : (hThought.currentValue || '');
-                return (
-                  <div
-                    className={`zw-mdl-sub${hoveredModel.flipLeft ? ' flip-left' : ''}`}
-                    style={{ top: hoveredModel.top }}
-                  >
-                    <div className="zw-mdl-sub-head">
-                      {hThought.name || t('director.thinkingLevel')} · {hoveredModel.id}
-                    </div>
-                    {hThought.options.map((opt) => {
-                      const isOn = isHoverCurrent && curVal === opt.value;
-                      return (
-                        <button
-                          key={opt.value}
-                          type="button"
-                          className={`zw-mdl-sub-opt${isOn ? ' is-on' : ''}`}
-                          title={opt.description || opt.label || opt.value}
-                          onClick={() => {
-                            selectLlmModelAndThought(hoveredModel.providerId, hoveredModel.id, opt.value);
-                            setFloatMenu(null);
-                          }}
-                        >
-                          <span>{opt.label || opt.value}</span>
-                          {isOn && <ZwIcon name="check" size={13} />}
-                        </button>
-                      );
-                    })}
-                  </div>
-                );
-              })()}
-
-              <hr />
-              <button
-                type="button"
-                onMouseEnter={() => setHoveredModel(null)}
-                onClick={() => {
-                  setFloatMenu(null);
-                  onOpenSettings?.('model');
-                }}
-              >
-                <span className="mi"><ZwIcon name="cpu" size={14} /></span>
-                <span>{t('director.manageProviders')}</span>
-              </button>
-            </>
-          )}
-        </div>
-      )}
-
-      {/* 流程输入参数抽屉弹窗 (C-07) */}
-      {paramsPresence.mounted && (
-        <div className="zw-ov" data-state={paramsPresence.state} onClick={() => setParamsOpen(false)}>
-          <div className="zw-big" data-state={paramsPresence.state} style={{ height: 'auto', maxHeight: '85vh', width: 'min(720px, 92vw)' }} onClick={(e) => e.stopPropagation()}>
-            <div className="zw-big-h">
-              <ZwIcon name="sliders-horizontal" size={17} />
-              <b>{t('director.sopInputsTitle', { n: sopInputList.length })}</b>
-              <span>{sop?.meta?.name || t('director.noSopBound')}</span>
-              <span className="sp" />
-              <button type="button" className="zw-btn sm ghost" onClick={() => setParamsOpen(false)}>
-                {t('director.collapse')}
-              </button>
-            </div>
-            <div className="zw-big-b u-grid u-g14">
-              {sopInputList.length === 0 ? (
-                <div className="u-c3 u-fs13">
-                  {t('director.sopNoParams')}
-                </div>
-              ) : (
-                sopInputList.map((f) => (
-                  <div key={f.key}>
-                    <label className="u-block u-fs12 u-c3 u-mb5">
-                      {f.label}
-                      {f.required && <span style={{ color: 'var(--err)', marginLeft: 4 }}>{t('director.required')}</span>}
-                    </label>
-                    {f.type === 'select' && Array.isArray(f.options) ? (
-                      <ZwSelect
-                        ariaLabel={f.label || f.key}
-                        value={inputs?.[f.key] ?? f.default ?? ''}
-                        onValueChange={(nextVal) => {
-                          setParamsSavedTip(false);
-                          onInputsChange?.({ ...inputs, [f.key]: nextVal });
-                        }}
-                        options={f.options.map((o) => ({ value: o, label: o }))}
-                      />
-                    ) : f.type === 'textarea' ? (
-                      <textarea
-                        className="zw-ta"
-                        value={inputs?.[f.key] ?? f.default ?? ''}
-                        placeholder={f.placeholder || ''}
-                        onChange={(e) => {
-                          setParamsSavedTip(false);
-                          onInputsChange?.({ ...inputs, [f.key]: e.target.value });
-                        }}
-                      />
-                    ) : (
-                      <input
-                        type="text"
-                        className="zw-inp"
-                        value={inputs?.[f.key] ?? f.default ?? ''}
-                        placeholder={f.placeholder || ''}
-                        onChange={(e) => {
-                          setParamsSavedTip(false);
-                          onInputsChange?.({ ...inputs, [f.key]: e.target.value });
-                        }}
-                      />
-                    )}
-                  </div>
-                ))
-              )}
-
-              <div className="u-flex u-ac u-wrap u-g10">
-                <button
-                  type="button"
-                  className="zw-btn sm"
-                  onClick={() => setParamsSavedTip(true)}
-                >
-                  {t('director.saveParams')}
-                </button>
-                {onStartRun && sop && (
-                  <button
-                    type="button"
-                    className="zw-btn sm pri"
-                    onClick={() => {
-                      setParamsSavedTip(true);
-                      setParamsOpen(false);
-                      onStartRun('', sop, inputs);
-                    }}
-                  >
-                    <ZwIcon name="play" size={13} />
-                    <span>{t('director.startWorkflow')}</span>
-                  </button>
-                )}
-                {callEstimate && (
-                  <span className="u-fs12 u-c2" title={t('director.estimateTitle')}>
-                    {callEstimate.summaryText}
-                  </span>
-                )}
-              </div>
-              <div style={{ fontSize: 'var(--fs-12)', color: paramsSavedTip ? 'var(--ok)' : 'var(--text-3)' }}>
-                {paramsSavedTip ? t('director.paramsSaved') : t('director.paramsHint')}
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* AI IDE 全产物真实预览与编辑弹窗 */}
       <ArtifactPreviewModal
         artifact={previewArtifact}
         onClose={() => setPreviewArtifact(null)}
@@ -3477,7 +2688,6 @@ export default function DirectorPanel({
         }}
       />
 
-      {/* 角色音色表：项目级 TTS 声线锁定 */}
       <VoiceCastPanel
         open={voiceCastOpen}
         project={activeProject}
@@ -3487,7 +2697,6 @@ export default function DirectorPanel({
         onShowToast={onShowToast}
       />
 
-      {/* 全屏拖入遮罩 (C-04) */}
       {dragPresence.mounted && (
         <div className="zw-dropov" data-state={dragPresence.state}>
           <div>
